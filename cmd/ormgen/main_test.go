@@ -167,3 +167,27 @@ func TestLifecycleMarker(t *testing.T) {
 		}
 	}
 }
+
+// TestKeyExpr keeps the discriminator on inverse lookups and preserves nullable references.
+func TestKeyExpr(t *testing.T) {
+	link := queryLink{Foreign: "OwnerID", KindField: "OwnerKind", KindValue: "a\"b"}
+	if got := link.KeyExpr(); got != "&c.OwnerID" {
+		t.Fatal(got)
+	}
+	link.Nullable = true
+	if got := link.KeyExpr(); got != "c.OwnerID" {
+		t.Fatal(got)
+	}
+	link.Inverse = true
+	if got := link.KeyExpr(); got != `orm.MorphKey(c.OwnerID, c.OwnerKind, "a\"b")` {
+		t.Fatal(got)
+	}
+	link.Nullable = false
+	if got := link.KeyExpr(); got != `orm.MorphKey(&c.OwnerID, c.OwnerKind, "a\"b")` {
+		t.Fatal(got)
+	}
+	link.KindField = ""
+	if got := link.KeyExpr(); got != "&c.OwnerID" {
+		t.Fatal(got)
+	}
+}

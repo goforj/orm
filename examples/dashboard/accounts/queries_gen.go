@@ -13,7 +13,7 @@ type UserQuery struct {
 }
 
 // ormMappingUser shares scalar mappings across queries on this model.
-var ormMappingUser = orm.PrepareModel(func(db *gorm.DB) orm.Table[User, int64] {
+var ormMappingUser = orm.PrepareQuery[UserQuery](func(db *gorm.DB) orm.Table[User, int64] {
 	t := orm.Model(db, "users", "id", func(m *User) *int64 { return &m.ID })
 	orm.Field(t, "name", func(m *User) *string { return &m.Name })
 	return t
@@ -21,5 +21,5 @@ var ormMappingUser = orm.PrepareModel(func(db *gorm.DB) orm.Table[User, int64] {
 
 // Query starts a table query on the supplied database or transaction.
 func (User) Query(db *gorm.DB) UserQuery {
-	return orm.Start(ormMappingUser(db), func(q orm.Query[User, int64, UserQuery]) UserQuery { return UserQuery{q} })
+	return ormMappingUser(db)
 }

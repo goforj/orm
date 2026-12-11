@@ -113,3 +113,35 @@ func TestPreparedModelIsolation(t *testing.T) {
 		t.Fatal("extending a query modified another mapping")
 	}
 }
+
+// TestPrepareQuery checks that a shared mapping never captures a caller's transaction or filters.
+func TestPrepareQuery(t *testing.T) {
+	type row struct{ ID int64 }
+	type query struct{ Query[row, int64, query] }
+	builds := 0
+	open := PrepareQuery[query](func(db *gorm.DB) Table[row, int64] {
+		builds++
+		if db != nil {
+			t.Fatal("mapping captured a database")
+		}
+		return Model(db, "rows", "id", func(r *row) *int64 { return &r.ID })
+	})
+	db, tx := new(gorm.DB), new(gorm.DB)
+	first := open(db).WhereID(1).Limit(1)
+	second := open(tx)
+	if builds != 1 || first.layout.db != db || second.layout.db != tx || first.layout == second.layout {
+		t.Fatal("query binding leaked")
+	}
+	if len(first.predicates) != 1 || first.limit == nil || len(second.predicates) != 0 || second.limit != nil {
+		t.Fatal("query filters leaked")
+	}
+}
+
+// TestMorphKey checks that the discriminator cannot turn a missing ID into a relationship.
+func TestMorphKey(t *testing.T) {
+	type ownerID string
+	id := ownerID("42")
+	if MorphKey(&id, "monitor", "monitor") != &id || MorphKey(&id, "check", "monitor") != nil || MorphKey[ownerID](nil, "monitor", "monitor") != nil {
+		t.Fatal("unexpected owner key")
+	}
+}
