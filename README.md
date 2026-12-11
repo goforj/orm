@@ -200,6 +200,14 @@ func (u User) Relationships(r orm.Relationships) {
 
 After sync, `User{}.Query(db).WithFollowing().All(ctx)` fills each user's `Following` slice. Pass child paths to `WithFollowing` to load another level in batches.
 
+Use the persisted owner's ID to edit membership. Replacing a set keeps the join row and its metadata for each retained member.
+
+```go
+err := user.EditFollowing(db).Replace(ctx, alice.ID, bob.ID)
+```
+
+Use `Attach` to add IDs, `Detach` to remove specific IDs, or `Clear` to remove all links for that owner. Each edit runs in a transaction and accepts a caller-owned transaction. A missing owner or new target returns an error matching `gorm.ErrRecordNotFound`. New join rows use database defaults for extra columns. To supply required pivot data, insert the join model directly.
+
 Run the generator from the checkout against an app's migrated SQLite database:
 
 ```sh

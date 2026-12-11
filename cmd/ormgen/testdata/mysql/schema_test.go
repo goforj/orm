@@ -47,6 +47,33 @@ func TestGeneratedMySQL(t *testing.T) {
 	if err != nil || len(row.Peers) != 1 || row.Peers[0].ID != peer.ID || len(row.Checks) != 1 || row.Checks[0].ID != check.ID || row.Checks[0].Monitor == nil || row.Checks[0].Monitor.Label != m.Label || row.Profile == nil || row.Profile.ReviewedAt == nil || !row.Profile.ReviewedAt.Equal(when) {
 		t.Fatal(row, err)
 	}
+	members := m.EditPeers(db)
+	if err := members.Replace(ctx, m.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := members.Replace(ctx, peer.ID, 123456789); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatal("missing target", err)
+	}
+	updated, err := m.Query(db).WithPeers().ByID(ctx, m.ID)
+	if err != nil || len(updated.Peers) != 1 || updated.Peers[0].ID != m.ID {
+		t.Fatal("replace rollback", updated, err)
+	}
+	if err := members.Clear(ctx); err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for range 2 {
+		go func() { <-start; results <- members.Attach(ctx, peer.ID) }()
+	}
+	close(start)
+	a, b := <-results, <-results
+	if a != nil || b != nil {
+		t.Fatal(a, b)
+	}
+	if n, err := (Edge{}).Query(db).Count(ctx); err != nil || n != 1 {
+		t.Fatal("concurrent attach", n, err)
+	}
 	var staged Check
 	var duplicateErr error
 	err = db.Transaction(func(tx *gorm.DB) error {
