@@ -34,3 +34,6 @@ type SnapshotContentUpdate struct {
 	Encoded Envelope
 	Payload string
 }
+
+// MembershipRoleUpdate restricts each membership edit to the role on its composite key.
+type MembershipRoleUpdate struct{ Role string }

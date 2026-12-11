@@ -579,14 +579,14 @@ func (t Table[M, K]) insertMany(ctx context.Context, rows []M, returnIDs bool) e
 }
 
 // batchSize bounds both parameter count and temporary records for multi-row writes.
-func (t *layout[M]) batchSize() int {
-	return min(128, max(1, 32766/max(1, len(t.cols))))
+func batchSize(parametersPerRow int) int {
+	return min(128, max(1, 32766/max(1, parametersPerRow)))
 }
 
 // insertBatch uses multi-row statements when no generated key needs to be matched to an input.
 func (t Table[M, K]) insertBatch(tx *gorm.DB, rows []M, requireAll bool) error {
 	assigned := t.layout.compound != nil || assignedKey[K]()
-	size := t.layout.batchSize()
+	size := batchSize(len(t.layout.cols))
 	// DEFAULT VALUES creates one row even when GORM receives a slice of empty maps.
 	if !assigned && !slices.ContainsFunc(t.layout.cols, func(c columnMap[M]) bool {
 		return c.name != t.key.name && c.behavior != generatedColumn

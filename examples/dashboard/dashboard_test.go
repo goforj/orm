@@ -74,6 +74,7 @@ func checkDashboard(t *testing.T, dialect gorm.Dialector) {
 	t.Run("projection", func(t *testing.T) { checkProjection(t, openDashboard(t, dialect)) })
 	t.Run("list", func(t *testing.T) { checkList(t, openDashboard(t, dialect)) })
 	t.Run("typed_update", func(t *testing.T) { checkTypedUpdate(t, openDashboard(t, dialect)) })
+	t.Run("update_each", func(t *testing.T) { checkUpdateEach(t, openDashboard(t, dialect)) })
 	t.Run("record_check", func(t *testing.T) { checkRecordCheck(t, openDashboard(t, dialect)) })
 	db := openDashboard(t, dialect)
 	must := func(err error) {

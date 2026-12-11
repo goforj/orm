@@ -248,6 +248,18 @@ This clears the status of the matching monitors in one SQL statement. Every decl
 
 Use `q.WhereID(id).Update(ctx, changes)` for a single key or `q.WhereIDs(ids).DeleteWhere(ctx)` to remove a set. Both selectors accept the model’s key type, including composite keys. They keep existing filters and use one statement, so the database parameter limit applies. `UpdateByID(ctx, id, values)` still accepts a map of column names to values and returns `gorm.ErrRecordNotFound` for a missing key.
 
+Use `UpdateEach` when existing records need different values. A map ties each update to its primary key. The query still restricts which records can change.
+
+```go
+monitors := uptime.Monitor{}.Query(db).Where("owner_id = ?", ownerID)
+affected, err := orm.UpdateEach(ctx, monitors, map[int64]uptime.MonitorStatusUpdate{
+	12: {LastStatus: "up"},
+	19: {LastStatus: "down"},
+})
+```
+
+Missing and filtered keys are skipped. An empty map writes nothing. The ORM groups updates into bounded statements in one transaction and returns the driver's affected-row count. Use one canonical spelling per key, especially with case-insensitive indexes. Map iteration has no defined order. For ordered writes, loop over `WhereID(id).Update(ctx, change)` inside a transaction.
+
 ### Import by a unique key
 
 Name the columns of a database unique constraint and the fields this importer owns. A match keeps the existing row ID and any columns outside the update list.
