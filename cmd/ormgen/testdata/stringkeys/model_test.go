@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -13,8 +14,9 @@ import (
 	"gorm.io/gorm"
 )
 
-// TestCatalogKeys uses the generated query API for a natural key and a UUID event identifier.
-func TestCatalogKeys(t *testing.T) {
+// openCatalog connects each generated consumer test to the migrated fixture.
+func openCatalog(t *testing.T) *gorm.DB {
+	t.Helper()
 	var driver gorm.Dialector = sqlite.Open(os.Getenv("ORM_KEY_SQLITE"))
 	switch os.Getenv("ORM_TEST_DRIVER") {
 	case "mysql":
@@ -30,7 +32,13 @@ func TestCatalogKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	t.Cleanup(func() { pool.Close() })
+	return db
+}
+
+// TestCatalogKeys uses the generated query API for a natural key and a UUID event identifier.
+func TestCatalogKeys(t *testing.T) {
+	db := openCatalog(t)
 	ctx := t.Context()
 	q := Device{}.Query(db)
 	devices := []Device{{ID: "edge-west", Label: "West"}, {ID: "edge-east", Label: "East"}}
@@ -98,4 +106,55 @@ func TestCatalogKeys(t *testing.T) {
 	if err := event.Query(db).Delete(ctx, uuid); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// TestColumnWrites checks explicit zeros, server defaults and read-only generated columns.
+func TestColumnWrites(t *testing.T) {
+	ctx := t.Context()
+	q := Quota{}.Query(openCatalog(t))
+	row := Quota{Units: 99}
+	if err := q.InsertWithDefaults(ctx, &row, "units"); err != nil || row.ID == 0 {
+		t.Fatal(row, err)
+	}
+	read := func(id, units int64) {
+		t.Helper()
+		value, err := orm.Value[int64](ctx, q.Where("id = ?", id), "doubled")
+		if err != nil || value != 2*units {
+			t.Fatal(value, err)
+		}
+		record, err := q.ByID(ctx, id)
+		if err != nil || record.Units != units {
+			t.Fatal(record, err)
+		}
+	}
+	read(row.ID, 7)
+	row.Units = 0
+	if err := q.Save(ctx, &row); err != nil {
+		t.Fatal(err)
+	}
+	read(row.ID, 0)
+	batch := []Quota{{Units: 3}, {Units: 5}}
+	if err := q.InsertMany(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range batch {
+		read(r.ID, r.Units)
+	}
+	imp := Quota{ID: row.ID, Units: 8}
+	if err := q.Upsert(ctx, imp, orm.Conflict{Columns: []string{"id"}, Update: []string{"units"}}); err != nil {
+		t.Fatal(err)
+	}
+	read(row.ID, 8)
+	for _, column := range []string{"doubled", "id", "unknown"} {
+		if err := q.InsertWithDefaults(ctx, &Quota{}, column); err == nil {
+			t.Fatal("invalid default", column)
+		}
+	}
+	if err := q.UpdateByID(ctx, row.ID, map[string]any{"doubled": 1}); err == nil || !strings.Contains(err.Error(), "invalid update column") {
+		t.Fatal(err)
+	}
+	if err := q.Upsert(ctx, imp, orm.Conflict{Columns: []string{"id"}, Update: []string{"doubled"}}); err == nil || !strings.Contains(err.Error(), "conflict column") {
+		t.Fatal(err)
+	}
+	read(row.ID, 8)
 }

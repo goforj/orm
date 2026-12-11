@@ -47,9 +47,10 @@ func Bind(db *gorm.DB) (Source, Transaction) {
 
 // columnMap supplies scanning and write values without inspecting the domain struct.
 type columnMap[M any] struct {
-	name  string
-	dest  func(*M) any
-	value func(*M) any
+	behavior columnBehavior
+	name     string
+	dest     func(*M) any
+	value    func(*M) any
 }
 
 // layout is assembled once when the generated store is constructed.
@@ -65,6 +66,20 @@ type layout[M any] struct {
 // hasColumn checks caller-supplied SQL names against the model's scalar mapping.
 func (t *layout[M]) hasColumn(name string) bool {
 	return slices.ContainsFunc(t.cols, func(c columnMap[M]) bool { return c.name == name })
+}
+
+// columnBehavior records which values the database can supply for a mapped column.
+type columnBehavior uint8
+
+const (
+	ordinaryColumn columnBehavior = iota
+	generatedColumn
+	defaultColumn
+)
+
+// writable rejects unmapped and computed columns in explicit writes.
+func (t *layout[M]) writable(name string) bool {
+	return slices.ContainsFunc(t.cols, func(c columnMap[M]) bool { return c.name == name && c.behavior != generatedColumn })
 }
 
 // Column binds an identifier to exactly one model and value type.
@@ -134,12 +149,27 @@ func (t Table[M, K]) Primary() Column[M, K] { return t.key }
 
 // Field adds one mapped scalar during store construction.
 func Field[M any, K Key, V any](t Table[M, K], name string, ref func(*M) *V) Column[M, V] {
+	return mapField(t, name, ref, ordinaryColumn)
+}
+
+// GeneratedField maps a database-computed value for reads and excludes it from writes.
+func GeneratedField[M any, K Key, V any](t Table[M, K], name string, ref func(*M) *V) Column[M, V] {
+	return mapField(t, name, ref, generatedColumn)
+}
+
+// DefaultField maps a writable column that InsertWithDefaults can leave to the database.
+func DefaultField[M any, K Key, V any](t Table[M, K], name string, ref func(*M) *V) Column[M, V] {
+	return mapField(t, name, ref, defaultColumn)
+}
+
+// mapField keeps scan destinations and write behavior on the same scalar mapping.
+func mapField[M any, K Key, V any](t Table[M, K], name string, ref func(*M) *V, behavior columnBehavior) Column[M, V] {
 	for _, c := range t.layout.cols {
 		if c.name == name {
 			panic("orm: duplicate column " + name)
 		}
 	}
-	t.layout.cols = append(t.layout.cols, columnMap[M]{name, func(m *M) any { return ref(m) }, func(m *M) any { return *ref(m) }})
+	t.layout.cols = append(t.layout.cols, columnMap[M]{behavior, name, func(m *M) any { return ref(m) }, func(m *M) any { return *ref(m) }})
 	return Column[M, V]{t.layout, name, ref}
 }
 
@@ -367,6 +397,23 @@ func read[M any](ctx context.Context, db *gorm.DB, t *layout[M], key string, ps 
 
 // Insert writes a new row, preserving its assigned string key or returning its generated integer key.
 func (t Table[M, K]) Insert(ctx context.Context, row *M) error {
+	return t.insert(ctx, row, nil)
+}
+
+// InsertWithDefaults omits the named defaulted columns so the database evaluates their expressions.
+// Read the inserted row by ID to retrieve server-computed values.
+func (t Table[M, K]) InsertWithDefaults(ctx context.Context, row *M, first string, more ...string) error {
+	columns := append([]string{first}, more...)
+	for _, name := range columns {
+		if !slices.ContainsFunc(t.layout.cols, func(c columnMap[M]) bool { return c.name == name && c.behavior == defaultColumn }) {
+			return fmt.Errorf("orm: column %q has no mapped default", name)
+		}
+	}
+	return t.insert(ctx, row, columns)
+}
+
+// insert validates the input before issuing a single insert on the caller's connection.
+func (t Table[M, K]) insert(ctx context.Context, row *M, defaults []string) error {
 	if row == nil {
 		return errors.New("orm: nil insert")
 	}
@@ -377,7 +424,7 @@ func (t Table[M, K]) Insert(ctx context.Context, row *M) error {
 	if err != nil {
 		return err
 	}
-	return t.insertRow(ctx, db, row)
+	return t.insertRow(ctx, db, row, defaults)
 }
 
 // InsertMany writes the batch atomically and fills generated IDs only after the batch succeeds.
@@ -408,7 +455,7 @@ func (t Table[M, K]) InsertMany(ctx context.Context, rows []M) error {
 		}
 		for i := range rows {
 			copy := rows[i]
-			if err := t.insertRow(ctx, tx, &copy); err != nil {
+			if err := t.insertRow(ctx, tx, &copy, nil); err != nil {
 				return err
 			}
 			ids[i] = *t.key.ref(&copy)
@@ -443,7 +490,7 @@ func (t Table[M, K]) insertAssignedBatch(tx *gorm.DB, rows []M) error {
 func (t Table[M, K]) recordValues(row *M) map[string]any {
 	values := make(map[string]any, len(t.layout.cols))
 	for _, c := range t.layout.cols {
-		if c.name != t.key.name {
+		if c.name != t.key.name && c.behavior != generatedColumn {
 			values[c.name] = c.value(row)
 		}
 	}
@@ -473,8 +520,11 @@ func setGeneratedKey[K Key](dest *K, id int64) {
 }
 
 // insertRow uses the write connection that owns the generated ID.
-func (t Table[M, K]) insertRow(ctx context.Context, db *gorm.DB, row *M) error {
+func (t Table[M, K]) insertRow(ctx context.Context, db *gorm.DB, row *M, defaults []string) error {
 	values := t.recordValues(row)
+	for _, name := range defaults {
+		delete(values, name)
+	}
 	insert := db.WithContext(ctx).Table(t.layout.name)
 	if assignedKey[K]() {
 		values[t.key.name] = *t.key.ref(row)
@@ -517,7 +567,7 @@ func (t Table[M, K]) insertRow(ctx context.Context, db *gorm.DB, row *M) error {
 func (t Table[M, K]) Update(ctx context.Context, id K, first Assignment[M], more ...Assignment[M]) error {
 	values := map[string]any{}
 	for _, a := range append([]Assignment[M]{first}, more...) {
-		if a.owner != t.layout || a.name == t.key.name {
+		if a.owner != t.layout || a.name == t.key.name || !t.layout.writable(a.name) {
 			return errors.New("orm: invalid update column")
 		}
 		if _, exists := values[a.name]; exists {

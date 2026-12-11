@@ -41,7 +41,7 @@ type {{.Name}}Query struct {orm.Query[{{.Name}},{{.Key}},{{.Name}}Query]}
 // Query starts a table query on the supplied database or transaction.
 func ({{.Name}}) Query(db *gorm.DB) {{.Name}}Query {
 	t := orm.Model(db, {{printf "%q" .SQL}},{{printf "%q" .KeySQL}},func(m *{{.Name}})*{{.Key}}{return &m.ID})
-	{{range .Fields}}{{if and (eq .Kind "scalar") (ne .Name "ID")}}orm.Field(t,{{printf "%q" .SQL}},func(m *{{$m.Name}})*{{.Type}}{return &m.{{.Name}}})
+	{{range .Fields}}{{if and (eq .Kind "scalar") (ne .Name "ID")}}orm.{{or .Mapper "Field"}}(t,{{printf "%q" .SQL}},func(m *{{$m.Name}})*{{.Type}}{return &m.{{.Name}}})
 	{{end}}{{end}}{{range .Updates}}orm.MapUpdate[{{.Name}}](t)
  {{end}}return orm.Start(t,func(q orm.Query[{{.Name}},{{.Key}},{{.Name}}Query]) {{.Name}}Query {return {{.Name}}Query{q}})
 }

@@ -446,6 +446,11 @@ func planPackage(db *gorm.DB, dir string, p *packageSource, known map[string]str
 	if err := inferRelationships(db, models, known, p.declarations); err != nil {
 		return nil, err
 	}
+	for i := range models {
+		if err := mapColumnBehavior(db, &models[i]); err != nil {
+			return nil, err
+		}
+	}
 	if queries {
 		if err := discoverUpdates(p.fset, p.file, models); err != nil {
 			return nil, err
