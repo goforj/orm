@@ -10,6 +10,8 @@ import (
 
 // queryLink records both sides of an inferred foreign key for a model's eager-load method.
 type queryLink struct {
+	Pivot                                                                         string
+	From, To                                                                      field
 	Parent, Child, Collection, InverseField, Foreign, Column, ParentKey, ChildKey string
 	KindField, KindColumn, KindValue                                              string
 	Unique, Nullable, Inverse                                                     bool
@@ -52,8 +54,9 @@ func(v {{.Name}}) ORMColumns(m *{{$m.Name}}) map[string]any {
 {{end}}{{range .QueryLinks}}{{$name := .Field}}{{$target := .Child}}{{$key := .ChildKey}}{{if .Inverse}}{{$target = .Parent}}{{$key = .ParentKey}}{{end}}
 // With{{$name}} selects the relationship and any requested descendants.
 func ({{$m.Name}}) With{{$name}}(children ...orm.Load[{{$target}},{{$key}}]) orm.Load[{{$m.Name}},{{$m.Key}}] {
-	return orm.{{if .Inverse}}ParentPath[{{.Child}},{{.ChildKey}}]{{else if .KindField}}MorphManyPath{{else if .Unique}}OnePath{{else}}ManyPath{{end}}("{{$name}}",{{printf "%q" .Column}},{{if and .KindField (not .Inverse)}}{{printf "%q" .KindColumn}},{{printf "%q" .KindValue}},{{end}}{{$target}}.Query,
-	func(c *{{.Child}})*{{.ParentKey}} { {{if and .Inverse .KindField}}if c.{{.KindField}}!={{printf "%q" .KindValue}} {return nil}; {{end}}return {{if not .Nullable}}&{{end}}c.{{.Foreign}}},
+	{{if .Pivot}}return orm.ThroughPath("{{$name}}",{{$target}}.Query,{{.Pivot}}.Query,{{printf "%q" .From.SQL}},{{printf "%q" .To.SQL}},func(j *{{.Pivot}})*{{.ParentKey}}{return &j.{{.From.Name}}},func(j *{{.Pivot}})*{{.ChildKey}}{return &j.{{.To.Name}}},
+ {{else}}return orm.{{if .Inverse}}ParentPath[{{.Child}},{{.ChildKey}}]{{else if .KindField}}MorphManyPath{{else if .Unique}}OnePath{{else}}ManyPath{{end}}("{{$name}}",{{printf "%q" .Column}},{{if and .KindField (not .Inverse)}}{{printf "%q" .KindColumn}},{{printf "%q" .KindValue}},{{end}}{{$target}}.Query,
+	func(c *{{.Child}})*{{.ParentKey}} { {{if and .Inverse .KindField}}if c.{{.KindField}}!={{printf "%q" .KindValue}} {return nil}; {{end}}return {{if not .Nullable}}&{{end}}c.{{.Foreign}}},{{end}}
 	func(m *{{$m.Name}},v {{if or .Inverse .Unique}}*{{else}}[]{{end}}{{$target}}){m.{{$name}}=v},children...)
 }
 // With{{$name}} loads {{$name}} for the selected {{$m.Name}} records.

@@ -549,12 +549,13 @@ func checkRoleDeclarations(t *testing.T, db *gorm.DB) {
 	dir := filepath.Join(t.TempDir(), "accounts")
 	for _, sql := range []string{
 		"CREATE TABLE users (id INTEGER PRIMARY KEY)",
+		"CREATE TABLE follows (id INTEGER PRIMARY KEY, follower_id INTEGER NOT NULL, followed_id INTEGER NOT NULL)",
 		"CREATE TABLE tickets (id INTEGER PRIMARY KEY, created_by_id INTEGER NOT NULL, assigned_to_id INTEGER)",
 		"CREATE TABLE profiles (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, reviewed_at TIMESTAMP)",
 	} {
 		must(db.Exec(sql).Error)
 	}
-	for _, table := range []string{"users", "tickets", "profiles"} {
+	for _, table := range []string{"users", "tickets", "profiles", "follows"} {
 		must(scaffold(db, dir, table, ""))
 	}
 	path := filepath.Join(dir, "user.go")
@@ -564,6 +565,7 @@ func checkRoleDeclarations(t *testing.T, db *gorm.DB) {
 	user += `
 // Relationships separates tickets a user created from tickets assigned to them.
 func (u User) Relationships(r orm.Relationships) {
+	r.ManyToMany(User{}, Follow{}.FollowerID, Follow{}.FollowedID, u.Following)
 	r.HasOne(Profile{}.UserID)
 	r.HasMany(Ticket{}.CreatedByID,u.CreatedTickets)
 	r.HasMany(Ticket{}.AssignedToID,u.AssignedTickets)

@@ -1,14 +1,29 @@
 package accounts
 
 import (
+	"context"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
+
+// readCounter counts SQL statements issued by a single generated read.
+type readCounter struct {
+	logger.Interface
+	count int
+}
+
+// Trace counts driver queries, including cursor reads used by the batch loader.
+func (c *readCounter) Trace(ctx context.Context, start time.Time, sql func() (string, int64), err error) {
+	c.count++
+	c.Interface.Trace(ctx, start, sql, err)
+}
 
 // TestRoleQueries loads both sides of each named role and checks one-to-one cardinality.
 func TestRoleQueries(t *testing.T) {
@@ -27,6 +42,8 @@ func TestRoleQueries(t *testing.T) {
 	defer tx.Rollback()
 	for _, stmt := range []string{
 		"CREATE TEMP TABLE users (id INTEGER PRIMARY KEY)",
+		"CREATE TEMP TABLE follows (id INTEGER PRIMARY KEY, follower_id INTEGER NOT NULL, followed_id INTEGER NOT NULL)",
+		"INSERT INTO follows VALUES (3,1,2)",
 		"CREATE TEMP TABLE tickets (id INTEGER PRIMARY KEY, created_by_id INTEGER NOT NULL, assigned_to_id INTEGER)",
 		"CREATE TEMP TABLE profiles (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, reviewed_at TIMESTAMP)",
 		"INSERT INTO users VALUES (1),(2)",
@@ -38,11 +55,15 @@ func TestRoleQueries(t *testing.T) {
 		}
 	}
 	ctx := t.Context()
-	users, err := User{}.Query(tx).WithCreatedTickets().WithAssignedTickets().WithProfile().All(ctx)
-	if err != nil || len(users) != 2 {
-		t.Fatal(users, err)
+	counter := &readCounter{Interface: tx.Logger}
+	users, err := User{}.Query(tx.Session(&gorm.Session{Logger: counter})).WithFollowing(User{}.WithCreatedTickets()).WithCreatedTickets().WithAssignedTickets().WithProfile().All(ctx)
+	if err != nil || len(users) != 2 || counter.count != 7 {
+		t.Fatal(users, err, counter.count)
 	}
 	first, second := users[0], users[1]
+	if len(first.Following) != 1 || first.Following[0].ID != 2 || len(first.Following[0].CreatedTickets) != 1 || first.Following[0].CreatedTickets[0].ID != 11 || second.Following == nil || len(second.Following) != 0 {
+		t.Fatal(users)
+	}
 	if len(first.CreatedTickets) != 1 || first.CreatedTickets[0].ID != 10 || len(first.AssignedTickets) != 0 || first.Profile != nil ||
 		len(second.CreatedTickets) != 1 || second.CreatedTickets[0].ID != 11 || len(second.AssignedTickets) != 1 || second.AssignedTickets[0].ID != 10 || second.Profile == nil || second.Profile.ID != 20 {
 		t.Fatal(users)

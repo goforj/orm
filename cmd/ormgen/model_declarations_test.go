@@ -15,6 +15,12 @@ func TestDeclarationSyntax(t *testing.T) {
 		{"r.HasMany(Check{}.MonitorID, other.Checks)", "model receiver"},
 		{"r.MorphMany(Note{}.OwnerID, Check{}.OwnerKind, \"monitor\")", "kind field on Note"},
 		{"r.MorphMany(Note{}.OwnerID, Note{}.OwnerKind, \"\")", "nonempty stored kind"},
+		{"r.ManyToMany(User{})", "expects a target model"},
+		{"r.ManyToMany(u, Follow{}.SourceID, Follow{}.TargetID)", "empty target model literal"},
+		{"r.ManyToMany(ext.User{}, Follow{}.SourceID, Follow{}.TargetID)", "in this package"},
+		{"r.ManyToMany(User{}, 42, Follow{}.TargetID)", "use a child field"},
+		{"r.ManyToMany(User{}, Follow{}.SourceID, Edge{}.TargetID)", "distinct fields"},
+		{"r.ManyToMany(User{}, Follow{}.SourceID, Follow{}.SourceID)", "distinct fields"},
 		{"return", "use direct"},
 		{"r.HasMany", "expected a relationship call"},
 		{"f()", "expected a relationship method"},
@@ -43,5 +49,34 @@ func TestDeclarationSyntax(t *testing.T) {
 				t.Fatal(ds, err)
 			}
 		})
+	}
+}
+
+// TestJoinDiagnostics verifies the join against mapped fields and any declared database constraint.
+func TestJoinDiagnostics(t *testing.T) {
+	for _, tc := range []struct{ pivot, from, to, name, target, want string }{
+		{"Missing", "Left", "Right", "Peers", "", "unmapped join model"},
+		{"Edge", "Missing", "Right", "Peers", "", "Edge.Missing must be a mapped"},
+		{"Edge", "Left", "Optional", "Peers", "", "Edge.Optional must be a mapped"},
+		{"Edge", "Left", "Right", "Peers", "others", "conflicts with target"},
+		{"Edge", "Left", "Right", "Name", "", "ambiguous User.Name"},
+		{"Edge", "Left", "Right", "Peers", "users", ""},
+	} {
+		user := &model{Name: "User", SQL: "users", Key: "int64", KeySQL: "id", Fields: []field{{Name: "Name", Kind: "scalar", Type: "string"}}}
+		edge := &model{Name: "Edge", SQL: "edges", Fields: []field{{Name: "Left", SQL: "left_id", Kind: "scalar", Type: "int64"}, {Name: "Right", SQL: "right_id", Kind: "scalar", Type: "int64"}, {Name: "Optional", SQL: "optional", Kind: "scalar", Type: "*int64"}}}
+		var constraints []foreignKey
+		if tc.target != "" {
+			constraints = []foreignKey{{Column: "right_id", Target: tc.target, TargetColumn: "id"}}
+		}
+		err := addJoinPath(modelDeclaration{parent: "User", child: "User", pivot: tc.pivot, sourceKey: tc.from, targetKey: tc.to, name: tc.name}, map[string]*model{"User": user, "Edge": edge}, constraints)
+		if tc.want == "" {
+			if err != nil || len(user.QueryLinks) != 1 {
+				t.Fatal(tc, err, user.QueryLinks)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatal(tc, err)
+		}
 	}
 }

@@ -174,6 +174,16 @@ The monitor model declares its check history and its notes. Sync reads the field
 {{declarations}}
 ```
 
+To load a collection through a join model, declare the target and the two join fields in traversal order. For example, a user can follow other users without a database foreign key.
+
+```go
+func (u User) Relationships(r orm.Relationships) {
+    r.ManyToMany(User{}, Follow{}.FollowerID, Follow{}.FollowedID, u.Following)
+}
+```
+
+After sync, `User{}.Query(db).WithFollowing().All(ctx)` fills each user's `Following` slice. Pass child paths to `WithFollowing` to load another level in batches.
+
 Run the generator from the checkout against an app's migrated SQLite database:
 
 ```sh
@@ -184,7 +194,7 @@ For PostgreSQL or MySQL, set `ORM_DATABASE` to the DSN and pass `-driver postgre
 
 ## Development status
 
-Private development preview. The current runtime supports a single generated integer primary key mapped to an `int64` model field. A requested reference to a missing parent returns an error. Test a port's writes and callbacks against the existing application. See the [design and migration notes](docs/prototype.md).
+Development preview. The current runtime supports a single generated integer primary key mapped to an `int64` model field. A requested reference to a missing parent returns an error. Test a port's writes and callbacks against the existing application. See the [design and migration notes](docs/prototype.md).
 
 ## Examples and development
 

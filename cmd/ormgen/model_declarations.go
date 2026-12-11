@@ -12,10 +12,11 @@ import (
 
 // modelDeclaration records a static relationship without executing application code.
 type modelDeclaration struct {
-	parent, child, key, name string
-	kindField, kindValue     string
-	one                      bool
-	pos                      token.Position
+	parent, child, key, name    string
+	kindField, kindValue        string
+	pivot, sourceKey, targetKey string
+	one                         bool
+	pos                         token.Position
 }
 
 // modelDeclarations reads the model hook in its own file so import aliases resolve correctly.
@@ -97,8 +98,8 @@ func parseModelRelation(stmt ast.Stmt, parent, receiver, param string) (modelDec
 		return d, fmt.Errorf("expected a relationship method on %s", param)
 	}
 	recv, ok := method.X.(*ast.Ident)
-	if !ok || recv.Name != param || (method.Sel.Name != "HasOne" && method.Sel.Name != "HasMany" && method.Sel.Name != "MorphMany") {
-		return d, fmt.Errorf("expected %s.HasOne, %s.HasMany or MorphMany", param, param)
+	if !ok || recv.Name != param || (method.Sel.Name != "HasOne" && method.Sel.Name != "HasMany" && method.Sel.Name != "MorphMany" && method.Sel.Name != "ManyToMany") {
+		return d, fmt.Errorf("expected %s.HasOne, %s.HasMany or MorphMany or ManyToMany", param, param)
 	}
 	required := 1
 	arguments := "a child key"
@@ -106,15 +107,40 @@ func parseModelRelation(stmt ast.Stmt, parent, receiver, param string) (modelDec
 		required = 3
 		arguments = "a child key, a kind field, and a stored kind"
 	}
+	if method.Sel.Name == "ManyToMany" {
+		required = 3
+		arguments = "a target model and two join keys"
+	}
 	if len(call.Args) < required || len(call.Args) > required+1 || call.Ellipsis.IsValid() {
 		return d, fmt.Errorf("%s expects %s and an optional navigation field", method.Sel.Name, arguments)
 	}
-	child, key, err := modelField(call.Args[0])
-	if err != nil {
-		return d, err
+	if method.Sel.Name == "ManyToMany" {
+		lit, ok := call.Args[0].(*ast.CompositeLit)
+		if !ok || len(lit.Elts) != 0 {
+			return d, fmt.Errorf("ManyToMany needs an empty target model literal")
+		}
+		target, ok := lit.Type.(*ast.Ident)
+		if !ok {
+			return d, fmt.Errorf("ManyToMany needs a target model in this package")
+		}
+		pivot, from, err := modelField(call.Args[1])
+		if err != nil {
+			return d, err
+		}
+		other, to, err := modelField(call.Args[2])
+		if err != nil || other != pivot || from == to {
+			return d, fmt.Errorf("ManyToMany needs two distinct fields on %s", pivot)
+		}
+		d = modelDeclaration{parent: parent, child: target.Name, pivot: pivot, sourceKey: from, targetKey: to}
+	} else {
+		child, key, err := modelField(call.Args[0])
+		if err != nil {
+			return d, err
+		}
+		d = modelDeclaration{parent: parent, child: child, key: key, one: method.Sel.Name == "HasOne"}
 	}
-	d = modelDeclaration{parent: parent, child: child, key: key, one: method.Sel.Name == "HasOne"}
-	if required == 3 {
+	child := d.child
+	if method.Sel.Name == "MorphMany" {
 		target, kind, err := modelField(call.Args[1])
 		if err != nil || target != child {
 			return d, fmt.Errorf("MorphMany needs a kind field on %s", child)
