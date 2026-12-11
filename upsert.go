@@ -101,11 +101,15 @@ func (q Query[M, K, Q]) importRows(ctx context.Context, rows []M, conflict Confl
 func (q Query[M, K, Q]) importRow(tx *gorm.DB, row *M, on clause.OnConflict, saved *M) error {
 	usingID := on.Columns[0].Name == q.key.name
 	id := *q.key.ref(row)
-	if usingID != (id != 0) {
+	var zero K
+	if assignedKey[K]() && id == zero {
+		return errors.New("orm: import requires a nonempty assigned ID")
+	}
+	if !assignedKey[K]() && usingID != (id != zero) {
 		return errors.New("orm: set an ID only when importing by primary key")
 	}
 	values := q.recordValues(row)
-	if usingID {
+	if usingID || assignedKey[K]() {
 		values[q.key.name] = id
 	}
 	match := make(map[string]any, len(on.Columns))

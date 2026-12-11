@@ -211,3 +211,39 @@ func (d modelDeclaration) inverseName() string {
 	}
 	return d.parent
 }
+
+// stringKeyTypes follows local named types and aliases so schema checks use the key's underlying type.
+func stringKeyTypes(file *ast.File) map[string]bool {
+	aliases := map[string][]string{}
+	for _, decl := range file.Decls {
+		group, ok := decl.(*ast.GenDecl)
+		if !ok || group.Tok != token.TYPE {
+			continue
+		}
+		for _, spec := range group.Specs {
+			t := spec.(*ast.TypeSpec)
+			if base, ok := t.Type.(*ast.Ident); ok {
+				aliases[base.Name] = append(aliases[base.Name], t.Name.Name)
+			}
+		}
+	}
+	keys := map[string]bool{"string": true}
+	pending := []string{"string"}
+	for len(pending) > 0 {
+		base := pending[0]
+		pending = pending[1:]
+		for _, name := range aliases[base] {
+			if !keys[name] {
+				keys[name] = true
+				pending = append(pending, name)
+			}
+		}
+	}
+	return keys
+}
+
+// stringKey recognizes mapped references including nullable references to a named string key.
+func (m *model) stringKey(name string) bool {
+	name = strings.TrimPrefix(name, "*")
+	return name == "string" || m.stringKeys[name]
+}

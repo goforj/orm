@@ -30,6 +30,7 @@ type field struct{ Name, Type, SQL, Kind string }
 
 // model describes a generated table and its key type.
 type model struct {
+	stringKeys             map[string]bool
 	HasRelationships       bool
 	HasTableMethods        bool
 	GenerateRelations      bool

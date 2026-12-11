@@ -116,7 +116,7 @@ func (p childPlan[C]) load(ctx context.Context, db *gorm.DB, t *layout[C], rows 
 
 // orderedThrough queries targets in database order for each batch of owners.
 // A join subquery keeps all of one owner's targets in one sort even across key batches.
-func orderedThrough[A, B, J any, AK, BK ~int64](ctx context.Context, db *gorm.DB, parents []A, out *Many[A, B, AK], from Column[J, AK], to Column[J, BK], target Column[B, BK], plan childPlan[B]) error {
+func orderedThrough[A, B, J any, AK, BK Key](ctx context.Context, db *gorm.DB, parents []A, out *Many[A, B, AK], from Column[J, AK], to Column[J, BK], target Column[B, BK], plan childPlan[B]) error {
 	for batch := range slices.Chunk(parents, 256) {
 		links, err := matches(ctx, db, batch, out.key, from, childPlan[J]{})
 		if err != nil {
