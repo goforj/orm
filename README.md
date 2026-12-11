@@ -6,7 +6,7 @@ Declare relationships on Go models and batch-load the paths a query needs. The s
 
 ## Quick start
 
-From a private checkout, run `go run ./examples/quickstart`. The program creates a monitor and a check in SQLite and runs this query:
+From the repository root, run `go run ./examples/quickstart`. The program creates a monitor and a check in SQLite and runs this query:
 
 ```go
 monitors, err := uptime.Monitor{}.Query(db).
@@ -43,6 +43,20 @@ page, err := active.OrderBy("name").Offset(20).Limit(10).WithChecks().All(ctx)
 ```
 
 `Count` and `Exists` query only the matching root rows, before pagination. `First` respects the page and returns `gorm.ErrRecordNotFound` when it is empty. Equal sort values use primary key order. A zero limit returns an empty page. A negative limit removes the cap, and a nonpositive offset starts at the first match. [Executable page example](examples/dashboard/dashboard.go)
+
+### Reuse a filter
+
+Each `Where` call adds one parenthesized condition. Derive queries from the owner scope to keep the same restriction across reads and writes.
+
+```go
+owned := uptime.Monitor{}.Query(db).Where("owner_id = ?", ownerID)
+alerts := owned.Where("name = ? OR last_status = ?", "API", "down")
+late := db.Table("checks").Select("monitor_id").Where("status = ?", "late")
+
+rows, err := alerts.Where("id IN (?)", late).All(ctx)
+```
+
+The subquery runs inside the root SELECT with its parameters bound. Reuse `alerts.Update(ctx, changes)` to update all matching monitors for that owner. `Where("id IN ?", ids)` matches zero records for an empty ID slice. Use `Where("owner_id IS NULL")` to select unassigned records.
 
 ### Read selected columns
 
