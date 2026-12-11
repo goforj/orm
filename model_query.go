@@ -132,19 +132,36 @@ func (q Query[M, K, Q]) Update(ctx context.Context, changes Changes[M]) (int64, 
 	if err != nil {
 		return 0, err
 	}
-	v := reflect.ValueOf(changes)
-	if !v.IsValid() || (v.Kind() == reflect.Pointer && v.IsNil()) {
-		return 0, errors.New("orm: missing update struct")
-	}
-	if !slices.Contains(q.layout.updates, reflect.Indirect(v).Type()) {
-		return 0, fmt.Errorf("orm: unmapped update %T; run ormgen sync", changes)
-	}
-	values := changes.ORMColumns(new(M))
-	if err := q.validateColumns(values); err != nil {
+	values, err := q.updateValues(changes)
+	if err != nil {
 		return 0, err
 	}
 	result := stmt.Updates(values)
 	return result.RowsAffected, result.Error
+}
+
+// updateValues enforces the same declared projection for shared and per-record updates.
+func (q Table[M, K]) updateValues(changes Changes[M]) (map[string]any, error) {
+	v := reflect.ValueOf(changes)
+	if !v.IsValid() || (v.Kind() == reflect.Pointer && v.IsNil()) {
+		return nil, errors.New("orm: missing update struct")
+	}
+	if !slices.Contains(q.layout.updates, reflect.Indirect(v).Type()) {
+		return nil, fmt.Errorf("orm: unmapped update %T; run ormgen sync", changes)
+	}
+	values := changes.ORMColumns(new(M))
+	if err := q.validateColumns(values); err != nil {
+		return nil, err
+	}
+	return values, nil
+}
+
+// checkWriteOptions prevents a write from silently ignoring part of a read selection.
+func (q Reader[M, K]) checkWriteOptions(op string) error {
+	if q.hasReadOptions() {
+		return fmt.Errorf("orm: %s does not support Limit, Offset, OrderBy or preloads", op)
+	}
+	return nil
 }
 
 // filteredWrite keeps model read scopes from being silently discarded by a bulk write.
@@ -152,8 +169,8 @@ func (q Query[M, K, Q]) filteredWrite(ctx context.Context, op string) (*gorm.DB,
 	if len(q.predicates) == 0 {
 		return nil, fmt.Errorf("orm: %s requires Where", op)
 	}
-	if q.hasReadOptions() {
-		return nil, fmt.Errorf("orm: %s does not support Limit, Offset, OrderBy or preloads", op)
+	if err := q.checkWriteOptions(op); err != nil {
+		return nil, err
 	}
 	if op == "restore" {
 		db, err := q.layout.source(ctx)
@@ -286,11 +303,14 @@ func (q Query[M, K, Q]) With(paths ...Load[M, K]) Q {
 	return q.wrap(q)
 }
 
-// tableHandle exposes the target mapping to the relationship loader without opening a second connection.
+// modelSource keeps generated queries and their shared table interchangeable.
+type modelSource[M any, K comparable] = interface{ tableHandle() Table[M, K] }
+
+// tableHandle exposes the mapping without opening a second connection.
 func (t Table[M, K]) tableHandle() Table[M, K] { return t }
 
 // ManyPath attaches child collections through the given foreign key.
-func ManyPath[P, C any, K Key, CK comparable, Q interface{ tableHandle() Table[C, CK] }](field, column string, open func(C, *gorm.DB) Q, key func(*C) *K, set func(*P, []C), paths ...Load[C, CK]) Load[P, K] {
+func ManyPath[P, C any, K Key, CK comparable, Q modelSource[C, CK]](field, column string, open func(C, *gorm.DB) Q, key func(*C) *K, set func(*P, []C), paths ...Load[C, CK]) Load[P, K] {
 	return PreloadField(field, func(parent Table[P, K]) (Table[C, CK], NestedRelation[P, C]) {
 		var record C
 		child := open(record, parent.layout.db).tableHandle()
@@ -302,7 +322,7 @@ func ManyPath[P, C any, K Key, CK comparable, Q interface{ tableHandle() Table[C
 }
 
 // ThroughPath batches a collection through the join model on the root query's connection.
-func ThroughPath[P, C, J any, K, CK Key, JK comparable, CQ interface{ tableHandle() Table[C, CK] }, JQ interface{ tableHandle() Table[J, JK] }](field string, open func(C, *gorm.DB) CQ, pivot func(J, *gorm.DB) JQ, from, to string, source func(*J) *K, target func(*J) *CK, set func(*P, []C), paths ...Load[C, CK]) Load[P, K] {
+func ThroughPath[P, C, J any, K, CK Key, JK comparable, CQ modelSource[C, CK], JQ modelSource[J, JK]](field string, open func(C, *gorm.DB) CQ, pivot func(J, *gorm.DB) JQ, from, to string, source func(*J) *K, target func(*J) *CK, set func(*P, []C), paths ...Load[C, CK]) Load[P, K] {
 	return PreloadField(field, func(parent Table[P, K]) (Table[C, CK], NestedRelation[P, C]) {
 		var record C
 		var link J
@@ -316,7 +336,7 @@ func ThroughPath[P, C, J any, K, CK Key, JK comparable, CQ interface{ tableHandl
 }
 
 // MorphManyPath batches children by owner ID and restricts the query to the declared owner kind.
-func MorphManyPath[P, C any, K Key, CK comparable, Q interface{ tableHandle() Table[C, CK] }](field, column, kindColumn, kind string, open func(C, *gorm.DB) Q, key func(*C) *K, set func(*P, []C), paths ...Load[C, CK]) Load[P, K] {
+func MorphManyPath[P, C any, K Key, CK comparable, Q modelSource[C, CK]](field, column, kindColumn, kind string, open func(C, *gorm.DB) Q, key func(*C) *K, set func(*P, []C), paths ...Load[C, CK]) Load[P, K] {
 	return PreloadField(field, func(parent Table[P, K]) (Table[C, CK], NestedRelation[P, C]) {
 		var record C
 		child := open(record, parent.layout.db).tableHandle()
@@ -329,7 +349,7 @@ func MorphManyPath[P, C any, K Key, CK comparable, Q interface{ tableHandle() Ta
 }
 
 // OnePath attaches the unique dependent, if present, through its foreign key.
-func OnePath[P, C any, K Key, CK comparable, Q interface{ tableHandle() Table[C, CK] }](field, column string, open func(C, *gorm.DB) Q, key func(*C) *K, set func(*P, *C), paths ...Load[C, CK]) Load[P, K] {
+func OnePath[P, C any, K Key, CK comparable, Q modelSource[C, CK]](field, column string, open func(C, *gorm.DB) Q, key func(*C) *K, set func(*P, *C), paths ...Load[C, CK]) Load[P, K] {
 	return PreloadField(field, func(parent Table[P, K]) (Table[C, CK], NestedRelation[P, C]) {
 		var record C
 		child := open(record, parent.layout.db).tableHandle()
@@ -341,19 +361,19 @@ func OnePath[P, C any, K Key, CK comparable, Q interface{ tableHandle() Table[C,
 }
 
 // ParentPath resolves a foreign key on each child to its parent.
-func ParentPath[C any, CK comparable, P any, K Key, Q interface{ tableHandle() Table[P, K] }](field, column string, open func(P, *gorm.DB) Q, key func(*C) *K, set func(*C, *P), paths ...Load[P, K]) Load[C, CK] {
+func ParentPath[C any, CK comparable, P any, K Key, Q modelSource[P, K]](field, column string, open func(P, *gorm.DB) Q, key func(*C) *K, set func(*C, *P), paths ...Load[P, K]) Load[C, CK] {
 	return parentPath[C, CK](field, column, nil, open, key, set, paths...)
 }
 
 // InversePath supplies the owner discriminator needed to filter inverse relationships in SQL.
 // A plain foreign key has an empty kind column and value.
-func InversePath[C any, CK comparable, P any, K Key, Q interface{ tableHandle() Table[P, K] }](field, column, kindColumn, kind string, open func(P, *gorm.DB) Q, key func(*C) *K, set func(*C, *P), paths ...Load[P, K]) Load[C, CK] {
+func InversePath[C any, CK comparable, P any, K Key, Q modelSource[P, K]](field, column, kindColumn, kind string, open func(P, *gorm.DB) Q, key func(*C) *K, set func(*C, *P), paths ...Load[P, K]) Load[C, CK] {
 	link := &relationLink{local: column, ownerKindColumn: kindColumn, ownerKind: kind}
 	return parentPath[C, CK](field, column, link, open, key, set, paths...)
 }
 
 // parentPath preserves the original loader for bindings generated before inverse filters.
-func parentPath[C any, CK comparable, P any, K Key, Q interface{ tableHandle() Table[P, K] }](field, column string, link *relationLink, open func(P, *gorm.DB) Q, key func(*C) *K, set func(*C, *P), paths ...Load[P, K]) Load[C, CK] {
+func parentPath[C any, CK comparable, P any, K Key, Q modelSource[P, K]](field, column string, link *relationLink, open func(P, *gorm.DB) Q, key func(*C) *K, set func(*C, *P), paths ...Load[P, K]) Load[C, CK] {
 	return PreloadField(field, func(child Table[C, CK]) (Table[P, K], NestedRelation[C, P]) {
 		var record P
 		parent := open(record, child.layout.db).tableHandle()

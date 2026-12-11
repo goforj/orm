@@ -295,13 +295,26 @@ func TestCompoundKeys(t *testing.T) {
 	if err != nil || len(loaded.LinkedEvents) != 2 {
 		t.Fatal(loaded, err)
 	}
+	edits := map[MembershipKey]MembershipRoleUpdate{key: {Role: "changed"}, other: {Role: "guest2"}}
+	if n, err := orm.UpdateEach(ctx, q, edits); err != nil || n != 2 {
+		t.Fatal("compound update", n, err)
+	}
+	if got, err := q.ByID(ctx, key); err != nil || got.Role != "changed" {
+		t.Fatal("compound assignment", got, err)
+	}
+	if got, err := q.ByID(ctx, other); err != nil || got.Role != "guest2" {
+		t.Fatal("compound assignment", got, err)
+	}
+	if got, err := q.ByID(ctx, MembershipKey{DeviceID: "hub-a", EventID: second}); err != nil || got.Role != "viewer" {
+		t.Fatal("partial key", got, err)
+	}
 	if err := q.Delete(ctx, key); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := q.ByID(ctx, key); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatal(err)
 	}
-	if remaining, err := q.ByID(ctx, other); err != nil || remaining.Role != "guest" {
+	if remaining, err := q.ByID(ctx, other); err != nil || remaining.Role != "guest2" {
 		t.Fatal(remaining, err)
 	}
 }

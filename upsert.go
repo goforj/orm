@@ -138,7 +138,7 @@ func (q Query[M, K, Q]) importValues(row *M, columns []clause.Column) (map[strin
 // importBatches leaves all chunks in the caller's import transaction.
 func (q Query[M, K, Q]) importBatches(tx *gorm.DB, rows []M, on clause.OnConflict) error {
 	start := 0
-	for batch := range slices.Chunk(rows, q.layout.batchSize()) {
+	for batch := range slices.Chunk(rows, batchSize(len(q.layout.cols))) {
 		values := make([]map[string]any, len(batch))
 		for i := range batch {
 			v, err := q.importValues(&batch[i], on.Columns)
