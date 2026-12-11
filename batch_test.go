@@ -315,3 +315,68 @@ func TestMySQLBatchPreparation(t *testing.T) {
 		t.Fatalf("expected one reusable insert with a callback per row, got %d callbacks", calls)
 	}
 }
+
+// TestWidePostgresBatch crosses the extended protocol parameter limit by one value.
+func TestWidePostgresBatch(t *testing.T) {
+	dsn := os.Getenv("ORM_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("requires PostgreSQL")
+	}
+	db, err := gorm.Open(postgres.Open(dsn))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	tx := db.Begin()
+	if tx.Error != nil {
+		t.Fatal(tx.Error)
+	}
+	defer tx.Rollback()
+	type wide struct {
+		ID     int64
+		Values [512]int32
+	}
+	table := orm.Model(tx, "wide_entries", "id", func(row *wide) *int64 { return &row.ID })
+	ddl := "CREATE TEMPORARY TABLE wide_entries (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY"
+	for i := range 512 {
+		name := fmt.Sprintf("v%d", i)
+		ddl += ", " + name + " INT NOT NULL"
+		orm.Field(table, name, func(row *wide) *int32 { return &row.Values[i] })
+	}
+	if err := tx.Exec(ddl + ")").Error; err != nil {
+		t.Fatal(err)
+	}
+	rows := make([]wide, 128)
+	for i := range rows {
+		rows[i].Values[511] = int32(i + 1)
+	}
+	var widths []int
+	if err := db.Callback().Row().Before("gorm:row").Register("batch:width", func(current *gorm.DB) {
+		widths = append(widths, len(current.Statement.Vars))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := table.InsertMany(t.Context(), rows); err != nil {
+		t.Fatal(err)
+	}
+	if len(widths) != 2 || widths[0] != 127*512 || widths[1] != 512 {
+		t.Fatalf("unexpected chunk widths: %v", widths)
+	}
+	ids := make([]int64, len(rows))
+	for i := range rows {
+		ids[i] = rows[i].ID
+	}
+	stored, err := table.ByIDs(t.Context(), ids)
+	if err != nil || len(stored) != len(rows) {
+		t.Fatal(len(stored), err)
+	}
+	for i, row := range rows {
+		if got := stored[row.ID]; got == nil || *got != row {
+			t.Fatalf("lost input %d", i)
+		}
+	}
+}
