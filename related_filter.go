@@ -2,6 +2,7 @@ package orm
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 
 	"gorm.io/gorm"
@@ -10,9 +11,10 @@ import (
 
 // relationLink records the scalar keys already known to each generated loader.
 type relationLink struct {
-	local, remote             string
-	ownerFilter, targetFilter clause.Expression
-	pivot                     *pivotLink
+	local, remote              string
+	ownerKindColumn, ownerKind string
+	targetFilter               clause.Expression
+	pivot                      *pivotLink
 }
 
 // pivotLink keeps association membership inside the correlated subquery.
@@ -53,16 +55,12 @@ func (q Query[M, K, Q]) related(path Load[M, K], minimum int) Q {
 
 // filterPath is implemented only by paths with queryable model metadata.
 type filterPath interface {
-	relatedRows(*gorm.DB) (*gorm.DB, error)
+	relatedRows(*gorm.DB, string) (*gorm.DB, error)
 }
 
 // relatedCondition keeps matching rows out of the outer FROM so paging and counts retain root cardinality.
 func relatedCondition[M any](db *gorm.DB, owner *layout[M], edge Relation[M], minimum int) (clause.Expression, error) {
-	path, ok := edge.(filterPath)
-	if !ok || edge.owner() != owner {
-		return nil, errors.New("orm: expected a relationship on this model")
-	}
-	rows, err := path.relatedRows(db)
+	rows, err := matchingRows(db, owner, edge, "")
 	if err != nil {
 		return nil, err
 	}
@@ -76,6 +74,15 @@ func relatedCondition[M any](db *gorm.DB, owner *layout[M], edge Relation[M], mi
 	}
 }
 
+// matchingRows validates ownership before a filter or projection can use the path.
+func matchingRows[M any](db *gorm.DB, owner *layout[M], edge Relation[M], column string) (*gorm.DB, error) {
+	path, ok := edge.(filterPath)
+	if !ok || edge.owner() != owner {
+		return nil, errors.New("orm: expected a relationship on this model")
+	}
+	return path.relatedRows(db, column)
+}
+
 // relationTable starts an independent subquery without inheriting filters from the outer statement.
 func relationTable(db *gorm.DB, name, deleted string) *gorm.DB {
 	query := db.Session(&gorm.Session{NewDB: true}).Table(name)
@@ -87,7 +94,7 @@ func relationTable(db *gorm.DB, name, deleted string) *gorm.DB {
 
 // relatedRows filters the target inside a derived table before correlating it to the outer owner.
 // This separates repeated names in self-references and keeps user conditions on the target table.
-func (p preloadPath[P, C, Q]) relatedRows(db *gorm.DB) (*gorm.DB, error) {
+func (p preloadPath[P, C, Q]) relatedRows(db *gorm.DB, column string) (*gorm.DB, error) {
 	if p.scope.limited() || len(p.scope.order) > 0 {
 		return nil, errors.New("orm: relationship filters accept Where and nested paths; apply order and limit when loading")
 	}
@@ -116,21 +123,41 @@ func (p preloadPath[P, C, Q]) relatedRows(db *gorm.DB) (*gorm.DB, error) {
 		}
 		eligible = eligible.Where(condition)
 	}
-	eligible = eligible.Clauses(clause.Select{Columns: []clause.Column{{Name: link.remote}}})
+	columns := []clause.Column{{Name: link.remote, Alias: "orm_key"}}
+	if column != "" {
+		if !t.hasColumn(column) {
+			return nil, fmt.Errorf("orm: unknown aggregate column %q", column)
+		}
+		columns = append(columns, clause.Column{Name: column, Alias: "orm_value"})
+	}
+	eligible = eligible.Clauses(clause.Select{Columns: columns})
 	if pivot := link.pivot; pivot != nil {
-		eligible = relationTable(db, pivot.table, pivot.deleted).
-			Where("? IN (?)", clause.Column{Name: pivot.to}, eligible).
-			Clauses(clause.Select{Columns: []clause.Column{{Name: pivot.from}}})
-		link.remote = pivot.from
+		eligible = pivot.matchingLinks(db, eligible, column != "")
 	}
 	alias := "orm_related"
 	if strings.EqualFold(p.table.name, alias) {
 		alias += "_"
 	}
 	rows := db.Session(&gorm.Session{NewDB: true}).Table("(?) AS "+alias, eligible).
-		Where(clause.Eq{Column: clause.Column{Table: alias, Name: link.remote}, Value: clause.Column{Table: p.table.name, Name: link.local}})
-	if link.ownerFilter != nil {
-		rows = rows.Where(link.ownerFilter)
+		Where(clause.Eq{Column: clause.Column{Table: alias, Name: "orm_key"}, Value: clause.Column{Table: p.table.name, Name: link.local}})
+	if link.ownerKindColumn != "" {
+		rows = rows.Where(clause.Eq{Column: clause.Column{Table: p.table.name, Name: link.ownerKindColumn}, Value: link.ownerKind})
 	}
 	return rows, nil
+}
+
+// matchingLinks uses membership alone for counts and joins only when the target supplies a value.
+func (pivot *pivotLink) matchingLinks(db, eligible *gorm.DB, withValue bool) *gorm.DB {
+	links := relationTable(db, pivot.table, pivot.deleted)
+	columns := []clause.Column{{Name: pivot.from, Alias: "orm_key"}}
+	if !withValue {
+		links = links.Where("? IN (?)", clause.Column{Name: pivot.to}, eligible)
+	} else {
+		links = links.Clauses(clause.Select{Columns: []clause.Column{{Name: pivot.from}, {Name: pivot.to}}})
+		links = db.Session(&gorm.Session{NewDB: true}).Table("(?) AS orm_links", links).
+			Joins("JOIN (?) AS orm_targets ON ? = orm_targets.orm_key", eligible, clause.Column{Table: "orm_links", Name: pivot.to})
+		columns[0].Table = "orm_links"
+		columns = append(columns, clause.Column{Table: "orm_targets", Name: "orm_value"})
+	}
+	return links.Clauses(clause.Select{Columns: columns})
 }

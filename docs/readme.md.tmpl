@@ -114,6 +114,25 @@ page, err := tagged.OrderBy("name").Limit(20).All(ctx)
 
 `TaggedMonitors` joins tags inside an `EXISTS` condition. Each monitor occupies one place in the outer query. For reports with one result per group, use the same GORM connection or transaction. The dashboard's `TagCounts` report uses a left join to include untagged monitors and a bound `HAVING` condition to select a minimum tag count. [Query and report implementation](examples/dashboard/tags.go)
 
+### Summarize related records
+
+Count failed checks for a page of monitors without loading check histories.
+
+```go
+monitor := Monitor{}
+page := monitor.Query(db).OrderBy("name").Limit(20)
+failed := monitor.WithChecks().Where("status = ?", "down")
+counts, err := orm.RelatedCount(ctx, page, failed)
+if err != nil {
+	return err
+}
+failures := counts[monitorID]
+```
+
+Each call runs one statement and returns a map keyed by the root primary key. A monitor with no matches gets zero from `RelatedCount` and false from `RelatedExists`. Use `count, ok := counts[monitorID]` to distinguish zero from a monitor outside the page.
+
+`RelatedSum`, `RelatedAvg`, `RelatedMin` and `RelatedMax` take a mapped child column. For example, `orm.RelatedMax[*int64](ctx, page, failed, "id")` returns a nil value for a monitor without failed checks. Use nullable types when a group can be empty or all its values can be NULL. Filter with `Where` or nested paths. Apply ordering and pagination to the root query.
+
 ### Run SQL reports and migrations
 
 Pass the same `tx` to model queries, `tx.Exec`, and `tx.Raw(...).Scan(&rows)` when a report must see uncommitted changes. Bind values with placeholders. The tag audit groups memberships by monitor and scans the result into a slice of `TagCount`. [SQL and result type](examples/dashboard/tags.go)

@@ -1,6 +1,8 @@
 package dashboard_test
 
 import (
+	"context"
+	"maps"
 	"strings"
 	"testing"
 
@@ -66,6 +68,59 @@ func checkRelatedFilters(t *testing.T, db *gorm.DB) {
 	if rows, err := c.Query(db).WhereHas(c.WithMonitor().Where("name = ?", "B")).All(ctx); err != nil || len(rows) != 1 || rows[0].ID != 3 {
 		t.Fatal("inverse", rows, err)
 	}
+	before := selects
+	counts, err := orm.RelatedCount(ctx, root, failed)
+	if err != nil || !maps.Equal(counts, map[int64]int64{1: 2, 2: 0, 3: 0}) || selects != before+1 {
+		t.Fatal("counts", counts, err, selects-before)
+	}
+	found, err := orm.RelatedExists(ctx, root, nested)
+	if err != nil || !maps.Equal(found, map[int64]bool{1: true, 2: false, 3: false}) {
+		t.Fatal("exists", found, err)
+	}
+	sums, err := orm.RelatedSum[*int64](ctx, root, m.WithChecks(), "id")
+	if err != nil || len(sums) != 3 || sums[1] == nil || *sums[1] != 3 || sums[2] == nil || *sums[2] != 3 || sums[3] != nil {
+		t.Fatal("sum", sums, err)
+	}
+	avg, err := orm.RelatedAvg[float64](ctx, root.Where("id = ?", 1), failed, "id")
+	if err != nil || !maps.Equal(avg, map[int64]float64{1: 1.5}) {
+		t.Fatal("avg", avg, err)
+	}
+	low, err := orm.RelatedMin[int64](ctx, root.OrderByDesc("id").Offset(1).Limit(1), m.WithChecks(), "id")
+	if err != nil || !maps.Equal(low, map[int64]int64{2: 3}) {
+		t.Fatal("min", low, err)
+	}
+	high, err := orm.RelatedMax[*int64](ctx, n.Query(db), n.WithMonitor(), "id")
+	if err != nil || len(high) != 2 || high[1] != nil || high[2] == nil || *high[2] != 1 || selects != before+6 {
+		t.Fatal("max", high, err, selects-before)
+	}
+	if empty, err := orm.RelatedCount(ctx, root.Limit(0), m.WithChecks()); err != nil || len(empty) != 0 {
+		t.Fatal("empty page", empty, err)
+	}
+	if _, err := orm.RelatedMax[int64](ctx, root, m.WithChecks(), "id"); err == nil {
+		t.Fatal("NULL read as integer")
+	}
+	for _, column := range []string{"", "name", "id) FROM checks"} {
+		if _, err := orm.RelatedSum[int64](ctx, root, failed, column); err == nil {
+			t.Fatal("accepted bad column", column)
+		}
+	}
+	if _, err := orm.RelatedCount(ctx, root, nil); err == nil {
+		t.Fatal("nil path")
+	}
+	if _, err := orm.RelatedCount(ctx, root.WithChecks(), failed); err == nil {
+		t.Fatal("ignored preload")
+	}
+	if _, err := orm.RelatedCount(ctx, root, failed.Limit(1)); err == nil {
+		t.Fatal("ignored limit")
+	}
+	if _, err := orm.RelatedCount(ctx, root.OrderBy("unknown"), failed); err == nil {
+		t.Fatal("ignored order")
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := orm.RelatedCount(canceled, root, failed); err == nil {
+		t.Fatal("ignored cancellation")
+	}
 	if count, err := root.WhereHas(failed).Update(ctx, uptime.MonitorStatusUpdate{LastStatus: "attention"}); err != nil || count != 1 {
 		t.Fatal("filtered update", count, err)
 	}
@@ -83,6 +138,9 @@ func checkRelatedFilters(t *testing.T, db *gorm.DB) {
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec("INSERT INTO checks VALUES(4,3,'down')").Error; err != nil {
 			return err
+		}
+		if counts, err := orm.RelatedCount(ctx, m.Query(tx), failed); err != nil || counts[3] != 1 {
+			t.Fatal("pending count", counts, err)
 		}
 		rows, err := m.Query(tx).Where("id = ?", 3).WhereHas(failed).All(ctx)
 		if err != nil || len(rows) != 1 {

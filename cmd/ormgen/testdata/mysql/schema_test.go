@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/goforj/orm"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 )
@@ -42,6 +43,9 @@ func TestGeneratedMySQL(t *testing.T) {
 	edge := Edge{SourceID: m.ID, TargetID: peer.ID}
 	if err := edge.Query(db).Insert(ctx, &edge); err != nil {
 		t.Fatal(err)
+	}
+	if names, err := orm.RelatedMax[*string](ctx, m.Query(db), m.WithPeers().Where("label = ?", peer.Label), "label"); err != nil || names[m.ID] == nil || *names[m.ID] != peer.Label || names[peer.ID] != nil {
+		t.Fatal("pivot max", names, err)
 	}
 	selected, err := m.Query(db).WhereHas(m.WithPeers().Where("label = ?", peer.Label)).All(ctx)
 	if err != nil || len(selected) != 1 || selected[0].ID != m.ID {
