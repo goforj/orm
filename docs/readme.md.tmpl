@@ -344,9 +344,21 @@ The SQL timer ends when the driver returns the cursor. For time spent scanning a
 
 Use `errors.Is(err, gorm.ErrRecordNotFound)` for missing records. Open GORM with `TranslateError: true` to match unique constraint failures with `gorm.ErrDuplicatedKey`. A deadline while waiting for the pool matches `context.DeadlineExceeded`. A closed dedicated SQL connection returns `sql.ErrConnDone`. Other connection failures retain their driver-specific errors. Inspect `pool.Stats()` on the pool from `db.DB()`: a rising `WaitCount` with all connections in use points to pool contention. [Three-driver diagnostics contract](examples/dashboard/diagnostics_test.go)
 
-## Development status
+## Compatibility
 
-Development preview. Models support integer, string, and composite primary keys. A requested reference to a missing parent returns an error. Test a port's writes and callbacks against the existing application. See the [design and migration notes](docs/prototype.md).
+GoForj ORM is a development preview for Go 1.25 and later. CI exercises Go 1.25.x and the current stable Go release. Run the generator from your application module to use the version selected in its go.mod.
+
+```sh
+go run -mod=mod github.com/goforj/orm/cmd/ormgen sync -model-queries -dir ./internal
+```
+
+| Engine tested | Go driver | Local contract |
+| --- | --- | --- |
+| SQLite 3.41.2 | `github.com/glebarez/sqlite` v1.11.0 | `make test-race` |
+| PostgreSQL 16.16 | `gorm.io/driver/postgres` v1.6.3 | `make test-postgres` |
+| MySQL 8.4.13 | `gorm.io/driver/mysql` v1.6.0 | `make test-mysql` |
+
+The module uses GORM v1.31.2. Existing generated queries can pick up shared runtime methods when the module is upgraded. Run sync after changing the model, its relationships or its schema and use `-check` in CI. A full GoForj demo app generated at framework commit `699f3e8` built with the downloaded ORM module. Its registry transaction test passed after a rerender. A separate pinned fixture also checks the experimental renderer change that omits the starter relationship YAML. [Framework integration fixture](scripts/test-forj) · [Benchmark comparisons](benchmarks/README.md)
 
 ## Examples and development
 

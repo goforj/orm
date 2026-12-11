@@ -11,9 +11,6 @@ on:
 permissions:
   contents: read
 
-env:
-  GOPRIVATE: github.com/goforj/orm
-
 jobs:
   vulnerabilities:
     runs-on: ubuntu-latest

@@ -69,3 +69,22 @@ The table shows medians for 32 inserts from five samples of 160 operations with 
 | PostgreSQL | GoForj loop | 32 | 2876.6 | 246,017 | 3,455 |
 | PostgreSQL | GoForj InsertMany | 1 | 374.2 | 90,734 | 821 |
 | PostgreSQL | GORM Create | 1 | 138.0 | 35,214 | 359 |
+
+## Parity checkpoint
+
+Five samples of 160 operations at runtime commit `e611392`, using Go 1.27.5 on the Apple M4 Max with one scheduler processor. The table gives median microseconds per complete operation. The raw output includes the SQL baseline, bytes and allocations for every sample. [Raw samples](testdata/parity-m4-max.txt)
+
+| Operation | SQLite GORM | SQLite GoForj | PostgreSQL GORM | PostgreSQL GoForj |
+| --- | ---: | ---: | ---: | ---: |
+| Insert one | 23.6 | 26.3 | 111.8 | 79.8 |
+| Update one | 15.6 | 17.1 | 82.3 | 85.3 |
+| Select one | 30.0 | 31.2 | 95.3 | 75.9 |
+| Select 32 | 44.9 | 35.5 | 114.6 | 105.0 |
+| Update 32 | 11.6 | 11.9 | 156.5 | 169.4 |
+| Insert 32 in a loop | 325.0 | 370.8 | 2683.7 | 2869.6 |
+| Bulk insert 32 | 67.7 | 481.0 | 131.6 | 366.6 |
+| Preload 32 parents and 96 children | 196.4 | 164.8 | 318.6 | 279.4 |
+
+Single-row SQLite reads used 100 allocations through GoForj and 78 through native GORM. For the preloaded page, GoForj used 997 allocations and native GORM used 1,866. Bulk insert keeps its generated-ID and atomicity guarantees. GoForj used one data statement on PostgreSQL and 32 on SQLite. Timing varied between runs, particularly for single-row operations.
+
+To repeat the checkpoint, use the PostgreSQL benchmark command above with `-count=5`. It also runs the SQLite cases.
