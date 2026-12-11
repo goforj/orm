@@ -379,6 +379,9 @@ func (t Table[M, K]) InsertMany(ctx context.Context, rows []M) error {
 	// A failed batch must preserve earlier work even when the caller handles the error and commits.
 	txDB.Config.DisableNestedTransaction = false
 	err = txDB.Transaction(func(tx *gorm.DB) error {
+		if tx.Dialector.Name() == "postgres" && len(rows) > 1 {
+			return t.insertPostgresBatch(tx, rows, ids)
+		}
 		for i := range rows {
 			copy := rows[i]
 			if err := t.insertRow(ctx, tx, &copy); err != nil {

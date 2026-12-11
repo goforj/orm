@@ -18,7 +18,7 @@ Each sample starts with 128 monitors and three checks per monitor. All implement
 
 A single insert supplies four values and reads back the generated ID. Updates alternate the status so each iteration changes the target rows. A page reads 32 monitors in primary-key order. The preload reads the same page plus 96 checks using two queries and attaches the checks to their parents. Each GoForj operation starts through the public model API. Native GORM uses its model API with a warmed schema cache. Handwritten SQL reuses the query text and binds its values on each call.
 
-The insert loop executes 32 inserts in the open transaction. The multi-row workload uses one INSERT and returns all 32 generated IDs. GoForj currently exposes the loop. The timing columns below are per complete operation.
+The insert loop executes 32 inserts in the open transaction. The SQL and native GORM bulk cases use one multi-row INSERT. The GoForj bulk case calls InsertMany and includes the cost of protecting the batch inside the open transaction. The timing columns below are per complete operation.
 
 ## Local baseline
 
@@ -50,6 +50,22 @@ Medians of nine samples with 160 operations per sample. The host was an Apple M4
 | Insert 32, loop | 2,630.1 | 2,850.8 | 3,013.0 | 767 | 2,367 | 3,455 |
 | Insert 32, one statement | 131.0 | 163.1 | n/a | 126 | 359 | n/a |
 
-On PostgreSQL, inserting 32 rows through the GoForj loop took 3.01 ms. Native GORM took 2.85 ms for the same loop and 0.163 ms with one multi-row insert. This makes a native batch insert a concrete optimization to try with the existing backend.
+On PostgreSQL, inserting 32 rows through the GoForj loop took 3.01 ms. Native GORM took 2.85 ms for the same loop and 0.163 ms with one multi-row insert. These samples predate InsertMany.
 
 Single-row PostgreSQL selects took about 91 µs through either ORM. GoForj allocated 107 times per select, native GORM 87, and handwritten SQL 36. PostgreSQL preload timings varied across samples, especially for handwritten SQL. Treat small timing differences on the Docker path as inconclusive.
+
+
+## InsertMany
+
+PostgreSQL 16 executes a single data statement per chunk of up to 128 inputs. Each writable CTE returns the database-generated key for a known input position. SQLite and MySQL issue one insert per row in the batch transaction to associate each input with its actual key. The MySQL contract also runs with an auto-increment step of three. Transaction control adds to the data statement counts.
+
+The table shows medians for 32 inserts from five samples of 160 operations with one scheduler processor. SQLite uses an in-memory database. PostgreSQL runs in a local Docker container. [Raw samples](testdata/insert-many-m4-max.txt)
+
+| Engine | Operation | Data statements | µs/op | Bytes/op | Allocs/op |
+| --- | --- | ---: | ---: | ---: | ---: |
+| SQLite | GoForj loop | 32 | 357.2 | 231,613 | 3,642 |
+| SQLite | GoForj InsertMany | 32 | 487.0 | 209,997 | 3,111 |
+| SQLite | GORM Create | 1 | 67.4 | 24,717 | 331 |
+| PostgreSQL | GoForj loop | 32 | 2876.6 | 246,017 | 3,455 |
+| PostgreSQL | GoForj InsertMany | 1 | 374.2 | 90,734 | 821 |
+| PostgreSQL | GORM Create | 1 | 138.0 | 35,214 | 359 |

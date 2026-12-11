@@ -60,8 +60,23 @@ func checkBatchInsert(t *testing.T, d gorm.Dialector) {
 	for i := range rows {
 		rows[i].Status = fmt.Sprint("check-", i)
 	}
+	writes := 0
+	count := func(*gorm.DB) { writes++ }
+	if err := db.Callback().Row().After("gorm:row").Register("batch:row", count); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Callback().Create().After("gorm:create").Register("batch:create", count); err != nil {
+		t.Fatal(err)
+	}
 	if err := q.InsertMany(ctx, rows); err != nil {
 		t.Fatal(err)
+	}
+	want := len(rows)
+	if d.Name() == "postgres" {
+		want = 1
+	}
+	if writes != want {
+		t.Fatalf("32 inserts used %d data statements, want %d", writes, want)
 	}
 	for i, row := range rows {
 		got, err := q.ByID(ctx, row.ID)
@@ -72,15 +87,42 @@ func checkBatchInsert(t *testing.T, d gorm.Dialector) {
 			t.Fatal("unexpected key step", row.ID)
 		}
 	}
+	failed := []uptime.Check{{Status: "must-rollback"}, {Status: rows[0].Status}}
+	if err := q.InsertMany(ctx, failed); err == nil || failed[0].ID != 0 || failed[1].ID != 0 {
+		t.Fatal("standalone failure", failed, err)
+	}
+	if d.Name() == "postgres" {
+		for _, stmt := range []string{
+			"CREATE FUNCTION pg_temp.skip_batch_row() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.status='skipped' THEN RETURN NULL; END IF; RETURN NEW; END $$",
+			"CREATE TRIGGER skip_batch BEFORE INSERT ON checks FOR EACH ROW EXECUTE FUNCTION pg_temp.skip_batch_row()",
+		} {
+			if err := db.Exec(stmt).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		skipped := []uptime.Check{{Status: "trigger-rollback"}, {Status: "skipped"}}
+		if err := q.InsertMany(ctx, skipped); err == nil || skipped[0].ID != 0 || skipped[1].ID != 0 {
+			t.Fatal("trigger suppressed a key", skipped, err)
+		}
+	}
 	err = db.Transaction(func(tx *gorm.DB) error {
 		inTx := uptime.Check{}.Query(tx)
 		saved := []uptime.Check{{Status: "keep"}}
 		if err := inTx.InsertMany(ctx, saved); err != nil {
 			return err
 		}
-		bad := []uptime.Check{{Status: "discard"}, {Status: "keep"}}
-		if err := inTx.InsertMany(ctx, bad); err == nil || bad[0].ID != 0 || bad[1].ID != 0 {
-			t.Fatal("failed batch published IDs", bad, err)
+		bad := make([]uptime.Check, 130)
+		for i := range bad {
+			bad[i].Status = fmt.Sprint("discard-", i)
+		}
+		bad[len(bad)-1].Status = "keep"
+		if err := inTx.InsertMany(ctx, bad); err == nil {
+			t.Fatal("accepted duplicate in the second chunk")
+		}
+		for _, row := range bad {
+			if row.ID != 0 {
+				t.Fatal("failed batch published an ID", row)
+			}
 		}
 		return nil
 	})
