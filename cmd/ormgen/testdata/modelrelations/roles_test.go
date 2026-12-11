@@ -82,6 +82,15 @@ func TestRoleQueries(t *testing.T) {
 	if err != nil || len(network) != 2 || len(network[0].Following) != 2 || network[0].Following[0].ID != 2 || network[0].Following[1].ID != 1 || len(network[0].Following[1].CreatedTickets) != 1 || counter.count != 4 {
 		t.Fatal(network, counter.count, err)
 	}
+	counter.count = 0
+	top, err := User{}.Query(tx.Session(&gorm.Session{Logger: counter})).With(ordered.Limit(1)).All(ctx)
+	if err != nil || len(top) != 2 || len(top[0].Following) != 1 || top[0].Following[0].ID != 2 || len(top[1].Following) != 1 || top[1].Following[0].ID != 2 || counter.count != 4 {
+		t.Fatal("ranked shared targets", top, counter.count, err)
+	}
+	subset, err := User{}.Query(tx).With(ordered.Where("id = ?", 1).Limit(1)).All(ctx)
+	if err != nil || len(subset[0].Following) != 1 || subset[0].Following[0].ID != 1 || len(subset[1].Following) != 0 {
+		t.Fatal("filter before ranking", subset, err)
+	}
 	filtered, err := User{}.Query(tx).With(ordered.Where("id = ?", 1)).All(ctx)
 	if err != nil || len(filtered[0].Following) != 1 || filtered[1].Following == nil || len(filtered[1].Following) != 0 {
 		t.Fatal(filtered, err)
@@ -121,6 +130,12 @@ func TestRoleQueries(t *testing.T) {
 	tickets, err := Ticket{}.Query(tx).WithCreatedBy().WithAssignedTo().All(ctx)
 	if err != nil || len(tickets) != 2 || tickets[0].CreatedBy == nil || tickets[0].CreatedBy.ID != 1 || tickets[0].AssignedTo == nil || tickets[0].AssignedTo.ID != 2 || tickets[1].AssignedTo != nil {
 		t.Fatal(tickets, err)
+	}
+	if _, err := (User{}).Query(tx).With(User{}.WithProfile().Limit(1)).First(ctx); err == nil {
+		t.Fatal("accepted limit on a unique relation")
+	}
+	if _, err := (User{}).Query(tx).With(User{}.WithFollowing().OrderBy("unknown").Limit(1)).All(ctx); err == nil {
+		t.Fatal("accepted unknown target order")
 	}
 	profile, err := Profile{}.Query(tx).WithUser().ByID(ctx, 20)
 	if err != nil || profile.User == nil || profile.User.ID != 2 || profile.CreatedAt.IsZero() || profile.ReviewedAt != nil {

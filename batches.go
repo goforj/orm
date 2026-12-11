@@ -91,12 +91,7 @@ func (q Query[M, K, Q]) cursorScope() error {
 
 // afterRow builds a lexicographic seek predicate ending at the unique primary key.
 func (q Query[M, K, Q]) afterRow(row *M) (Predicate[M], error) {
-	terms := slices.Clone(q.order)
-	for _, name := range q.layout.tieBreakers(q.key.name) {
-		if !slices.ContainsFunc(terms, func(o clause.OrderByColumn) bool { return o.Column.Name == name }) {
-			terms = append(terms, clause.OrderByColumn{Column: clause.Column{Name: name}})
-		}
-	}
+	terms := q.layout.stableOrder(q.key.name, q.order)
 	var prefix, branches []clause.Expression
 	for _, term := range terms {
 		idx := slices.IndexFunc(q.layout.cols, func(c columnMap[M]) bool { return c.name == term.Column.Name })

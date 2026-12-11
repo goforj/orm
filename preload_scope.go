@@ -13,6 +13,7 @@ import (
 
 // loadScope holds the constraints for one edge, including repeated requests sharing that edge.
 type loadScope struct {
+	limit *int
 	where []preloadFilter
 	order []clause.OrderByColumn
 }
@@ -31,6 +32,9 @@ type childPlan[C any] struct {
 
 // merge preserves call order and leaves independent query branches untouched.
 func (s loadScope) merge(other loadScope) loadScope {
+	if other.limit != nil {
+		s.limit = other.limit
+	}
 	if len(other.where) > 0 {
 		s.where = append(slices.Clone(s.where), other.where...)
 	}
@@ -46,6 +50,13 @@ func (p Preload[Q, M]) Where(sql string, args ...any) Preload[Q, M] {
 		return p
 	}
 	return p.withScope(loadScope{where: []preloadFilter{{sql, slices.Clone(args)}}})
+}
+
+// Limit caps the number of matching children per owner after ordering.
+// Zero loads empty collections. A negative limit removes the cap.
+// When several paths select the same collection, the last explicit limit wins.
+func (p Preload[Q, M]) Limit(n int) Preload[Q, M] {
+	return p.withScope(loadScope{limit: &n})
 }
 
 // OrderBy sorts this relationship's targets by a mapped database column.
@@ -74,7 +85,7 @@ func (p Preload[Q, M]) withScope(s loadScope) Preload[Q, M] {
 
 // scoped keeps conditions on the slot through nested selection.
 func (r *slot[P, C]) scoped(s loadScope) Relation[P] {
-	if len(s.where) == 0 && len(s.order) == 0 {
+	if len(s.where) == 0 && len(s.order) == 0 && s.limit == nil {
 		return r
 	}
 	next := *r

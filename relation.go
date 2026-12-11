@@ -150,6 +150,9 @@ func bindChildren[P, C any, K Key](m *Many[P, C, K], fk Column[C, K]) {
 // bindParent shares required inverse semantics between one-to-one and one-to-many.
 func bindParent[P, C any, K Key](inv *One[C, P], fk Column[C, K], primary Column[P, K]) {
 	inv.fetch = func(ctx context.Context, db *gorm.DB, children []C, nested childPlan[P]) error {
+		if nested.scope.limited() {
+			return errors.New("orm: preload Limit requires a collection")
+		}
 		grouped, err := matches(ctx, db, children, fk, primary, nested)
 		if err != nil {
 			return err
@@ -182,7 +185,7 @@ func matches[S, T any, SK, TK Key](ctx context.Context, db *gorm.DB, rows []S, f
 			keys = append(keys, *id)
 		}
 	}
-	related, err := readKeys(ctx, db, to, keys, append(filters, scopePredicates(db, to.table, nested.scope)...), nested.scope.order...)
+	related, err := readKeys(ctx, db, to, keys, append(filters, scopePredicates(db, to.table, nested.scope)...), nested.scope)
 	if err != nil {
 		return nil, err
 	}
@@ -195,7 +198,7 @@ func matches[S, T any, SK, TK Key](ctx context.Context, db *gorm.DB, rows []S, f
 }
 
 // readKeys fetches each distinct key once, in batches below database parameter limits.
-func readKeys[M any, K, I comparable](ctx context.Context, db *gorm.DB, column Column[M, K], ids []I, filters []Predicate[M], order ...clause.OrderByColumn) ([]M, error) {
+func readKeys[M any, K, I comparable](ctx context.Context, db *gorm.DB, column Column[M, K], ids []I, filters []Predicate[M], scope loadScope) ([]M, error) {
 	seen := make(map[I]bool)
 	keys := make([]any, 0, len(ids))
 	for _, id := range ids {
@@ -215,7 +218,12 @@ func readKeys[M any, K, I comparable](ctx context.Context, db *gorm.DB, column C
 			condition.expr = clause.Or(parts...)
 		}
 		var err error
-		rows, err = readInto(ctx, db, column.table, column.table.defaultOrder(), append([]Predicate[M]{condition}, filters...), rows, order...)
+		ps := append([]Predicate[M]{condition}, filters...)
+		if scope.limited() {
+			rows, err = readLimited(ctx, db, column, ps, rows, scope)
+		} else {
+			rows, err = readInto(ctx, db, column.table, column.table.defaultOrder(), ps, rows, scope.order...)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -243,6 +251,9 @@ func HasOne[P, C any, K Key](out *One[P, C], primary Column[P, K], fk Column[C, 
 // bindDependent enforces the optional single child when loading a unique foreign key.
 func bindDependent[P, C any, K Key](out *One[P, C], primary Column[P, K], fk Column[C, K]) {
 	out.fetch = func(ctx context.Context, db *gorm.DB, parents []P, nested childPlan[C]) error {
+		if nested.scope.limited() {
+			return errors.New("orm: preload Limit requires a collection")
+		}
 		grouped, err := matches(ctx, db, parents, primary, fk, nested)
 		if err != nil {
 			return err
@@ -274,10 +285,18 @@ func ManyToMany[A, B, J any, AK, BK Key](left *Many[A, B, AK], a Column[J, AK], 
 // through batches both hops and attaches records in join primary-key order.
 func through[A, B, J any, AK, BK Key](out *Many[A, B, AK], from Column[J, AK], to Column[J, BK], target Column[B, BK]) {
 	out.fetch = func(ctx context.Context, db *gorm.DB, parents []A, nested childPlan[B]) error {
-		if len(nested.scope.order) > 0 {
+		var links map[AK][]J
+		var err error
+		switch {
+		case nested.scope.limited():
+			links, err = limitedLinks(ctx, db, parents, out, from, to, target, nested.scope)
+			// Reapply eligibility on the second read in case a target changed after ranking.
+			nested.scope = loadScope{where: nested.scope.where}
+		case len(nested.scope.order) > 0:
 			return orderedThrough(ctx, db, parents, out, from, to, target, nested)
+		default:
+			links, err = matches(ctx, db, parents, out.key, from, childPlan[J]{})
 		}
-		links, err := matches(ctx, db, parents, out.key, from, childPlan[J]{})
 		if err != nil {
 			return err
 		}
