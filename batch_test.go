@@ -104,6 +104,9 @@ func checkBatchInsert(t *testing.T, d gorm.Dialector) {
 				t.Fatal(err)
 			}
 		}
+		if got, err := q.InsertReturning(ctx, uptime.Check{Status: "skipped"}); !errors.Is(err, gorm.ErrRecordNotFound) || got.ID != 0 {
+			t.Fatal("trigger suppressed returned row", got, err)
+		}
 		skipped := []uptime.Check{{Status: "trigger-rollback"}, {Status: "skipped"}}
 		if err := q.InsertMany(ctx, skipped); err == nil || skipped[0].ID != 0 || skipped[1].ID != 0 {
 			t.Fatal("trigger suppressed a key", skipped, err)

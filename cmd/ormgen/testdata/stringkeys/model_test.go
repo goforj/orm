@@ -49,6 +49,9 @@ func TestCatalogKeys(t *testing.T) {
 	if err := q.InsertMany(ctx, devices); err != nil {
 		t.Fatal(err)
 	}
+	if got, err := q.InsertReturning(ctx, devices[0]); err == nil || got.ID != "" {
+		t.Fatal("duplicate returned a record", got, err)
+	}
 	batch := make([]Device, 130)
 	for i := range batch {
 		batch[i] = Device{ID: DeviceID(fmt.Sprintf("extra-%d", i)), Label: fmt.Sprintf("Extra %d", i)}
@@ -117,6 +120,23 @@ func TestColumnWrites(t *testing.T) {
 	ctx := t.Context()
 	q := Quota{}.Query(openCatalog(t))
 	row := Quota{Units: 99}
+	returned, err := q.InsertReturning(ctx, row, "units")
+	if err != nil || returned.ID == 0 || returned.Units != 7 || returned.Doubled == nil || *returned.Doubled != 14 || row.ID != 0 || row.Units != 99 {
+		t.Fatal("returning defaults", returned, row, err)
+	}
+	explicit, err := q.InsertReturning(ctx, Quota{})
+	if err != nil || explicit.ID == 0 || explicit.Units != 0 || explicit.Doubled == nil || *explicit.Doubled != 0 {
+		t.Fatal("explicit zero", explicit, err)
+	}
+	if _, err := q.InsertReturning(ctx, returned); err == nil {
+		t.Fatal("accepted generated key")
+	}
+	if _, err := q.InsertReturning(ctx, row, "doubled"); err == nil {
+		t.Fatal("omitted computed column")
+	}
+	if _, err := q.WhereID(1).InsertReturning(ctx, row); err == nil {
+		t.Fatal("ignored filter")
+	}
 	if err := q.InsertWithDefaults(ctx, &row, "units"); err != nil || row.ID == 0 {
 		t.Fatal(row, err)
 	}
@@ -186,8 +206,8 @@ func TestCompoundKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	edge := Membership{DeviceID: "hub-a", EventID: first, Role: "owner"}
-	if err := q.Insert(ctx, &edge); err != nil {
-		t.Fatal(err)
+	if got, err := q.InsertReturning(ctx, edge); err != nil || got.DeviceID != edge.DeviceID || got.EventID != edge.EventID || got.Role != edge.Role {
+		t.Fatal("composite return", got, err)
 	}
 	rows := []Membership{{DeviceID: "hub-b", EventID: first, Role: "guest"}, {DeviceID: "hub-a", EventID: second, Role: "viewer"}}
 	if err := q.InsertMany(ctx, rows); err != nil {
@@ -318,9 +338,11 @@ func TestSnapshotTypes(t *testing.T) {
 	again.Revision = 42
 	again.Extra = []byte{}
 	again.Retired = &at
-	if err := q.InsertWithDefaults(ctx, &again, "revision"); err != nil {
-		t.Fatal(err)
+	inserted, err := q.InsertReturning(ctx, again, "revision")
+	if err != nil || inserted.ID == 0 || !inserted.IsOriginal() || inserted.Encoded.Label != "new" || inserted.Extra == nil || len(inserted.Extra) != 0 || inserted.Retired == nil || !inserted.Retired.Equal(at) {
+		t.Fatal("returned codecs", inserted, err)
 	}
+	again.ID = inserted.ID
 	saved, err := q.ByID(ctx, again.ID)
 	if err != nil || !saved.IsOriginal() || saved.Extra == nil || len(saved.Extra) != 0 || saved.Retired == nil || !saved.Retired.Equal(at) {
 		t.Fatal(saved, err)
