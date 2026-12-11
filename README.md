@@ -44,6 +44,22 @@ page, err := active.OrderBy("name").Offset(20).Limit(10).WithChecks().All(ctx)
 
 `Count` and `Exists` query only the matching root rows, before pagination. `First` respects the page and returns `gorm.ErrRecordNotFound` when it is empty. Equal sort values use primary key order. A zero limit returns an empty page. A negative limit removes the cap, and a nonpositive offset starts at the first match. [Executable page example](examples/dashboard/dashboard.go)
 
+### Read selected columns
+
+Define a result struct with the columns the endpoint displays. The query below selects `id` and `name`, orders the matches, and returns a slice of summaries.
+
+```go
+type MonitorSummary struct {
+	ID   int64
+	Name string
+}
+
+active := uptime.Monitor{}.Query(db).Where("enabled = ?", true)
+summaries, err := orm.Project[MonitorSummary](ctx, active.OrderBy("name"))
+```
+
+Use `orm.Value[*int64](ctx, active, "owner_id")` to read the first owner ID. A missing monitor returns `gorm.ErrRecordNotFound`. An existing monitor with a NULL owner returns nil without an error. `Values` and `DistinctValues` return slices. `Sum`, `Avg`, `Min`, and `Max` use the filters before pagination. Use a nullable result type for an aggregate over an empty set.
+
 ### Insert a batch
 
 Pass a slice of model values with unset IDs. On success, each element receives its database-generated ID.
