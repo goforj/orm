@@ -5,6 +5,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
@@ -25,7 +26,9 @@ func (q Query[M, K, Q]) Upsert(ctx context.Context, row M, conflict Conflict) er
 
 // UpsertMany applies the import in input order and rolls back the entire batch on failure.
 // Generated IDs stay unset unless the primary key itself is the explicit conflict target.
-// The operation leaves the input slice unchanged.
+// The operation leaves the input slice unchanged. SQLite and PostgreSQL may
+// combine rows in one statement. Use separate Upsert calls in a transaction
+// if statement-level triggers must run once per input row.
 func (q Query[M, K, Q]) UpsertMany(ctx context.Context, rows []M, conflict Conflict) error {
 	return q.importRows(ctx, rows, conflict, nil)
 }
@@ -78,6 +81,9 @@ func (q Query[M, K, Q]) importRows(ctx context.Context, rows []M, conflict Confl
 		if len(on.DoUpdates) > 0 && q.layout.hidesDeleted(tx) {
 			on.Where.Exprs = []clause.Expression{clause.Eq{Column: clause.Column{Table: q.layout.name, Name: q.layout.deleted}, Value: nil}}
 		}
+		if len(rows) > 1 && tx.Dialector.Name() != "mysql" {
+			return q.importBatches(tx, rows, on)
+		}
 		for i := range rows {
 			if err := q.importRow(tx, &rows[i], on, saved); err != nil {
 				return fmt.Errorf("orm: import row %d: %w", i, err)
@@ -99,33 +105,88 @@ func (q Query[M, K, Q]) importRows(ctx context.Context, rows []M, conflict Confl
 	}
 }
 
-// importRow assigns only importer-owned values on conflict and optionally reads the stored result.
-func (q Query[M, K, Q]) importRow(tx *gorm.DB, row *M, on clause.OnConflict, saved *M) error {
-	usingID := on.Columns[0].Name == q.key.name
+// importValues freezes driver values so conflict checks and writes use the same representation.
+func (q Query[M, K, Q]) importValues(row *M, columns []clause.Column) (map[string]any, error) {
+	usingID := columns[0].Name == q.key.name
 	id := *q.key.ref(row)
 	var zero K
 	if assignedKey[K]() && id == zero {
-		return errors.New("orm: import requires a nonempty assigned ID")
+		return nil, errors.New("orm: import requires a nonempty assigned ID")
 	}
 	if q.layout.compound == nil && !assignedKey[K]() && usingID != (id != zero) {
-		return errors.New("orm: set an ID only when importing by primary key")
+		return nil, errors.New("orm: set an ID only when importing by primary key")
 	}
-	values := q.recordValues(row)
-	if q.layout.compound != nil || usingID || assignedKey[K]() {
+	values := q.insertValues(row, nil)
+	if usingID && !assignedKey[K]() {
 		q.includeKey(values, row)
 	}
-	match := make(map[string]any, len(on.Columns))
-	for _, col := range on.Columns {
+
+	for _, col := range columns {
 		v, err := driver.DefaultParameterConverter.ConvertValue(values[col.Name])
 		if err != nil {
-			return err
+			return nil, err
 		}
 		data, isBytes := v.([]byte)
 		if v == nil || (isBytes && data == nil) {
-			return fmt.Errorf("orm: NULL conflict column %q", col.Name)
+			return nil, fmt.Errorf("orm: NULL conflict column %q", col.Name)
 		}
-		match[col.Name] = v
 		values[col.Name] = v
+	}
+	return values, nil
+}
+
+// importBatches leaves all chunks in the caller's import transaction.
+func (q Query[M, K, Q]) importBatches(tx *gorm.DB, rows []M, on clause.OnConflict) error {
+	start := 0
+	for batch := range slices.Chunk(rows, q.layout.batchSize()) {
+		values := make([]map[string]any, len(batch))
+		for i := range batch {
+			v, err := q.importValues(&batch[i], on.Columns)
+			if err != nil {
+				return fmt.Errorf("orm: import row %d: %w", start+i, err)
+			}
+			values[i] = v
+		}
+		if err := importChunk(tx, q.layout.name, values, on); err != nil {
+			return fmt.Errorf("orm: import rows %d through %d: %w", start, start+len(batch)-1, err)
+		}
+		start += len(batch)
+	}
+	return nil
+}
+
+// importChunk isolates PostgreSQL's rejection of repeated updates to one target.
+// Only the database can compare keys with the index's collation and trigger transformations.
+func importChunk(tx *gorm.DB, table string, values []map[string]any, on clause.OnConflict) error {
+	insert := func(db *gorm.DB) error { return db.Table(table).Clauses(on).Create(&values).Error }
+	if tx.Dialector.Name() != "postgres" || on.DoNothing || len(values) == 1 {
+		return insert(tx)
+	}
+	err := tx.Transaction(insert)
+	if err == nil {
+		return nil
+	}
+	var state interface{ SQLState() string }
+	if !errors.As(err, &state) || state.SQLState() != "21000" {
+		return err
+	}
+	for i := range values {
+		if err := tx.Table(table).Clauses(on).Create(&values[i]).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// importRow reconciles MySQL conflicts or reads the stored result for FindOrCreate.
+func (q Query[M, K, Q]) importRow(tx *gorm.DB, row *M, on clause.OnConflict, saved *M) error {
+	values, err := q.importValues(row, on.Columns)
+	if err != nil {
+		return err
+	}
+	match := make(map[string]any, len(on.Columns))
+	for _, col := range on.Columns {
+		match[col.Name] = values[col.Name]
 	}
 	table := tx.Table(q.layout.name)
 	if tx.Dialector.Name() == "mysql" {
@@ -159,23 +220,23 @@ func (q Query[M, K, Q]) importMySQL(table *gorm.DB, values, match map[string]any
 	if !errors.Is(err, gorm.ErrDuplicatedKey) && !(errors.As(err, &duplicate) && duplicate.Number == 1062) {
 		return err
 	}
-	// A locking read sees the committed winner under MySQL's default repeatable-read isolation.
-	lookupErr := lockExisting(table.Session(&gorm.Session{}).Where(match))
+	if len(columns) > 0 {
+		updates := make(map[string]any, len(columns))
+		for _, assignment := range columns {
+			name := assignment.Column.Name
+			updates[name] = values[name]
+		}
+		result := q.layout.active(table.Session(&gorm.Session{}).Where(match)).Updates(updates)
+		if result.Error != nil || result.RowsAffected > 0 {
+			return result.Error
+		}
+	}
+	// Zero affected rows can mean an unchanged or hidden match, or an unrelated unique violation.
+	lookupErr := lockExisting(table.Where(match))
 	if errors.Is(lookupErr, gorm.ErrRecordNotFound) {
 		return err
 	}
-	if lookupErr != nil {
-		return lookupErr
-	}
-	if len(columns) == 0 {
-		return nil
-	}
-	updates := make(map[string]any, len(columns))
-	for _, assignment := range columns {
-		name := assignment.Column.Name
-		updates[name] = values[name]
-	}
-	return q.layout.active(table.Where(match)).Updates(updates).Error
+	return lookupErr
 }
 
 // checkMySQLUnique verifies the complete key before a competing insert can be treated as a match.
