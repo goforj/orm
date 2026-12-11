@@ -83,15 +83,11 @@ type MonitorPage struct {
 // ActivePage returns the total before pagination and can include checks for visible monitors.
 func ActivePage(ctx context.Context, db *gorm.DB, offset, size int, withChecks bool) (MonitorPage, error) {
 	active := enabled(uptime.Monitor{}.Query(db))
-	total, err := active.Count(ctx)
-	if err != nil {
-		return MonitorPage{}, err
-	}
 	page := active.OrderBy("name").Offset(offset).Limit(size)
 	if withChecks {
 		page = page.WithChecks()
 	}
-	monitors, err := page.All(ctx)
+	monitors, total, err := page.AllWithCount(ctx)
 	if err != nil {
 		return MonitorPage{}, err
 	}

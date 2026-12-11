@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"math"
 	"slices"
 
 	"gorm.io/gorm/clause"
@@ -63,20 +64,63 @@ func (q Query[M, K, Q]) Batches(ctx context.Context, size int) iter.Seq2[[]M, er
 	}
 }
 
+// AllWithCount returns the current page and the total matching root rows before pagination.
+// It issues separate count and page queries. Use suitable transaction isolation for a consistent snapshot.
+func (q Query[M, K, Q]) AllWithCount(ctx context.Context) ([]M, int64, error) {
+	if _, ok := q.layout.db.Statement.Clauses["LIMIT"]; ok {
+		return nil, 0, errors.New("orm: apply pagination to the model query for AllWithCount")
+	}
+	total, err := q.Count(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	rows, err := q.All(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	return rows, total, nil
+}
+
+// PageAfter returns up to Limit rows and reports whether another page exists without counting.
+// Pass nil for the first page, then the last visible row with the same filters and ordering.
+// Use a positive limit and no offset. Only visible rows load their selected relationships.
+func (q Query[M, K, Q]) PageAfter(ctx context.Context, last *M) ([]M, bool, error) {
+	if q.limit == nil || *q.limit <= 0 || *q.limit == math.MaxInt {
+		return nil, false, errors.New("orm: PageAfter requires a positive limit with room for one more row")
+	}
+	page, err := q.cursorPage(last, "PageAfter")
+	if err != nil {
+		return nil, false, err
+	}
+	return page.Limit(*q.limit+1).readPage(ctx, *q.limit)
+}
+
 // AllAfter returns the ordered records following last, respecting Limit and selected relationships.
 // Pass the final record of a previous page read with the same filters and ordering.
 func (q Query[M, K, Q]) AllAfter(ctx context.Context, last M) ([]M, error) {
-	if q.offset != nil && *q.offset > 0 {
-		return nil, errors.New("orm: AllAfter cannot combine a cursor with an offset")
-	}
-	if err := q.cursorScope(); err != nil {
-		return nil, err
-	}
-	next, err := q.afterRow(&last)
+	page, err := q.cursorPage(&last, "AllAfter")
 	if err != nil {
 		return nil, err
 	}
-	return q.Reader.Where(next).All(ctx)
+	return page.All(ctx)
+}
+
+// cursorPage keeps the first and subsequent requests on the same keyset ordering.
+func (q Query[M, K, Q]) cursorPage(last *M, method string) (Reader[M, K], error) {
+	if q.offset != nil && *q.offset > 0 {
+		return q.Reader, fmt.Errorf("orm: %s cannot combine a cursor with an offset", method)
+	}
+	if err := q.cursorScope(); err != nil {
+		return q.Reader, err
+	}
+	if last == nil {
+		return q.Reader, nil
+	}
+	next, err := q.afterRow(last)
+	if err != nil {
+		return q.Reader, err
+	}
+	return q.Reader.Where(next), nil
 }
 
 // cursorScope ensures the cursor can account for every sort and pagination term.

@@ -31,18 +31,35 @@ The quick start calls [`RecordCheck`](examples/dashboard/uptime/check.go) to ins
 
 ### Read a filtered page
 
-Reuse the filter for a total, a page, or a single match. Each query keeps its own ordering, offset, limit, and relationships.
+Use `AllWithCount` when the page needs a total. Apply the offset and limit to the model query. The count covers every matching monitor, even when the requested page is empty.
 
 ```go
-active := uptime.Monitor{}.Query(db).Where("enabled = ?", true)
-total, err := active.Count(ctx)
+active := uptime.Monitor{}.Query(db).Where("enabled = ?", true).OrderBy("name")
+rows, total, err := active.Offset(20).Limit(10).WithChecks().AllWithCount(ctx)
+```
+
+The count and the page use separate queries. For a nonempty page of ten monitors, a third query loads their checks. Use a transaction with suitable isolation if all reads need the same snapshot. [Executable offset example](examples/dashboard/dashboard.go)
+
+For a next-page link, `PageAfter` reads one extra monitor to set `more`. It skips the count and loads checks only for the monitors it returns. Use a positive limit without an offset.
+
+```go
+page := active.Limit(10).WithChecks()
+rows, more, err := page.PageAfter(ctx, nil)
 if err != nil {
 	return err
 }
-page, err := active.OrderBy("name").Offset(20).Limit(10).WithChecks().All(ctx)
+if more {
+	last := &rows[len(rows)-1]
+	rows, more, err = page.PageAfter(ctx, last)
+	if err != nil {
+		return err
+	}
+}
 ```
 
-`Count` and `Exists` query only the matching root rows, before pagination. `First` respects the page and returns `gorm.ErrRecordNotFound` when it is empty. Equal sort values use primary key order. A zero limit returns an empty page. A negative limit removes the cap, and a nonpositive offset starts at the first match. [Executable page example](examples/dashboard/dashboard.go)
+Keep the same filters and ordering across requests. The cursor uses the last visible row’s sort values and the primary key to resolve ties. Concurrent changes can move rows across the cursor. [Executable cursor example](examples/dashboard/pages_test.go)
+
+`Count` and `Exists` query only matching root rows before pagination. `First` respects the page and returns `gorm.ErrRecordNotFound` when it is empty. For offset pages, a zero limit returns an empty page, a negative limit removes the cap, and a nonpositive offset starts at the first match.
 
 ### Coordinate concurrent workers
 
@@ -84,7 +101,7 @@ for monitors, err := range active.WithChecks().Batches(ctx, 100) {
 }
 ```
 
-For separate page requests, read the first page with `active.Limit(100).All(ctx)`. Pass its last model to `active.Limit(100).AllAfter(ctx, last)` with the same filters and ordering. The cursor uses the stored values of the sort columns, including the primary key. Concurrent changes can move records across that cursor. Use a transaction with suitable isolation when the scan needs a consistent snapshot.
+When you already have the last model and only need the next rows, use `active.Limit(100).AllAfter(ctx, last)`. It reads up to 100 rows without checking for another page.
 
 ### Reuse a filter
 
