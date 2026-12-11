@@ -314,6 +314,16 @@ rows, err := monitor.Query(db).With(failed).Limit(20).All(ctx)
 
 Nested paths accept the same modifiers. Requests that share a path combine its filters with AND and apply order columns in call order. An empty collection loads as an empty slice, and a filtered-out reference loads as nil.
 
+Use `Limit` on a collection to cap the rows loaded for each owner. This query returns up to 100 monitors and their five most recent matching checks by ID.
+
+```go
+monitor := Monitor{}
+recent := monitor.WithChecks().Where("status = ?", "down").OrderByDesc("id").Limit(5)
+rows, err := monitor.Query(db).With(recent).Limit(100).All(ctx)
+```
+
+The database ranks matching rows separately for each owner. Primary keys break ties. Use `OrderBy("id").Limit(1)` for the first record or `OrderByDesc("id").Limit(1)` for the last. Both return a collection. A zero limit yields an empty collection, a negative limit removes the cap, and the last explicit limit on a shared path wins. Limits require a collection and a database with window functions.
+
 To load checks after selecting and authorizing a page of monitors, pass the existing slice to `Load`. It reads the requested relationships in batches and skips the root query.
 
 ```go

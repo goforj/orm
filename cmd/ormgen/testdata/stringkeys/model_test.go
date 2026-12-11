@@ -234,6 +234,15 @@ func TestCompoundKeys(t *testing.T) {
 	if !slices.Equal(order, []MembershipKey{{DeviceID: "hub-a", EventID: second}, key, other}) {
 		t.Fatal(order)
 	}
+	device := Device{}
+	limited, err := device.Query(db).With(device.WithLinkedEvents().Limit(1)).ByID(ctx, "hub-a")
+	if err != nil || len(limited.LinkedEvents) != 1 || limited.LinkedEvents[0].ID != second {
+		t.Fatal("composite pivot order", limited, err)
+	}
+	latest, err := device.Query(db).With(device.WithLinkedEvents().OrderByDesc("event_key").Limit(1)).ByID(ctx, "hub-a")
+	if err != nil || len(latest.LinkedEvents) != 1 || latest.LinkedEvents[0].ID != first {
+		t.Fatal("target order", latest, err)
+	}
 	loaded, err := Device{}.Query(db).WithLinkedEvents().ByID(ctx, "hub-a")
 	if err != nil || len(loaded.LinkedEvents) != 2 {
 		t.Fatal(loaded, err)

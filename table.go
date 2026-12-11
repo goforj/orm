@@ -362,7 +362,7 @@ func (t Table[M, K]) ByIDs(ctx context.Context, ids []K) (map[K]*M, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := readKeys(ctx, db, t.key, ids, nil)
+	rows, err := readKeys(ctx, db, t.key, ids, nil, loadScope{})
 	if err != nil {
 		return nil, err
 	}
@@ -385,43 +385,67 @@ func filteredTable[M any](ctx context.Context, db *gorm.DB, t *layout[M], ps []P
 	return query, nil
 }
 
-// ordered appends the key when the requested columns leave ties.
-func ordered[M any](query *gorm.DB, t *layout[M], key string, order []clause.OrderByColumn) (*gorm.DB, error) {
+// stableOrder gives root reads, keyset cursors and per-owner windows identical tie breakers.
+func (t *layout[M]) stableOrder(key string, order []clause.OrderByColumn) []clause.OrderByColumn {
+	terms := slices.Clip(order)
+	for _, name := range t.tieBreakers(key) {
+		if !slices.ContainsFunc(terms, func(term clause.OrderByColumn) bool { return term.Column.Name == name }) {
+			terms = append(terms, clause.OrderByColumn{Column: clause.Column{Name: name}})
+		}
+	}
+	return terms
+}
+
+// mappedOrder validates caller-supplied identifiers before they enter an ORDER BY clause.
+func (t *layout[M]) mappedOrder(key string, order []clause.OrderByColumn) (clause.OrderBy, error) {
 	for _, term := range order {
 		if !t.hasColumn(term.Column.Name) {
-			return nil, fmt.Errorf("orm: unknown order column %q on %s", term.Column.Name, t.name)
-		}
-		query = query.Order(term)
-	}
-	for _, name := range t.tieBreakers(key) {
-		if !slices.ContainsFunc(order, func(term clause.OrderByColumn) bool { return term.Column.Name == name }) {
-			query = query.Order(clause.OrderByColumn{Column: clause.Column{Name: name}})
+			return clause.OrderBy{}, fmt.Errorf("orm: unknown order column %q on %s", term.Column.Name, t.name)
 		}
 	}
-	return query, nil
+	return clause.OrderBy{Columns: t.stableOrder(key, order)}, nil
+}
+
+// ordered applies the same model order to full and projected reads.
+func ordered[M any](query *gorm.DB, t *layout[M], key string, order []clause.OrderByColumn) (*gorm.DB, error) {
+	terms, err := t.mappedOrder(key, order)
+	if err != nil {
+		return nil, err
+	}
+	return query.Order(terms), nil
 }
 
 // readInto appends successive key batches directly to the result and closes each cursor before the next query.
 func readInto[M any](ctx context.Context, db *gorm.DB, t *layout[M], key string, ps []Predicate[M], out []M, order ...clause.OrderByColumn) ([]M, error) {
-	cols := make([]clause.Column, len(t.cols))
-	for i, c := range t.cols {
-		cols[i] = clause.Column{Name: c.name}
-	}
 	query, err := filteredTable(ctx, db, t, ps)
 	if err != nil {
 		return nil, err
 	}
-	query = query.Clauses(clause.Select{Columns: cols})
+	query = query.Clauses(clause.Select{Columns: t.columns()})
 	query, err = ordered(query, t, key, order)
 	if err != nil {
 		return nil, err
 	}
+	return t.scanInto(query, out)
+}
+
+// columns keeps the SQL projection in the same order as the scan destinations.
+func (t *layout[M]) columns() []clause.Column {
+	cols := make([]clause.Column, len(t.cols))
+	for i, c := range t.cols {
+		cols[i] = clause.Column{Name: c.name}
+	}
+	return cols
+}
+
+// scanInto shares the cursor lifetime and model codecs across plain and ranked reads.
+func (t *layout[M]) scanInto(query *gorm.DB, out []M) ([]M, error) {
 	rows, err := query.Rows()
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	dest := make([]any, len(cols))
+	dest := make([]any, len(t.cols))
 	for rows.Next() {
 		var zero M
 		out = append(out, zero)
