@@ -290,7 +290,23 @@ func (t Table[M, K]) Insert(ctx context.Context, row *M) error {
 			values[c.name] = c.value(row)
 		}
 	}
-	result := db.WithContext(ctx).Table(t.layout.name).Clauses(clause.Returning{Columns: []clause.Column{{Name: t.key.name}}}).Create(&values)
+	insert := db.WithContext(ctx).Table(t.layout.name)
+	if db.Dialector.Name() == "mysql" {
+		result := gorm.WithResult()
+		if err := insert.Clauses(result).Create(&values).Error; err != nil {
+			return err
+		}
+		if result.Result == nil {
+			return errors.New("orm: insert returned no generated ID")
+		}
+		id, err := result.Result.LastInsertId()
+		if err != nil {
+			return err
+		}
+		*t.key.ref(row) = K(id)
+		return nil
+	}
+	result := insert.Clauses(clause.Returning{Columns: []clause.Column{{Name: t.key.name}}}).Create(&values)
 	if result.Error != nil {
 		return result.Error
 	}
@@ -329,7 +345,20 @@ func (t Table[M, K]) update(ctx context.Context, id K, values map[string]any) er
 	if err != nil {
 		return err
 	}
-	return affected(db.WithContext(ctx).Table(t.layout.name).Where(t.key.Eq(id).expr).Updates(values))
+	db = db.WithContext(ctx)
+	if db.Dialector.Name() != "mysql" {
+		return affected(db.Table(t.layout.name).Where(t.key.Eq(id).expr).Updates(values))
+	}
+	// Keep the row lock through the existence check when MySQL reports an unchanged value.
+	return db.Session(&gorm.Session{DisableNestedTransaction: true}).Transaction(func(tx *gorm.DB) error {
+		scope := tx.Table(t.layout.name).Where(t.key.Eq(id).expr)
+		result := scope.Session(&gorm.Session{}).Updates(values)
+		if result.Error != nil || result.RowsAffected > 0 {
+			return result.Error
+		}
+		var key K
+		return scope.Clauses(clause.Locking{Strength: "UPDATE"}).Select(t.key.name).Take(&key).Error
+	})
 }
 
 // Delete permanently removes one row, subject to database foreign key constraints.

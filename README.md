@@ -25,6 +25,8 @@ for _, monitor := range monitors {
 }
 ```
 
+MySQL reports changed rows by default. A filtered `Update` can return zero for an existing row whose values already match. Set `clientFoundRows=true` in the MySQL DSN to count matched rows.
+
 The quick start calls [`RecordCheck`](examples/dashboard/uptime/check.go) to insert each observation and update the monitor's status in one GORM transaction. Both model queries use the callback's `tx`. A failed status update rolls back the observation.
 
 ### Update by IDs or condition
@@ -73,7 +75,7 @@ Run the generator from the checkout against an app's migrated SQLite database:
 ORM_DATABASE=/path/to/app.db go run ./cmd/ormgen sync -model-queries -dir /path/to/app
 ```
 
-For PostgreSQL, set `ORM_DATABASE` to the DSN and add `-driver postgres`. Each model package gets one `queries_gen.go`. Shared query execution lives in `github.com/goforj/orm`.
+For PostgreSQL or MySQL, set `ORM_DATABASE` to the DSN and pass `-driver postgres` or `-driver mysql` to both generator commands. Use `parseTime=true` in the MySQL DSN for timestamp fields. Each model package gets one `queries_gen.go`. Shared query execution lives in `github.com/goforj/orm`.
 
 ## Development status
 
@@ -85,4 +87,4 @@ Private development preview. The current runtime supports a single generated int
 - [Dashboard query with nested preloads](examples/dashboard/dashboard.go)
 - [Transactional store example](examples/monitoring/main.go)
 
-Run `make test`, `make vet`, and `make check-generated` from the checkout. Run `make test-postgres` with Docker for the PostgreSQL contract. The module requires Go 1.25 or later. Regeneration of the example schema uses the SQLite CLI.
+Run `make test`, `make vet`, and `make check-generated` from the checkout. Run `make test-postgres` and `make test-mysql` with Docker for the PostgreSQL and MySQL contracts. The module requires Go 1.25 or later. Regeneration of the example schema uses the SQLite CLI.

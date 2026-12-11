@@ -19,6 +19,7 @@ import (
 
 	"github.com/glebarez/sqlite"
 	"github.com/jinzhu/inflection"
+	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -28,7 +29,7 @@ import (
 func schemaCommand(command string, args []string) error {
 	set := flag.NewFlagSet(command, flag.ContinueOnError)
 	root := set.String("dir", ".", "module or package directory")
-	dialect := set.String("driver", "sqlite", "sqlite or postgres")
+	dialect := set.String("driver", "sqlite", "sqlite, postgres, or mysql")
 	table := set.String("table", "", "database table to scaffold")
 	name := set.String("name", "", "Go model name")
 	var queries bool
@@ -43,7 +44,7 @@ func schemaCommand(command string, args []string) error {
 	}
 	dsn := os.Getenv("ORM_DATABASE")
 	if dsn == "" {
-		return fmt.Errorf("set ORM_DATABASE to the SQLite file or PostgreSQL DSN")
+		return fmt.Errorf("set ORM_DATABASE to the SQLite file, PostgreSQL DSN, or MySQL DSN")
 	}
 	var driver gorm.Dialector
 	switch *dialect {
@@ -56,6 +57,8 @@ func schemaCommand(command string, args []string) error {
 			return fmt.Errorf("expected a SQLite file")
 		}
 		driver = sqlite.Open(dsn)
+	case "mysql":
+		driver = mysql.Open(dsn)
 	case "postgres":
 		driver = postgres.Open(dsn)
 	default:
@@ -80,7 +83,7 @@ func schemaCommand(command string, args []string) error {
 func scalarType(col gorm.ColumnType) (string, error) {
 	typ := ""
 	switch strings.ToUpper(strings.Split(col.DatabaseTypeName(), "(")[0]) {
-	case "SMALLINT", "INT", "INTEGER", "BIGINT", "INT2", "INT4", "INT8":
+	case "TINYINT", "MEDIUMINT", "SMALLINT", "INT", "INTEGER", "BIGINT", "INT2", "INT4", "INT8":
 		typ = "int64"
 	case "TEXT", "VARCHAR", "CHAR", "CHARACTER VARYING":
 		typ = "string"

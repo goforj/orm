@@ -37,6 +37,17 @@ func foreignKeys(db *gorm.DB, table string) ([]foreignKey, error) {
 			)) AS unique_key
 			FROM pragma_foreign_key_list(?) f JOIN pragma_table_info(?) c ON c.name=f."from"
 			ORDER BY f."from", f.seq`, table, table, table, table).Scan(&rows).Error
+	case "mysql":
+		err = db.Raw(`SELECT DENSE_RANK() OVER (ORDER BY k.constraint_name) AS constraint_id,
+			k.column_name AS 'column', k.referenced_table_name AS target,
+			k.referenced_column_name AS target_column, c.is_nullable = 'NO' AS required,
+			EXISTS (SELECT 1 FROM information_schema.statistics i
+			 WHERE i.table_schema=k.table_schema AND i.table_name=k.table_name AND i.non_unique=0
+			 GROUP BY i.index_name HAVING COUNT(*)=1 AND MAX(i.column_name)=k.column_name) AS unique_key
+			FROM information_schema.key_column_usage k JOIN information_schema.columns c
+			ON c.table_schema=k.table_schema AND c.table_name=k.table_name AND c.column_name=k.column_name
+			WHERE k.table_schema=DATABASE() AND k.table_name=? AND k.referenced_table_schema=DATABASE()
+			ORDER BY k.column_name, k.ordinal_position`, table).Scan(&rows).Error
 	case "postgres":
 		err = db.Raw(`SELECT k.oid AS constraint_id, a.attname AS "column", p.relname AS target,
 			b.attname AS target_column, a.attnotnull AS required,
@@ -353,6 +364,10 @@ func checkPrimaryKey(db *gorm.DB, table, key string) error {
 	switch db.Dialector.Name() {
 	case "sqlite":
 		err = db.Raw("SELECT name FROM pragma_table_info(?) WHERE pk>0 ORDER BY pk", table).Scan(&keys).Error
+	case "mysql":
+		err = db.Raw(`SELECT column_name FROM information_schema.key_column_usage
+			WHERE table_schema=DATABASE() AND table_name=? AND constraint_name='PRIMARY'
+			ORDER BY ordinal_position`, table).Scan(&keys).Error
 	case "postgres":
 		err = db.Raw(`SELECT a.attname FROM pg_constraint c CROSS JOIN LATERAL unnest(c.conkey) AS u(n)
 			JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=u.n

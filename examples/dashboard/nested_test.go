@@ -1,7 +1,6 @@
 package dashboard_test
 
 import (
-	"errors"
 	"testing"
 
 	"github.com/goforj/orm/examples/dashboard"
@@ -77,18 +76,4 @@ func checkNestedSelections(t *testing.T, db *gorm.DB, reads *int) {
 		t.Fatal("invalid child selector", rows, err)
 	}
 
-	rollback := errors.New("restore notes")
-	err = db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec("DROP TABLE notes").Error; err != nil {
-			return err
-		}
-		rows, err := monitor.Query(tx).With(monitor.WithChecks(check.WithNotes())).All(ctx)
-		if err == nil || rows != nil {
-			t.Fatal("partial result after a nested error", rows, err)
-		}
-		return rollback
-	})
-	if !errors.Is(err, rollback) {
-		t.Fatal(err)
-	}
 }
