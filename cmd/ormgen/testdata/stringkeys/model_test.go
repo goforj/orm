@@ -389,3 +389,56 @@ func TestRetiredDevice(t *testing.T) {
 		t.Fatal("restore accepted on physical-delete model")
 	}
 }
+
+// taggedDevice represents the original GORM query during a repository migration.
+type taggedDevice struct {
+	ID     DeviceID      `gorm:"column:slug;primaryKey"`
+	Events []taggedEvent `gorm:"foreignKey:Owner;references:ID"`
+}
+
+// TableName keeps both readers on the migrated application's existing table.
+func (taggedDevice) TableName() string { return (Device{}).TableName() }
+
+// taggedEvent maps the original application's nonconventional field and key names.
+type taggedEvent struct {
+	ID    string   `gorm:"column:event_key;primaryKey"`
+	Owner DeviceID `gorm:"column:device_id"`
+}
+
+// TableName selects the same event table as the model-first query.
+func (taggedEvent) TableName() string { return (Event{}).TableName() }
+
+// TestTaggedRepositoryMigration compares preloads on existing records before switching callers.
+func TestTaggedRepositoryMigration(t *testing.T) {
+	db := openCatalog(t)
+	ctx := t.Context()
+	devices := []Device{{ID: "migration-a", Label: "Migration A"}, {ID: "migration-b", Label: "Migration B"}}
+	if err := (Device{}).Query(db).InsertMany(ctx, devices); err != nil {
+		t.Fatal(err)
+	}
+	events := []Event{{ID: "00000000-0000-4000-8000-000000000041", DeviceID: devices[0].ID}, {ID: "00000000-0000-4000-8000-000000000042", DeviceID: devices[0].ID}}
+	if err := (Event{}).Query(db).InsertMany(ctx, events); err != nil {
+		t.Fatal(err)
+	}
+	ids := []DeviceID{devices[0].ID, devices[1].ID}
+	var before []taggedDevice
+	if err := db.WithContext(ctx).Where("slug IN ?", ids).Order("slug").
+		Preload("Events", func(q *gorm.DB) *gorm.DB { return q.Order("event_key") }).Find(&before).Error; err != nil {
+		t.Fatal(err)
+	}
+	after, err := (Device{}).Query(db).Where("slug IN ?", ids).OrderBy("slug").WithEvents().All(ctx)
+	if err != nil || len(before) != 2 || len(after) != 2 || len(before[0].Events) != 2 || len(before[1].Events) != 0 {
+		t.Fatal(before, after, err)
+	}
+	for i, old := range before {
+		if after[i].ID != old.ID || len(after[i].Events) != len(old.Events) {
+			t.Fatal(old, after[i])
+		}
+		for j, event := range old.Events {
+			replacement := after[i].Events[j]
+			if replacement.ID != event.ID || replacement.DeviceID != event.Owner {
+				t.Fatal(event, replacement)
+			}
+		}
+	}
+}
