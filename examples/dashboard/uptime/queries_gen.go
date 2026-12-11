@@ -12,12 +12,17 @@ type CheckQuery struct {
 	orm.Query[Check, int64, CheckQuery]
 }
 
-// Query starts a table query on the supplied database or transaction.
-func (Check) Query(db *gorm.DB) CheckQuery {
+// ormMappingCheck shares scalar mappings across queries on this model.
+var ormMappingCheck = orm.PrepareModel(func(db *gorm.DB) orm.Table[Check, int64] {
 	t := orm.Model(db, "checks", "id", func(m *Check) *int64 { return &m.ID })
 	orm.Field(t, "monitor_id", func(m *Check) *int64 { return &m.MonitorID })
 	orm.Field(t, "status", func(m *Check) *string { return &m.Status })
-	return orm.Start(t, func(q orm.Query[Check, int64, CheckQuery]) CheckQuery { return CheckQuery{q} })
+	return t
+})
+
+// Query starts a table query on the supplied database or transaction.
+func (Check) Query(db *gorm.DB) CheckQuery {
+	return orm.Start(ormMappingCheck(db), func(q orm.Query[Check, int64, CheckQuery]) CheckQuery { return CheckQuery{q} })
 }
 
 // WithMonitor selects the relationship and any requested descendants.
@@ -49,8 +54,8 @@ type MonitorQuery struct {
 	orm.Query[Monitor, int64, MonitorQuery]
 }
 
-// Query starts a table query on the supplied database or transaction.
-func (Monitor) Query(db *gorm.DB) MonitorQuery {
+// ormMappingMonitor shares scalar mappings across queries on this model.
+var ormMappingMonitor = orm.PrepareModel(func(db *gorm.DB) orm.Table[Monitor, int64] {
 	t := orm.Model(db, "monitors", "id", func(m *Monitor) *int64 { return &m.ID })
 	orm.Field(t, "name", func(m *Monitor) *string { return &m.Name })
 	orm.DefaultField(t, "enabled", func(m *Monitor) *bool { return &m.Enabled })
@@ -58,7 +63,12 @@ func (Monitor) Query(db *gorm.DB) MonitorQuery {
 	orm.Field(t, "owner_id", func(m *Monitor) **int64 { return &m.OwnerID })
 	orm.MapUpdate[MonitorMaintenanceUpdate](t)
 	orm.MapUpdate[MonitorStatusUpdate](t)
-	return orm.Start(t, func(q orm.Query[Monitor, int64, MonitorQuery]) MonitorQuery { return MonitorQuery{q} })
+	return t
+})
+
+// Query starts a table query on the supplied database or transaction.
+func (Monitor) Query(db *gorm.DB) MonitorQuery {
+	return orm.Start(ormMappingMonitor(db), func(q orm.Query[Monitor, int64, MonitorQuery]) MonitorQuery { return MonitorQuery{q} })
 }
 
 // ORMColumns maps the selected Monitor fields to their database columns.
@@ -104,13 +114,18 @@ type NoteQuery struct {
 	orm.Query[Note, int64, NoteQuery]
 }
 
-// Query starts a table query on the supplied database or transaction.
-func (Note) Query(db *gorm.DB) NoteQuery {
+// ormMappingNote shares scalar mappings across queries on this model.
+var ormMappingNote = orm.PrepareModel(func(db *gorm.DB) orm.Table[Note, int64] {
 	t := orm.Model(db, "notes", "id", func(m *Note) *int64 { return &m.ID })
 	orm.Field(t, "owner_id", func(m *Note) *int64 { return &m.OwnerID })
 	orm.Field(t, "owner_kind", func(m *Note) *string { return &m.OwnerKind })
 	orm.Field(t, "body", func(m *Note) *string { return &m.Body })
-	return orm.Start(t, func(q orm.Query[Note, int64, NoteQuery]) NoteQuery { return NoteQuery{q} })
+	return t
+})
+
+// Query starts a table query on the supplied database or transaction.
+func (Note) Query(db *gorm.DB) NoteQuery {
+	return orm.Start(ormMappingNote(db), func(q orm.Query[Note, int64, NoteQuery]) NoteQuery { return NoteQuery{q} })
 }
 
 // WithCheck selects the relationship and any requested descendants.

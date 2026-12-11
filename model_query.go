@@ -23,6 +23,25 @@ func Start[M any, K comparable, Q any](t Table[M, K], wrap func(Query[M, K, Q]) 
 	return wrap(Query[M, K, Q]{Table: t, wrap: wrap})
 }
 
+// PrepareModel builds a scalar mapping once for generated query constructors.
+// The builder receives a nil database and must only declare the model and its fields.
+// Each call to the returned function binds an independent table to the supplied database or transaction.
+func PrepareModel[M any, K comparable](build func(*gorm.DB) Table[M, K]) func(*gorm.DB) Table[M, K] {
+	template := build(nil)
+	return func(db *gorm.DB) Table[M, K] {
+		mapping := *template.layout
+		mapping.db = db
+		mapping.source = func(ctx context.Context) (*gorm.DB, error) { return db, ctx.Err() }
+		// Clipping lets callers extend their own mappings without writing into shared capacity.
+		mapping.cols = slices.Clip(mapping.cols)
+		mapping.updates = slices.Clip(mapping.updates)
+		t := template
+		t.layout = &mapping
+		t.key.table = &mapping
+		return t
+	}
+}
+
 // Model binds the primary key and table used by both root queries and association reads.
 func Model[M any, K Key](db *gorm.DB, name, key string, id func(*M) *K) Table[M, K] {
 	t := Define(func(ctx context.Context) (*gorm.DB, error) { return db, ctx.Err() }, name, key, id)

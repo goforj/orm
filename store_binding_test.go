@@ -86,3 +86,30 @@ func TestStoreHasManyFallback(t *testing.T) {
 	children.RequireMapping("Parent.Children")
 	inverse.RequireMapping("Child.Parent")
 }
+
+// TestPreparedModelIsolation verifies query-specific connections, key ownership and mapping extensions.
+func TestPreparedModelIsolation(t *testing.T) {
+	type row struct{ ID, A, B, C int64 }
+	open := PrepareModel(func(db *gorm.DB) Table[row, int64] {
+		table := Model(db, "rows", "id", func(r *row) *int64 { return &r.ID })
+		Field(table, "a", func(r *row) *int64 { return &r.A })
+		Field(table, "b", func(r *row) *int64 { return &r.B })
+		return table
+	})
+	firstDB, secondDB := new(gorm.DB), new(gorm.DB)
+	first, second := open(firstDB), open(secondDB)
+	for _, binding := range []struct {
+		table Table[row, int64]
+		db    *gorm.DB
+	}{{first, firstDB}, {second, secondDB}} {
+		db, err := binding.table.keySource(t.Context())
+		if err != nil || db != binding.db || binding.table.Primary().table != binding.table.layout {
+			t.Fatalf("incorrect connection or key binding: %v", err)
+		}
+	}
+	Field(first, "extra_first", func(r *row) *int64 { return &r.C })
+	Field(second, "extra_second", func(r *row) *int64 { return &r.C })
+	if !first.layout.hasColumn("extra_first") || !second.layout.hasColumn("extra_second") || len(open(firstDB).layout.cols) != 3 {
+		t.Fatal("extending a query modified another mapping")
+	}
+}
