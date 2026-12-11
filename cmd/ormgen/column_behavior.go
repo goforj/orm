@@ -57,7 +57,7 @@ func mapColumnBehavior(db *gorm.DB, m *model) error {
 			continue
 		}
 		for i, f := range m.Fields {
-			if f.Kind == "scalar" && f.SQL == row.Name && f.Name != "ID" {
+			if f.Kind == "scalar" && f.SQL == row.Name && f.SQL != m.KeySQL {
 				if f.Mapper == "SoftDeleteField" {
 					if row.IsComputed {
 						return fmt.Errorf("%s.%s: soft deletion requires a writable timestamp", m.Name, f.Name)

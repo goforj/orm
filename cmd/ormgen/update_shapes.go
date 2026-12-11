@@ -87,6 +87,17 @@ func sortedUpdateNames(structs map[string]*ast.TypeSpec) []string {
 	return names
 }
 
+// writableField mirrors the runtime's update guard while sync still has the model declaration.
+func (m *model) writableField(col field) bool {
+	if col.Kind != "scalar" || col.Mapper == "SoftDeleteField" || col.Mapper == "GeneratedField" {
+		return false
+	}
+	if len(m.KeyParts) == 0 {
+		return col.SQL != m.KeySQL
+	}
+	return !slices.ContainsFunc(m.KeyParts, func(part field) bool { return part.SQL == col.SQL })
+}
+
 // updateFields flattens value embeddings and verifies their leaves against the mapped model.
 func updateFields(fset *token.FileSet, file *ast.File, structs map[string]*ast.TypeSpec, m *model, name string, active map[string]bool) ([]field, error) {
 	ts := structs[name]
@@ -129,7 +140,7 @@ func updateFields(fset *token.FileSet, file *ast.File, structs map[string]*ast.T
 					return nil, fmt.Errorf("%s conflicts with generated method ORMColumns", name)
 				}
 				col, ok := m.fieldNamed(id.Name)
-				if !ok || col.Kind != "scalar" || col.Mapper == "SoftDeleteField" || id.Name == "ID" {
+				if !ok || !m.writableField(col) {
 					return nil, fmt.Errorf("%s is not a writable field of %s", id.Name, m.Name)
 				}
 				if spelling != col.Type {
