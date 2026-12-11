@@ -415,14 +415,20 @@ func (t Table[M, K]) InsertMany(ctx context.Context, rows []M) error {
 	return nil
 }
 
-// insertRow uses the write connection that owns the generated ID.
-func (t Table[M, K]) insertRow(ctx context.Context, db *gorm.DB, row *M) error {
+// recordValues projects persisted scalar fields, excluding the primary key and related models.
+func (t Table[M, K]) recordValues(row *M) map[string]any {
 	values := make(map[string]any, len(t.layout.cols))
 	for _, c := range t.layout.cols {
 		if c.name != t.key.name {
 			values[c.name] = c.value(row)
 		}
 	}
+	return values
+}
+
+// insertRow uses the write connection that owns the generated ID.
+func (t Table[M, K]) insertRow(ctx context.Context, db *gorm.DB, row *M) error {
+	values := t.recordValues(row)
 	insert := db.WithContext(ctx).Table(t.layout.name)
 	if db.Dialector.Name() == "mysql" {
 		result := gorm.WithResult()
