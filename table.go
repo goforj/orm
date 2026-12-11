@@ -173,7 +173,7 @@ func mapField[M any, K comparable, V any](t Table[M, K], name string, ref func(*
 			panic("orm: duplicate column " + name)
 		}
 	}
-	t.layout.cols = append(t.layout.cols, columnMap[M]{behavior, name, func(m *M) any { return ref(m) }, func(m *M) any { return *ref(m) }})
+	t.layout.cols = append(t.layout.cols, columnMap[M]{behavior, name, func(m *M) any { return scanDestination(ref(m)) }, func(m *M) any { return *ref(m) }})
 	return Column[M, V]{t.layout, name, ref}
 }
 

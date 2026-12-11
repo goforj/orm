@@ -123,7 +123,7 @@ func resolveDeclaredKeys(db *gorm.DB, m *model) error {
 		}
 		scalar, err := scalarType(col)
 		if m.stringKey(want) {
-			if err != nil || strings.TrimPrefix(scalar, "*") != "string" {
+			if err != nil || !textKeyColumn(col) {
 				return m.keyError(name, fmt.Errorf("relationship column %s.%s must be text", m.SQL, col.Name()))
 			}
 		} else if err != nil || strings.TrimPrefix(scalar, "*") != "int64" {
@@ -178,7 +178,7 @@ func declaredKeys(db *gorm.DB, child *model, declarations []declaredLink, rows [
 		}
 		scalar, err := scalarType(cols[idx])
 		if parent.stringKey(parent.Key) {
-			if err != nil || strings.TrimPrefix(scalar, "*") != "string" {
+			if err != nil || !textKeyColumn(cols[idx]) {
 				return nil, fmt.Errorf("%s.%s: relationship column %s.%s must be text", parent.Name, decl.name, child.SQL, column)
 			}
 		} else if err != nil || strings.TrimPrefix(scalar, "*") != "int64" {
@@ -194,7 +194,7 @@ func declaredKeys(db *gorm.DB, child *model, declarations []declaredLink, rows [
 				return nil, fmt.Errorf("missing discriminator column %s.%s", child.SQL, field.SQL)
 			}
 			typ, err := scalarType(cols[col])
-			if err != nil || typ != "string" {
+			if err != nil || typ != "string" || !textKeyColumn(cols[col]) {
 				return nil, fmt.Errorf("%s.%s must be a non-null string column", child.SQL, field.SQL)
 			}
 			for _, fk := range rows {

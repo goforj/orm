@@ -232,6 +232,10 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 					}
 				case *ast.ArrayType:
 					el, ok := t.Elt.(*ast.Ident)
+					if ok && t.Len == nil && (el.Name == "byte" || el.Name == "uint8") {
+						col.Type = "[]" + el.Name
+						break
+					}
 					if !ok || t.Len != nil || tables[el.Name] == "" {
 						return nil, fmt.Errorf("unsupported collection %s.%s", name, n)
 					}

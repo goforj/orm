@@ -9,7 +9,7 @@ import (
 
 // TestInspect rejects inputs the POC cannot map without guessing.
 func TestInspect(t *testing.T) {
-	const src = "package fixture; type A struct { ID int64; ParentID int64 }; type B struct { ID int64; Data []byte }; type C struct { Name string }"
+	const src = "package fixture; type A struct { ID int64; ParentID int64 }; type B struct { ID int64; Data []int }; type C struct { Name string }"
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "models.go", src, 0)
 	if err != nil {

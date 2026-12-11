@@ -59,7 +59,7 @@ func Project[T, M any, K comparable](ctx context.Context, source projectionSourc
 		var item T
 		value := reflect.ValueOf(&item).Elem()
 		for i, name := range names {
-			dest[i] = stmt.Schema.FieldsByDBName[name].ReflectValueOf(ctx, value).Addr().Interface()
+			dest[i] = scanDestination(stmt.Schema.FieldsByDBName[name].ReflectValueOf(ctx, value).Addr().Interface())
 		}
 		if err := rows.Scan(dest...); err != nil {
 			return nil, err
@@ -129,7 +129,7 @@ func scalarPage[T, M any, K comparable](ctx context.Context, q Reader[M, K], col
 	result := []T{}
 	for rows.Next() {
 		var v T
-		if err := rows.Scan(&v); err != nil {
+		if err := rows.Scan(scanDestination(&v)); err != nil {
 			return nil, err
 		}
 		result = append(result, v)
@@ -185,6 +185,6 @@ func aggregate[T, M any, K comparable](ctx context.Context, q Reader[M, K], func
 		}
 		return result, gorm.ErrRecordNotFound
 	}
-	err = rows.Scan(&result)
+	err = rows.Scan(scanDestination(&result))
 	return result, err
 }

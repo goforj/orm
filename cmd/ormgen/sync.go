@@ -80,14 +80,26 @@ func schemaCommand(command string, args []string) error {
 	return syncMappings(db, *root, queries)
 }
 
+// textKeyColumn restricts string identities to columns with text or UUID equality semantics.
+func textKeyColumn(col gorm.ColumnType) bool {
+	switch strings.ToUpper(strings.Split(col.DatabaseTypeName(), "(")[0]) {
+	case "UUID", "TEXT", "VARCHAR", "CHAR", "CHARACTER VARYING":
+		return true
+	}
+	return false
+}
+
 // scalarType gives scaffolding and newly declared relationship columns the same Go representation.
 func scalarType(col gorm.ColumnType) (string, error) {
 	typ := ""
 	switch strings.ToUpper(strings.Split(col.DatabaseTypeName(), "(")[0]) {
 	case "TINYINT", "MEDIUMINT", "SMALLINT", "INT", "INTEGER", "BIGINT", "INT2", "INT4", "INT8":
 		typ = "int64"
-	case "UUID", "TEXT", "VARCHAR", "CHAR", "CHARACTER VARYING":
+	case "DECIMAL", "NUMERIC", "JSON", "JSONB", "UUID", "TEXT", "VARCHAR", "CHAR", "CHARACTER VARYING":
 		typ = "string"
+	case "BINARY", "VARBINARY", "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BYTEA":
+		// A nil byte slice represents SQL NULL and an empty slice represents an empty value.
+		return "[]byte", nil
 	case "TIMESTAMP", "TIMESTAMPTZ", "DATETIME", "TIMESTAMP WITHOUT TIME ZONE", "TIMESTAMP WITH TIME ZONE":
 		typ = "time.Time"
 	case "BOOL", "BOOLEAN":
@@ -146,7 +158,7 @@ func scaffold(db *gorm.DB, dir, table, name string) error {
 				fieldName = "ID"
 			}
 			typ = strings.TrimPrefix(typ, "*")
-			if typ != "string" && typ != "int64" {
+			if !textKeyColumn(col) && typ != "int64" {
 				return fmt.Errorf("%s needs an integer or string primary key", table)
 			}
 		} else if len(keys) == 1 && fieldName == "ID" {
