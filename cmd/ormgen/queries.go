@@ -40,9 +40,16 @@ type {{.Name}}Query struct {orm.Query[{{.Name}},{{.Key}},{{.Name}}Query]}
 func ({{.Name}}) Query(db *gorm.DB) {{.Name}}Query {
 	t := orm.Model(db, {{printf "%q" .SQL}},{{printf "%q" .KeySQL}},func(m *{{.Name}})*{{.Key}}{return &m.ID})
 	{{range .Fields}}{{if and (eq .Kind "scalar") (ne .Name "ID")}}orm.Field(t,{{printf "%q" .SQL}},func(m *{{$m.Name}})*{{.Type}}{return &m.{{.Name}}})
-	{{end}}{{end}}return orm.Start(t,func(q orm.Query[{{.Name}},{{.Key}},{{.Name}}Query]) {{.Name}}Query {return {{.Name}}Query{q}})
+	{{end}}{{end}}{{range .Updates}}orm.MapUpdate[{{.Name}}](t)
+ {{end}}return orm.Start(t,func(q orm.Query[{{.Name}},{{.Key}},{{.Name}}Query]) {{.Name}}Query {return {{.Name}}Query{q}})
 }
-{{range .QueryLinks}}{{$name := .Field}}{{$target := .Child}}{{$key := .ChildKey}}{{if .Inverse}}{{$target = .Parent}}{{$key = .ParentKey}}{{end}}
+{{range .Updates}}
+// ORMColumns maps the selected {{ $m.Name }} fields to their database columns.
+func(v {{.Name}}) ORMColumns(m *{{$m.Name}}) map[string]any {
+ {{range .Fields}}m.{{.Name}}=v.{{.Name}}
+ {{end}}return map[string]any{ {{range .Fields}}{{printf "%q" .SQL}}:m.{{.Name}},{{end}} }
+}
+{{end}}{{range .QueryLinks}}{{$name := .Field}}{{$target := .Child}}{{$key := .ChildKey}}{{if .Inverse}}{{$target = .Parent}}{{$key = .ParentKey}}{{end}}
 // With{{$name}} selects the relationship and any requested descendants.
 func ({{$m.Name}}) With{{$name}}(children ...orm.Load[{{$target}},{{$key}}]) orm.Load[{{$m.Name}},{{$m.Key}}] {
 	return orm.{{if .Inverse}}ParentPath[{{.Child}},{{.ChildKey}}]{{else if .KindField}}MorphManyPath{{else if .Unique}}OnePath{{else}}ManyPath{{end}}("{{$name}}",{{printf "%q" .Column}},{{if and .KindField (not .Inverse)}}{{printf "%q" .KindColumn}},{{printf "%q" .KindValue}},{{end}}{{$target}}.Query,

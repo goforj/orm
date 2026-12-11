@@ -54,8 +54,25 @@ func (Monitor) Query(db *gorm.DB) MonitorQuery {
 	t := orm.Model(db, "monitors", "id", func(m *Monitor) *int64 { return &m.ID })
 	orm.Field(t, "name", func(m *Monitor) *string { return &m.Name })
 	orm.Field(t, "enabled", func(m *Monitor) *bool { return &m.Enabled })
+	orm.Field(t, "last_status", func(m *Monitor) *string { return &m.LastStatus })
 	orm.Field(t, "owner_id", func(m *Monitor) **int64 { return &m.OwnerID })
+	orm.MapUpdate[MonitorMaintenanceUpdate](t)
+	orm.MapUpdate[MonitorStatusUpdate](t)
 	return orm.Start(t, func(q orm.Query[Monitor, int64, MonitorQuery]) MonitorQuery { return MonitorQuery{q} })
+}
+
+// ORMColumns maps the selected Monitor fields to their database columns.
+func (v MonitorMaintenanceUpdate) ORMColumns(m *Monitor) map[string]any {
+	m.LastStatus = v.LastStatus
+	m.Enabled = v.Enabled
+	m.OwnerID = v.OwnerID
+	return map[string]any{"last_status": m.LastStatus, "enabled": m.Enabled, "owner_id": m.OwnerID}
+}
+
+// ORMColumns maps the selected Monitor fields to their database columns.
+func (v MonitorStatusUpdate) ORMColumns(m *Monitor) map[string]any {
+	m.LastStatus = v.LastStatus
+	return map[string]any{"last_status": m.LastStatus}
 }
 
 // WithChecks selects the relationship and any requested descendants.

@@ -25,6 +25,30 @@ for _, monitor := range monitors {
 }
 ```
 
+The quick start calls [`RecordCheck`](examples/dashboard/uptime/check.go) to insert each observation and update the monitor's status in one GORM transaction. Both model queries use the callback's `tx`. A failed status update rolls back the observation.
+
+### Update by IDs or condition
+
+Declare a struct beside the model with the fields this operation writes. Name it after the model and end the name with `Update`. For example, in the uptime package:
+
+```go
+type MonitorStatusUpdate struct {
+	LastStatus string
+}
+```
+
+Run `ormgen sync` in model-query mode after changing the declaration. The generator checks the fields against the model and uses its existing column mappings. A struct can embed another local struct by value.
+
+```go
+changes := uptime.MonitorStatusUpdate{LastStatus: ""}
+
+affected, err := uptime.Monitor{}.Query(db).
+	Where("id IN ?", monitorIDs).
+	Update(ctx, changes)
+```
+
+This clears the status of the matching monitors in one SQL statement. Every declared field is written, including zero, false, and nil. Fields absent from the struct keep their stored values. An empty ID slice affects zero rows. Chain `Where` calls to narrow the selection. An unfiltered update or a query with a limit, ordering, or preloads returns an error.
+
 ## API
 
 | Category | Functions |
@@ -53,7 +77,7 @@ For PostgreSQL, set `ORM_DATABASE` to the DSN and add `-driver postgres`. Each m
 
 ## Development status
 
-Private development preview. The current runtime supports single, generated 64-bit integer primary keys. A requested reference to a missing parent returns an error. Test a port's writes and callbacks against the existing application. See the [design and migration notes](docs/prototype.md).
+Private development preview. The current runtime supports a single generated integer primary key mapped to an `int64` model field. A requested reference to a missing parent returns an error. Test a port's writes and callbacks against the existing application. See the [design and migration notes](docs/prototype.md).
 
 ## Examples and development
 

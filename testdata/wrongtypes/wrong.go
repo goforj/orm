@@ -31,3 +31,8 @@ func wrongBatchKeys(ctx context.Context, s *models.Store) {
 func wrongCheckPath(q uptime.Monitor) {
 	q.WithChecks(uptime.Note{}.WithCheck())
 }
+
+// wrongUpdate passes monitor changes to a check query.
+func wrongUpdate(ctx context.Context, q uptime.CheckQuery) {
+	_, _ = q.Update(ctx, uptime.MonitorStatusUpdate{})
+}

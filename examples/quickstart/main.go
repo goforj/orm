@@ -24,13 +24,15 @@ func run(ctx context.Context) error {
 	}
 	defer pool.Close()
 	pool.SetMaxOpenConns(1)
-	for _, stmt := range []string{dashboard.Schema,
-		"INSERT INTO monitors (id, name, enabled) VALUES (1, 'Checkout', TRUE)",
-		"INSERT INTO checks (id, monitor_id, status) VALUES (1, 1, 'up')",
-	} {
-		if err := db.Exec(stmt).Error; err != nil {
-			return err
-		}
+	if err := db.Exec(dashboard.Schema).Error; err != nil {
+		return err
+	}
+	monitor := uptime.Monitor{Name: "Checkout", Enabled: true}
+	if err := monitor.Query(db).Insert(ctx, &monitor); err != nil {
+		return err
+	}
+	if err := uptime.RecordCheck(ctx, db, monitor.ID, "up"); err != nil {
+		return err
 	}
 	// readme:begin query
 	monitors, err := uptime.Monitor{}.Query(db).
