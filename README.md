@@ -350,6 +350,16 @@ func (Monitor) Relationships(r orm.Relationships) {
 
 Run sync and replace `db.Preload("Checks").Find(&monitors)` with `Monitor{}.Query(db).WithChecks().All(ctx)`. Compare the owner IDs and related IDs on existing records, including an owner with no children. For writes, also verify defaults, zero values, NULL, callbacks and rollback before switching callers. Keep tags required by remaining native GORM queries. Once every consumer of a YAML entry has migrated, remove the entry. Delete the YAML file and its generator configuration when the last consumer has moved.
 
+### Diagnose a slow preload
+
+Install the dashboard's `LogModelReads` callback once, when opening the pool, to record the SQL template and duration of each model SELECT. A monitor page with `WithChecks()` produces a root read and a batched check read. Look for the table in the slow entry and count the statements for the request. The callback passes the request context to `slog`, so an application handler can attach its trace ID. [Read logger](examples/dashboard/diagnostics.go)
+
+Use placeholders for values. The callback reads the statement before interpolation and omits driver error text, which can contain field values. SQL literals written directly into a query remain visible. Configure GORM’s own logger separately if it also writes to your logs.
+
+The SQL timer ends when the driver returns the cursor. For time spent scanning and attaching records, capture a Go execution trace with `go test -trace trace.out` and inspect it with `go tool trace trace.out`. Model preloads appear as regions such as `orm.preload monitors.Checks`. Nested regions show how much of a parent preload was spent loading its descendants.
+
+Use `errors.Is(err, gorm.ErrRecordNotFound)` for missing records. Open GORM with `TranslateError: true` to match unique constraint failures with `gorm.ErrDuplicatedKey`. A deadline while waiting for the pool matches `context.DeadlineExceeded`. A closed dedicated SQL connection returns `sql.ErrConnDone`. Other connection failures retain their driver-specific errors. Inspect `pool.Stats()` on the pool from `db.DB()`: a rising `WaitCount` with all connections in use points to pool contention. [Three-driver diagnostics contract](examples/dashboard/diagnostics_test.go)
+
 ## Development status
 
 Development preview. Models support integer, string, and composite primary keys. A requested reference to a missing parent returns an error. Test a port's writes and callbacks against the existing application. See the [design and migration notes](docs/prototype.md).
