@@ -161,6 +161,22 @@ func (q Reader[M, K]) Offset(n int) Reader[M, K] {
 	return q
 }
 
+// page applies root pagination without modifying another branch of the query.
+func (q Reader[M, K]) page(db *gorm.DB) *gorm.DB {
+	root := db
+	if q.limit != nil {
+		root = db.Session(&gorm.Session{}).Limit(*q.limit)
+	}
+	if q.offset != nil {
+		root = root.Session(&gorm.Session{}).Offset(*q.offset)
+		// MySQL requires LIMIT when OFFSET appears, even for an otherwise unbounded page.
+		if *q.offset > 0 && root.Dialector.Name() == "mysql" && (q.limit == nil || *q.limit < 0) {
+			root = root.Limit(math.MaxInt)
+		}
+	}
+	return root
+}
+
 // All returns the ordered root records with their requested associations, using the primary key to resolve ties.
 func (q Reader[M, K]) All(ctx context.Context) ([]M, error) {
 	db, err := q.layout.source(ctx)
@@ -175,17 +191,7 @@ func (q Reader[M, K]) All(ctx context.Context) ([]M, error) {
 			return nil, errors.New("orm: relation belongs to another table")
 		}
 	}
-	root := db
-	if q.limit != nil {
-		root = db.Session(&gorm.Session{}).Limit(*q.limit)
-	}
-	if q.offset != nil {
-		root = root.Session(&gorm.Session{}).Offset(*q.offset)
-		// MySQL requires LIMIT when OFFSET appears, even for an otherwise unbounded page.
-		if *q.offset > 0 && root.Dialector.Name() == "mysql" && (q.limit == nil || *q.limit < 0) {
-			root = root.Limit(math.MaxInt)
-		}
-	}
+	root := q.page(db)
 	rows, err := read(ctx, root, q.layout, q.key.name, q.predicates, q.order...)
 	if err != nil {
 		return nil, err
@@ -302,6 +308,22 @@ func filteredTable[M any](ctx context.Context, db *gorm.DB, t *layout[M], ps []P
 	return query, nil
 }
 
+// ordered appends the key when the requested columns leave ties.
+func ordered[M any](query *gorm.DB, t *layout[M], key string, order []clause.OrderByColumn) (*gorm.DB, error) {
+	hasKey := false
+	for _, term := range order {
+		if !t.hasColumn(term.Column.Name) {
+			return nil, fmt.Errorf("orm: unknown order column %q on %s", term.Column.Name, t.name)
+		}
+		query = query.Order(term)
+		hasKey = hasKey || term.Column.Name == key
+	}
+	if !hasKey {
+		query = query.Order(clause.OrderByColumn{Column: clause.Column{Name: key}})
+	}
+	return query, nil
+}
+
 // read finishes scanning a cursor before a relationship uses the same connection.
 func read[M any](ctx context.Context, db *gorm.DB, t *layout[M], key string, ps []Predicate[M], order ...clause.OrderByColumn) ([]M, error) {
 	cols := make([]clause.Column, len(t.cols))
@@ -313,16 +335,9 @@ func read[M any](ctx context.Context, db *gorm.DB, t *layout[M], key string, ps 
 		return nil, err
 	}
 	query = query.Clauses(clause.Select{Columns: cols})
-	hasKey := false
-	for _, term := range order {
-		if !t.hasColumn(term.Column.Name) {
-			return nil, fmt.Errorf("orm: unknown order column %q on %s", term.Column.Name, t.name)
-		}
-		query = query.Order(term)
-		hasKey = hasKey || term.Column.Name == key
-	}
-	if !hasKey {
-		query = query.Order(clause.OrderByColumn{Column: clause.Column{Name: key}})
+	query, err = ordered(query, t, key, order)
+	if err != nil {
+		return nil, err
 	}
 	rows, err := query.Rows()
 	if err != nil {
