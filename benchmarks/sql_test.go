@@ -35,14 +35,26 @@ func sqlClient(ctx context.Context, db *gorm.DB) client {
 	bind := func(q string) string { return bindSQL(q, db.Dialector.Name() == "postgres") }
 	const fields = "id,name,enabled,last_status,owner_id"
 	const insert = "INSERT INTO monitors(name,enabled,last_status,owner_id) VALUES "
-	oneInsert := bind(insert + "(?,?,?,?) RETURNING id")
-	bulkInsert := bind(insert + strings.TrimSuffix(strings.Repeat("(?,?,?,?),", batchSize), ",") + " RETURNING id")
+	mysql := db.Dialector.Name() == "mysql"
+	returning := " RETURNING id"
+	if mysql {
+		returning = ""
+	}
+	oneInsert := bind(insert + "(?,?,?,?)" + returning)
+	bulkInsert := bind(insert + strings.TrimSuffix(strings.Repeat("(?,?,?,?),", batchSize), ",") + returning)
 	update := bind("UPDATE monitors SET last_status=? WHERE id BETWEEN ? AND ?")
 	byID := bind("SELECT " + fields + " FROM monitors WHERE id=? ORDER BY id LIMIT 1")
 	page := bind("SELECT " + fields + " FROM monitors ORDER BY id LIMIT ?")
 	children := bind("SELECT id,monitor_id,status FROM checks WHERE monitor_id IN (" + strings.TrimSuffix(strings.Repeat("?,", batchSize), ",") + ") ORDER BY id")
 	return client{
 		insert: func() (int64, error) {
+			if mysql {
+				res, err := tx.ExecContext(ctx, oneInsert, "new", true, "ready", nil)
+				if err != nil {
+					return 0, err
+				}
+				return res.LastInsertId()
+			}
 			var id int64
 			err := tx.QueryRowContext(ctx, oneInsert, "new", true, "ready", nil).Scan(&id)
 			return id, err
@@ -55,7 +67,7 @@ func sqlClient(ctx context.Context, db *gorm.DB) client {
 				m := &records[i]
 				args = append(args, m.Name, m.Enabled, m.LastStatus, m.OwnerID)
 			}
-			rows, err := tx.QueryContext(ctx, bulkInsert, args...)
+			rows, err := insertedIDs(ctx, tx, bulkInsert, args, mysql)
 			if err != nil {
 				return 0, err
 			}
@@ -120,6 +132,23 @@ func sqlClient(ctx context.Context, db *gorm.DB) client {
 			return int64(count), nil
 		},
 	}
+}
+
+// insertedIDs reads the keys actually assigned by the database on the sample's private table.
+func insertedIDs(ctx context.Context, tx *sql.Tx, query string, args []any, mysql bool) (*sql.Rows, error) {
+	if !mysql {
+		return tx.QueryContext(ctx, query, args...)
+	}
+	res, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	first, err := res.LastInsertId()
+	if err != nil {
+		return nil, err
+	}
+	// Only this connection writes the temporary table, so the suffix contains exactly this batch.
+	return tx.QueryContext(ctx, "SELECT id FROM monitors WHERE id >= ? ORDER BY id", first)
 }
 
 // loadChecks attaches children to the parents actually returned by the first query.

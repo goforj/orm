@@ -5,10 +5,12 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/glebarez/sqlite"
 	"github.com/goforj/orm/examples/dashboard/uptime"
+	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -90,6 +92,9 @@ func BenchmarkDatabase(b *testing.B) {
 		}
 	}
 	b.Run("db=sqlite", func(b *testing.B) { run(b, sqlite.Open(":memory:")) })
+	if dsn := os.Getenv("ORM_MYSQL_DSN"); dsn != "" {
+		b.Run("db=mysql", func(b *testing.B) { run(b, mysql.Open(dsn)) })
+	}
 	if dsn := os.Getenv("ORM_POSTGRES_DSN"); dsn != "" {
 		b.Run("db=postgres", func(b *testing.B) { run(b, postgres.Open(dsn)) })
 	}
@@ -107,6 +112,10 @@ func fixture(b *testing.B, db *gorm.DB) *gorm.DB {
 			b.Error(err)
 		}
 	})
+	if db.Dialector.Name() == "mysql" {
+		seedMySQL(b, tx)
+		return tx
+	}
 	key := "INTEGER PRIMARY KEY"
 	if tx.Dialector.Name() == "postgres" {
 		key = "BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY"
@@ -126,6 +135,38 @@ func fixture(b *testing.B, db *gorm.DB) *gorm.DB {
 		}
 	}
 	return tx
+}
+
+// seedMySQL uses connection-local tables and explicit seed IDs to avoid INSERT SELECT reserving extra auto-increment values.
+func seedMySQL(b *testing.B, tx *gorm.DB) {
+	b.Helper()
+	// MySQL preserves temporary table definitions across rollback on the reused connection.
+	b.Cleanup(func() {
+		if err := tx.Exec("DROP TEMPORARY TABLE IF EXISTS checks, monitors").Error; err != nil {
+			b.Error(err)
+		}
+	})
+	for _, ddl := range []string{
+		"CREATE TEMPORARY TABLE monitors (id BIGINT AUTO_INCREMENT PRIMARY KEY,name TEXT NOT NULL,enabled BOOLEAN NOT NULL,last_status TEXT NOT NULL,owner_id BIGINT)",
+		"CREATE TEMPORARY TABLE checks (id BIGINT AUTO_INCREMENT PRIMARY KEY,monitor_id BIGINT NOT NULL,status TEXT NOT NULL,INDEX checks_by_monitor(monitor_id))",
+	} {
+		if err := tx.Exec(ddl).Error; err != nil {
+			b.Fatal(err)
+		}
+	}
+	args := make([]any, 0, seedRows*2)
+	for id := 1; id <= seedRows; id++ {
+		args = append(args, id, id)
+	}
+	values := strings.TrimSuffix(strings.Repeat("(?, 'seed', TRUE, 'ready', ?),", seedRows), ",")
+	if err := tx.Exec("INSERT INTO monitors(id,name,enabled,last_status,owner_id) VALUES "+values, args...).Error; err != nil {
+		b.Fatal(err)
+	}
+	for range checksPerMonitor {
+		if err := tx.Exec("INSERT INTO checks(monitor_id,status) SELECT id,'ok' FROM monitors ORDER BY id").Error; err != nil {
+			b.Fatal(err)
+		}
+	}
 }
 
 // measure checks identities, affected rows and materialized results for every measured operation.

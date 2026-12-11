@@ -88,3 +88,24 @@ Five samples of 160 operations at runtime commit `e611392`, using Go 1.27.5 on t
 Single-row SQLite reads used 100 allocations through GoForj and 78 through native GORM. For the preloaded page, GoForj used 997 allocations and native GORM used 1,866. Bulk insert keeps its generated-ID and atomicity guarantees. GoForj used one data statement on PostgreSQL and 32 on SQLite. Timing varied between runs, particularly for single-row operations.
 
 To repeat the checkpoint, use the PostgreSQL benchmark command above with `-count=5`. It also runs the SQLite cases.
+
+### MySQL 8.4.13
+
+The same eight operations run against connection-local InnoDB tables. For the SQL bulk insert, the driver supplies the first generated ID and the benchmark reads the actual keys back from its private table in a second statement. GoForj obtains each row’s assigned key with an individual insert. Native GORM uses its batch create behavior with the server’s default auto-increment step. [Five-sample raw output](testdata/mysql-parity-m4-max.txt)
+
+| Operation | SQL µs | GORM µs | GoForj µs | SQL allocs | GORM allocs | GoForj allocs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Insert one | 146.9 | 118.8 | 118.9 | 10 | 59 | 85 |
+| Update one | 122.1 | 120.5 | 124.7 | 11 | 61 | 89 |
+| Select one | 123.3 | 128.0 | 123.3 | 30 | 81 | 101 |
+| Select 32 | 134.5 | 147.6 | 141.4 | 222 | 414 | 297 |
+| Update 32 | 166.9 | 179.4 | 176.7 | 11 | 61 | 89 |
+| Insert 32 in a loop | 4748.9 | 5317.4 | 5337.0 | 320 | 1,919 | 2,751 |
+| Bulk insert 32 | 410.5 | 245.0 | 5440.8 | 127 | 307 | 2,218 |
+| Load 32 parents and 96 children | 449.5 | 515.6 | 478.6 | 698 | 1,748 | 878 |
+
+To reproduce these medians, run the MySQL benchmark against a disposable local container.
+
+```sh
+./scripts/test-mysql -run '^$' -bench 'BenchmarkDatabase/db=mysql' -benchmem -benchtime=160x -count=5 -cpu=1 ./benchmarks
+```
