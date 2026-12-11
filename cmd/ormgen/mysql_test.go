@@ -36,6 +36,7 @@ func TestMySQLSchema(t *testing.T) {
 	definitions := []struct{ name, table, columns string }{
 		{"Monitor", parent, "label VARCHAR(100) NOT NULL"},
 		{"Profile", prefix + "profiles", "monitor_id BIGINT UNIQUE, reviewed_at DATETIME(6), FOREIGN KEY (monitor_id) REFERENCES " + parent + "(id)"},
+		{"Edge", prefix + "edges", "source_id BIGINT NOT NULL, target_id BIGINT NOT NULL"},
 		{"Check", prefix + "checks", "probe_ref BIGINT NOT NULL"},
 	}
 	for _, def := range definitions {
@@ -66,7 +67,7 @@ func TestMySQLSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := strings.Replace(string(code), "package monitoring", "package monitoring\nimport \"github.com/goforj/orm\"", 1)
-	source += "\nfunc (Monitor) Relationships(r orm.Relationships) { r.HasMany(Check{}.MonitorID) }\n"
+	source += "\nfunc (Monitor) Relationships(r orm.Relationships) { r.HasMany(Check{}.MonitorID); r.ManyToMany(Monitor{}, Edge{}.SourceID, Edge{}.TargetID, \"Peers\") }\n"
 	if err := os.WriteFile(monitorFile, []byte(source), 0644); err != nil {
 		t.Fatal(err)
 	}

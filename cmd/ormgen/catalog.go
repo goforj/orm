@@ -223,6 +223,7 @@ func inferRelationships(db *gorm.DB, models []model, known map[string]string, de
 		tables[models[i].SQL] = &models[i]
 	}
 	byChild := map[string][]declaredLink{}
+	constraints := map[string][]foreignKey{}
 	byName := map[string]*model{}
 	for i := range models {
 		byName[models[i].Name] = &models[i]
@@ -231,6 +232,9 @@ func inferRelationships(db *gorm.DB, models []model, known map[string]string, de
 		parent := byName[d.parent]
 		if parent == nil || byName[d.child] == nil {
 			return fmt.Errorf("%s: %s and %s must both be mapped models in this package", d.pos, d.parent, d.child)
+		}
+		if d.pivot != "" {
+			continue
 		}
 		byChild[d.child] = append(byChild[d.child], declaredLink{parent: parent, name: d.name, key: d.key, inverse: d.inverseName(), one: d.one, kindField: d.kindField, kindValue: d.kindValue})
 	}
@@ -253,6 +257,7 @@ func inferRelationships(db *gorm.DB, models []model, known map[string]string, de
 		if err != nil {
 			return err
 		}
+		constraints[child.Name] = rows
 		for _, fk := range rows {
 			parent := tables[fk.Target]
 			var key field
@@ -321,6 +326,48 @@ func inferRelationships(db *gorm.DB, models []model, known map[string]string, de
 			child.QueryLinks = append(child.QueryLinks, link)
 		}
 	}
+	for _, d := range declarations {
+		if d.pivot == "" {
+			continue
+		}
+		if err := addJoinPath(d, byName, constraints[d.pivot]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// addJoinPath resolves the join after catalog inference has supplied its scalar keys.
+func addJoinPath(d modelDeclaration, byName map[string]*model, constraints []foreignKey) error {
+	parent, child, pivot := byName[d.parent], byName[d.child], byName[d.pivot]
+	if pivot == nil {
+		return fmt.Errorf("%s: unmapped join model %s", d.pos, d.pivot)
+	}
+	from, ok := pivot.fieldNamed(d.sourceKey)
+	if !ok || from.Kind != "scalar" || from.Type != parent.Key {
+		return fmt.Errorf("%s: %s.%s must be a mapped %s key", d.pos, d.pivot, d.sourceKey, parent.Key)
+	}
+	to, ok := pivot.fieldNamed(d.targetKey)
+	if !ok || to.Kind != "scalar" || to.Type != child.Key {
+		return fmt.Errorf("%s: %s.%s must be a mapped %s key", d.pos, d.pivot, d.targetKey, child.Key)
+	}
+	for _, fk := range constraints {
+		expected := parent
+		switch fk.Column {
+		case to.SQL:
+			expected = child
+		case from.SQL:
+		default:
+			continue
+		}
+		if fk.Target != expected.SQL || (fk.TargetColumn != "" && fk.TargetColumn != expected.KeySQL) || fk.kindField != "" {
+			return fmt.Errorf("%s: join column %s.%s conflicts with target %s.%s", d.pos, pivot.SQL, fk.Column, expected.SQL, expected.KeySQL)
+		}
+	}
+	if err := ownedField(parent, field{Name: d.name, Type: child.Name, Kind: "many"}); err != nil {
+		return err
+	}
+	parent.QueryLinks = append(parent.QueryLinks, queryLink{Parent: parent.Name, Child: child.Name, Collection: d.name, ParentKey: parent.Key, ChildKey: child.Key, Pivot: pivot.Name, From: from, To: to})
 	return nil
 }
 

@@ -35,8 +35,16 @@ func TestGeneratedMySQL(t *testing.T) {
 	if err := profile.Query(db).Insert(ctx, &profile); err != nil {
 		t.Fatal(err)
 	}
-	row, err := m.Query(db).WithChecks(check.WithMonitor()).WithProfile().ByID(ctx, m.ID)
-	if err != nil || len(row.Checks) != 1 || row.Checks[0].ID != check.ID || row.Checks[0].Monitor == nil || row.Checks[0].Monitor.Label != m.Label || row.Profile == nil || row.Profile.ReviewedAt == nil || !row.Profile.ReviewedAt.Equal(when) {
+	peer := Monitor{Label: "other"}
+	if err := peer.Query(db).Insert(ctx, &peer); err != nil {
+		t.Fatal(err)
+	}
+	edge := Edge{SourceID: m.ID, TargetID: peer.ID}
+	if err := edge.Query(db).Insert(ctx, &edge); err != nil {
+		t.Fatal(err)
+	}
+	row, err := m.Query(db).WithPeers().WithChecks(check.WithMonitor()).WithProfile().ByID(ctx, m.ID)
+	if err != nil || len(row.Peers) != 1 || row.Peers[0].ID != peer.ID || len(row.Checks) != 1 || row.Checks[0].ID != check.ID || row.Checks[0].Monitor == nil || row.Checks[0].Monitor.Label != m.Label || row.Profile == nil || row.Profile.ReviewedAt == nil || !row.Profile.ReviewedAt.Equal(when) {
 		t.Fatal(row, err)
 	}
 	var staged Check

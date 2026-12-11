@@ -211,6 +211,19 @@ func ManyPath[P, C any, K, CK ~int64, Q interface{ tableHandle() Table[C, CK] }]
 	}, paths...)
 }
 
+// ThroughPath batches a collection through the join model on the root query's connection.
+func ThroughPath[P, C, J any, K, CK, JK ~int64, CQ interface{ tableHandle() Table[C, CK] }, JQ interface{ tableHandle() Table[J, JK] }](field string, open func(C, *gorm.DB) CQ, pivot func(J, *gorm.DB) JQ, from, to string, source func(*J) *K, target func(*J) *CK, set func(*P, []C), paths ...Load[C, CK]) Load[P, K] {
+	return PreloadField(field, func(parent Table[P, K]) (Table[C, CK], NestedRelation[P, C]) {
+		var record C
+		var link J
+		child := open(record, parent.layout.db).tableHandle()
+		join := pivot(link, parent.layout.db).tableHandle()
+		out := Collection(parent, set)
+		through(out, Column[J, K]{join.layout, from, source}, Column[J, CK]{join.layout, to, target}, child.Primary())
+		return child, out
+	}, paths...)
+}
+
 // MorphManyPath batches children by owner ID and restricts the query to the declared owner kind.
 func MorphManyPath[P, C any, K, CK ~int64, Q interface{ tableHandle() Table[C, CK] }](field, column, kindColumn, kind string, open func(C, *gorm.DB) Q, key func(*C) *K, set func(*P, []C), paths ...Load[C, CK]) Load[P, K] {
 	return PreloadField(field, func(parent Table[P, K]) (Table[C, CK], NestedRelation[P, C]) {
