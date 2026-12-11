@@ -196,6 +196,7 @@ type modelSite struct {
 // packageSource keeps original bytes so sync can preserve every handwritten declaration.
 type packageSource struct {
 	name         string
+	files        map[string]*ast.File
 	file         *ast.File
 	fset         *token.FileSet
 	names, cols  optionList
@@ -269,7 +270,7 @@ func readPackage(dir string) (*packageSource, error) {
 	for _, p := range packages {
 		pkg = p
 	}
-	p := &packageSource{fset: fset, name: pkg.Name, sites: map[string]modelSite{}, input: map[string][]byte{}, inlineFiles: map[string]bool{}}
+	p := &packageSource{fset: fset, name: pkg.Name, files: pkg.Files, sites: map[string]modelSite{}, input: map[string][]byte{}, inlineFiles: map[string]bool{}}
 	for path, f := range pkg.Files {
 		decls, err := modelDeclarations(fset, f)
 		if err != nil {
@@ -426,6 +427,15 @@ func planPackage(db *gorm.DB, dir string, p *packageSource, known map[string]str
 		return nil, err
 	}
 	queries = queries || len(p.declarations) > 0 || len(p.inlineFiles) > 0 || bytes.HasPrefix(oldQueries, []byte(syncHeader))
+	if queries {
+		for _, m := range models {
+			for _, file := range p.files {
+				if obj := file.Scope.Lookup(m.Name + "Patch"); obj != nil {
+					return nil, fmt.Errorf("%s: %sPatch already exists; schema sync requires this name for typed updates", p.fset.Position(obj.Pos()), m.Name)
+				}
+			}
+		}
+	}
 	if err := inferRelationships(db, models, known, p.declarations); err != nil {
 		return nil, err
 	}

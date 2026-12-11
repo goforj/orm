@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/glebarez/sqlite"
+	"github.com/goforj/orm"
 	"github.com/goforj/orm/examples/dashboard"
 	"github.com/goforj/orm/examples/dashboard/accounts"
 	"github.com/goforj/orm/examples/dashboard/uptime"
@@ -55,6 +56,7 @@ func openDashboard(t *testing.T, dialect gorm.Dialector) *gorm.DB {
 // checkDashboard exercises the dashboard and transaction workflows against independent schemas.
 func checkDashboard(t *testing.T, dialect gorm.Dialector) {
 	t.Helper()
+	t.Run("typed_patch", func(t *testing.T) { checkTypedPatch(t, openDashboard(t, dialect)) })
 	t.Run("record_check", func(t *testing.T) { checkRecordCheck(t, openDashboard(t, dialect)) })
 	db := openDashboard(t, dialect)
 	must := func(err error) {
@@ -271,5 +273,52 @@ func checkRecordCheck(t *testing.T, db *gorm.DB) {
 	monitor, err = (uptime.Monitor{}).Query(db).ByID(ctx, 1)
 	if err != nil || monitor.LastStatus != "up" {
 		t.Fatal(monitor, err)
+	}
+}
+
+// checkTypedPatch verifies that one bulk UPDATE preserves omitted fields and writes explicit zero and NULL values.
+func checkTypedPatch(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	ctx := t.Context()
+	if err := db.Exec("INSERT INTO users (id,name) VALUES (1,'Ada')").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO monitors (id,name,last_status,owner_id) VALUES (1,'API','up',1),(2,'DNS','down',1),(3,'Web','up',1)").Error; err != nil {
+		t.Fatal(err)
+	}
+	var writes int
+	if err := db.Callback().Update().After("gorm:update").Register("dashboard:patch_count", func(*gorm.DB) { writes++ }); err != nil {
+		t.Fatal(err)
+	}
+	q := uptime.Monitor{}.Query(db)
+	patch := uptime.MonitorPatch{LastStatus: orm.Set(""), Enabled: orm.Set(false), OwnerID: orm.Set[*int64](nil)}
+	if err := q.Patch(ctx, patch, []int64{1, 2, 404}...); err != nil {
+		t.Fatal(err)
+	}
+	if writes != 1 {
+		t.Fatalf("bulk patch issued %d updates", writes)
+	}
+	rows, err := q.All(ctx)
+	if err != nil || len(rows) != 3 {
+		t.Fatal(rows, err)
+	}
+	for i, name := range []string{"API", "DNS"} {
+		if m := rows[i]; m.Name != name || m.Enabled || m.OwnerID != nil || m.LastStatus != "" {
+			t.Fatal(m)
+		}
+	}
+	if m := rows[2]; m.Name != "Web" || !m.Enabled || m.OwnerID == nil || *m.OwnerID != 1 || m.LastStatus != "up" {
+		t.Fatal(m)
+	}
+	for _, err := range []error{q.Patch(ctx, patch), q.Patch(ctx, uptime.MonitorPatch{}, 1), q.Where("enabled = ?", true).Patch(ctx, patch, 3)} {
+		if err == nil {
+			t.Fatal("accepted an empty or scoped patch")
+		}
+	}
+	if writes != 1 {
+		t.Fatalf("invalid patch issued SQL: %d updates", writes)
+	}
+	if err := q.Patch(ctx, patch, 404); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatal(err)
 	}
 }

@@ -3,6 +3,8 @@
 package accounts
 
 import (
+	"context"
+
 	"github.com/goforj/orm"
 	"gorm.io/gorm"
 )
@@ -10,6 +12,18 @@ import (
 // UserQuery adds this model's named relationship methods to the shared ORM query.
 type UserQuery struct {
 	orm.Query[User, int64, UserQuery]
+}
+
+// UserPatch selects scalar fields for an update. Omitted fields keep their stored values.
+type UserPatch struct {
+	Name orm.Change[string]
+}
+
+// Patch updates the matching primary keys in one statement. It requires at least one ID and one selected field.
+func (q UserQuery) Patch(ctx context.Context, patch UserPatch, ids ...int64) error {
+	values := make(map[string]any)
+	patch.Name.Put(values, "name")
+	return q.UpdateIDs(ctx, ids, values)
 }
 
 // Query starts a table query on the supplied database or transaction.

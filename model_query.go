@@ -61,6 +61,15 @@ func (q Query[M, K, Q]) Limit(n int) Q {
 
 // Update writes the supplied scalar columns for one primary key, including zero and NULL.
 func (q Query[M, K, Q]) Update(ctx context.Context, id K, values map[string]any) error {
+	return q.UpdateIDs(ctx, []K{id}, values)
+}
+
+// UpdateIDs applies the same values to matching primary keys in one statement.
+// It returns gorm.ErrRecordNotFound if none match. An empty selection is an error.
+func (q Query[M, K, Q]) UpdateIDs(ctx context.Context, ids []K, values map[string]any) error {
+	if len(ids) == 0 {
+		return errors.New("orm: update requires a primary key")
+	}
 	if len(values) == 0 {
 		return errors.New("orm: update requires a column")
 	}
@@ -69,7 +78,7 @@ func (q Query[M, K, Q]) Update(ctx context.Context, id K, values map[string]any)
 			return fmt.Errorf("orm: invalid update column %q", name)
 		}
 	}
-	return q.Table.update(ctx, id, values)
+	return q.Table.update(ctx, ids, values)
 }
 
 // Load selects relationships on a model when composing a query.

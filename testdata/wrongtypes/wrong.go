@@ -4,6 +4,8 @@ package wrongtypes
 import (
 	"context"
 
+	"github.com/goforj/orm"
+
 	"github.com/goforj/orm/examples/dashboard/uptime"
 	"github.com/goforj/orm/examples/fieldless"
 	"github.com/goforj/orm/internal/testapp/models"
@@ -30,4 +32,11 @@ func wrongBatchKeys(ctx context.Context, s *models.Store) {
 // wrongCheckPath requests a relationship on a note where a check relationship is required.
 func wrongCheckPath(q uptime.Monitor) {
 	q.WithChecks(uptime.Note{}.WithCheck())
+}
+
+// wrongPatch uses a misspelled column, a value of the wrong type, and changes intended for another model.
+func wrongPatch(ctx context.Context, q uptime.MonitorQuery) {
+	_ = uptime.MonitorPatch{LastStats: orm.Set("up")}
+	_ = uptime.MonitorPatch{Enabled: orm.Set("yes")}
+	_ = q.Patch(ctx, uptime.CheckPatch{}, 1)
 }

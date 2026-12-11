@@ -14,6 +14,15 @@ From a private checkout, run `go run ./examples/quickstart`. The program creates
 
 The quick start calls [`RecordCheck`](examples/dashboard/uptime/check.go) to insert each observation and update the monitor's status in one GORM transaction. Both model queries use the callback's `tx`. A failed status update rolls back the observation.
 
+A generated patch takes the model's Go field names and types. To pause several monitors and clear their last status in one SQL update:
+
+```go
+changes := uptime.MonitorPatch{Enabled: orm.Set(false), LastStatus: orm.Set("")}
+err := uptime.Monitor{}.Query(db).Patch(ctx, changes, monitorIDs...)
+```
+
+Omit a field to keep its stored value. For a nullable field such as `OwnerID`, use `orm.Set[*int64](nil)` to write SQL NULL. `Patch` requires at least one primary key and returns `gorm.ErrRecordNotFound` if none match.
+
 ## API
 
 | Category | Functions |

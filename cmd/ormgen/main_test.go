@@ -90,6 +90,7 @@ func TestModelQueryConflicts(t *testing.T) {
 		model model
 		want  string
 	}{
+		{model{HasQueryPatch: true}, "MonitorQuery.Patch already exists"},
 		{model{HasTableMethods: true}, "store-based hooks"},
 		{model{Fields: []field{{Name: "Checks", Kind: "many"}}}, "HasMany declaration"},
 		{model{HasRelationships: true}, "store-based hooks"},

@@ -3,6 +3,8 @@
 package uptime
 
 import (
+	"context"
+
 	"github.com/goforj/orm"
 	"gorm.io/gorm"
 )
@@ -10,6 +12,20 @@ import (
 // CheckQuery adds this model's named relationship methods to the shared ORM query.
 type CheckQuery struct {
 	orm.Query[Check, int64, CheckQuery]
+}
+
+// CheckPatch selects scalar fields for an update. Omitted fields keep their stored values.
+type CheckPatch struct {
+	MonitorID orm.Change[int64]
+	Status    orm.Change[string]
+}
+
+// Patch updates the matching primary keys in one statement. It requires at least one ID and one selected field.
+func (q CheckQuery) Patch(ctx context.Context, patch CheckPatch, ids ...int64) error {
+	values := make(map[string]any)
+	patch.MonitorID.Put(values, "monitor_id")
+	patch.Status.Put(values, "status")
+	return q.UpdateIDs(ctx, ids, values)
 }
 
 // Query starts a table query on the supplied database or transaction.
@@ -49,6 +65,24 @@ type MonitorQuery struct {
 	orm.Query[Monitor, int64, MonitorQuery]
 }
 
+// MonitorPatch selects scalar fields for an update. Omitted fields keep their stored values.
+type MonitorPatch struct {
+	Name       orm.Change[string]
+	Enabled    orm.Change[bool]
+	LastStatus orm.Change[string]
+	OwnerID    orm.Change[*int64]
+}
+
+// Patch updates the matching primary keys in one statement. It requires at least one ID and one selected field.
+func (q MonitorQuery) Patch(ctx context.Context, patch MonitorPatch, ids ...int64) error {
+	values := make(map[string]any)
+	patch.Name.Put(values, "name")
+	patch.Enabled.Put(values, "enabled")
+	patch.LastStatus.Put(values, "last_status")
+	patch.OwnerID.Put(values, "owner_id")
+	return q.UpdateIDs(ctx, ids, values)
+}
+
 // Query starts a table query on the supplied database or transaction.
 func (Monitor) Query(db *gorm.DB) MonitorQuery {
 	t := orm.Model(db, "monitors", "id", func(m *Monitor) *int64 { return &m.ID })
@@ -86,6 +120,22 @@ func (q MonitorQuery) WithNotes(children ...orm.Load[Note, int64]) MonitorQuery 
 // NoteQuery adds this model's named relationship methods to the shared ORM query.
 type NoteQuery struct {
 	orm.Query[Note, int64, NoteQuery]
+}
+
+// NotePatch selects scalar fields for an update. Omitted fields keep their stored values.
+type NotePatch struct {
+	OwnerID   orm.Change[int64]
+	OwnerKind orm.Change[string]
+	Body      orm.Change[string]
+}
+
+// Patch updates the matching primary keys in one statement. It requires at least one ID and one selected field.
+func (q NoteQuery) Patch(ctx context.Context, patch NotePatch, ids ...int64) error {
+	values := make(map[string]any)
+	patch.OwnerID.Put(values, "owner_id")
+	patch.OwnerKind.Put(values, "owner_kind")
+	patch.Body.Put(values, "body")
+	return q.UpdateIDs(ctx, ids, values)
 }
 
 // Query starts a table query on the supplied database or transaction.
