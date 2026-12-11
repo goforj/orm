@@ -25,11 +25,13 @@ type TagCount struct {
 // TagCounts includes untagged monitors when minimum is zero.
 func TagCounts(ctx context.Context, db *gorm.DB, minimum int) ([]TagCount, error) {
 	var counts []TagCount
-	err := db.WithContext(ctx).Table("monitors AS m").
-		Select("m.id AS monitor_id, COUNT(mt.tag_id) AS tags").
-		Joins("LEFT JOIN monitor_tags AS mt ON mt.monitor_id = m.id").
-		Group("m.id").Having("COUNT(mt.tag_id) >= ?", minimum).
-		Order("m.id").Scan(&counts).Error
+	err := db.WithContext(ctx).Raw(`
+		SELECT m.id AS monitor_id, COUNT(mt.tag_id) AS tags
+		FROM monitors AS m
+		LEFT JOIN monitor_tags AS mt ON mt.monitor_id = m.id
+		GROUP BY m.id
+		HAVING COUNT(mt.tag_id) >= ?
+		ORDER BY m.id`, minimum).Scan(&counts).Error
 	if err != nil {
 		return nil, err
 	}

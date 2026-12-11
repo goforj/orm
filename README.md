@@ -115,6 +115,12 @@ page, err := tagged.OrderBy("name").Limit(20).All(ctx)
 
 `TaggedMonitors` joins tags inside an `EXISTS` condition. Each monitor occupies one place in the outer query. For reports with one result per group, use the same GORM connection or transaction. The dashboard's `TagCounts` report uses a left join to include untagged monitors and a bound `HAVING` condition to select a minimum tag count. [Query and report implementation](examples/dashboard/tags.go)
 
+### Run SQL reports and migrations
+
+Pass the same `tx` to model queries, `tx.Exec`, and `tx.Raw(...).Scan(&rows)` when a report must see uncommitted changes. Bind values with placeholders. The tag audit groups memberships by monitor and scans the result into a slice of `TagCount`. [SQL and result type](examples/dashboard/tags.go)
+
+Apply DDL with your existing migration tool. For a new scalar column, add the matching field to the application model, then run `ormgen sync -model-queries -dir ./internal` against the migrated schema. Sync refreshes the query bindings and discovers whether the database supplies a default. Handwritten model methods stay in the application file.
+
 ### Read selected columns
 
 Define a result struct with the columns the endpoint displays. The query below selects `id` and `name`, orders the matches, and returns a slice of summaries.

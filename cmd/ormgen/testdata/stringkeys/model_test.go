@@ -261,7 +261,7 @@ func TestSnapshotTypes(t *testing.T) {
 		t.Fatal(err)
 	}
 	legacy, err := q.First(ctx)
-	if err != nil || legacy.Amount != amount || legacy.Encoded.Label != "old" || legacy.Retired != nil || legacy.Extra != nil || !legacy.Captured.Equal(at) {
+	if err != nil || !legacy.IsOriginal() || legacy.Amount != amount || legacy.Encoded.Label != "old" || legacy.Retired != nil || legacy.Extra != nil || !legacy.Captured.Equal(at) {
 		t.Fatal(legacy, err)
 	}
 	change := SnapshotContentUpdate{Encoded: Envelope{Label: "new"}, Payload: `{"seq":2}`}
@@ -278,13 +278,14 @@ func TestSnapshotTypes(t *testing.T) {
 		t.Fatal(again, err)
 	}
 	again.ID = 0
+	again.Revision = 42
 	again.Extra = []byte{}
 	again.Retired = &at
-	if err := q.Insert(ctx, &again); err != nil {
+	if err := q.InsertWithDefaults(ctx, &again, "revision"); err != nil {
 		t.Fatal(err)
 	}
 	saved, err := q.ByID(ctx, again.ID)
-	if err != nil || saved.Extra == nil || len(saved.Extra) != 0 || saved.Retired == nil || !saved.Retired.Equal(at) {
+	if err != nil || !saved.IsOriginal() || saved.Extra == nil || len(saved.Extra) != 0 || saved.Retired == nil || !saved.Retired.Equal(at) {
 		t.Fatal(saved, err)
 	}
 	rawValues, err := orm.Values[[]byte](ctx, q.OrderBy("id"), "extra")
