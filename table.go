@@ -251,22 +251,33 @@ func (q Reader[M, K]) page(db *gorm.DB) *gorm.DB {
 
 // All returns the ordered root records with their requested associations, using the primary key to resolve ties.
 func (q Reader[M, K]) All(ctx context.Context) ([]M, error) {
+	rows, _, err := q.readPage(ctx, 0)
+	return rows, err
+}
+
+// readPage removes the extra cursor row before loading any relationships.
+func (q Reader[M, K]) readPage(ctx context.Context, visible int) ([]M, bool, error) {
 	db, err := q.layout.source(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := q.validateIncludes(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	root := q.page(db)
 	rows, err := readInto(ctx, root, q.layout, q.key.name, q.predicates, []M{}, q.order...)
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	more := visible > 0 && len(rows) > visible
+	if more {
+		clear(rows[visible:])
+		rows = rows[:visible:visible]
 	}
 	if err := q.loadRelations(ctx, db, rows); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return rows, nil
+	return rows, more, nil
 }
 
 // validateIncludes rejects invalid bindings before issuing any reads.

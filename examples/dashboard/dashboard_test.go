@@ -68,6 +68,7 @@ func checkDashboard(t *testing.T, dialect gorm.Dialector) {
 	t.Run("limits", func(t *testing.T) { checkLimits(t, openDashboard(t, dialect)) })
 	t.Run("deferred", func(t *testing.T) { checkDeferredLoads(t, openDashboard(t, dialect)) })
 	t.Run("diagnostics", func(t *testing.T) { checkDiagnostics(t, openDashboard(t, dialect)) })
+	t.Run("pages", func(t *testing.T) { checkPages(t, openDashboard(t, dialect)) })
 	t.Run("batches", func(t *testing.T) { checkBatches(t, openDashboard(t, dialect)) })
 	t.Run("tags", func(t *testing.T) { checkTagQueries(t, openDashboard(t, dialect)) })
 	t.Run("composition", func(t *testing.T) { checkFilterComposition(t, openDashboard(t, dialect)) })
