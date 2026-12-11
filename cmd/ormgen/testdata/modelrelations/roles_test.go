@@ -76,6 +76,16 @@ func TestRoleQueries(t *testing.T) {
 	if err := second.EditFollowing(tx).Attach(ctx, 2); err != nil {
 		t.Fatal(err)
 	}
+	counter.count = 0
+	ordered := User{}.WithFollowing(User{}.WithCreatedTickets()).OrderByDesc("id")
+	network, err := User{}.Query(tx.Session(&gorm.Session{Logger: counter})).With(ordered).All(ctx)
+	if err != nil || len(network) != 2 || len(network[0].Following) != 2 || network[0].Following[0].ID != 2 || network[0].Following[1].ID != 1 || len(network[0].Following[1].CreatedTickets) != 1 || counter.count != 4 {
+		t.Fatal(network, counter.count, err)
+	}
+	filtered, err := User{}.Query(tx).With(ordered.Where("id = ?", 1)).All(ctx)
+	if err != nil || len(filtered[0].Following) != 1 || filtered[1].Following == nil || len(filtered[1].Following) != 0 {
+		t.Fatal(filtered, err)
+	}
 	if err := links.Replace(ctx, 2, 99); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatal("missing target", err)
 	}
@@ -122,4 +132,21 @@ func TestRoleQueries(t *testing.T) {
 	if _, err := (User{}).Query(tx).WithProfile().ByID(ctx, 2); err == nil || !strings.Contains(err.Error(), "at most one") {
 		t.Fatal(err)
 	}
+	if err := tx.Exec("WITH RECURSIVE ids(i) AS (VALUES(3) UNION ALL SELECT i+1 FROM ids WHERE i<300) INSERT INTO users SELECT i FROM ids").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Exec("INSERT INTO follows(follower_id,followed_id) SELECT 1,id FROM users").Error; err != nil {
+		t.Fatal(err)
+	}
+	counter.count = 0
+	large, err := User{}.Query(tx.Session(&gorm.Session{Logger: counter})).With(User{}.WithFollowing().OrderByDesc("id")).ByID(ctx, 1)
+	if err != nil || len(large.Following) != 300 || counter.count != 3 {
+		t.Fatal(len(large.Following), counter.count, err)
+	}
+	for i, user := range large.Following {
+		if user.ID != int64(300-i) {
+			t.Fatalf("target %d has ID %d", i, user.ID)
+		}
+	}
+
 }

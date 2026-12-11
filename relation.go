@@ -13,6 +13,7 @@ import (
 // Relation is a model-specific association accepted by With.
 type Relation[M any] interface {
 	owner() *layout[M]
+	scoped(loadScope) Relation[M]
 	merge(Relation[M]) (Relation[M], bool)
 	load(context.Context, *gorm.DB, []M) error
 }
@@ -20,13 +21,13 @@ type Relation[M any] interface {
 // binding identifies a relationship across different requested preload paths.
 type binding[P, C any] struct {
 	table *layout[P]
-	fetch func(context.Context, *gorm.DB, []P, []Relation[C]) error
+	fetch func(context.Context, *gorm.DB, []P, childPlan[C]) error
 }
 
 // slot carries the requested children separately from the store's immutable binding.
 type slot[P, C any] struct {
 	*binding[P, C]
-	children []Relation[C]
+	childPlan[C]
 }
 
 // owner identifies a relationship declared on the query's table.
@@ -50,6 +51,7 @@ func (r *slot[P, C]) merge(other Relation[P]) (Relation[P], bool) {
 	}
 	next := *r
 	next.children = mergeRelations(next.children, child.plan().children)
+	next.scope = next.scope.merge(child.plan().scope)
 	return &next, true
 }
 
@@ -86,7 +88,7 @@ func (r *slot[P, C]) load(ctx context.Context, db *gorm.DB, rows []P) error {
 	if r.fetch == nil {
 		return errors.New("orm: relationship has no model declaration")
 	}
-	return r.fetch(ctx, db, rows, r.children)
+	return r.fetch(ctx, db, rows, r.childPlan)
 }
 
 // Many names a collection on the parent and retains its primary key type.
@@ -128,7 +130,7 @@ func HasMany[P, C any, K ~int64](m *Many[P, C, K], fk Column[C, K], inv *One[C, 
 
 // bindChildren loads a batch even when only the collection side was requested.
 func bindChildren[P, C any, K ~int64](m *Many[P, C, K], fk Column[C, K]) {
-	m.fetch = func(ctx context.Context, db *gorm.DB, parents []P, nested []Relation[C]) error {
+	m.fetch = func(ctx context.Context, db *gorm.DB, parents []P, nested childPlan[C]) error {
 		grouped, err := matches(ctx, db, parents, m.key, fk, nested)
 		if err != nil {
 			return err
@@ -146,7 +148,7 @@ func bindChildren[P, C any, K ~int64](m *Many[P, C, K], fk Column[C, K]) {
 
 // bindParent shares required inverse semantics between one-to-one and one-to-many.
 func bindParent[P, C any, K ~int64](inv *One[C, P], fk Column[C, K], primary Column[P, K]) {
-	inv.fetch = func(ctx context.Context, db *gorm.DB, children []C, nested []Relation[P]) error {
+	inv.fetch = func(ctx context.Context, db *gorm.DB, children []C, nested childPlan[P]) error {
 		grouped, err := matches(ctx, db, children, fk, primary, nested)
 		if err != nil {
 			return err
@@ -158,6 +160,10 @@ func bindParent[P, C any, K ~int64](inv *One[C, P], fk Column[C, K], primary Col
 				continue
 			}
 			parents := grouped[*id]
+			if len(parents) == 0 && len(nested.scope.where) > 0 {
+				inv.assign(&children[i], nil)
+				continue
+			}
 			if len(parents) != 1 {
 				return fmt.Errorf("orm: required %s.%s parent missing", fk.table.name, fk.name)
 			}
@@ -168,28 +174,19 @@ func bindParent[P, C any, K ~int64](inv *One[C, P], fk Column[C, K], primary Col
 }
 
 // matches fetches each distinct key once and stays below driver parameter limits.
-func matches[S, T any, SK, TK ~int64](ctx context.Context, db *gorm.DB, rows []S, from Column[S, SK], to Column[T, TK], nested []Relation[T], filters ...Predicate[T]) (map[TK][]T, error) {
+func matches[S, T any, SK, TK ~int64](ctx context.Context, db *gorm.DB, rows []S, from Column[S, SK], to Column[T, TK], nested childPlan[T], filters ...Predicate[T]) (map[TK][]T, error) {
 	keys := make([]TK, 0, len(rows))
 	for i := range rows {
 		if id := from.ref(&rows[i]); id != nil {
 			keys = append(keys, TK(*id))
 		}
 	}
-	for _, r := range nested {
-		if r.owner() != to.table {
-			return nil, errors.New("orm: nested relation belongs to another table")
-		}
-	}
-	related, err := readKeys(ctx, db, to, keys, filters)
+	related, err := readKeys(ctx, db, to, keys, append(filters, scopePredicates(db, to.table, nested.scope)...), nested.scope.order...)
 	if err != nil {
 		return nil, err
 	}
-	if len(related) > 0 {
-		for _, r := range nested {
-			if err := r.load(ctx, db, related); err != nil {
-				return nil, err
-			}
-		}
+	if err := nested.load(ctx, db, to.table, related); err != nil {
+		return nil, err
 	}
 	grouped := map[TK][]T{}
 	groupRows(grouped, related, to)
@@ -197,7 +194,7 @@ func matches[S, T any, SK, TK ~int64](ctx context.Context, db *gorm.DB, rows []S
 }
 
 // readKeys fetches each distinct key once, in batches below database parameter limits.
-func readKeys[M any, K ~int64](ctx context.Context, db *gorm.DB, column Column[M, K], ids []K, filters []Predicate[M]) ([]M, error) {
+func readKeys[M any, K ~int64](ctx context.Context, db *gorm.DB, column Column[M, K], ids []K, filters []Predicate[M], order ...clause.OrderByColumn) ([]M, error) {
 	seen := make(map[K]bool)
 	keys := make([]any, 0, len(ids))
 	for _, id := range ids {
@@ -209,7 +206,7 @@ func readKeys[M any, K ~int64](ctx context.Context, db *gorm.DB, column Column[M
 	var rows []M
 	for batch := range slices.Chunk(keys, 256) {
 		condition := Predicate[M]{column.table, clause.IN{Column: clause.Column{Name: column.name}, Values: batch}}
-		part, err := read(ctx, db, column.table, column.table.cols[0].name, append([]Predicate[M]{condition}, filters...))
+		part, err := read(ctx, db, column.table, column.table.cols[0].name, append([]Predicate[M]{condition}, filters...), order...)
 		if err != nil {
 			return nil, err
 		}
@@ -237,7 +234,7 @@ func HasOne[P, C any, K ~int64](out *One[P, C], primary Column[P, K], fk Column[
 
 // bindDependent enforces the optional single child when loading a unique foreign key.
 func bindDependent[P, C any, K ~int64](out *One[P, C], primary Column[P, K], fk Column[C, K]) {
-	out.fetch = func(ctx context.Context, db *gorm.DB, parents []P, nested []Relation[C]) error {
+	out.fetch = func(ctx context.Context, db *gorm.DB, parents []P, nested childPlan[C]) error {
 		grouped, err := matches(ctx, db, parents, primary, fk, nested)
 		if err != nil {
 			return err
@@ -268,8 +265,11 @@ func ManyToMany[A, B, J any, AK, BK ~int64](left *Many[A, B, AK], a Column[J, AK
 
 // through batches both hops and attaches records in join primary-key order.
 func through[A, B, J any, AK, BK ~int64](out *Many[A, B, AK], from Column[J, AK], to Column[J, BK], target Column[B, BK]) {
-	out.fetch = func(ctx context.Context, db *gorm.DB, parents []A, nested []Relation[B]) error {
-		links, err := matches(ctx, db, parents, out.key, from, nil)
+	out.fetch = func(ctx context.Context, db *gorm.DB, parents []A, nested childPlan[B]) error {
+		if len(nested.scope.order) > 0 {
+			return orderedThrough(ctx, db, parents, out, from, to, target, nested)
+		}
+		links, err := matches(ctx, db, parents, out.key, from, childPlan[J]{})
 		if err != nil {
 			return err
 		}
@@ -285,6 +285,9 @@ func through[A, B, J any, AK, BK ~int64](out *Many[A, B, AK], from Column[J, AK]
 			children := []B{}
 			for _, link := range links[*out.key.ref(&parents[i])] {
 				rows := targets[*to.ref(&link)]
+				if len(rows) == 0 && len(nested.scope.where) > 0 {
+					continue
+				}
 				if len(rows) != 1 {
 					return fmt.Errorf("orm: missing join target in %s", target.table.name)
 				}
@@ -301,7 +304,7 @@ func PolymorphicMany[P, C any, K, FK ~int64](out *Many[P, C, K], kind Predicate[
 	if out.table.store != foreign.table.store || kind.owner != foreign.table || out.fetch != nil {
 		panic("orm: conflicting polymorphic declaration")
 	}
-	out.fetch = func(ctx context.Context, db *gorm.DB, parents []P, nested []Relation[C]) error {
+	out.fetch = func(ctx context.Context, db *gorm.DB, parents []P, nested childPlan[C]) error {
 		grouped, err := matches(ctx, db, parents, out.key, foreign, nested, kind)
 		if err != nil {
 			return err
@@ -324,7 +327,7 @@ func Related[P, C any, K ~int64](ctx context.Context, parents []P, key Column[P,
 	if err != nil {
 		return nil, err
 	}
-	groups, err := matches(ctx, db, parents, key, foreign, nil)
+	groups, err := matches(ctx, db, parents, key, foreign, childPlan[C]{})
 	if err != nil {
 		return nil, err
 	}
@@ -352,13 +355,14 @@ type preloadPath[P, C, Q any] struct {
 	field    string
 	bind     func() (Q, NestedRelation[P, C])
 	children []Preload[Q, C]
+	scope    loadScope
 }
 
 // PreloadField identifies a generated relationship by its source table and Go field.
 func PreloadField[P, C, Child any, Parent interface{ queryLayout() *layout[P] }](field string, bind func(Parent) (Child, NestedRelation[P, C]), children ...Preload[Child, C]) Preload[Parent, P] {
 	children = slices.Clone(children)
 	return func(q Parent) Relation[P] {
-		return preloadPath[P, C, Child]{q.queryLayout(), field, func() (Child, NestedRelation[P, C]) { return bind(q) }, children}
+		return preloadPath[P, C, Child]{q.queryLayout(), field, func() (Child, NestedRelation[P, C]) { return bind(q) }, children, loadScope{}}
 	}
 }
 
@@ -375,6 +379,7 @@ func (p preloadPath[P, C, Q]) merge(other Relation[P]) (Relation[P], bool) {
 		return nil, false
 	}
 	p.children = append(slices.Clone(p.children), next.children...)
+	p.scope = p.scope.merge(next.scope)
 	return p, true
 }
 
@@ -385,7 +390,7 @@ func (p preloadPath[P, C, Q]) load(ctx context.Context, db *gorm.DB, rows []P) e
 	}
 	child, edge := p.bind()
 	if len(p.children) == 0 {
-		return edge.load(ctx, db, rows)
+		return edge.scoped(p.scope).load(ctx, db, rows)
 	}
 	nested := make([]Relation[C], len(p.children))
 	for i, selectChild := range p.children {
@@ -394,5 +399,5 @@ func (p preloadPath[P, C, Q]) load(ctx context.Context, db *gorm.DB, rows []P) e
 		}
 		nested[i] = selectChild(child)
 	}
-	return edge.With(nested[0], nested[1:]...).load(ctx, db, rows)
+	return edge.With(nested[0], nested[1:]...).scoped(p.scope).load(ctx, db, rows)
 }

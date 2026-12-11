@@ -35,13 +35,19 @@ func (q Query[M, K, Q]) Where(sql string, args ...any) Q {
 	if strings.TrimSpace(sql) == "" {
 		return q.wrap(q)
 	}
-	exprs := q.layout.db.Statement.BuildCondition(sql, slices.Clone(args)...)
-	if len(exprs) > 0 {
-		// Preserve the boundary of each filter regardless of whitespace around SQL operators.
-		group := clause.Expr{SQL: "(?\n)", Vars: []any{clause.And(exprs...)}}
-		q.Reader = q.Reader.Where(Predicate[M]{q.layout, group})
+	if condition := groupedCondition(q.layout.db, sql, slices.Clone(args)); condition != nil {
+		q.Reader = q.Reader.Where(Predicate[M]{q.layout, condition})
 	}
 	return q.wrap(q)
+}
+
+// groupedCondition preserves a filter's SQL boundary when callers combine it with an owner or tenant constraint.
+func groupedCondition(db *gorm.DB, sql string, args []any) clause.Expression {
+	exprs := db.Statement.BuildCondition(sql, args...)
+	if len(exprs) == 0 {
+		return nil
+	}
+	return clause.Expr{SQL: "(?\n)", Vars: []any{clause.And(exprs...)}}
 }
 
 // OrderBy sorts root records by a mapped column in ascending order.
