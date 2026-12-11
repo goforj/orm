@@ -1,0 +1,25 @@
+// Package uptime owns monitors and their check histories.
+package uptime
+
+import "github.com/goforj/orm"
+
+// Monitor describes an endpoint and its optional owner.
+type Monitor struct {
+	ID      int64
+	Name    string
+	Enabled bool
+	OwnerID *int64
+	//orm:begin relationships
+	Checks []Check
+	Notes  []Note
+	//orm:end relationships
+}
+
+// TableName identifies the table mapped by ormgen.
+func (Monitor) TableName() string { return "monitors" }
+
+// Relationships maps check history through the unconstrained monitor ID.
+func (Monitor) Relationships(r orm.Relationships) {
+	r.HasMany(Check{}.MonitorID)
+	r.MorphMany(Note{}.OwnerID, Note{}.OwnerKind, "monitor")
+}

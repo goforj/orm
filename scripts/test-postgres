@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+export POSTGRES_PASSWORD
+POSTGRES_PASSWORD=$(openssl rand -hex 24)
+instance=$(docker run -d --rm --tmpfs /var/lib/postgresql/data -e POSTGRES_PASSWORD -p 127.0.0.1::5432 postgres:16-alpine)
+trap 'docker rm -f "$instance" >/dev/null' EXIT
+port=$(docker port "$instance" 5432/tcp | cut -d: -f2)
+attempt=0
+until docker exec "$instance" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; do
+    attempt=$((attempt+1))
+    if [ "$attempt" -ge 60 ]; then echo 'Postgres did not become ready' >&2; exit 1; fi
+    sleep 1
+done
+PGPASSWORD="$POSTGRES_PASSWORD" ORM_POSTGRES_DSN="host=127.0.0.1 port=$port user=postgres dbname=postgres sslmode=disable" go test -count=1 -race -v ./...

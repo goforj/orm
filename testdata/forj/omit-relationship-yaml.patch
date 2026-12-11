@@ -1,0 +1,4 @@
+--- a/internal/forj/project_renderer.go
++++ b/internal/forj/project_renderer.go
+@@ -680 +679,0 @@
+-				".db-relationships.yaml.tmpl",

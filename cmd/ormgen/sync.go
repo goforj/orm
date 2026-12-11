@@ -1,0 +1,642 @@
+package main
+
+import (
+	"bytes"
+	"flag"
+	"fmt"
+	"go/ast"
+	"go/build"
+	"go/format"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/glebarez/sqlite"
+	"github.com/jinzhu/inflection"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+)
+
+// schemaCommand exposes the experiment without requiring a patched framework executable.
+func schemaCommand(command string, args []string) error {
+	set := flag.NewFlagSet(command, flag.ContinueOnError)
+	root := set.String("dir", ".", "module or package directory")
+	dialect := set.String("driver", "sqlite", "sqlite or postgres")
+	table := set.String("table", "", "database table to scaffold")
+	name := set.String("name", "", "Go model name")
+	var queries bool
+	if command == "sync" {
+		set.BoolVar(&queries, "model-queries", false, "generate model query methods for schema-inferred relationships")
+	}
+	if err := set.Parse(args); err != nil {
+		return err
+	}
+	if set.NArg() != 0 {
+		return fmt.Errorf("unexpected arguments: %s", strings.Join(set.Args(), " "))
+	}
+	dsn := os.Getenv("ORM_DATABASE")
+	if dsn == "" {
+		return fmt.Errorf("set ORM_DATABASE to the SQLite file or PostgreSQL DSN")
+	}
+	var driver gorm.Dialector
+	switch *dialect {
+	case "sqlite":
+		info, err := os.Stat(dsn)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("expected a SQLite file")
+		}
+		driver = sqlite.Open(dsn)
+	case "postgres":
+		driver = postgres.Open(dsn)
+	default:
+		return fmt.Errorf("unknown driver %q", *dialect)
+	}
+	db, err := gorm.Open(driver, &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		return err
+	}
+	pool, err := db.DB()
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	if command == "make:model" {
+		return scaffold(db, *root, *table, *name)
+	}
+	return syncMappings(db, *root, queries)
+}
+
+// scalarType gives scaffolding and newly declared relationship columns the same Go representation.
+func scalarType(col gorm.ColumnType) (string, error) {
+	typ := ""
+	switch strings.ToUpper(strings.Split(col.DatabaseTypeName(), "(")[0]) {
+	case "SMALLINT", "INT", "INTEGER", "BIGINT", "INT2", "INT4", "INT8":
+		typ = "int64"
+	case "TEXT", "VARCHAR", "CHAR", "CHARACTER VARYING":
+		typ = "string"
+	case "TIMESTAMP", "TIMESTAMPTZ", "DATETIME", "TIMESTAMP WITHOUT TIME ZONE", "TIMESTAMP WITH TIME ZONE":
+		typ = "time.Time"
+	case "BOOL", "BOOLEAN":
+		typ = "bool"
+	case "FLOAT4", "FLOAT8", "REAL", "DOUBLE PRECISION":
+		typ = "float64"
+	default:
+		return "", fmt.Errorf("unsupported type %s for column %s", col.DatabaseTypeName(), col.Name())
+	}
+	if col.Name() != "id" {
+		if nullable, ok := col.Nullable(); ok && nullable {
+			typ = "*" + typ
+		}
+	}
+	return typ, nil
+}
+
+// scaffold writes a model once. TableName lets later runs discover it after a move.
+func scaffold(db *gorm.DB, dir, table, name string) error {
+	if !identifier.MatchString(table) {
+		return fmt.Errorf("invalid table name %q", table)
+	}
+	if name == "" {
+		name = goName(inflection.Singular(table))
+	}
+	if !token.IsIdentifier(name) || !ast.IsExported(name) {
+		return fmt.Errorf("invalid model name %q", name)
+	}
+	cols, err := db.Migrator().ColumnTypes(table)
+	if err != nil {
+		return err
+	}
+	if err := checkPrimaryKey(db, table, "id"); err != nil {
+		return err
+	}
+	var body strings.Builder
+	importTime := ""
+	for _, col := range cols {
+		typ, err := scalarType(col)
+		if err != nil {
+			return fmt.Errorf("%s: %w", table, err)
+		}
+		if strings.TrimPrefix(typ, "*") == "time.Time" {
+			importTime = "import \"time\"\n\n"
+		}
+		fieldName := goName(col.Name())
+		if !ast.IsExported(fieldName) || !token.IsIdentifier(fieldName) {
+			return fmt.Errorf("unsupported Go field name for %s.%s", table, col.Name())
+		}
+		if col.Name() == "id" && typ != "int64" {
+			return fmt.Errorf("%s needs an integer primary key", table)
+		}
+		fmt.Fprintf(&body, "%s %s", fieldName, typ)
+		if strings.ToLower(wordBoundary.ReplaceAllString(fieldName, "${1}_${2}")) != col.Name() {
+			if !identifier.MatchString(col.Name()) {
+				return fmt.Errorf("unsupported column %s.%s", table, col.Name())
+			}
+			fmt.Fprintf(&body, " //orm:column %s", col.Name())
+		}
+		body.WriteByte('\n')
+	}
+	if !identifier.MatchString(filepath.Base(filepath.Clean(dir))) && dir != "." {
+		return fmt.Errorf("invalid package directory")
+	}
+	pkg := filepath.Base(filepath.Clean(dir))
+	if abs, err := filepath.Abs(dir); err == nil {
+		pkg = filepath.Base(abs)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, entry := range entries {
+		if !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(dir, entry.Name()), nil, parser.PackageClauseOnly)
+		if err != nil {
+			return err
+		}
+		pkg = f.Name.Name
+		break
+	}
+	data, err := format.Source([]byte(fmt.Sprintf("package %s\n\n%s// %s maps one row of %s.\ntype %s struct {\n%s}\n\n// TableName identifies the database table for generation.\nfunc (%s) TableName() string {return %q}\n", pkg, importTime, name, table, name, body.String(), name, table)))
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	out, err := os.OpenFile(filepath.Join(dir, strings.ToLower(wordBoundary.ReplaceAllString(name, "${1}_${2}"))+".go"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	if err != nil {
+		return err
+	}
+	_, err = out.Write(data)
+	closeErr := out.Close()
+	if err != nil {
+		return err
+	}
+	return closeErr
+}
+
+// modelSite records the exact byte range owned by the generator within a struct.
+type modelSite struct {
+	path       string
+	start, end int
+	inline     bool
+}
+
+// packageSource keeps original bytes so sync can preserve every handwritten declaration.
+type packageSource struct {
+	name         string
+	file         *ast.File
+	fset         *token.FileSet
+	names, cols  optionList
+	sites        map[string]modelSite
+	declarations []modelDeclaration
+	inlineFiles  map[string]bool
+	input        map[string][]byte
+}
+
+// tableMethod recognizes GORM's ordinary literal TableName method without executing application code.
+func tableMethod(fn *ast.FuncDecl) (string, string) {
+	if fn.Name.Name != "TableName" || fn.Recv == nil || fn.Body == nil || len(fn.Body.List) != 1 || fn.Type.Params.NumFields() != 0 || fn.Type.Results.NumFields() != 1 {
+		return "", ""
+	}
+	if result, ok := fn.Type.Results.List[0].Type.(*ast.Ident); !ok || result.Name != "string" {
+		return "", ""
+	}
+	rt := fn.Recv.List[0].Type
+	if ptr, ok := rt.(*ast.StarExpr); ok {
+		rt = ptr.X
+	}
+	name, ok := rt.(*ast.Ident)
+	if !ok {
+		return "", ""
+	}
+	ret, ok := fn.Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 {
+		return "", ""
+	}
+	value, ok := ret.Results[0].(*ast.BasicLit)
+	if !ok || value.Kind != token.STRING {
+		return "", ""
+	}
+	table, err := strconv.Unquote(value.Value)
+	if err != nil || !identifier.MatchString(table) {
+		return "", ""
+	}
+	return name.Name, table
+}
+
+const blockStart = "//orm:begin relationships"
+const blockEnd = "//orm:end relationships"
+
+// syncHeader distinguishes stores owned by schema discovery from offline generation.
+const syncHeader = "// Code generated by ormgen. DO NOT EDIT.\n// ormgen: schema sync\n"
+
+// fieldBlock matches only complete generated lines inside the model currently being inspected.
+var fieldBlock = regexp.MustCompile(`(?ms)^[\t ]*//orm:begin relationships[\t ]*\r?\n.*?^[\t ]*//orm:end relationships[\t ]*\r?\n`)
+
+// readPackage discovers model mappings and removes only previously generated fields from the analysis AST.
+func readPackage(dir string) (*packageSource, error) {
+	fset := token.NewFileSet()
+	packages, err := parser.ParseDir(fset, dir, func(info fs.FileInfo) bool {
+		n := info.Name()
+		if n == "store_gen.go" || n == "queries_gen.go" || strings.HasSuffix(n, "_test.go") {
+			return false
+		}
+		ok, _ := build.Default.MatchFile(dir, n)
+		return ok
+	}, parser.ParseComments)
+	if err != nil {
+		return nil, err
+	}
+	if len(packages) == 0 {
+		return nil, nil
+	}
+	if len(packages) != 1 {
+		return nil, fmt.Errorf("multiple packages in %s", dir)
+	}
+	var pkg *ast.Package
+	for _, p := range packages {
+		pkg = p
+	}
+	p := &packageSource{fset: fset, name: pkg.Name, sites: map[string]modelSite{}, input: map[string][]byte{}, inlineFiles: map[string]bool{}}
+	for path, f := range pkg.Files {
+		decls, err := modelDeclarations(fset, f)
+		if err != nil {
+			return nil, err
+		}
+		p.declarations = append(p.declarations, decls...)
+		hasMarker := false
+		for _, g := range f.Comments {
+			for _, c := range g.List {
+				if c.Text == queryBegin || c.Text == queryEnd {
+					hasMarker = true
+				}
+			}
+		}
+		if !hasMarker {
+			continue
+		}
+		loc := fset.File(f.Pos())
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		region, found, err := queryRegion(f, loc, raw)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			continue
+		}
+		p.inlineFiles[path] = true
+		p.input[path] = raw
+		kept := f.Decls[:0]
+		for _, decl := range f.Decls {
+			off := loc.Offset(decl.Pos())
+			if off < region.start || off >= region.end {
+				kept = append(kept, decl)
+			}
+		}
+		f.Decls = kept
+	}
+	sort.Slice(p.declarations, func(i, j int) bool {
+		a, b := p.declarations[i].pos, p.declarations[j].pos
+		if a.Filename == b.Filename {
+			return a.Offset < b.Offset
+		}
+		return a.Filename < b.Filename
+	})
+	p.file = ast.MergePackageFiles(pkg, 0)
+	tables := map[string]string{}
+	for _, d := range p.file.Decls {
+		if fn, ok := d.(*ast.FuncDecl); ok {
+			if n, t := tableMethod(fn); n != "" {
+				tables[n] = t
+			}
+		}
+	}
+	if len(tables) == 0 && len(p.inlineFiles) == 0 {
+		return nil, nil
+	}
+	for _, d := range p.file.Decls {
+		gd, ok := d.(*ast.GenDecl)
+		if !ok {
+			continue
+		}
+		for _, sp := range gd.Specs {
+			ts, ok := sp.(*ast.TypeSpec)
+			if !ok {
+				continue
+			}
+			n := ts.Name.Name
+			table, ok := tables[n]
+			if !ok {
+				continue
+			}
+			st, ok := ts.Type.(*ast.StructType)
+			if !ok {
+				return nil, fmt.Errorf("%s must be a struct", n)
+			}
+			loc := fset.File(st.Pos())
+			path := loc.Name()
+			raw, ok := p.input[path]
+			if !ok {
+				raw, err = os.ReadFile(path)
+				if err != nil {
+					return nil, err
+				}
+				p.input[path] = raw
+			}
+			a, b := loc.Offset(st.Fields.Opening)+1, loc.Offset(st.Fields.Closing)
+			body := raw[a:b]
+			site := modelSite{path: path, start: b, end: b}
+			block := fieldBlock.FindIndex(body)
+			if bytes.Count(body, []byte(blockStart)) != bytes.Count(body, []byte(blockEnd)) || bytes.Count(body, []byte(blockStart)) > 1 || (block == nil && bytes.Contains(body, []byte(blockStart))) {
+				return nil, fmt.Errorf("invalid relationship block in %s", path)
+			}
+			if block != nil {
+				site.start, site.end = a+block[0], a+block[1]
+			}
+			kept := st.Fields.List[:0]
+			for _, f := range st.Fields.List {
+				pos := loc.Offset(f.Pos())
+				if pos >= site.start && pos < site.end {
+					continue
+				}
+				if len(f.Names) == 1 && f.Comment != nil {
+					for _, line := range f.Comment.List {
+						if col, ok := strings.CutPrefix(line.Text, "//orm:column "); ok {
+							p.cols = append(p.cols, n+"."+f.Names[0].Name+"="+strings.TrimSpace(col))
+						}
+					}
+				}
+				kept = append(kept, f)
+			}
+			// The synthetic embedding asks inspect to derive fields from explicit declarations.
+			st.Fields.List = append(kept, &ast.Field{Type: ast.NewIdent(n + "Relations")})
+			site.inline = site.start == b && b > 0 && raw[b-1] != '\n'
+			p.sites[n] = site
+			p.names = append(p.names, n+"="+table)
+		}
+	}
+	sort.Strings(p.names)
+	if len(p.names) == 0 && len(p.inlineFiles) == 0 {
+		return nil, nil
+	}
+	return p, nil
+}
+
+// change carries an optimistic snapshot for a generated file or model edit.
+type change struct {
+	path          string
+	before, after []byte
+	exists        bool
+}
+
+// planPackage produces all model edits before any changes are written.
+func planPackage(db *gorm.DB, dir string, p *packageSource, known map[string]string, queries bool) ([]change, error) {
+	models, err := inspect(p.fset, p.file, p.names, p.cols)
+	if err != nil {
+		return nil, err
+	}
+	for i := range models {
+		m := &models[i]
+		if err := resolveDeclaredKeys(db, m); err != nil {
+			return nil, err
+		}
+		if err := checkPrimaryKey(db, m.SQL, m.KeySQL); err != nil {
+			return nil, fmt.Errorf("inspect %s: %w", m.SQL, err)
+		}
+	}
+	storePath := filepath.Join(dir, "store_gen.go")
+	queryPath := filepath.Join(dir, "queries_gen.go")
+	oldQueries, err := os.ReadFile(queryPath)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	queries = queries || len(p.declarations) > 0 || len(p.inlineFiles) > 0 || bytes.HasPrefix(oldQueries, []byte(syncHeader))
+	if err := inferRelationships(db, models, known, p.declarations); err != nil {
+		return nil, err
+	}
+	type edit struct {
+		site modelSite
+		data []byte
+	}
+	edits := map[string][]edit{}
+	for i := range models {
+		m := &models[i]
+		m.GenerateRelations = false
+		site := p.sites[m.Name]
+		var block bytes.Buffer
+		if len(m.Navigations) > 0 {
+			var body strings.Builder
+			fmt.Fprintf(&body, "package fields\ntype Row struct {\n%s\n", blockStart)
+			for _, f := range m.Navigations {
+				typ := f.Type
+				switch f.Kind {
+				case "many":
+					typ = "[]" + typ
+				case "one":
+					typ = "*" + typ
+				}
+				fmt.Fprintf(&body, "%s %s\n", f.Name, typ)
+			}
+			fmt.Fprintf(&body, "%s\n}\n", blockEnd)
+			formatted, err := format.Source([]byte(body.String()))
+			if err != nil {
+				return nil, err
+			}
+			if site.inline {
+				block.WriteByte('\n')
+			}
+			block.Write(fieldBlock.Find(formatted))
+		}
+		edits[site.path] = append(edits[site.path], edit{site, block.Bytes()})
+	}
+	var changes []change
+	for path := range p.inlineFiles {
+		if _, ok := edits[path]; !ok {
+			edits[path] = nil
+		}
+	}
+	for path, list := range edits {
+		sort.Slice(list, func(i, j int) bool { return list[i].site.start > list[j].site.start })
+		orig := p.input[path]
+		data := bytes.Clone(orig)
+		for _, e := range list {
+			data = bytes.Join([][]byte{data[:e.site.start], e.data, data[e.site.end:]}, nil)
+		}
+		if p.inlineFiles[path] {
+			data, err = removeInlineQueries(path, data)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if _, err := parser.ParseFile(token.NewFileSet(), path, data, 0); err != nil {
+			return nil, err
+		}
+		changes = append(changes, change{path, orig, data, true})
+	}
+	path, render := storePath, renderStore
+	if queries {
+		path, render = queryPath, renderQueries
+		oldStore, err := os.ReadFile(storePath)
+		if err == nil {
+			if !bytes.HasPrefix(oldStore, []byte(syncHeader)) {
+				return nil, fmt.Errorf("schema sync does not own %s", storePath)
+			}
+			changes = append(changes, change{storePath, oldStore, nil, true})
+		} else if !os.IsNotExist(err) {
+			return nil, err
+		}
+	}
+	old, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	exists := err == nil
+	if exists && !bytes.HasPrefix(old, []byte(syncHeader)) {
+		return nil, fmt.Errorf("schema sync does not own %s", path)
+	}
+	var output []byte
+	if len(models) > 0 {
+		output, err = render(p.name, models)
+		if err != nil {
+			return nil, err
+		}
+		output = bytes.Replace(output, []byte("// Code generated by ormgen. DO NOT EDIT.\n"), []byte(syncHeader), 1)
+	}
+	// Install the file that identifies query mode before removing inline bindings.
+	// A retry after an interrupted migration then discovers the same mode.
+	return append([]change{{path, old, output, exists}}, changes...), nil
+}
+
+// syncModels discovers packages inside one module and validates every edit before replacing files.
+func syncModels(db *gorm.DB, root string) error {
+	return syncMappings(db, root, false)
+}
+
+// syncMappings plans model and binding changes for the whole module before applying them.
+func syncMappings(db *gorm.DB, root string, queries bool) error {
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	var plans []change
+	var dirs []string
+	packages := map[string]*packageSource{}
+	known := map[string]string{}
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			return nil
+		}
+		if path != root {
+			if strings.HasPrefix(d.Name(), ".") || d.Name() == "vendor" || d.Name() == "testdata" {
+				return filepath.SkipDir
+			}
+			if _, err := os.Stat(filepath.Join(path, "go.mod")); err == nil {
+				return filepath.SkipDir
+			}
+		}
+		p, err := readPackage(path)
+		if err != nil {
+			return err
+		}
+		if p == nil {
+			for _, filename := range []string{"store_gen.go", "queries_gen.go"} {
+				oldPath := filepath.Join(path, filename)
+				old, err := os.ReadFile(oldPath)
+				if err == nil && bytes.HasPrefix(old, []byte(syncHeader)) {
+					plans = append(plans, change{oldPath, old, nil, true})
+				}
+				if err != nil && !os.IsNotExist(err) {
+					return err
+				}
+			}
+			return nil
+		}
+		for _, mapping := range p.names {
+			_, table, _ := strings.Cut(mapping, "=")
+			if prev := known[table]; prev != "" {
+				return fmt.Errorf("duplicate table %s in %s and %s", table, prev, path)
+			}
+			known[table] = path
+		}
+		packages[path] = p
+		dirs = append(dirs, path)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, dir := range dirs {
+		changes, err := planPackage(db, dir, packages[dir], known, queries)
+		if err != nil {
+			return err
+		}
+		plans = append(plans, changes...)
+	}
+	for _, c := range plans {
+		current, err := os.ReadFile(c.path)
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if c.exists != (err == nil) || !bytes.Equal(current, c.before) {
+			return fmt.Errorf("%s changed during generation", c.path)
+		}
+	}
+	for _, c := range plans {
+		if bytes.Equal(c.before, c.after) {
+			continue
+		}
+		if err := replaceFile(c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// replaceFile preserves source permissions and installs only complete file contents.
+func replaceFile(c change) error {
+	if c.after == nil {
+		return os.Remove(c.path)
+	}
+	mode := fs.FileMode(0644)
+	if c.exists {
+		info, err := os.Stat(c.path)
+		if err != nil {
+			return err
+		}
+		mode = info.Mode().Perm()
+	}
+	f, err := os.CreateTemp(filepath.Dir(c.path), ".ormgen-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if err = f.Chmod(mode); err == nil {
+		_, err = f.Write(c.after)
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), c.path)
+}

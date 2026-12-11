@@ -1,0 +1,4 @@
+Output: docs/assets/logo.png
+References: goforj/search docs/assets/logo.png and goforj/cache docs/images/logo.png
+
+Create a new transparent GoForj ORM library mascot logo. Use the supplied search and cache logos only as sibling style references. Make a blue Go gopher connecting two small navy-outlined blue database tables with a single visible relationship line. Place a bold rounded lowercase white wordmark 'orm' below, with a heavy dark navy outline and white sticker border. Clean and compact, readable at 250px, balanced 1:1 transparent canvas, full silhouette, no extra text or matte.

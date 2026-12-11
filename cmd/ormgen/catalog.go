@@ -1,0 +1,378 @@
+package main
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/jinzhu/inflection"
+	"gorm.io/gorm"
+)
+
+// foreignKey describes the child column and parent key used by a relationship.
+type foreignKey struct {
+	ConstraintID                     int64
+	Column                           string
+	Target                           string
+	TargetColumn                     string
+	Required                         bool
+	UniqueKey                        bool
+	kindField, kindColumn, kindValue string
+	collection, inverse              string // Explicit navigation names supplied by the model.
+}
+
+// foreignKeys reads the active database catalog, including unique indexes on a single child column.
+func foreignKeys(db *gorm.DB, table string) ([]foreignKey, error) {
+	var rows []foreignKey
+	var err error
+	switch db.Dialector.Name() {
+	case "sqlite":
+		err = db.Raw(`SELECT f.id AS constraint_id, f."from" AS "column", f."table" AS target,
+			coalesce(f."to",'') AS target_column, (c."notnull" OR c.pk > 0) AS required,
+			((c.pk > 0 AND (SELECT count(*) FROM pragma_table_info(?) WHERE pk>0)=1) OR EXISTS (
+			 SELECT 1 FROM pragma_index_list(?) i WHERE i."unique" AND NOT i.partial
+			 AND (SELECT count(*) FROM pragma_index_info(i.name))=1
+			 AND EXISTS (SELECT 1 FROM pragma_index_info(i.name) j WHERE j.name=c.name)
+			)) AS unique_key
+			FROM pragma_foreign_key_list(?) f JOIN pragma_table_info(?) c ON c.name=f."from"
+			ORDER BY f."from", f.seq`, table, table, table, table).Scan(&rows).Error
+	case "postgres":
+		err = db.Raw(`SELECT k.oid AS constraint_id, a.attname AS "column", p.relname AS target,
+			b.attname AS target_column, a.attnotnull AS required,
+			EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid=k.conrelid AND i.indisunique
+			AND i.indisvalid AND i.indpred IS NULL AND i.indnkeyatts=1 AND i.indkey[0]=a.attnum) AS unique_key
+			FROM pg_constraint k JOIN pg_class p ON p.oid=k.confrelid
+			CROSS JOIN LATERAL unnest(k.conkey,k.confkey) AS u(child,parent)
+			JOIN pg_attribute a ON a.attrelid=k.conrelid AND a.attnum=u.child
+			JOIN pg_attribute b ON b.attrelid=k.confrelid AND b.attnum=u.parent
+			WHERE k.contype='f' AND k.conrelid=to_regclass(?) AND pg_table_is_visible(p.oid)
+			ORDER BY a.attname`, table).Scan(&rows).Error
+	default:
+		return nil, fmt.Errorf("unsupported database %s", db.Dialector.Name())
+	}
+	return rows, err
+}
+
+// goName preserves Go's common ID initialism when scaffolding SQL column names.
+func goName(sql string) string {
+	var result string
+	for _, part := range strings.Split(sql, "_") {
+		if part == "" {
+			continue
+		}
+		if strings.EqualFold(part, "id") {
+			result += "ID"
+		} else {
+			result += strings.ToUpper(part[:1]) + part[1:]
+		}
+	}
+	return result
+}
+
+// resolveDeclaredKeys maps newly declared link columns even when the database has no foreign keys.
+func resolveDeclaredKeys(db *gorm.DB, m *model) error {
+	if len(m.ExplicitKeys) == 0 {
+		return nil
+	}
+	missing := maps.Clone(m.ExplicitKeys)
+	mappedSQL := make(map[string]string)
+	for _, f := range m.Fields {
+		if f.Kind == "scalar" {
+			delete(missing, f.Name)
+			mappedSQL[f.SQL] = f.Name
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	cols, err := db.Migrator().ColumnTypes(m.SQL)
+	if err != nil {
+		return err
+	}
+	candidates := make(map[string]gorm.ColumnType)
+	for _, col := range cols {
+		name := goName(col.Name())
+		if _, needed := missing[name]; !needed {
+			continue
+		}
+		if prev := candidates[name]; prev != nil {
+			return m.keyError(name, fmt.Errorf("%s.%s and %s.%s both map to %s; map the intended column on the model", m.SQL, prev.Name(), m.SQL, col.Name(), name))
+		}
+		candidates[name] = col
+	}
+	for _, name := range slices.Sorted(maps.Keys(missing)) {
+		col := candidates[name]
+		if col == nil {
+			return m.keyError(name, fmt.Errorf("no column on %s for declared relationship key %s.%s", m.SQL, m.Name, name))
+		}
+		want := missing[name]
+		if existing, ok := mappedSQL[col.Name()]; ok {
+			return m.keyError(name, fmt.Errorf("%s.%s maps to %s.%s; use that field in the relationship declaration", m.SQL, col.Name(), m.Name, existing))
+		}
+		scalar, err := scalarType(col)
+		if err != nil || strings.TrimPrefix(scalar, "*") != "int64" {
+			return m.keyError(name, fmt.Errorf("relationship column %s.%s must be an integer", m.SQL, col.Name()))
+		}
+		if _, storeCall := m.StoreKeyPositions[name]; storeCall && strings.HasPrefix(scalar, "*") {
+			want = "*" + strings.TrimPrefix(want, "*")
+		}
+		if strings.HasPrefix(want, "*") != strings.HasPrefix(scalar, "*") {
+			return fmt.Errorf("%s.%s: use orm.Nullable for a nullable relationship column and the column directly for a required one", m.Name, name)
+		}
+		if err := ownedField(m, field{Name: name, SQL: col.Name(), Type: want, Kind: "scalar"}); err != nil {
+			return m.keyError(name, err)
+		}
+	}
+	return nil
+}
+
+// declaredLink ties a model declaration to the mapped parent primary key.
+type declaredLink struct {
+	parent               *model
+	name, key, inverse   string
+	kindField, kindValue string
+	one                  bool
+}
+
+// declaredKeys merges model-declared relationships with the catalog by their child column.
+func declaredKeys(db *gorm.DB, child *model, declarations []declaredLink, rows []foreignKey) ([]foreignKey, error) {
+	if len(declarations) == 0 {
+		return rows, nil
+	}
+	cols, err := db.Migrator().ColumnTypes(child.SQL)
+	if err != nil {
+		return nil, err
+	}
+	for _, decl := range declarations {
+		parent := decl.parent
+		key := decl.key
+		column := strings.ToLower(wordBoundary.ReplaceAllString(key, "${1}_${2}"))
+		if mapped, ok := child.fieldNamed(key); ok {
+			column = mapped.SQL
+		} else {
+			for _, mapped := range child.Fields {
+				if mapped.Kind == "scalar" && mapped.SQL == column {
+					return nil, fmt.Errorf("%s.%s: use %s.%s for column %s", parent.Name, decl.name, child.Name, mapped.Name, column)
+				}
+			}
+		}
+		idx := slices.IndexFunc(cols, func(c gorm.ColumnType) bool { return c.Name() == column })
+		if idx < 0 {
+			return nil, fmt.Errorf("%s.%s needs %s.%s mapped to a column on %s", parent.Name, decl.name, child.Name, key, child.SQL)
+		}
+		scalar, err := scalarType(cols[idx])
+		if err != nil || strings.TrimPrefix(scalar, "*") != "int64" {
+			return nil, fmt.Errorf("%s.%s: relationship column %s.%s must be an integer", parent.Name, decl.name, child.SQL, column)
+		}
+		if decl.kindField != "" {
+			field, ok := child.fieldNamed(decl.kindField)
+			if !ok || field.Kind != "scalar" || field.Type != "string" {
+				return nil, fmt.Errorf("%s.%s needs a mapped string field %s.%s", parent.Name, decl.name, child.Name, decl.kindField)
+			}
+			col := slices.IndexFunc(cols, func(c gorm.ColumnType) bool { return c.Name() == field.SQL })
+			if col < 0 {
+				return nil, fmt.Errorf("missing discriminator column %s.%s", child.SQL, field.SQL)
+			}
+			typ, err := scalarType(cols[col])
+			if err != nil || typ != "string" {
+				return nil, fmt.Errorf("%s.%s must be a non-null string column", child.SQL, field.SQL)
+			}
+			for _, fk := range rows {
+				if fk.Column == column && (fk.kindColumn != field.SQL || fk.kindValue == decl.kindValue) {
+					return nil, fmt.Errorf("conflicting polymorphic mapping for %s.%s kind %q", child.SQL, column, decl.kindValue)
+				}
+			}
+			rows = append(rows, foreignKey{Column: column, Target: parent.SQL, TargetColumn: parent.KeySQL, Required: !strings.HasPrefix(scalar, "*"), collection: decl.name, inverse: parent.Name, kindField: field.Name, kindColumn: field.SQL, kindValue: decl.kindValue})
+			continue
+		}
+		matched := false
+		for i := range rows {
+			fk := &rows[i]
+			if fk.Column != column {
+				continue
+			}
+			if matched || fk.Target != parent.SQL || fk.UniqueKey != decl.one || fk.collection != "" {
+				return nil, fmt.Errorf("%s.%s conflicts with the relationship on %s.%s", parent.Name, decl.name, child.SQL, column)
+			}
+			fk.collection, fk.inverse = decl.name, decl.inverse
+			matched = true
+		}
+		if !matched {
+			rows = append(rows, foreignKey{Column: column, Target: parent.SQL, TargetColumn: parent.KeySQL, Required: !strings.HasPrefix(scalar, "*"), collection: decl.name, inverse: decl.inverse, UniqueKey: decl.one})
+		}
+	}
+	return rows, nil
+}
+
+// inferRelationships generates both navigation paths from a catalog constraint or a declared collection.
+func inferRelationships(db *gorm.DB, models []model, known map[string]string, declarations []modelDeclaration) error {
+	tables := map[string]*model{}
+	for i := range models {
+		tables[models[i].SQL] = &models[i]
+	}
+	byChild := map[string][]declaredLink{}
+	byName := map[string]*model{}
+	for i := range models {
+		byName[models[i].Name] = &models[i]
+	}
+	for _, d := range declarations {
+		parent := byName[d.parent]
+		if parent == nil || byName[d.child] == nil {
+			return fmt.Errorf("%s: %s and %s must both be mapped models in this package", d.pos, d.parent, d.child)
+		}
+		byChild[d.child] = append(byChild[d.child], declaredLink{parent: parent, name: d.name, key: d.key, inverse: d.inverseName(), one: d.one, kindField: d.kindField, kindValue: d.kindValue})
+	}
+	for i := range models {
+		child := &models[i]
+		rows, err := foreignKeys(db, child.SQL)
+		if err != nil {
+			return err
+		}
+		width := map[int64]int{}
+		for _, fk := range rows {
+			width[fk.ConstraintID]++
+		}
+		for _, fk := range rows {
+			if parent := tables[fk.Target]; parent != nil && (width[fk.ConstraintID] != 1 || (fk.TargetColumn != "" && fk.TargetColumn != parent.KeySQL)) {
+				return fmt.Errorf("%s.%s: only single-column foreign keys to the model primary key are supported", child.SQL, fk.Column)
+			}
+		}
+		rows, err = declaredKeys(db, child, byChild[child.Name], rows)
+		if err != nil {
+			return err
+		}
+		for _, fk := range rows {
+			parent := tables[fk.Target]
+			var key field
+			for _, f := range child.Fields {
+				if f.Kind == "scalar" && f.SQL == fk.Column {
+					key = f
+					break
+				}
+			}
+
+			if parent == nil {
+				if known[fk.Target] != "" && key.Name == "" {
+					if err := mapExternalKey(db, child, fk.Column); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+			keyType := parent.Key
+			if !fk.Required {
+				keyType = "*" + keyType
+			}
+			if key.Name == "" {
+				key = field{Name: goName(fk.Column), Type: keyType, SQL: fk.Column, Kind: "scalar"}
+				if err := ownedField(child, key); err != nil {
+					return err
+				}
+			}
+			if _, declared := child.ExplicitKeys[key.Name]; declared {
+				continue
+			}
+			if key.Type != keyType {
+				return fmt.Errorf("%s.%s has Go type %s, expected %s", child.Name, key.Name, key.Type, keyType)
+			}
+			out := inflection.Plural(child.Name)
+			kind := "many"
+			if fk.UniqueKey {
+				out = child.Name
+				kind = "one"
+			}
+			inverse := parent.Name
+			if fk.collection != "" {
+				out, inverse = fk.collection, fk.inverse
+			}
+			if err := ownedField(parent, field{Name: out, Type: child.Name, Kind: kind}); err != nil {
+				return err
+			}
+			if err := ownedField(child, field{Name: inverse, Type: parent.Name, Kind: "one"}); err != nil {
+				return err
+			}
+			p, c := "s."+parent.Name+"s.", "s."+child.Name+"s."
+			fkExpr := c + key.Name
+			if !fk.Required {
+				fkExpr = "orm.Nullable(" + fkExpr + ")"
+			}
+			var line string
+			if fk.UniqueKey {
+				line = fmt.Sprintf("orm.HasOne(%s%s, %sID, %s, %s%s)", p, out, p, fkExpr, c, inverse)
+			} else {
+				line = fmt.Sprintf("orm.HasMany(%s%s, %s, %s%s)", p, out, fkExpr, c, inverse)
+			}
+			child.Inferred = append(child.Inferred, line)
+			link := queryLink{Parent: parent.Name, Child: child.Name, Collection: out, InverseField: inverse, KindField: fk.kindField, KindColumn: fk.kindColumn, KindValue: fk.kindValue, Foreign: key.Name, Column: key.SQL, ParentKey: parent.Key, ChildKey: child.Key, Unique: fk.UniqueKey, Nullable: !fk.Required}
+			parent.QueryLinks = append(parent.QueryLinks, link)
+			link.Inverse = true
+			child.QueryLinks = append(child.QueryLinks, link)
+		}
+	}
+	return nil
+}
+
+// mapExternalKey preserves the local SQL column when its target lives in another package.
+func mapExternalKey(db *gorm.DB, child *model, column string) error {
+	cols, err := db.Migrator().ColumnTypes(child.SQL)
+	if err != nil {
+		return err
+	}
+	for _, c := range cols {
+		if c.Name() == column {
+			typ, err := scalarType(c)
+			if err != nil {
+				return fmt.Errorf("%s.%s: %w", child.SQL, column, err)
+			}
+			return ownedField(child, field{Name: goName(column), Type: typ, SQL: column, Kind: "scalar"})
+		}
+	}
+	return fmt.Errorf("missing foreign key column %s.%s", child.SQL, column)
+}
+
+// ownedField checks for ambiguity before accepting a schema-derived field.
+func ownedField(m *model, f field) error {
+	if m.Methods[f.Name] {
+		return fmt.Errorf("inferred field %s.%s conflicts with a method, declare a different relationship name", m.Name, f.Name)
+	}
+	for _, ex := range m.Fields {
+		if ex.Name == f.Name {
+			return fmt.Errorf("ambiguous %s.%s: declare the relationship and its inverse explicitly", m.Name, f.Name)
+		}
+	}
+	m.Fields = append(m.Fields, f)
+	m.Navigations = append(m.Navigations, f)
+	return nil
+}
+
+// checkPrimaryKey verifies that the Go ID maps to the database's sole primary key.
+func checkPrimaryKey(db *gorm.DB, table, key string) error {
+	var keys []string
+	var err error
+	switch db.Dialector.Name() {
+	case "sqlite":
+		err = db.Raw("SELECT name FROM pragma_table_info(?) WHERE pk>0 ORDER BY pk", table).Scan(&keys).Error
+	case "postgres":
+		err = db.Raw(`SELECT a.attname FROM pg_constraint c CROSS JOIN LATERAL unnest(c.conkey) AS u(n)
+			JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=u.n
+			WHERE c.contype='p' AND c.conrelid=to_regclass(?)`, table).Scan(&keys).Error
+	default:
+		return fmt.Errorf("unsupported database %s", db.Dialector.Name())
+	}
+	if err != nil {
+		return err
+	}
+	if len(keys) != 1 || keys[0] != key {
+		return fmt.Errorf("%s needs a single primary key mapped to %s", table, key)
+	}
+	return nil
+}
+
+// keyError locates a failed schema lookup at the model declaration that requested it.
+func (m *model) keyError(name string, err error) error {
+	if pos, ok := m.StoreKeyPositions[name]; ok {
+		return fmt.Errorf("%s: %w", pos, err)
+	}
+	return err
+}

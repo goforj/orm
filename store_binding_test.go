@@ -1,0 +1,88 @@
+package orm
+
+import (
+	"context"
+	"testing"
+
+	"gorm.io/gorm"
+)
+
+// TestStoreScopedBindings rejects otherwise type-correct links assembled from independent stores.
+func TestStoreScopedBindings(t *testing.T) {
+	type row struct{ ID int64 }
+	source := Source(func(context.Context) (*gorm.DB, error) { t.Fatal("binding ran SQL"); return nil, nil })
+	other := source
+	id := func(r *row) *int64 { return &r.ID }
+	a := DefineInStore(&source, "parent", "id", id)
+	b := DefineInStore(&other, "child", "id", id)
+	join := DefineInStore(&other, "links", "id", id)
+	many := Collection(a, func(*row, []row) {})
+	one := Reference(a, func(*row, *row) {})
+	inv := Reference(b, func(*row, *row) {})
+	back := Collection(b, func(*row, []row) {})
+	for name, declare := range map[string]func(){
+		"has many":     func() { HasMany(many, b.Primary(), inv) },
+		"has one":      func() { HasOne(one, a.Primary(), b.Primary(), inv) },
+		"many to many": func() { ManyToMany(many, join.Primary(), join.Primary(), back) },
+		"polymorphic": func() {
+			PolymorphicMany(many, b.Primary().Eq(1), b.Primary())
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Fatal("accepted a binding from another store")
+				}
+			}()
+			declare()
+		})
+	}
+	// Rejected declarations leave both handles available for valid bindings.
+	local := DefineInStore(&source, "child", "id", id)
+	parent := Reference(local, func(*row, *row) {})
+	HasMany(many, local.Primary(), parent)
+	many.RequireMapping("parent.Children")
+	parent.RequireMapping("child.Parent")
+}
+
+// TestStoreHasManyFallback checks callers that bypass the generator's declaration checks.
+func TestStoreHasManyFallback(t *testing.T) {
+	type parent struct{ ID int64 }
+	type child struct {
+		ID       int64
+		ParentID int64
+	}
+	type otherKey int64
+	source := Source(func(context.Context) (*gorm.DB, error) { t.Fatal("declaration executed SQL"); return nil, nil })
+	foreign := source
+	p := DefineInStore(&source, "parents", "id", func(p *parent) *int64 { return &p.ID })
+	c := DefineInStore(&source, "children", "id", func(c *child) *int64 { return &c.ID })
+	fk := Field(c, "parent_id", func(c *child) *int64 { return &c.ParentID })
+	children := Collection(p, func(*parent, []child) {})
+	inverse := Reference(c, func(*child, *parent) {})
+	wrongType := Field(c, "other_id", func(c *child) *otherKey { return (*otherKey)(&c.ID) })
+	reverse := Reference(p, func(*parent, *child) {})
+	for _, tc := range []struct {
+		name    string
+		owner   *Source
+		key     ColumnField
+		inverse ReferenceField
+		message string
+	}{
+		{"foreign receiver", &foreign, fk, inverse, "orm: collection belongs to another store"},
+		{"wrong key type", &source, wrongType, inverse, "orm: incompatible HasMany key"},
+		{"wrong inverse", &source, fk, reverse, "orm: incompatible HasMany inverse"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer func() {
+				if got := recover(); got != tc.message {
+					t.Fatalf("got %v, want %s", got, tc.message)
+				}
+			}()
+			BindHasMany(tc.owner, children, tc.key, tc.inverse)
+		})
+	}
+	BindHasMany(&source, children, fk, inverse)
+	children.RequireMapping("Parent.Children")
+	inverse.RequireMapping("Child.Parent")
+}

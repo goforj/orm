@@ -1,0 +1,56 @@
+#!/bin/sh
+set -eu
+poc=$(cd "$(dirname "$0")/.." && pwd)
+scratch=$(mktemp -d /tmp/orm-forj.XXXXXX)
+trap 'rm -rf "$scratch"' EXIT
+revision=dfdf7a3f3a08d2d82572ada506d98caf6a1e1687
+cd "$scratch"
+if [ -n "${FORJ_BIN:-}" ]; then
+    cli=$FORJ_BIN
+else
+    src="$scratch/framework"
+    mkdir "$src"
+    if [ -n "${GOFORJ_CHECKOUT:-}" ]; then
+        git -C "$GOFORJ_CHECKOUT" archive "$revision" > "$scratch/framework.tar"
+        tar -xf "$scratch/framework.tar" -C "$src"
+    else
+        git -C "$src" init -q
+        git -C "$src" fetch -q --depth 1 https://github.com/goforj/goforj.git "$revision"
+        git -C "$src" checkout -q --detach FETCH_HEAD
+    fi
+    (cd "$src" && git apply --unidiff-zero "$poc/testdata/forj/omit-relationship-yaml.patch" && go build -buildvcs=false -o "$scratch/forj" ./cmd/forj)
+    cli="$scratch/forj"
+fi
+"$cli" new --no-interaction --name=ORMDemo --module=example.com/ormdemo --path="$scratch/app" --components=web_api,database_sqlite --starter-kit=none --atlas=skip --demo=false
+cd app
+test ! -e .db-relationships.yaml && test ! -e .db-relationships.yml || exit 1
+mkdir -p internal/ormcontract internal/probes internal/monitoringpoc
+for src in "$poc"/internal/testapp/models/*.go; do
+    name=$(basename "$src")
+    [ "$name" != store_gen.go ] || continue
+    sed 's|go run ../../../cmd/ormgen|go run github.com/goforj/orm/cmd/ormgen|' "$src" > "internal/probes/$name"
+done
+sed 's|github.com/goforj/orm/internal/testapp/models|example.com/ormdemo/internal/probes|' "$poc/internal/testapp/monitoring/repository.go" > internal/monitoringpoc/repository.go
+sed -e 's|github.com/goforj/orm/internal/testapp/models|example.com/ormdemo/internal/probes|' -e 's|github.com/goforj/orm/internal/testapp/monitoring|example.com/ormdemo/internal/monitoringpoc|' "$poc/testdata/forj/transaction_test.go" > internal/ormcontract/transaction_test.go
+go mod edit -require=github.com/goforj/orm@v0.0.0 -replace="github.com/goforj/orm=$poc"
+GOFLAGS=-mod=mod go generate ./internal/probes
+GOFLAGS=-mod=mod go build -o "$scratch/ormgen" github.com/goforj/orm/cmd/ormgen
+mkdir -p internal/history
+cp "$poc"/testdata/forj/modelquery/* internal/history/
+export ORM_DATABASE="$scratch/history.sqlite"
+sqlite3 "$ORM_DATABASE" < internal/history/schema.sql
+for table in entries revisions; do
+    "$scratch/ormgen" make:model -dir internal/history -table "$table"
+done
+"$scratch/ormgen" sync -model-queries -dir internal/history
+cp -R internal/history "$scratch/history-before"
+cp internal/probes/store_gen.go "$scratch/before.go"
+"$cli" render
+GOFLAGS=-mod=mod go generate ./internal/probes
+cmp "$scratch/before.go" internal/probes/store_gen.go
+for pass in 1 2; do
+    "$scratch/ormgen" sync -dir internal/history
+    diff -ru "$scratch/history-before" internal/history
+done
+test ! -e .db-relationships.yaml && test ! -e .db-relationships.yml || exit 1
+go test -mod=mod -race -count=1 -v ./internal/ormcontract ./internal/history

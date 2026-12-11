@@ -1,0 +1,136 @@
+package main
+
+import (
+	"go/parser"
+	"go/token"
+	"strings"
+	"testing"
+)
+
+// TestInspect rejects inputs the POC cannot map without guessing.
+func TestInspect(t *testing.T) {
+	const src = "package fixture; type A struct { ID int64; ParentID int64 }; type B struct { ID int64; Data []byte }; type C struct { Name string }"
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "models.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ models, cols optionList }{
+		{optionList{"A"}, nil}, {optionList{"A=a", "A=b"}, nil}, {optionList{"A=a;drop"}, nil}, {optionList{"Z=z"}, nil},
+		{optionList{"C=c"}, nil}, {optionList{"B=b"}, nil}, {optionList{"A=a"}, optionList{"A.Typo=value"}},
+	} {
+		if _, err := inspect(fset, file, c.models, c.cols); err == nil {
+			t.Fatal(c)
+		}
+	}
+	models, err := inspect(fset, file, optionList{"A=rows"}, optionList{"A.ParentID=parent_ref"})
+	if err != nil || models[0].Fields[1].SQL != "parent_ref" {
+		t.Fatal(models, err)
+	}
+}
+
+// TestTableMethods binds handwritten table methods to the store that created the table.
+func TestTableMethods(t *testing.T) {
+	const src = `package fixture
+type A struct{ ID int64 }
+type B struct{ ID int64 }
+type C struct{ ID int64 }
+func (*ATable) Checks() {}
+func (BTable) Checks() {}
+func (C) Checks() {}
+`
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "models.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	models, err := inspect(fset, file, optionList{"A=aa", "B=bb", "C=cc"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !models[0].HasTableMethods || !models[1].HasTableMethods || models[2].HasTableMethods {
+		t.Fatal(models)
+	}
+}
+
+// TestHasManyDiagnostics locates bad declarations before generating Go code.
+func TestHasManyDiagnostics(t *testing.T) {
+	const header = `package sample
+type ParentID int64
+type ChildID int64
+type Parent struct { ID ParentID; Children []Child }
+type Child struct { ID ChildID; ParentID ParentID; Parent *Parent }
+func (Parent) Relationships(s *Store) {
+`
+	for _, tc := range []struct{ call, message string }{
+		{"s.HasMany(s.Parents.Children,s.Childs.ID,s.Childs.Parent)", "has type ChildID"},
+		{"s.HasMany(s.Parents.ID,s.Childs.ParentID,s.Childs.Parent)", "must be a many relationship"},
+		{"s.HasMany(s.Parents.Children,s.Childs.ParentID,s.Childs.ParentID)", "must be a one relationship"},
+		{"s.HasMany(s.Parents.Children,0,s.Childs.Parent)", "argument 2 must be a field"},
+		{"s.HasMany(s.Parents.Children,s.Childs.ParentID)", "expects a collection"},
+		{"if true {s.HasMany(s.Parents.Children,s.Childs.ParentID,s.Childs.Parent)}", "use a direct s.HasMany call"},
+	} {
+		t.Run(tc.message, func(t *testing.T) {
+			fset := token.NewFileSet()
+			file, err := parser.ParseFile(fset, "models.go", header+tc.call+"\n}", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = inspect(fset, file, optionList{"Parent=parents", "Child=children"}, nil)
+			if err == nil || !strings.HasPrefix(err.Error(), "models.go:7:") || !strings.Contains(err.Error(), tc.message) {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// TestModelQueryConflicts keeps handwritten behavior from being shadowed by query methods.
+func TestModelQueryConflicts(t *testing.T) {
+	for _, tc := range []struct {
+		model model
+		want  string
+	}{
+		{model{HasTableMethods: true}, "store-based hooks"},
+		{model{Fields: []field{{Name: "Checks", Kind: "many"}}}, "HasMany declaration"},
+		{model{HasRelationships: true}, "store-based hooks"},
+		{model{Methods: map[string]bool{"Query": true}}, "Query already exists"},
+		{model{Fields: []field{{Name: "Query"}}}, "Query already exists"},
+		{model{Fields: []field{{Name: "WithChecks"}}, QueryLinks: []queryLink{{Collection: "Checks"}}}, "WithChecks conflicts"},
+	} {
+		tc.model.Name = "Monitor"
+		if _, err := renderQueries("models", []model{tc.model}); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("expected %q, got %v", tc.want, err)
+		}
+	}
+}
+
+// TestTimeFieldImports recognizes timestamp aliases while keeping unrelated package types unsupported.
+func TestTimeFieldImports(t *testing.T) {
+	for _, tc := range []struct {
+		pkg   string
+		valid bool
+	}{{"time", true}, {"example.com/clock", false}} {
+		fset := token.NewFileSet()
+		src := "package domain\nimport clock \"" + tc.pkg + "\"\ntype Event struct { ID int64; CreatedAt clock.Time; ReviewedAt *clock.Time }"
+		file, err := parser.ParseFile(fset, "event.go", src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		models, err := inspect(fset, file, optionList{"Event=events"}, nil)
+		if !tc.valid {
+			if err == nil {
+				t.Fatal("unrelated package accepted as time")
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, render := range []func(string, []model) ([]byte, error){renderStore, renderQueries} {
+			out, err := render("domain", models)
+			if err != nil || !strings.Contains(string(out), "\"time\"") || !strings.Contains(string(out), "**time.Time") {
+				t.Fatal(string(out), err)
+			}
+		}
+	}
+}

@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+go generate ./...
+db=$(mktemp)
+trap 'rm -f "$db"' EXIT
+sqlite3 "$db" < examples/dashboard/schema.sql
+ORM_DATABASE="$db" go run ./cmd/ormgen sync -model-queries -dir examples/dashboard
+python3 scripts/generate-readme.py

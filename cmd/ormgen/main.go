@@ -1,0 +1,357 @@
+// Package main generates typed columns and association destinations for this POC.
+package main
+
+import (
+	"bytes"
+	"flag"
+	"fmt"
+	"go/ast"
+	"go/format"
+	"go/parser"
+	"go/token"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"text/template"
+)
+
+// optionList collects repeatable model and SQL name overrides.
+type optionList []string
+
+// String supplies flag's usage display.
+func (o *optionList) String() string { return strings.Join(*o, ",") }
+
+// Set retains declaration order for deterministic output.
+func (o *optionList) Set(value string) error { *o = append(*o, value); return nil }
+
+// field describes one supported scalar or relation destination.
+type field struct{ Name, Type, SQL, Kind string }
+
+// model describes a generated table and its key type.
+type model struct {
+	HasRelationships       bool
+	HasTableMethods        bool
+	GenerateRelations      bool
+	Navigations            []field
+	QueryLinks             []queryLink
+	Inferred               []string
+	ExplicitKeys           map[string]string
+	StoreKeyPositions      map[string]token.Position
+	Methods                map[string]bool
+	Name, SQL, Key, KeySQL string
+	Fields                 []field
+}
+
+// bindingPackage holds imports shared by all bindings generated into a single Go file.
+type bindingPackage struct {
+	Package string
+	Models  []model
+}
+
+// UsesTime reports whether a generated accessor needs the standard time package.
+func (p bindingPackage) UsesTime() bool {
+	for _, m := range p.Models {
+		for _, f := range m.Fields {
+			if strings.TrimPrefix(f.Type, "*") == "time.Time" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// timestampField recognizes time.Time in the field's own import scope, including aliases.
+func timestampField(fset *token.FileSet, file *ast.File, expr ast.Expr) string {
+	prefix := ""
+	if ptr, ok := expr.(*ast.StarExpr); ok {
+		prefix = "*"
+		expr = ptr.X
+	}
+	sel, ok := expr.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "Time" {
+		return ""
+	}
+	id, ok := sel.X.(*ast.Ident)
+	if !ok {
+		return ""
+	}
+	for _, d := range file.Decls {
+		imp, ok := d.(*ast.GenDecl)
+		if !ok || imp.Tok != token.IMPORT || fset.File(imp.Pos()) != fset.File(id.Pos()) {
+			continue
+		}
+		for _, sp := range imp.Specs {
+			item := sp.(*ast.ImportSpec)
+			path, _ := strconv.Unquote(item.Path.Value)
+			if path == "time" && ((item.Name == nil && id.Name == "time") || (item.Name != nil && id.Name == item.Name.Name)) {
+				return prefix + "time.Time"
+			}
+		}
+	}
+	return ""
+}
+
+// fieldNamed looks up a field in the model being generated, before it is written to disk.
+func (m *model) fieldNamed(name string) (field, bool) {
+	for _, f := range m.Fields {
+		if f.Name == name {
+			return f, true
+		}
+	}
+	return field{}, false
+}
+
+// identifier restricts overrides to unqualified SQL identifiers.
+var identifier = regexp.MustCompile("^[A-Za-z_][A-Za-z_0-9]*$")
+
+// wordBoundary splits a Go field name while keeping trailing initialisms together.
+var wordBoundary = regexp.MustCompile("([a-z0-9])([A-Z])")
+
+// parseOptions rejects ambiguous or malformed overrides.
+func parseOptions(options optionList) (map[string]string, error) {
+	result := map[string]string{}
+	for _, o := range options {
+		k, v, ok := strings.Cut(o, "=")
+		if !ok || k == "" || !identifier.MatchString(v) || result[k] != "" {
+			return nil, fmt.Errorf("invalid or duplicate mapping %q", o)
+		}
+		result[k] = v
+	}
+	return result, nil
+}
+
+// relationshipMethod recognizes the model declaration hook without claiming unrelated methods.
+func relationshipMethod(fn *ast.FuncDecl) bool {
+	if fn.Recv == nil || fn.Name.Name != "Relationships" || fn.Type.Params.NumFields() != 1 || fn.Type.Results.NumFields() != 0 {
+		return false
+	}
+	ptr, ok := fn.Type.Params.List[0].Type.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	name, ok := ptr.X.(*ast.Ident)
+	return ok && name.Name == "Store"
+}
+
+// inspect extracts supported fields; unsupported shapes require an explicit design decision.
+func inspect(fset *token.FileSet, file *ast.File, names optionList, overrides optionList) ([]model, error) {
+	tables, err := parseOptions(names)
+	if err != nil {
+		return nil, err
+	}
+	cols, err := parseOptions(overrides)
+	if err != nil {
+		return nil, err
+	}
+	declares := map[string]bool{}
+	methods := map[string]map[string]bool{}
+	for _, d := range file.Decls {
+		fn, ok := d.(*ast.FuncDecl)
+		if !ok || fn.Recv == nil {
+			continue
+		}
+		rt := fn.Recv.List[0].Type
+		if ptr, ok := rt.(*ast.StarExpr); ok {
+			rt = ptr.X
+		}
+		if name, ok := rt.(*ast.Ident); ok {
+			if methods[name.Name] == nil {
+				methods[name.Name] = map[string]bool{}
+			}
+			methods[name.Name][fn.Name.Name] = true
+			if relationshipMethod(fn) {
+				declares[name.Name] = true
+			}
+		}
+	}
+	structs := map[string]*ast.StructType{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		if spec, ok := n.(*ast.TypeSpec); ok {
+			if st, ok := spec.Type.(*ast.StructType); ok {
+				structs[spec.Name.Name] = st
+			}
+		}
+		return true
+	})
+	var out []model
+	for _, mapping := range names {
+		name, _, _ := strings.Cut(mapping, "=")
+		m := model{Name: name, SQL: tables[name], HasRelationships: declares[name], HasTableMethods: len(methods[name+"Table"]) > 0, Methods: methods[name]}
+		st := structs[name]
+		if st == nil {
+			return nil, fmt.Errorf("no struct %s", name)
+		}
+		for _, f := range st.Fields.List {
+			if len(f.Names) == 0 {
+				if embed, ok := f.Type.(*ast.Ident); ok && embed.Name == name+"Relations" {
+					m.GenerateRelations = true
+					continue
+				}
+			}
+			if len(f.Names) != 1 {
+				return nil, fmt.Errorf("%s requires individually named fields", name)
+			}
+			n := f.Names[0].Name
+			if !ast.IsExported(n) {
+				continue
+			}
+			col := field{Name: n, SQL: strings.ToLower(wordBoundary.ReplaceAllString(n, "${1}_${2}")), Kind: "scalar"}
+			if v, ok := cols[name+"."+n]; ok {
+				col.SQL = v
+				delete(cols, name+"."+n)
+			}
+			if typ := timestampField(fset, file, f.Type); typ != "" {
+				col.Type = typ
+			} else {
+				switch t := f.Type.(type) {
+				case *ast.Ident:
+					col.Type = t.Name
+				case *ast.StarExpr:
+					el, ok := t.X.(*ast.Ident)
+					if !ok {
+						return nil, fmt.Errorf("unsupported %s.%s", name, n)
+					}
+					if tables[el.Name] != "" {
+						col.Kind = "one"
+						col.Type = el.Name
+					} else {
+						col.Type = "*" + el.Name
+					}
+				case *ast.ArrayType:
+					el, ok := t.Elt.(*ast.Ident)
+					if !ok || t.Len != nil || tables[el.Name] == "" {
+						return nil, fmt.Errorf("unsupported collection %s.%s", name, n)
+					}
+					col.Kind = "many"
+					col.Type = el.Name
+				default:
+					return nil, fmt.Errorf("unsupported %s.%s", name, n)
+				}
+			}
+			if n == "ID" {
+				if col.Kind != "scalar" {
+					return nil, fmt.Errorf("invalid %s.ID", name)
+				}
+				m.Key = col.Type
+				m.KeySQL = col.SQL
+			}
+			m.Fields = append(m.Fields, col)
+		}
+		if m.Key == "" {
+			return nil, fmt.Errorf("%s needs an ID field", name)
+		}
+		out = append(out, m)
+	}
+	if len(cols) != 0 {
+		return nil, fmt.Errorf("unknown column overrides: %v", cols)
+	}
+	return out, addRelations(fset, file, out)
+}
+
+// source emits only mapping glue; query and write implementations live in orm.
+const source = `// Code generated by ormgen. DO NOT EDIT.
+package {{.Package}}
+import ({{if .UsesTime}}"time";{{end}}"context"; "github.com/goforj/orm"; "gorm.io/gorm")
+
+// Store provides the application's typed tables on one connection source.
+type Store struct { scope *orm.Source
+within orm.Transaction
+{{range .Models}}{{.Name}}s {{.Name}}Table
+{{end}} }
+{{range .Models}}{{$m:=.}}{{if .GenerateRelations}}
+// {{.Name}}Relations holds the related records requested by this query.
+type {{.Name}}Relations struct {
+{{range .Navigations}}{{.Name}} {{if eq .Kind "many"}}[]{{else}}*{{end}}{{.Type}}
+{{end}}}
+{{end}}
+// {{.Name}}Table names the columns and navigations of {{.SQL}}.
+type {{.Name}}Table struct { orm.Table[{{.Name}},{{.Key}}]
+{{if .HasTableMethods}}store *Store
+{{end}}{{range .Fields}}{{.Name}} {{if eq .Kind "one"}}*orm.One[{{$m.Name}},{{.Type}}]{{else if eq .Kind "many"}}*orm.Many[{{$m.Name}},{{.Type}},{{$m.Key}}]{{else}}orm.Column[{{$m.Name}},{{.Type}}]{{end}}
+{{end}}}
+{{end}}
+// NewStore binds a regular GORM pool or an existing transaction.
+func NewStore(db *gorm.DB)*Store{return OpenStore(orm.Bind(db))}
+// OpenStore lets GoForj resolve its transaction from the operation's context.
+func OpenStore(resolve orm.Source,within orm.Transaction)*Store{
+s:=&Store{within:within,scope:&resolve}
+{{range .Models}}{{$m:=.}}
+s.{{.Name}}s.Table=orm.DefineInStore(&resolve,{{printf "%q" .SQL}},{{printf "%q" .KeySQL}},func(m *{{.Name}})*{{.Key}}{return &m.ID})
+{{range .Fields}}s.{{$m.Name}}s.{{.Name}}={{if eq .Name "ID"}}s.{{$m.Name}}s.Primary(){{else if eq .Kind "one"}}orm.Reference(s.{{$m.Name}}s.Table,func(m *{{$m.Name}},v *{{.Type}}){m.{{.Name}}=v}){{else if eq .Kind "many"}}orm.Collection(s.{{$m.Name}}s.Table,func(m *{{$m.Name}},v []{{.Type}}){m.{{.Name}}=v}){{else}}orm.Field(s.{{$m.Name}}s.Table,{{printf "%q" .SQL}},func(m *{{$m.Name}})*{{.Type}}{return &m.{{.Name}}}){{end}}
+{{end}}{{end}}{{range .Models}}{{if .HasTableMethods}}s.{{.Name}}s.store = s
+{{end}}{{range .Inferred}}{{.}}
+{{end}}{{if .HasRelationships}}new({{.Name}}).Relationships(s)
+{{end}}{{end}}{{range .Models}}{{$m:=.}}{{range .Fields}}{{if ne .Kind "scalar"}}s.{{$m.Name}}s.{{.Name}}.RequireMapping("{{$m.Name}}.{{.Name}}")
+{{end}}{{end}}{{end}}return s}
+// HasMany binds a collection and its inverse on this store.
+func(s *Store) HasMany(collection orm.CollectionField,key orm.ColumnField,inverse orm.ReferenceField){orm.BindHasMany(s.scope,collection,key,inverse)}
+// Transaction delegates to the owning database and preserves its callback context across repositories.
+func(s *Store) Transaction(ctx context.Context, work func(context.Context)error)error{return s.within(ctx,work)}
+`
+
+// generate formats the full output before replacing the generated file.
+func generate(names, cols optionList) error {
+	if len(names) == 0 {
+		return fmt.Errorf("at least one -model is required")
+	}
+	fset := token.NewFileSet()
+	packages, err := parser.ParseDir(fset, ".", func(info os.FileInfo) bool {
+		return info.Name() != "store_gen.go" && !strings.HasSuffix(info.Name(), "_test.go")
+	}, 0)
+	if err != nil {
+		return err
+	}
+	if len(packages) != 1 {
+		return fmt.Errorf("expected one model package, found %d", len(packages))
+	}
+	var file *ast.File
+	for _, pkg := range packages {
+		file = ast.MergePackageFiles(pkg, 0)
+	}
+	models, err := inspect(fset, file, names, cols)
+	if err != nil {
+		return err
+	}
+	data, err := renderStore(file.Name.Name, models)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile("store_gen.go", data, 0644)
+}
+
+// renderStore formats the bindings before any model source is updated.
+func renderStore(pkg string, models []model) ([]byte, error) {
+	for _, m := range models {
+		for key, pos := range m.StoreKeyPositions {
+			if _, ok := m.fieldNamed(key); !ok {
+				return nil, fmt.Errorf("%s: unknown HasMany key %s.%s", pos, m.Name, key)
+			}
+		}
+	}
+	var b bytes.Buffer
+	err := template.Must(template.New("store").Parse(source)).Execute(&b, bindingPackage{pkg, models})
+	if err != nil {
+		return nil, err
+	}
+	return format.Source(b.Bytes())
+}
+
+// main reads the model catalogue from the go:generate directive.
+func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "sync" || os.Args[1] == "make:model") {
+		if err := schemaCommand(os.Args[1], os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	var names, cols optionList
+	flag.Var(&names, "model", "GoType=table")
+	flag.Var(&cols, "column", "GoType.Field=column")
+	flag.Parse()
+	if err := generate(names, cols); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
