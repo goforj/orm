@@ -244,7 +244,7 @@ func (q Reader[M, K]) All(ctx context.Context) ([]M, error) {
 		}
 	}
 	root := q.page(db)
-	rows, err := read(ctx, root, q.layout, q.key.name, q.predicates, q.order...)
+	rows, err := readInto(ctx, root, q.layout, q.key.name, q.predicates, []M{}, q.order...)
 	if err != nil {
 		return nil, err
 	}
@@ -376,8 +376,8 @@ func ordered[M any](query *gorm.DB, t *layout[M], key string, order []clause.Ord
 	return query, nil
 }
 
-// read finishes scanning a cursor before a relationship uses the same connection.
-func read[M any](ctx context.Context, db *gorm.DB, t *layout[M], key string, ps []Predicate[M], order ...clause.OrderByColumn) ([]M, error) {
+// readInto appends successive key batches directly to the result and closes each cursor before the next query.
+func readInto[M any](ctx context.Context, db *gorm.DB, t *layout[M], key string, ps []Predicate[M], out []M, order ...clause.OrderByColumn) ([]M, error) {
 	cols := make([]clause.Column, len(t.cols))
 	for i, c := range t.cols {
 		cols[i] = clause.Column{Name: c.name}
@@ -396,17 +396,17 @@ func read[M any](ctx context.Context, db *gorm.DB, t *layout[M], key string, ps 
 		return nil, err
 	}
 	defer rows.Close()
-	out := []M{}
 	dest := make([]any, len(cols))
 	for rows.Next() {
-		var row M
+		var zero M
+		out = append(out, zero)
+		row := &out[len(out)-1]
 		for i, c := range t.cols {
-			dest[i] = c.dest(&row)
+			dest[i] = c.dest(row)
 		}
 		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
-		out = append(out, row)
 	}
 	return out, rows.Err()
 }

@@ -141,7 +141,7 @@ func (q Query[M, K, Q]) importRow(tx *gorm.DB, row *M, on clause.OnConflict, sav
 		if tx.Dialector.Name() == "mysql" {
 			source = source.Clauses(clause.Locking{Strength: "UPDATE"})
 		}
-		record, err := firstRow(read(tx.Statement.Context, source, q.layout, q.key.name, nil))
+		record, err := firstRow(readInto(tx.Statement.Context, source, q.layout, q.key.name, nil, []M{}))
 		if err != nil {
 			return err
 		}
