@@ -448,6 +448,18 @@ func (t Table[M, K]) insert(ctx context.Context, row *M, defaults []string) erro
 // InsertMany writes the batch atomically and fills generated IDs only after the batch succeeds.
 // IDs obtained inside a caller-owned transaction remain provisional until its commit.
 func (t Table[M, K]) InsertMany(ctx context.Context, rows []M) error {
+	return t.insertMany(ctx, rows, true)
+}
+
+// InsertManyWithoutIDs atomically inserts rows without copying generated keys back to the input.
+// Use it for imports that can skip per-row key retrieval on SQLite and MySQL.
+// Caller-assigned keys are still required.
+func (t Table[M, K]) InsertManyWithoutIDs(ctx context.Context, rows []M) error {
+	return t.insertMany(ctx, rows, false)
+}
+
+// insertMany validates every key before opening the transaction shared by all chunks.
+func (t Table[M, K]) insertMany(ctx context.Context, rows []M, returnIDs bool) error {
 	db, err := t.keySource(ctx)
 	if err != nil {
 		return err
@@ -463,8 +475,8 @@ func (t Table[M, K]) InsertMany(ctx context.Context, rows []M) error {
 	txDB := db.WithContext(ctx)
 	// A failed batch must preserve earlier work even when the caller handles the error and commits.
 	txDB.Config.DisableNestedTransaction = false
-	if t.layout.compound != nil || assignedKey[K]() {
-		return txDB.Transaction(func(tx *gorm.DB) error { return t.insertAssignedBatch(tx, rows) })
+	if t.layout.compound != nil || assignedKey[K]() || !returnIDs {
+		return txDB.Transaction(func(tx *gorm.DB) error { return t.insertBatch(tx, rows, !returnIDs) })
 	}
 	ids := make([]K, len(rows))
 	err = txDB.Transaction(func(tx *gorm.DB) error {
@@ -489,16 +501,31 @@ func (t Table[M, K]) InsertMany(ctx context.Context, rows []M) error {
 	return nil
 }
 
-// insertAssignedBatch writes keys with each row and stays inside the supported drivers' parameter limits.
-func (t Table[M, K]) insertAssignedBatch(tx *gorm.DB, rows []M) error {
-	for batch := range slices.Chunk(rows, min(128, max(1, 32766/len(t.layout.cols)))) {
+// insertBatch uses multi-row statements when no generated key needs to be matched to an input.
+func (t Table[M, K]) insertBatch(tx *gorm.DB, rows []M, requireAll bool) error {
+	assigned := t.layout.compound != nil || assignedKey[K]()
+	size := min(128, max(1, 32766/max(1, len(t.layout.cols))))
+	// DEFAULT VALUES creates one row even when GORM receives a slice of empty maps.
+	if !assigned && !slices.ContainsFunc(t.layout.cols, func(c columnMap[M]) bool {
+		return c.name != t.key.name && c.behavior != generatedColumn
+	}) {
+		size = 1
+	}
+	for batch := range slices.Chunk(rows, size) {
 		values := make([]map[string]any, len(batch))
 		for i := range batch {
 			values[i] = t.recordValues(&batch[i])
-			t.includeKey(values[i], &batch[i])
+			if assigned {
+				t.includeKey(values[i], &batch[i])
+			}
 		}
-		if err := tx.Table(t.layout.name).Create(&values).Error; err != nil {
-			return err
+		result := tx.Table(t.layout.name).Create(&values)
+		if result.Error != nil {
+			return result.Error
+		}
+		// Existing assigned-key InsertMany callers may use conflict clauses that skip rows.
+		if requireAll && result.RowsAffected != int64(len(batch)) {
+			return fmt.Errorf("orm: inserted %d of %d rows", result.RowsAffected, len(batch))
 		}
 	}
 	return nil

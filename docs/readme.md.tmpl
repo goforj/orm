@@ -172,6 +172,14 @@ err := (uptime.Check{}).Query(db).InsertMany(ctx, checks)
 
 A failed batch rolls back its writes and leaves the slice's IDs unchanged. Pass a transaction to `Query` to include the batch in a larger operation. Its IDs become durable when the outer transaction commits.
 
+For imports that only need confirmation, use `InsertManyWithoutIDs`. It writes multiple rows per statement on SQLite, PostgreSQL and MySQL and leaves the input slice untouched. Pass unset integer IDs or supply the assigned string or composite keys. Models with only database-generated columns use one default insert per row.
+
+```go
+err := (uptime.Check{}).Query(db).InsertManyWithoutIDs(ctx, checks)
+```
+
+The import rolls back if a statement fails or the database reports fewer affected rows than expected. Use `InsertMany` when the next step needs the generated IDs.
+
 ### Update by IDs or condition
 
 Declare a struct beside the model with the fields this operation writes. Name it after the model and end the name with `Update`. For example, in the uptime package:
