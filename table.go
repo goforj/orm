@@ -235,32 +235,47 @@ func (q Reader[M, K]) All(ctx context.Context) ([]M, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, r := range q.includes {
-		if r == nil {
-			return nil, errors.New("orm: nil preload")
-		}
-		if r.owner() != q.layout {
-			return nil, errors.New("orm: relation belongs to another table")
-		}
+	if err := q.validateIncludes(); err != nil {
+		return nil, err
 	}
 	root := q.page(db)
 	rows, err := readInto(ctx, root, q.layout, q.key.name, q.predicates, []M{}, q.order...)
 	if err != nil {
 		return nil, err
 	}
-	// Child tables use the same transaction and start with their own SQL clauses.
-	if len(q.includes) > 0 {
-		child := db.Session(&gorm.Session{NewDB: true, Initialized: true, Context: ctx, SkipHooks: db.Statement.SkipHooks})
-		child.Statement.Unscoped = db.Statement.Unscoped
-		db.Statement.Settings.Range(func(k, v any) bool { child.Statement.Settings.Store(k, v); return true })
-		db = child
-	}
-	for _, r := range q.includes {
-		if err := r.load(ctx, db, rows); err != nil {
-			return nil, err
-		}
+	if err := q.loadRelations(ctx, db, rows); err != nil {
+		return nil, err
 	}
 	return rows, nil
+}
+
+// validateIncludes rejects invalid bindings before issuing any reads.
+func (q Reader[M, K]) validateIncludes() error {
+	for _, r := range q.includes {
+		if r == nil {
+			return errors.New("orm: nil preload")
+		}
+		if r.owner() != q.layout {
+			return errors.New("orm: relation belongs to another table")
+		}
+	}
+	return nil
+}
+
+// loadRelations isolates child clauses while retaining the caller's transaction and visibility settings.
+func (q Reader[M, K]) loadRelations(ctx context.Context, db *gorm.DB, rows []M) error {
+	if len(q.includes) == 0 {
+		return nil
+	}
+	child := db.Session(&gorm.Session{NewDB: true, Initialized: true, Context: ctx, SkipHooks: db.Statement.SkipHooks})
+	child.Statement.Unscoped = db.Statement.Unscoped
+	db.Statement.Settings.Range(func(k, v any) bool { child.Statement.Settings.Store(k, v); return true })
+	for _, r := range q.includes {
+		if err := r.load(ctx, child, rows); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // First returns the first row of the ordered page with its selected relationships.
@@ -323,9 +338,19 @@ func (q Reader[M, K]) ByID(ctx context.Context, id K) (M, error) {
 	return firstRow(q.Where(q.key.Eq(id)).All(ctx))
 }
 
+// hasPage checks for any explicit order or window, including a zero limit.
+func (q Reader[M, K]) hasPage() bool {
+	return q.limit != nil || q.offset != nil || len(q.order) > 0
+}
+
+// hasReadOptions identifies root modifiers a write cannot safely discard.
+func (q Reader[M, K]) hasReadOptions() bool {
+	return q.hasPage() || len(q.includes) > 0
+}
+
 // keySource keeps key operations from silently discarding a filter, limit, or preload.
 func (t Table[M, K]) keySource(ctx context.Context) (*gorm.DB, error) {
-	if len(t.predicates) != 0 || t.limit != nil || t.offset != nil || len(t.includes) != 0 || len(t.order) != 0 {
+	if len(t.predicates) != 0 || t.hasReadOptions() {
 		return nil, errors.New("orm: key operations require an unfiltered root query")
 	}
 	return t.layout.source(ctx)

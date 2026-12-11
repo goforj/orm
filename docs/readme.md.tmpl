@@ -298,6 +298,14 @@ rows, err := monitor.Query(db).With(failed).Limit(20).All(ctx)
 
 Nested paths accept the same modifiers. Requests that share a path combine its filters with AND and apply order columns in call order. An empty collection loads as an empty slice, and a filtered-out reference loads as nil.
 
+To load checks after selecting and authorizing a page of monitors, pass the existing slice to `Load`. It reads the requested relationships in batches and skips the root query.
+
+```go
+err := (Monitor{}).Query(db).WithChecks(Check{}.WithNotes()).Load(ctx, monitors)
+```
+
+Use a fresh query on the same connection or transaction. Apply filters to the relationship, as in `monitor.WithChecks().Where("status = ?", "down")`. Each call replaces the selected fields, including previously loaded values. A failed read leaves the slice intact.
+
 Use the persisted owner's ID to edit membership. Replacing a set keeps the join row and its metadata for each retained member.
 
 ```go
