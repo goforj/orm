@@ -107,7 +107,7 @@ func checkModelWrites(t *testing.T, db *gorm.DB, name string) {
 	if err != nil || saved.Attempts != 0 || saved.Note != nil {
 		t.Fatal(saved, err)
 	}
-	selected := q.Where("id = ?", row.ID)
+	selected := q.WhereID(row.ID)
 	if n, err := selected.UpdateColumn(ctx, "note", msg); err != nil || n != 1 {
 		t.Fatal("ordinary value", n, err)
 	}
@@ -131,8 +131,8 @@ func checkModelWrites(t *testing.T, db *gorm.DB, name string) {
 	for range workers {
 		wg.Go(func() {
 			<-start
-			for range 4 {
-				n, err := selected.UpdateColumn(ctx, "attempts", gorm.Expr("attempts + ?", 1))
+			for _, delta := range []int64{2, -1, 2, 1} {
+				n, err := selected.Add(ctx, "attempts", delta)
 				if err != nil || n != 1 {
 					t.Errorf("increment: %d, %v", n, err)
 					return
@@ -147,6 +147,9 @@ func checkModelWrites(t *testing.T, db *gorm.DB, name string) {
 		t.Fatal(saved, err)
 	}
 	for _, bad := range []counterQuery{q, q.Where(" "), selected.Limit(1), selected.Offset(1), selected.OrderBy("id"), selected.With(nil)} {
+		if _, err := bad.Add(ctx, "attempts", 1); err == nil {
+			t.Fatal("accepted invalid counter scope")
+		}
 		if _, err := bad.DeleteWhere(ctx); err == nil {
 			t.Fatal("accepted invalid delete scope")
 		}
@@ -158,6 +161,31 @@ func checkModelWrites(t *testing.T, db *gorm.DB, name string) {
 		if _, err := selected.UpdateColumn(ctx, col, 0); err == nil {
 			t.Fatal("accepted column", col)
 		}
+	}
+	for _, column := range []string{"note", "id", "unknown", "attempts + 1"} {
+		if _, err := selected.Add(ctx, column, 1); err == nil {
+			t.Fatal("accepted invalid counter", column)
+		}
+	}
+	for _, want := range []int64{1, 0} {
+		if n, err := selected.Where("attempts = ?", workers*4).Add(ctx, "attempts", 1); err != nil || n != want {
+			t.Fatal("stale revision", n, err)
+		}
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		scoped := counters(tx, name).WhereIDs([]int64{row.ID, row.ID})
+		if n, err := scoped.Add(ctx, "attempts", -1); err != nil || n != 1 {
+			t.Fatal(n, err)
+		}
+		if pending, err := scoped.First(ctx); err != nil || pending.Attempts != workers*4 {
+			t.Fatal(pending, err)
+		}
+		return gorm.ErrInvalidTransaction
+	}); err != gorm.ErrInvalidTransaction {
+		t.Fatal(err)
+	}
+	if after, err := selected.First(ctx); err != nil || after.Attempts != workers*4+1 {
+		t.Fatal("rollback", after, err)
 	}
 	if err := q.Save(ctx, nil); err == nil {
 		t.Fatal("accepted nil record")

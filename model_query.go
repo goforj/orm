@@ -60,6 +60,23 @@ func (q Query[M, K, Q]) Where(sql string, args ...any) Q {
 	return q.wrap(q)
 }
 
+// WhereID narrows a query to one primary key while keeping existing filters.
+func (q Query[M, K, Q]) WhereID(id K) Q {
+	q.Reader = q.Reader.Where(q.key.Eq(id))
+	return q.wrap(q)
+}
+
+// WhereIDs matches any of the supplied primary keys in a single statement.
+// An empty slice matches no rows. The database's statement parameter limit applies.
+func (q Query[M, K, Q]) WhereIDs(ids []K) Q {
+	keys := make([]any, len(ids))
+	for i, id := range ids {
+		keys[i] = id
+	}
+	q.Reader = q.Reader.Where(q.key.in(keys))
+	return q.wrap(q)
+}
+
 // groupedCondition preserves a filter's SQL boundary when callers combine it with an owner or tenant constraint.
 func groupedCondition(db *gorm.DB, sql string, args []any) clause.Expression {
 	exprs := db.Statement.BuildCondition(sql, args...)
@@ -170,6 +187,15 @@ func (q Query[M, K, Q]) UpdateColumn(ctx context.Context, column string, value a
 	}
 	result := stmt.Updates(values)
 	return result.RowsAffected, result.Error
+}
+
+// Add atomically adds a signed integer delta to a mapped numeric column.
+// A negative delta decrements the value. SQL NULL remains NULL.
+func (q Query[M, K, Q]) Add(ctx context.Context, column string, delta int64) (int64, error) {
+	if !slices.ContainsFunc(q.layout.cols, func(c columnMap[M]) bool { return c.name == column && c.numeric }) {
+		return 0, fmt.Errorf("orm: expected a numeric column, got %q", column)
+	}
+	return q.UpdateColumn(ctx, column, gorm.Expr("? + ?", clause.Column{Name: column}, delta))
 }
 
 // Save inserts a new record or replaces the mapped scalar fields of an existing record.

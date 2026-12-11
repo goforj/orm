@@ -198,6 +198,27 @@ func matches[S, T any, SK, TK Key](ctx context.Context, db *gorm.DB, rows []S, f
 	return grouped, nil
 }
 
+// in shares key matching between explicit scopes and batched relationship reads.
+func (c Column[M, K]) in(keys []any) Predicate[M] {
+	p := Predicate[M]{owner: c.table}
+	switch {
+	case len(keys) == 0:
+		p.expr = clause.Expr{SQL: "1 = 0"}
+	case c.name != "" || c.table.compound == nil:
+		p.expr = clause.IN{Column: clause.Column{Name: c.name}, Values: keys}
+	case len(keys) == 1:
+		// A single GORM OrConditions would join the previous tenant predicate with OR.
+		p.expr = c.table.compound.predicate(keys[0])
+	default:
+		parts := make([]clause.Expression, len(keys))
+		for i, key := range keys {
+			parts[i] = c.table.compound.predicate(key)
+		}
+		p.expr = clause.Or(parts...)
+	}
+	return p
+}
+
 // readKeys fetches each distinct key once, in batches below database parameter limits.
 func readKeys[M any, K, I comparable](ctx context.Context, db *gorm.DB, column Column[M, K], ids []I, filters []Predicate[M], scope loadScope) ([]M, error) {
 	seen := make(map[I]bool)
@@ -210,14 +231,7 @@ func readKeys[M any, K, I comparable](ctx context.Context, db *gorm.DB, column C
 	}
 	var rows []M
 	for batch := range slices.Chunk(keys, max(1, 256/len(column.table.tieBreakers(column.name)))) {
-		condition := Predicate[M]{owner: column.table, expr: clause.IN{Column: clause.Column{Name: column.name}, Values: batch}}
-		if column.name == "" && column.table.compound != nil {
-			parts := make([]clause.Expression, len(batch))
-			for i, key := range batch {
-				parts[i] = column.table.compound.predicate(key)
-			}
-			condition.expr = clause.Or(parts...)
-		}
+		condition := column.in(batch)
 		var err error
 		ps := append([]Predicate[M]{condition}, filters...)
 		if scope.limited() {

@@ -132,6 +132,13 @@ func TestColumnWrites(t *testing.T) {
 		}
 	}
 	read(row.ID, 7)
+	if _, err := q.WhereID(row.ID).Add(ctx, "doubled", 1); err == nil {
+		t.Fatal("computed column changed")
+	}
+	if n, err := q.WhereID(row.ID).Add(ctx, "units", -2); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	read(row.ID, 5)
 	row.Units = 0
 	if err := q.Save(ctx, &row); err != nil {
 		t.Fatal(err)
@@ -195,6 +202,17 @@ func TestCompoundKeys(t *testing.T) {
 	}
 	key := MembershipKey{DeviceID: "hub-a", EventID: first}
 	other := MembershipKey{DeviceID: "hub-b", EventID: first}
+	for _, keys := range [][]MembershipKey{nil, {key}, {key, key}, {key, other}} {
+		if n, err := q.Where("role = ?", "viewer").WhereIDs(keys).DeleteWhere(ctx); err != nil || n != 0 {
+			t.Fatal("escaped role filter", keys, n, err)
+		}
+	}
+	if n, err := q.WhereIDs([]MembershipKey{key, other}).Where("role = ?", "guest").Count(ctx); err != nil || n != 1 {
+		t.Fatal("composite filter", n, err)
+	}
+	if n, err := q.WhereID(other).Where("role = ?", "owner").Count(ctx); err != nil || n != 0 {
+		t.Fatal("partial match", n, err)
+	}
 	r, err := q.ByID(ctx, key)
 	if err != nil || r.Role != "owner" {
 		t.Fatal(r, err)
@@ -341,7 +359,7 @@ func TestRetiredDevice(t *testing.T) {
 	if err := event.Query(db).Insert(ctx, &event); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := q.Where("slug = ?", d.ID).DeleteWhere(ctx); err != nil || n != 1 {
+	if n, err := q.WhereIDs([]DeviceID{d.ID, d.ID}).DeleteWhere(ctx); err != nil || n != 1 {
 		t.Fatal(n, err)
 	}
 	if err := q.Delete(ctx, d.ID); !errors.Is(err, gorm.ErrRecordNotFound) {

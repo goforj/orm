@@ -37,7 +37,7 @@ To claim a known job on SQLite, PostgreSQL, or MySQL, use a conditional update. 
 
 ```go
 n, err := uptime.Monitor{}.Query(db).
-	Where("id = ? AND last_status = ?", id, "ready").
+	WhereID(id).Where("last_status = ?", "ready").
 	Update(ctx, uptime.MonitorStatusUpdate{LastStatus: "running"})
 if err != nil {
 	return err
@@ -227,11 +227,13 @@ Run `ormgen sync` in model-query mode after changing the declaration. The genera
 changes := uptime.MonitorStatusUpdate{LastStatus: ""}
 
 affected, err := uptime.Monitor{}.Query(db).
-	Where("id IN ?", monitorIDs).
+	WhereIDs(monitorIDs).
 	Update(ctx, changes)
 ```
 
 This clears the status of the matching monitors in one SQL statement. Every declared field is written, including zero, false, and nil. Fields absent from the struct keep their stored values. An empty ID slice affects zero rows. Chain `Where` calls to narrow the selection. An unfiltered update or a query with a limit, offset, ordering, or preloads returns an error.
+
+Use `q.WhereID(id).Update(ctx, changes)` for a single key or `q.WhereIDs(ids).DeleteWhere(ctx)` to remove a set. Both selectors accept the model’s key type, including composite keys. They keep existing filters and use one statement, so the database parameter limit applies. `UpdateByID(ctx, id, values)` still accepts a map of column names to values and returns `gorm.ErrRecordNotFound` for a missing key.
 
 ### Import by a unique key
 
@@ -253,14 +255,13 @@ SQLite and PostgreSQL use their targeted conflict clause. MySQL checks the uniqu
 
 Use `monitor.Query(db).Save(ctx, &monitor)` for a complete model. An unset integer ID inserts a row and receives the generated ID. An assigned ID updates every mapped non-key scalar, including zero values and NULLs. A missing ID returns `gorm.ErrRecordNotFound`. Related records keep their own write operations.
 
-For a single-column change, `UpdateColumn` accepts an ordinary value or a GORM expression. This counter update increments each matching record inside the database.
+Use `Add` to change a counter in the database. A negative delta decrements the counter. A NULL stays NULL. To detect a stale write, include the expected version in the filter and check whether the statement changed one row.
 
 ```go
-affected, err := counters.Where("id = ?", id).
-	UpdateColumn(ctx, "attempts", gorm.Expr("attempts + ?", 1))
+affected, err := counters.WhereID(id).Add(ctx, "attempts", 1)
 ```
 
-Use `checks.Where("monitor_id = ?", id).DeleteWhere(ctx)` for a physical delete. Both operations require an explicit condition, reject ordering, pagination and preloads, and return the driver's affected-row count. [Concurrent update and delete example](write_test.go)
+`Add` accepts Go integer and floating-point fields, including pointers, and a signed integer delta. For other column types or expressions, use `UpdateColumn` with a value or bound GORM expression. Use `checks.Where("monitor_id = ?", id).DeleteWhere(ctx)` for a physical delete. These operations require an explicit condition, reject ordering, pagination and preloads, and return the driver's affected-row count. [Concurrent update and delete example](write_test.go)
 
 ## API
 

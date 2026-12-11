@@ -320,7 +320,10 @@ func checkTypedUpdate(t *testing.T, db *gorm.DB) {
 	}
 	q := uptime.Monitor{}.Query(db)
 	changes := uptime.MonitorMaintenanceUpdate{}
-	n, err := q.Where("id IN ?", []int64{1, 2, 3, 404}).Where("name <> ?", "Web").Update(ctx, changes)
+	ids := []int64{1, 2, 2, 3, 404}
+	targets := q.WhereIDs(ids).Where("name <> ?", "Web")
+	clear(ids)
+	n, err := targets.Update(ctx, changes)
 	if err != nil || n != 2 {
 		t.Fatal(n, err)
 	}
@@ -359,7 +362,7 @@ func checkTypedUpdate(t *testing.T, db *gorm.DB) {
 		t.Fatalf("invalid update executed SQL: %d statements", writes)
 	}
 	for _, ids := range [][]int64{nil, {}, {404}} {
-		if n, err := q.Where("id IN ?", ids).Update(ctx, &changes); err != nil || n != 0 {
+		if n, err := q.WhereIDs(ids).Update(ctx, &changes); err != nil || n != 0 {
 			t.Fatal(n, err)
 		}
 	}
@@ -376,11 +379,28 @@ func checkTypedUpdate(t *testing.T, db *gorm.DB) {
 	if err := q.UpdateByID(ctx, 404, map[string]any{"name": "API"}); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatal("missing key", err)
 	}
-	claim := q.Where("id = ?", 3).Where("last_status = ?", "up")
+	claim := q.WhereID(3).Where("last_status = ?", "up")
 	for _, want := range []int64{1, 0} {
 		if n, err := claim.Update(ctx, uptime.MonitorStatusUpdate{LastStatus: "running"}); err != nil || n != want {
 			t.Fatalf("claim: affected %d, want %d, err %v", n, want, err)
 		}
+	}
+	if _, err := q.WhereID(1).Add(ctx, "owner_id", 1); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := q.ByID(ctx, 1); err != nil || m.OwnerID != nil {
+		t.Fatal("NULL counter", m, err)
+	}
+	for _, ids := range [][]int64{nil, {}, {404}} {
+		if n, err := q.WhereIDs(ids).DeleteWhere(ctx); err != nil || n != 0 {
+			t.Fatal("empty delete", n, err)
+		}
+	}
+	if n, err := q.Where("name <> ?", "Web").WhereIDs([]int64{1, 1, 2, 3}).DeleteWhere(ctx); err != nil || n != 2 {
+		t.Fatal("filtered delete", n, err)
+	}
+	if rows, err := q.WithChecks().All(ctx); err != nil || len(rows) != 1 || rows[0].ID != 3 {
+		t.Fatal("wrong survivors", rows, err)
 	}
 
 }
