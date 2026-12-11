@@ -306,3 +306,85 @@ func TestSnapshotTypes(t *testing.T) {
 		t.Fatal("decoding error", err)
 	}
 }
+
+// TestRetiredDevice verifies visibility across root, historical and nested reads.
+func TestRetiredDevice(t *testing.T) {
+	db := openCatalog(t)
+	ctx := t.Context()
+	q := Device{}.Query(db)
+	d := Device{ID: "lifecycle", Label: "Lifecycle"}
+	const eventID = "00000000-0000-4000-8000-000000000019"
+	event := Event{ID: eventID, DeviceID: d.ID}
+	if err := q.Insert(ctx, &d); err != nil {
+		t.Fatal(err)
+	}
+	if err := event.Query(db).Insert(ctx, &event); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := q.Where("slug = ?", d.ID).DeleteWhere(ctx); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	if err := q.Delete(ctx, d.ID); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatal(err)
+	}
+	if n, err := q.Where("slug = ?", d.ID).Count(ctx); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	if _, err := q.ByID(ctx, d.ID); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatal(err)
+	}
+	if err := q.Save(ctx, &d); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatal(err)
+	}
+	if err := q.Upsert(ctx, Device{ID: d.ID, Label: "overwritten"}, orm.Conflict{Columns: []string{"slug"}, Update: []string{"label"}}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := q.RestoreWhere(ctx); err == nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	hidden, err := event.Query(db).WithDevice().ByID(ctx, eventID)
+	if err != nil || hidden.Device != nil {
+		t.Fatal(hidden, err)
+	}
+	visible, err := event.Query(db.Unscoped()).WithDevice().ByID(ctx, eventID)
+	if err != nil || visible.Device == nil || visible.Device.Removed == nil || visible.Device.Label != d.Label {
+		t.Fatal(visible, err)
+	}
+	if err := q.Restore(ctx, d.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Restore(ctx, d.ID); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatal(err)
+	}
+	current, err := q.ByID(ctx, d.ID)
+	if err != nil || current.Removed != nil {
+		t.Fatal(current, err)
+	}
+	if err := q.Delete(ctx, d.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := q.Where("slug = ?", d.ID).RestoreWhere(ctx); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	if n, err := q.Where("slug = ?", d.ID).RestoreWhere(ctx); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	abort := errors.New("rollback requested")
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := d.Query(tx).Delete(ctx, d.ID); err != nil {
+			return err
+		}
+		if _, err := d.Query(tx).ByID(ctx, d.ID); !errors.Is(err, gorm.ErrRecordNotFound) {
+			return fmt.Errorf("active transaction visibility: %v", err)
+		}
+		return abort
+	}); !errors.Is(err, abort) {
+		t.Fatal(err)
+	}
+	if _, err := q.ByID(ctx, d.ID); err != nil {
+		t.Fatal("rollback lost active record", err)
+	}
+	if err := event.Query(db).Restore(ctx, eventID); err == nil {
+		t.Fatal("restore accepted on physical-delete model")
+	}
+}

@@ -129,7 +129,7 @@ func updateFields(fset *token.FileSet, file *ast.File, structs map[string]*ast.T
 					return nil, fmt.Errorf("%s conflicts with generated method ORMColumns", name)
 				}
 				col, ok := m.fieldNamed(id.Name)
-				if !ok || col.Kind != "scalar" || id.Name == "ID" {
+				if !ok || col.Kind != "scalar" || col.Mapper == "SoftDeleteField" || id.Name == "ID" {
 					return nil, fmt.Errorf("%s is not a writable field of %s", id.Name, m.Name)
 				}
 				if spelling != col.Type {

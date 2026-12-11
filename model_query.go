@@ -119,16 +119,23 @@ func (q Query[M, K, Q]) filteredWrite(ctx context.Context, op string) (*gorm.DB,
 	if q.limit != nil || q.offset != nil || len(q.order) > 0 || len(q.includes) > 0 {
 		return nil, fmt.Errorf("orm: %s does not support Limit, Offset, OrderBy or preloads", op)
 	}
+	if op == "restore" {
+		db, err := q.layout.source(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return filteredTable(ctx, db.Session(&gorm.Session{}).Unscoped(), q.layout, q.predicates)
+	}
 	return q.rootFilter(ctx)
 }
 
-// DeleteWhere physically deletes the rows selected by Where and reports the affected count.
+// DeleteWhere removes the matching rows using the deletion policy declared by the model.
 func (q Query[M, K, Q]) DeleteWhere(ctx context.Context) (int64, error) {
 	stmt, err := q.filteredWrite(ctx, "delete")
 	if err != nil {
 		return 0, err
 	}
-	result := stmt.Delete(map[string]any{})
+	result := q.layout.deleteRows(stmt)
 	return result.RowsAffected, result.Error
 }
 
@@ -158,6 +165,7 @@ func (q Query[M, K, Q]) Save(ctx context.Context, row *M) error {
 		return q.Insert(ctx, row)
 	}
 	values := q.recordValues(row)
+	delete(values, q.layout.deleted)
 	if len(values) == 0 {
 		if _, err := q.keySource(ctx); err != nil {
 			return err

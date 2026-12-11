@@ -53,8 +53,17 @@ type columnMap[M any] struct {
 	value    func(*M) any
 }
 
+// insertValue starts new records as active even when the database supplies a timestamp default.
+func (c columnMap[M]) insertValue(row *M) any {
+	if c.behavior == lifecycleColumn {
+		return nil
+	}
+	return c.value(row)
+}
+
 // layout is assembled once when the generated store is constructed.
 type layout[M any] struct {
+	deleted  string
 	compound *compoundKey
 	db       *gorm.DB
 	name     string
@@ -76,11 +85,14 @@ const (
 	ordinaryColumn columnBehavior = iota
 	generatedColumn
 	defaultColumn
+	lifecycleColumn
 )
 
 // writable rejects unmapped and computed columns in explicit writes.
 func (t *layout[M]) writable(name string) bool {
-	return slices.ContainsFunc(t.cols, func(c columnMap[M]) bool { return c.name == name && c.behavior != generatedColumn })
+	return slices.ContainsFunc(t.cols, func(c columnMap[M]) bool {
+		return c.name == name && (c.behavior == ordinaryColumn || c.behavior == defaultColumn)
+	})
 }
 
 // Column binds an identifier to exactly one model and value type.
@@ -338,7 +350,7 @@ func (t Table[M, K]) ByIDs(ctx context.Context, ids []K) (map[K]*M, error) {
 
 // filteredTable binds the mapped table and validates each predicate against its owner.
 func filteredTable[M any](ctx context.Context, db *gorm.DB, t *layout[M], ps []Predicate[M]) (*gorm.DB, error) {
-	query := db.WithContext(ctx).Table(t.name)
+	query := t.active(db.WithContext(ctx).Table(t.name))
 	for _, p := range ps {
 		if p.owner != t || p.expr == nil {
 			return nil, errors.New("orm: predicate belongs to another table")
@@ -497,7 +509,7 @@ func (t Table[M, K]) recordValues(row *M) map[string]any {
 	values := make(map[string]any, len(t.layout.cols))
 	for _, c := range t.layout.cols {
 		if !t.primaryColumn(c.name) && c.behavior != generatedColumn {
-			values[c.name] = c.value(row)
+			values[c.name] = c.insertValue(row)
 		}
 	}
 	return values
@@ -595,11 +607,11 @@ func (t Table[M, K]) update(ctx context.Context, id K, values map[string]any) er
 	}
 	db = db.WithContext(ctx)
 	if db.Dialector.Name() != "mysql" {
-		return affected(db.Table(t.layout.name).Where(t.key.Eq(id).expr).Updates(values))
+		return affected(t.layout.active(db.Table(t.layout.name)).Where(t.key.Eq(id).expr).Updates(values))
 	}
 	// Keep the row lock through the existence check when MySQL reports an unchanged value.
 	return db.Session(&gorm.Session{DisableNestedTransaction: true}).Transaction(func(tx *gorm.DB) error {
-		scope := tx.Table(t.layout.name).Where(t.key.Eq(id).expr)
+		scope := t.layout.active(tx.Table(t.layout.name)).Where(t.key.Eq(id).expr)
 		result := scope.Session(&gorm.Session{}).Updates(values)
 		if result.Error != nil || result.RowsAffected > 0 {
 			return result.Error
@@ -624,13 +636,13 @@ func lockExisting(scope *gorm.DB) error {
 	return gorm.ErrRecordNotFound
 }
 
-// Delete permanently removes one row, subject to database foreign key constraints.
+// Delete removes one row, recording the deletion timestamp for models that declare one.
 func (t Table[M, K]) Delete(ctx context.Context, id K) error {
 	db, err := t.keySource(ctx)
 	if err != nil {
 		return err
 	}
-	return affected(db.WithContext(ctx).Table(t.layout.name).Where(t.key.Eq(id).expr).Delete(map[string]any{}))
+	return affected(t.layout.deleteRows(db.WithContext(ctx).Table(t.layout.name).Where(t.key.Eq(id).expr)))
 }
 
 // affected makes absent updates and deletes discoverable with errors.Is.

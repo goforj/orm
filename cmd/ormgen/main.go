@@ -68,7 +68,7 @@ func (p bindingPackage) UsesTime() bool {
 	return false
 }
 
-// timestampField recognizes time.Time in the field's own import scope, including aliases.
+// timestampField recognizes supported timestamp types in the field's own import scope.
 func timestampField(fset *token.FileSet, file *ast.File, expr ast.Expr) string {
 	prefix := ""
 	if ptr, ok := expr.(*ast.StarExpr); ok {
@@ -76,7 +76,7 @@ func timestampField(fset *token.FileSet, file *ast.File, expr ast.Expr) string {
 		expr = ptr.X
 	}
 	sel, ok := expr.(*ast.SelectorExpr)
-	if !ok || sel.Sel.Name != "Time" {
+	if !ok || (sel.Sel.Name != "Time" && sel.Sel.Name != "DeletedAt") {
 		return ""
 	}
 	id, ok := sel.X.(*ast.Ident)
@@ -91,8 +91,14 @@ func timestampField(fset *token.FileSet, file *ast.File, expr ast.Expr) string {
 		for _, sp := range imp.Specs {
 			item := sp.(*ast.ImportSpec)
 			path, _ := strconv.Unquote(item.Path.Value)
-			if path == "time" && ((item.Name == nil && id.Name == "time") || (item.Name != nil && id.Name == item.Name.Name)) {
+			if (item.Name != nil && id.Name != item.Name.Name) || (item.Name == nil && id.Name != path[strings.LastIndex(path, "/")+1:]) {
+				continue
+			}
+			if path == "time" && sel.Sel.Name == "Time" {
 				return prefix + "time.Time"
+			}
+			if path == "github.com/goforj/orm" && sel.Sel.Name == "DeletedAt" && prefix == "" {
+				return "orm.DeletedAt"
 			}
 		}
 	}
@@ -215,6 +221,14 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 			}
 			if typ := timestampField(fset, file, f.Type); typ != "" {
 				col.Type = typ
+				if typ == "orm.DeletedAt" {
+					for _, existing := range m.Fields {
+						if existing.Type == typ {
+							return nil, fmt.Errorf("%s has multiple soft deletion timestamps", name)
+						}
+					}
+					col.Mapper = "SoftDeleteField"
+				}
 			} else {
 				switch t := f.Type.(type) {
 				case *ast.Ident:

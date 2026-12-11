@@ -61,7 +61,7 @@ func checkStringKeys(t *testing.T, d gorm.Dialector) {
 		{"Snapshot", prefix + "snapshots", "id " + identity + ", amount " + amount + " NOT NULL, payload " + payload + " NOT NULL, encoded " + binary + " NOT NULL, extra " + binary + ", captured " + stamp + " NOT NULL, retired " + stamp},
 		{"Membership", prefix + "memberships", "device_id VARCHAR(64) NOT NULL, event_id " + uuid + " NOT NULL, role VARCHAR(40) NOT NULL DEFAULT 'watcher', PRIMARY KEY(event_id,device_id)"},
 		{"Quota", prefix + "quotas", "id " + identity + ", units INTEGER NOT NULL DEFAULT 7, doubled INTEGER GENERATED ALWAYS AS (units * 2) STORED"},
-		{"Device", prefix + "devices", "slug VARCHAR(64) PRIMARY KEY NOT NULL, label VARCHAR(64) NOT NULL UNIQUE"},
+		{"Device", prefix + "devices", "slug VARCHAR(64) PRIMARY KEY NOT NULL, label VARCHAR(64) NOT NULL UNIQUE, removed " + stamp + " NULL DEFAULT '2000-01-01 00:00:00'"},
 		{"Event", prefix + "events", "event_key " + uuid + " PRIMARY KEY NOT NULL, device_id VARCHAR(64) NOT NULL REFERENCES " + prefix + "devices(slug)"},
 	} {
 		if err := db.Exec("CREATE TABLE " + spec.table + " (" + spec.ddl + ")").Error; err != nil {
@@ -83,6 +83,8 @@ func checkStringKeys(t *testing.T, d gorm.Dialector) {
 	}
 	// The explicit declaration also exercises logical foreign keys on engines without a catalog constraint.
 	src := regexp.MustCompile(`(?m)^(\s*ID\s+)string\b`).ReplaceAllString(string(code), "${1}DeviceID")
+	src = strings.Replace(src, "import \"time\"", "", 1)
+	src = strings.Replace(src, "*time.Time", "orm.DeletedAt", 1)
 	src += "\n// DeviceID identifies a device by its public slug.\ntype DeviceID string\n"
 	src = strings.Replace(src, "package catalog", "package catalog\nimport \"github.com/goforj/orm\"", 1)
 	src += "\nfunc (Device) Relationships(r orm.Relationships){r.HasMany(Event{}.DeviceID);r.ManyToMany(Event{},Membership{}.DeviceID,Membership{}.EventID, \"LinkedEvents\")}\n"
@@ -218,5 +220,36 @@ func TestCompositeSyncDiagnostics(t *testing.T) {
 				t.Fatal("handwritten model changed", err)
 			}
 		})
+	}
+}
+
+// TestLifecycleColumn rejects incompatible schemas before writing generated queries.
+func TestLifecycleColumn(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	for _, tc := range []struct{ ddl, want string }{
+		{"other TIMESTAMP", "nullable timestamp"},
+		{"retired TEXT", "nullable timestamp"},
+		{"retired TIMESTAMP NOT NULL", "nullable timestamp"},
+		{"retired TIMESTAMP GENERATED ALWAYS AS (NULL) STORED", "writable timestamp"},
+	} {
+		if err := db.Exec("CREATE TABLE items(id INTEGER PRIMARY KEY, " + tc.ddl + ")").Error; err != nil {
+			t.Fatal(err)
+		}
+		m := model{Name: "Item", SQL: "items", Fields: []field{{Name: "Retired", SQL: "retired", Kind: "scalar", Mapper: "SoftDeleteField"}}}
+		err := mapColumnBehavior(db, &m)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatal(tc, err)
+		}
+		if err := db.Exec("DROP TABLE items").Error; err != nil {
+			t.Fatal(err)
+		}
 	}
 }
