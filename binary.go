@@ -7,8 +7,16 @@ type binaryValue []byte
 
 // Scan copies borrowed driver data before the cursor advances.
 func (v *binaryValue) Scan(src any) error {
-	if raw, ok := src.([]byte); ok && len(raw) == 0 {
-		*v = []byte{}
+	switch raw := src.(type) {
+	case nil:
+		*v = nil
+		return nil
+	case []byte:
+		// Some drivers expose an empty BLOB as a typed nil slice.
+		*v = append([]byte{}, raw...)
+		return nil
+	case string:
+		*v = []byte(raw)
 		return nil
 	}
 	var value sql.Null[[]byte]
