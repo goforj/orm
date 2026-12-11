@@ -367,7 +367,7 @@ func addJoinPath(d modelDeclaration, byName map[string]*model, constraints []for
 	if err := ownedField(parent, field{Name: d.name, Type: child.Name, Kind: "many"}); err != nil {
 		return err
 	}
-	parent.QueryLinks = append(parent.QueryLinks, queryLink{Parent: parent.Name, Child: child.Name, Collection: d.name, ParentKey: parent.Key, ChildKey: child.Key, Pivot: pivot.Name, From: from, To: to})
+	parent.QueryLinks = append(parent.QueryLinks, queryLink{Parent: parent.Name, Child: child.Name, Collection: d.name, ParentKey: parent.Key, ChildKey: child.Key, Pivot: pivot.Name, PivotSQL: pivot.SQL, TargetSQL: child.SQL, TargetKeySQL: child.KeySQL, From: from, To: to})
 	return nil
 }
 

@@ -2,6 +2,7 @@ package accounts
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -42,8 +43,8 @@ func TestRoleQueries(t *testing.T) {
 	defer tx.Rollback()
 	for _, stmt := range []string{
 		"CREATE TEMP TABLE users (id INTEGER PRIMARY KEY)",
-		"CREATE TEMP TABLE follows (id INTEGER PRIMARY KEY, follower_id INTEGER NOT NULL, followed_id INTEGER NOT NULL)",
-		"INSERT INTO follows VALUES (3,1,2)",
+		"CREATE TEMP TABLE follows (id " + map[string]string{"sqlite": "INTEGER PRIMARY KEY", "postgres": "BIGSERIAL PRIMARY KEY"}[driver.Name()] + ", follower_id INTEGER NOT NULL, followed_id INTEGER NOT NULL, label TEXT NOT NULL DEFAULT 'new', UNIQUE(follower_id,followed_id))",
+		"INSERT INTO follows VALUES (30,1,2,'keep')",
 		"CREATE TEMP TABLE tickets (id INTEGER PRIMARY KEY, created_by_id INTEGER NOT NULL, assigned_to_id INTEGER)",
 		"CREATE TEMP TABLE profiles (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, reviewed_at TIMESTAMP)",
 		"INSERT INTO users VALUES (1),(2)",
@@ -68,6 +69,45 @@ func TestRoleQueries(t *testing.T) {
 		len(second.CreatedTickets) != 1 || second.CreatedTickets[0].ID != 11 || len(second.AssignedTickets) != 1 || second.AssignedTickets[0].ID != 10 || second.Profile == nil || second.Profile.ID != 20 {
 		t.Fatal(users)
 	}
+	links := first.EditFollowing(tx)
+	if err := links.Attach(ctx, 2, 2, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.EditFollowing(tx).Attach(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := links.Replace(ctx, 2, 99); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatal("missing target", err)
+	}
+	if n, err := (Follow{}).Query(tx).Where("follower_id = ?", 1).Count(ctx); err != nil || n != 2 {
+		t.Fatal("replace rollback", n, err)
+	}
+	if err := links.Replace(ctx, 2, 2); err != nil {
+		t.Fatal(err)
+	}
+	var label string
+	if err := tx.Table("follows").Where("id = ?", 30).Pluck("label", &label).Error; err != nil || label != "keep" {
+		t.Fatal("lost pivot metadata", label, err)
+	}
+	if err := links.Detach(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := (Follow{}).Query(tx).Count(ctx); err != nil || n != 1 {
+		t.Fatal("shared target lost", n, err)
+	}
+	if err := second.EditFollowing(tx).Clear(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := (Follow{}).Query(tx).Count(ctx); err != nil || n != 0 {
+		t.Fatal("clear", n, err)
+	}
+	if n, err := (User{}).Query(tx).Count(ctx); err != nil || n != 2 {
+		t.Fatal("deleted target", n, err)
+	}
+	if err := (User{ID: 99}).EditFollowing(tx).Clear(ctx); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatal("missing owner", err)
+	}
+
 	tickets, err := Ticket{}.Query(tx).WithCreatedBy().WithAssignedTo().All(ctx)
 	if err != nil || len(tickets) != 2 || tickets[0].CreatedBy == nil || tickets[0].CreatedBy.ID != 1 || tickets[0].AssignedTo == nil || tickets[0].AssignedTo.ID != 2 || tickets[1].AssignedTo != nil {
 		t.Fatal(tickets, err)

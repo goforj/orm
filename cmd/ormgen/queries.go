@@ -10,7 +10,7 @@ import (
 
 // queryLink records both sides of an inferred foreign key for a model's eager-load method.
 type queryLink struct {
-	Pivot                                                                         string
+	Pivot, PivotSQL, TargetSQL, TargetKeySQL                                      string
 	From, To                                                                      field
 	Parent, Child, Collection, InverseField, Foreign, Column, ParentKey, ChildKey string
 	KindField, KindColumn, KindValue                                              string
@@ -63,7 +63,12 @@ func ({{$m.Name}}) With{{$name}}(children ...orm.Load[{{$target}},{{$key}}]) orm
 func(q {{$m.Name}}Query) With{{$name}}(children ...orm.Load[{{$target}},{{$key}}]) {{$m.Name}}Query {
 	return q.With({{$m.Name}}{}.With{{$name}}(children...))
 }
-{{end}}{{end}}`
+{{if .Pivot}}
+// Edit{{$name}} changes this {{$m.Name}}'s membership on the supplied connection or transaction.
+func (m {{$m.Name}}) Edit{{$name}}(db *gorm.DB) orm.Pivot[{{$m.Key}},{{$key}}] {
+ return orm.JoinMembership[{{$m.Key}},{{$key}}](db,m.ID,{{printf "%q" $m.SQL}},{{printf "%q" $m.KeySQL}},{{printf "%q" .TargetSQL}},{{printf "%q" .TargetKeySQL}},{{printf "%q" .PivotSQL}},{{printf "%q" .From.SQL}},{{printf "%q" .To.SQL}})
+}
+{{end}}{{end}}{{end}}`
 
 // renderQueries emits model entry points for packages whose relationships are inferred by sync.
 func renderQueries(pkg string, models []model) ([]byte, error) {
@@ -77,6 +82,12 @@ func renderQueries(pkg string, models []model) ([]byte, error) {
 			}
 		}
 		for _, link := range m.QueryLinks {
+			if link.Pivot != "" {
+				name := "Edit" + link.Field()
+				if _, exists := m.fieldNamed(name); exists || m.Methods[name] {
+					return nil, fmt.Errorf("%s.%s conflicts with a generated pivot method", m.Name, name)
+				}
+			}
 			if _, exists := m.fieldNamed("With" + link.Field()); exists || m.Methods["With"+link.Field()] {
 				return nil, fmt.Errorf("%s.With%s conflicts with a generated eager-load method", m.Name, link.Field())
 			}
