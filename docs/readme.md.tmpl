@@ -45,6 +45,21 @@ rows, err := alerts.Where("id IN (?)", late).All(ctx)
 
 The subquery runs inside the root SELECT with its parameters bound. Reuse `alerts.Update(ctx, changes)` to update all matching monitors for that owner. `Where("id IN ?", ids)` matches zero records for an empty ID slice. Use `Where("owner_id IS NULL")` to select unassigned records.
 
+### Filter by related records
+
+Use a correlated subquery when several related rows can match one model. This query counts and pages monitors even when a monitor matches both tags.
+
+```go
+tagged := dashboard.TaggedMonitors(db, "production", "critical")
+total, err := tagged.Count(ctx)
+if err != nil {
+	return err
+}
+page, err := tagged.OrderBy("name").Limit(20).All(ctx)
+```
+
+`TaggedMonitors` joins tags inside an `EXISTS` condition. Each monitor occupies one place in the outer query. For reports with one result per group, use the same GORM connection or transaction. The dashboard's `TagCounts` report uses a left join to include untagged monitors and a bound `HAVING` condition to select a minimum tag count. [Query and report implementation](examples/dashboard/tags.go)
+
 ### Read selected columns
 
 Define a result struct with the columns the endpoint displays. The query below selects `id` and `name`, orders the matches, and returns a slice of summaries.
