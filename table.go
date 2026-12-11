@@ -560,12 +560,18 @@ func (t Table[M, K]) insertMany(ctx context.Context, rows []M, returnIDs bool) e
 		if tx.Dialector.Name() == "postgres" && len(rows) > 1 {
 			return t.insertPostgresBatch(tx, rows, ids)
 		}
+		// Share table setup, but clone the statement for each Create so callbacks and results stay independent.
+		insert := tx.WithContext(ctx).Table(t.layout.name).Session(&gorm.Session{})
+		if len(rows) > 1 && tx.Name() == "mysql" {
+			if batch := prepareMySQLBatch(tx); batch != nil {
+				defer batch.close()
+				insert.Statement.ConnPool = batch
+			}
+		}
 		for i := range rows {
-			copy := rows[i]
-			if err := t.insertRow(ctx, tx, &copy, nil); err != nil {
+			if err := t.insertGenerated(insert, t.recordValues(&rows[i]), &ids[i]); err != nil {
 				return err
 			}
-			ids[i] = *t.key.ref(&copy)
 		}
 		return nil
 	})
@@ -668,7 +674,12 @@ func (t Table[M, K]) insertRow(ctx context.Context, db *gorm.DB, row *M, default
 	if t.layout.compound != nil || assignedKey[K]() {
 		return insert.Create(&values).Error
 	}
-	if db.Dialector.Name() == "mysql" {
+	return t.insertGenerated(insert, values, t.key.ref(row))
+}
+
+// insertGenerated reads one database-assigned key without assuming contiguous IDs or RETURNING order.
+func (t Table[M, K]) insertGenerated(insert *gorm.DB, values map[string]any, dest *K) error {
+	if insert.Name() == "mysql" {
 		result := gorm.WithResult()
 		if err := insert.Clauses(result).Create(&values).Error; err != nil {
 			return err
@@ -680,7 +691,7 @@ func (t Table[M, K]) insertRow(ctx context.Context, db *gorm.DB, row *M, default
 		if err != nil {
 			return err
 		}
-		setGeneratedKey(t.key.ref(row), int64(id))
+		setGeneratedKey(dest, int64(id))
 		return nil
 	}
 	result := insert.Clauses(clause.Returning{Columns: []clause.Column{{Name: t.key.name}}}).Create(&values)
@@ -690,11 +701,11 @@ func (t Table[M, K]) insertRow(ctx context.Context, db *gorm.DB, row *M, default
 	// pgx returns the declared SQL integer width for RETURNING, even when the model ID is int64.
 	switch id := values[t.key.name].(type) {
 	case int16:
-		setGeneratedKey(t.key.ref(row), int64(id))
+		setGeneratedKey(dest, int64(id))
 	case int32:
-		setGeneratedKey(t.key.ref(row), int64(id))
+		setGeneratedKey(dest, int64(id))
 	case int64:
-		setGeneratedKey(t.key.ref(row), int64(id))
+		setGeneratedKey(dest, int64(id))
 	default:
 		return fmt.Errorf("orm: generated key %q has type %T", t.key.name, id)
 	}

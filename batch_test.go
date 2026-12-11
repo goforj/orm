@@ -118,17 +118,22 @@ func checkBatchInsert(t *testing.T, d gorm.Dialector) {
 		if err := inTx.InsertMany(ctx, saved); err != nil {
 			return err
 		}
-		bad := make([]uptime.Check, 130)
-		for i := range bad {
-			bad[i].Status = fmt.Sprint("discard-", i)
-		}
-		bad[len(bad)-1].Status = "keep"
-		if err := inTx.InsertMany(ctx, bad); err == nil {
-			t.Fatal("accepted duplicate in the second chunk")
-		}
-		for _, row := range bad {
-			if row.ID != 0 {
-				t.Fatal("failed batch published an ID", row)
+		for _, failAt := range []int{0, 127, 128, 256} {
+			bad := make([]uptime.Check, 257)
+			for i := range bad {
+				bad[i].Status = fmt.Sprintf("discard-%d-%d", failAt, i)
+			}
+			bad[failAt].Status = "keep"
+			if err := inTx.InsertMany(ctx, bad); err == nil {
+				t.Fatalf("accepted duplicate at index %d", failAt)
+			}
+			for _, row := range bad {
+				if row.ID != 0 {
+					t.Fatalf("failure at %d published an ID: %v", failAt, row)
+				}
+			}
+			if n, err := inTx.Count(ctx); err != nil || n != 33 {
+				t.Fatalf("failure at %d left %d rows, want 33: %v", failAt, n, err)
 			}
 		}
 		return nil
@@ -252,5 +257,61 @@ func TestAssignedBatchConflict(t *testing.T) {
 	var count int64
 	if err := db.Table("entries").Count(&count).Error; err != nil || count != 3 {
 		t.Fatal("failed import did not roll back", count, err)
+	}
+}
+
+// TestMySQLBatchPreparation counts server commands independently of elapsed network time.
+func TestMySQLBatchPreparation(t *testing.T) {
+	dsn := os.Getenv("ORM_MYSQL_DSN")
+	if dsn == "" {
+		t.Skip("requires MySQL")
+	}
+	db, err := gorm.Open(mysql.Open(dsn))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	tx := db.Begin()
+	if tx.Error != nil {
+		t.Fatal(tx.Error)
+	}
+	defer tx.Rollback()
+	if err := tx.Exec("CREATE TEMPORARY TABLE checks (id BIGINT AUTO_INCREMENT PRIMARY KEY, monitor_id BIGINT NOT NULL, status VARCHAR(64) NOT NULL)").Error; err != nil {
+		t.Fatal(err)
+	}
+	// Session counters include only commands executed on the transaction's connection.
+	counter := func(name string) int {
+		var label string
+		var n int
+		if err := tx.Raw("SHOW SESSION STATUS LIKE '"+name+"'").Row().Scan(&label, &n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	calls := 0
+	if err := db.Callback().Create().Before("gorm:create").Register("batch:pool", func(current *gorm.DB) {
+		calls++
+		if got, err := current.DB(); err != nil || got != pool {
+			t.Fatalf("callback lost pool: %v", err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	q := uptime.Check{}.Query(tx)
+	rows := make([]uptime.Check, 32)
+	prepared, executed, closed := counter("Com_stmt_prepare"), counter("Com_stmt_execute"), counter("Com_stmt_close")
+	if err := q.InsertMany(t.Context(), rows); err != nil {
+		t.Fatal(err)
+	}
+	prepared = counter("Com_stmt_prepare") - prepared
+	executed = counter("Com_stmt_execute") - executed
+	closed = counter("Com_stmt_close") - closed
+	t.Logf("prepared=%d executed=%d closed=%d", prepared, executed, closed)
+	if prepared != 1 || executed != len(rows) || closed != 1 || calls != len(rows) {
+		t.Fatalf("expected one reusable insert with a callback per row, got %d callbacks", calls)
 	}
 }

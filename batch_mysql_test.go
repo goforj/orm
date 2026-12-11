@@ -1,0 +1,86 @@
+package orm
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
+)
+
+// TestBatchStatement checks the database/sql adapter independently of MySQL server counters.
+func TestBatchStatement(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if prepareMySQLBatch(db) != nil {
+		t.Fatal("wrapped a non-transaction pool")
+	}
+	tx := db.Begin()
+	if tx.Error != nil {
+		t.Fatal(tx.Error)
+	}
+	defer tx.Rollback()
+	if prepareMySQLBatch(tx.Session(&gorm.Session{PrepareStmt: true})) != nil {
+		t.Fatal("replaced the application's prepared session")
+	}
+	b := prepareMySQLBatch(tx)
+	defer b.close()
+	if got, err := b.GetDBConn(); err != nil || got != pool {
+		t.Fatal("lost underlying pool", err)
+	}
+	ctx := t.Context()
+	if _, err := b.ExecContext(ctx, "CREATE TABLE entries (id INTEGER PRIMARY KEY, value INTEGER UNIQUE)"); err != nil {
+		t.Fatal(err)
+	}
+	const insert = "INSERT INTO entries (value) VALUES (?)"
+	if _, err := b.ExecContext(ctx, insert, 1); err != nil {
+		t.Fatal(err)
+	}
+	if b.stmt == nil {
+		t.Fatal("expected prepared insert")
+	}
+	if _, err := b.ExecContext(ctx, "INSERT INTO entries (value) VALUES (? + 1)", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ExecContext(ctx, insert, 2); err == nil {
+		t.Fatal("lost uniqueness error")
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := b.ExecContext(canceled, insert, 3); !errors.Is(err, context.Canceled) {
+		t.Fatal("lost cancellation", err)
+	}
+	// A prepare failure can fall back to the driver's ordinary execution without retrying a write.
+	fallback := prepareMySQLBatch(tx)
+	defer fallback.close()
+	if _, err := fallback.ExecContext(canceled, insert, 3); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if _, err := fallback.ExecContext(ctx, insert, 3); err != nil {
+		t.Fatal(err)
+	}
+	if fallback.stmt != nil {
+		t.Fatal("retried preparation")
+	}
+	var count int64
+	if err := tx.Table("entries").Count(&count).Error; err != nil || count != 3 {
+		t.Fatal(count, err)
+	}
+}
+
+// TestBatchParameterBudget checks both caps at the point where wide models need fewer rows.
+func TestBatchParameterBudget(t *testing.T) {
+	for width, want := range map[int]int{0: 128, 1: 128, 255: 128, 256: 127, 512: 63, 32766: 1} {
+		if got := batchSize(width); got != want || got*width > 32766 {
+			t.Errorf("width %d: got %d rows, want %d", width, got, want)
+		}
+	}
+}
