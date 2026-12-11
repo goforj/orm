@@ -20,6 +20,18 @@ A single insert supplies four values and reads back the generated ID. Updates al
 
 The insert loop executes 32 inserts in the open transaction. The SQL and native GORM bulk cases use one multi-row INSERT. The GoForj bulk case calls InsertMany and includes the cost of protecting the batch inside the open transaction. The timing columns below are per complete operation.
 
+## Scan cost by page size
+
+`BenchmarkScan` reads 10, 100, 1,000 and 10,000 rows in primary key order. The narrow projection reads an ID, nullable text and nullable binary data. The wide projection adds 30 integer columns. Each reader checks every field before timing starts and measures one driver query per page.
+
+```sh
+go test -run TestScanPages -bench BenchmarkScan -benchmem -benchtime=10x -count=5 -cpu=1 ./benchmarks
+./scripts/test-postgres -run TestScanPages -bench 'BenchmarkScan/db=postgres' -benchmem -benchtime=10x -count=5 -cpu=1 ./benchmarks
+./scripts/test-mysql -run TestScanPages -bench 'BenchmarkScan/db=mysql' -benchmem -benchtime=10x -count=5 -cpu=1 ./benchmarks
+```
+
+Divide `allocs/op` by `rows/op` for allocations per row. The SQL reader reuses query text and reserves the full page up front. Both ORMs build a fresh query and manage their own result capacity. Each fixture has exactly one page of rows, so a full reservation fits this workload. In an application, a large limit can return only a few rows.
+
 ## Many-to-many reads
 
 Run the membership benchmark to compare loading 300 owners and 1,500 links. The shared case reuses five tags. The unique case loads a different tag for every link. The filtered case returns one tag for 299 owners and an empty slice for the last owner.

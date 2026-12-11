@@ -19,6 +19,17 @@ func TestBinaryValue(t *testing.T) {
 	if err := value.Scan("text"); err != nil || string(value) != "text" {
 		t.Fatal(value, err)
 	}
+	for _, empty := range []any{[]byte(nil), []byte{}, ""} {
+		if err := value.Scan(empty); err != nil || value == nil || len(value) != 0 {
+			t.Fatalf("empty %T: %#v, %v", empty, value, err)
+		}
+	}
+	if err := value.Scan(nil); err != nil || value != nil {
+		t.Fatalf("NULL: %#v, %v", value, err)
+	}
+	if err := value.Scan(int64(42)); err != nil || string(value) != "42" {
+		t.Fatal(value, err)
+	}
 	if err := value.Scan(struct{}{}); err == nil {
 		t.Fatal("unsupported driver value was accepted")
 	}
