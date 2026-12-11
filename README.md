@@ -102,6 +102,18 @@ The subquery runs inside the root SELECT with its parameters bound. Reuse `alert
 
 ### Filter by related records
 
+Use the same typed paths for relationship filters and eager loads. The query below selects monitors with at least two failed checks and then loads only those failed checks.
+
+```go
+monitor := Monitor{}
+failed := monitor.WithChecks().Where("status = ?", "down")
+rows, err := monitor.Query(db).WhereHasAtLeast(failed, 2).With(failed).All(ctx)
+```
+
+Use `WhereHas(failed)` for one or more matches and `WhereMissing(failed)` for none. A nested path like `monitor.WithChecks(Check{}.WithNotes())` requires a check with a note. Each qualifying monitor occupies one slot in the page. The database evaluates the filter inside the root statement. Add `With` to retrieve records, and apply order and limit to that load.
+
+For inverse filters such as `check.Query(db).WhereHas(check.WithMonitor())`, run `ormgen sync -model-queries` with the updated generator so SQL has the owner discriminator for polymorphic references. Earlier bindings continue to support eager loading.
+
 Use a correlated subquery when several related rows can match one model. This query counts and pages monitors even when a monitor matches both tags.
 
 ```go

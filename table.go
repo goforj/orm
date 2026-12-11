@@ -106,14 +106,15 @@ type Column[M, V any] struct {
 type Predicate[M any] struct {
 	owner *layout[M]
 	expr  clause.Expression
+	err   error
 }
 
 // Eq passes the value separately from its quoted identifier.
 func (c Column[M, V]) Eq(v V) Predicate[M] {
 	if c.name == "" && c.table.compound != nil {
-		return Predicate[M]{c.table, c.table.compound.predicate(v)}
+		return Predicate[M]{owner: c.table, expr: c.table.compound.predicate(v)}
 	}
-	return Predicate[M]{c.table, clause.Eq{Column: clause.Column{Name: c.name}, Value: v}}
+	return Predicate[M]{owner: c.table, expr: clause.Eq{Column: clause.Column{Name: c.name}, Value: v}}
 }
 
 // Assignment describes an explicitly selected update, including zero and NULL.
@@ -377,6 +378,9 @@ func (t Table[M, K]) ByIDs(ctx context.Context, ids []K) (map[K]*M, error) {
 func filteredTable[M any](ctx context.Context, db *gorm.DB, t *layout[M], ps []Predicate[M]) (*gorm.DB, error) {
 	query := t.active(db.WithContext(ctx).Table(t.name))
 	for _, p := range ps {
+		if p.err != nil {
+			return nil, p.err
+		}
 		if p.owner != t || p.expr == nil {
 			return nil, errors.New("orm: predicate belongs to another table")
 		}

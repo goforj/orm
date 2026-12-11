@@ -104,7 +104,7 @@ func scopePredicates[M any](db *gorm.DB, t *layout[M], s loadScope) []Predicate[
 	var out []Predicate[M]
 	for _, filter := range s.where {
 		if expr := groupedCondition(db, filter.sql, filter.args); expr != nil {
-			out = append(out, Predicate[M]{t, expr})
+			out = append(out, Predicate[M]{owner: t, expr: expr})
 		}
 	}
 	return out
@@ -147,7 +147,7 @@ func orderedThrough[A, B, J any, AK, BK Key](ctx context.Context, db *gorm.DB, p
 		}
 		if len(owners) > 0 {
 			sub := db.WithContext(ctx).Table(from.table.name).Clauses(clause.Select{Columns: []clause.Column{{Name: to.name}}}).Where(pivotFilter(from.name, keys))
-			filters := append(scopePredicates(db, target.table, plan.scope), Predicate[B]{target.table, clause.Expr{SQL: "? IN (?)", Vars: []any{clause.Column{Name: target.name}, sub}}})
+			filters := append(scopePredicates(db, target.table, plan.scope), Predicate[B]{owner: target.table, expr: clause.Expr{SQL: "? IN (?)", Vars: []any{clause.Column{Name: target.name}, sub}}})
 			rows, err := readInto(ctx, db, target.table, target.name, filters, []B{}, plan.scope.order...)
 			if err != nil {
 				return err

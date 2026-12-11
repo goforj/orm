@@ -43,6 +43,10 @@ func TestGeneratedMySQL(t *testing.T) {
 	if err := edge.Query(db).Insert(ctx, &edge); err != nil {
 		t.Fatal(err)
 	}
+	selected, err := m.Query(db).WhereHas(m.WithPeers().Where("label = ?", peer.Label)).All(ctx)
+	if err != nil || len(selected) != 1 || selected[0].ID != m.ID {
+		t.Fatal("self-filter", selected, err)
+	}
 	row, err := m.Query(db).With(m.WithPeers().OrderByDesc("label").Where("label = ?", peer.Label)).WithChecks(check.WithMonitor()).WithProfile().ByID(ctx, m.ID)
 	if err != nil || len(row.Peers) != 1 || row.Peers[0].ID != peer.ID || len(row.Checks) != 1 || row.Checks[0].ID != check.ID || row.Checks[0].Monitor == nil || row.Checks[0].Monitor.Label != m.Label || row.Profile == nil || row.Profile.ReviewedAt == nil || !row.Profile.ReviewedAt.Equal(when) {
 		t.Fatal(row, err)
