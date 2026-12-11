@@ -45,6 +45,13 @@ func Bind(db *gorm.DB) (Source, Transaction) {
 	return resolve, within
 }
 
+// writeSession preserves the caller's earlier work if a multi-step write fails and the caller commits.
+func writeSession(ctx context.Context, db *gorm.DB) *gorm.DB {
+	session := db.WithContext(ctx)
+	session.Config.DisableNestedTransaction = false
+	return session
+}
+
 // columnMap supplies scanning and write values without inspecting the domain struct.
 type columnMap[M any] struct {
 	behavior columnBehavior
@@ -482,9 +489,13 @@ func (t Table[M, K]) Insert(ctx context.Context, row *M) error {
 }
 
 // InsertWithDefaults omits the named defaulted columns so the database evaluates their expressions.
-// Read the inserted row by ID to retrieve server-computed values.
+// Use InsertReturning when the caller needs the server-computed values immediately.
 func (t Table[M, K]) InsertWithDefaults(ctx context.Context, row *M, first string, more ...string) error {
-	columns := append([]string{first}, more...)
+	return t.insert(ctx, row, append([]string{first}, more...))
+}
+
+// validateDefaults keeps explicit omissions limited to writable columns with a database default.
+func (t Table[M, K]) validateDefaults(columns []string) error {
 	for _, name := range columns {
 		if !slices.ContainsFunc(t.layout.cols, func(c columnMap[M]) bool {
 			return c.name == name && !t.primaryColumn(name) && c.behavior == defaultColumn
@@ -492,11 +503,14 @@ func (t Table[M, K]) InsertWithDefaults(ctx context.Context, row *M, first strin
 			return fmt.Errorf("orm: column %q has no mapped default", name)
 		}
 	}
-	return t.insert(ctx, row, columns)
+	return nil
 }
 
 // insert validates the input before issuing a single insert on the caller's connection.
 func (t Table[M, K]) insert(ctx context.Context, row *M, defaults []string) error {
+	if err := t.validateDefaults(defaults); err != nil {
+		return err
+	}
 	if row == nil {
 		return errors.New("orm: nil insert")
 	}
@@ -537,9 +551,7 @@ func (t Table[M, K]) insertMany(ctx context.Context, rows []M, returnIDs bool) e
 			return fmt.Errorf("orm: insert row %d: %w", i, err)
 		}
 	}
-	txDB := db.WithContext(ctx)
-	// A failed batch must preserve earlier work even when the caller handles the error and commits.
-	txDB.Config.DisableNestedTransaction = false
+	txDB := writeSession(ctx, db)
 	if t.layout.compound != nil || assignedKey[K]() || !returnIDs {
 		return txDB.Transaction(func(tx *gorm.DB) error { return t.insertBatch(tx, rows, !returnIDs) })
 	}
@@ -632,15 +644,23 @@ func setGeneratedKey[K comparable](dest *K, id int64) {
 	reflect.ValueOf(dest).Elem().SetInt(id)
 }
 
-// insertRow uses the write connection that owns the generated ID.
-func (t Table[M, K]) insertRow(ctx context.Context, db *gorm.DB, row *M, defaults []string) error {
+// insertValues shares key ownership and explicit default omissions across single-row inserts.
+func (t Table[M, K]) insertValues(row *M, defaults []string) map[string]any {
 	values := t.recordValues(row)
 	for _, name := range defaults {
 		delete(values, name)
 	}
-	insert := db.WithContext(ctx).Table(t.layout.name)
 	if t.layout.compound != nil || assignedKey[K]() {
 		t.includeKey(values, row)
+	}
+	return values
+}
+
+// insertRow uses the write connection that owns the generated ID.
+func (t Table[M, K]) insertRow(ctx context.Context, db *gorm.DB, row *M, defaults []string) error {
+	values := t.insertValues(row, defaults)
+	insert := db.WithContext(ctx).Table(t.layout.name)
+	if t.layout.compound != nil || assignedKey[K]() {
 		return insert.Create(&values).Error
 	}
 	if db.Dialector.Name() == "mysql" {

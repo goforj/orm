@@ -48,6 +48,7 @@ func TestModelWrites(t *testing.T) {
 	for _, d := range drivers {
 		t.Run(d.Name(), func(t *testing.T) {
 			db, table := openCounterTable(t, d)
+			t.Run("returning", func(t *testing.T) { checkReturning(t, d) })
 			t.Run("writes", func(t *testing.T) { checkModelWrites(t, db, table) })
 			t.Run("transactions", func(t *testing.T) { checkTransactions(t, db, table) })
 		})

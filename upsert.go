@@ -67,8 +67,7 @@ func (q Query[M, K, Q]) importRows(ctx context.Context, rows []M, conflict Confl
 	if len(rows) == 0 {
 		return nil
 	}
-	txDB := db.WithContext(ctx)
-	txDB.Config.DisableNestedTransaction = false
+	txDB := writeSession(ctx, db)
 	work := func(tx *gorm.DB) error {
 		if tx.Dialector.Name() == "mysql" {
 			if err := checkMySQLUnique(tx, q.layout.name, conflict.Columns); err != nil {

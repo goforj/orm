@@ -293,7 +293,15 @@ quotas := quota.Query(db)
 err := quotas.InsertWithDefaults(ctx, &quota, "units")
 ```
 
-After a successful insert, use `quotas.ByID(ctx, quota.ID)` to read the assigned defaults and computed values. Inserts, saves, and imports omit generated columns. An explicit update to a generated column returns an error.
+Use `InsertReturning` when you need the assigned ID, defaults and computed fields together. For a quota with a default of 7 units and a generated column that doubles the units, the returned row contains 7 and 14.
+
+```go
+saved, err := quotas.InsertReturning(ctx, Quota{}, "units")
+```
+
+Omit the column argument to write the supplied units, including zero. The input stays unchanged. SQLite and PostgreSQL use `INSERT ... RETURNING`, which reports the inserted row before any later changes by an AFTER trigger. MySQL reads the row by key in the same transaction. A failed scan rolls back the insert. Inside a caller’s transaction the row remains provisional until commit.
+
+Inserts, saves, and imports omit generated columns. An explicit update to a generated column returns an error.
 
 ### Primary keys
 
