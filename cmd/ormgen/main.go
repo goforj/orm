@@ -32,7 +32,6 @@ type field struct{ Name, Type, SQL, Kind string }
 type model struct {
 	HasRelationships       bool
 	HasTableMethods        bool
-	HasQueryPatch          bool
 	GenerateRelations      bool
 	Navigations            []field
 	QueryLinks             []queryLink
@@ -178,7 +177,7 @@ func inspect(fset *token.FileSet, file *ast.File, names optionList, overrides op
 	var out []model
 	for _, mapping := range names {
 		name, _, _ := strings.Cut(mapping, "=")
-		m := model{Name: name, SQL: tables[name], HasRelationships: declares[name], HasQueryPatch: methods[name+"Query"]["Patch"], HasTableMethods: len(methods[name+"Table"]) > 0, Methods: methods[name]}
+		m := model{Name: name, SQL: tables[name], HasRelationships: declares[name], HasTableMethods: len(methods[name+"Table"]) > 0, Methods: methods[name]}
 		st := structs[name]
 		if st == nil {
 			return nil, fmt.Errorf("no struct %s", name)

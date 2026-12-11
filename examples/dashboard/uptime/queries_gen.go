@@ -14,19 +14,28 @@ type CheckQuery struct {
 	orm.Query[Check, int64, CheckQuery]
 }
 
-// CheckPatch selects scalar fields for an update. Omitted fields keep their stored values.
-type CheckPatch struct {
-	MonitorID orm.Change[int64]
-	Status    orm.Change[string]
+// CheckUpdate holds the scalar changes for a single SQL update.
+type CheckUpdate struct{ write orm.Update[Check, int64] }
+
+// Update starts a write against the matching primary keys on this database or transaction.
+func (m Check) Update(db *gorm.DB, ids ...int64) *CheckUpdate {
+	return &CheckUpdate{write: orm.NewUpdate(m.Query(db).Table, ids...)}
 }
 
-// Patch updates the matching primary keys in one statement. It requires at least one ID and one selected field.
-func (q CheckQuery) Patch(ctx context.Context, patch CheckPatch, ids ...int64) error {
-	values := make(map[string]any)
-	patch.MonitorID.Put(values, "monitor_id")
-	patch.Status.Put(values, "status")
-	return q.UpdateIDs(ctx, ids, values)
+// SetMonitorID includes MonitorID in the pending update.
+func (u *CheckUpdate) SetMonitorID(value int64) *CheckUpdate {
+	u.write.SetColumn("monitor_id", value)
+	return u
 }
+
+// SetStatus includes Status in the pending update.
+func (u *CheckUpdate) SetStatus(value string) *CheckUpdate {
+	u.write.SetColumn("status", value)
+	return u
+}
+
+// Exec writes the selected fields in one statement.
+func (u *CheckUpdate) Exec(ctx context.Context) error { return u.write.Exec(ctx) }
 
 // Query starts a table query on the supplied database or transaction.
 func (Check) Query(db *gorm.DB) CheckQuery {
@@ -65,23 +74,40 @@ type MonitorQuery struct {
 	orm.Query[Monitor, int64, MonitorQuery]
 }
 
-// MonitorPatch selects scalar fields for an update. Omitted fields keep their stored values.
-type MonitorPatch struct {
-	Name       orm.Change[string]
-	Enabled    orm.Change[bool]
-	LastStatus orm.Change[string]
-	OwnerID    orm.Change[*int64]
+// MonitorUpdate holds the scalar changes for a single SQL update.
+type MonitorUpdate struct{ write orm.Update[Monitor, int64] }
+
+// Update starts a write against the matching primary keys on this database or transaction.
+func (m Monitor) Update(db *gorm.DB, ids ...int64) *MonitorUpdate {
+	return &MonitorUpdate{write: orm.NewUpdate(m.Query(db).Table, ids...)}
 }
 
-// Patch updates the matching primary keys in one statement. It requires at least one ID and one selected field.
-func (q MonitorQuery) Patch(ctx context.Context, patch MonitorPatch, ids ...int64) error {
-	values := make(map[string]any)
-	patch.Name.Put(values, "name")
-	patch.Enabled.Put(values, "enabled")
-	patch.LastStatus.Put(values, "last_status")
-	patch.OwnerID.Put(values, "owner_id")
-	return q.UpdateIDs(ctx, ids, values)
+// SetName includes Name in the pending update.
+func (u *MonitorUpdate) SetName(value string) *MonitorUpdate {
+	u.write.SetColumn("name", value)
+	return u
 }
+
+// SetEnabled includes Enabled in the pending update.
+func (u *MonitorUpdate) SetEnabled(value bool) *MonitorUpdate {
+	u.write.SetColumn("enabled", value)
+	return u
+}
+
+// SetLastStatus includes LastStatus in the pending update.
+func (u *MonitorUpdate) SetLastStatus(value string) *MonitorUpdate {
+	u.write.SetColumn("last_status", value)
+	return u
+}
+
+// SetOwnerID includes OwnerID in the pending update.
+func (u *MonitorUpdate) SetOwnerID(value *int64) *MonitorUpdate {
+	u.write.SetColumn("owner_id", value)
+	return u
+}
+
+// Exec writes the selected fields in one statement.
+func (u *MonitorUpdate) Exec(ctx context.Context) error { return u.write.Exec(ctx) }
 
 // Query starts a table query on the supplied database or transaction.
 func (Monitor) Query(db *gorm.DB) MonitorQuery {
@@ -122,21 +148,34 @@ type NoteQuery struct {
 	orm.Query[Note, int64, NoteQuery]
 }
 
-// NotePatch selects scalar fields for an update. Omitted fields keep their stored values.
-type NotePatch struct {
-	OwnerID   orm.Change[int64]
-	OwnerKind orm.Change[string]
-	Body      orm.Change[string]
+// NoteUpdate holds the scalar changes for a single SQL update.
+type NoteUpdate struct{ write orm.Update[Note, int64] }
+
+// Update starts a write against the matching primary keys on this database or transaction.
+func (m Note) Update(db *gorm.DB, ids ...int64) *NoteUpdate {
+	return &NoteUpdate{write: orm.NewUpdate(m.Query(db).Table, ids...)}
 }
 
-// Patch updates the matching primary keys in one statement. It requires at least one ID and one selected field.
-func (q NoteQuery) Patch(ctx context.Context, patch NotePatch, ids ...int64) error {
-	values := make(map[string]any)
-	patch.OwnerID.Put(values, "owner_id")
-	patch.OwnerKind.Put(values, "owner_kind")
-	patch.Body.Put(values, "body")
-	return q.UpdateIDs(ctx, ids, values)
+// SetOwnerID includes OwnerID in the pending update.
+func (u *NoteUpdate) SetOwnerID(value int64) *NoteUpdate {
+	u.write.SetColumn("owner_id", value)
+	return u
 }
+
+// SetOwnerKind includes OwnerKind in the pending update.
+func (u *NoteUpdate) SetOwnerKind(value string) *NoteUpdate {
+	u.write.SetColumn("owner_kind", value)
+	return u
+}
+
+// SetBody includes Body in the pending update.
+func (u *NoteUpdate) SetBody(value string) *NoteUpdate {
+	u.write.SetColumn("body", value)
+	return u
+}
+
+// Exec writes the selected fields in one statement.
+func (u *NoteUpdate) Exec(ctx context.Context) error { return u.write.Exec(ctx) }
 
 // Query starts a table query on the supplied database or transaction.
 func (Note) Query(db *gorm.DB) NoteQuery {

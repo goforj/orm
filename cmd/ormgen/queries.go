@@ -37,17 +37,21 @@ import (
 {{range .Models}}{{$m := .}}
 // {{.Name}}Query adds this model's named relationship methods to the shared ORM query.
 type {{.Name}}Query struct {orm.Query[{{.Name}},{{.Key}},{{.Name}}Query]}
-// {{.Name}}Patch selects scalar fields for an update. Omitted fields keep their stored values.
-type {{.Name}}Patch struct {
- {{range .Fields}}{{if and (eq .Kind "scalar") (ne .Name "ID")}}{{.Name}} orm.Change[{{.Type}}]
- {{end}}{{end}}
+// {{.Name}}Update holds the scalar changes for a single SQL update.
+type {{.Name}}Update struct { write orm.Update[{{.Name}},{{.Key}}] }
+// Update starts a write against the matching primary keys on this database or transaction.
+func(m {{.Name}}) Update(db *gorm.DB, ids ...{{.Key}}) *{{.Name}}Update {
+ return &{{.Name}}Update{write: orm.NewUpdate(m.Query(db).Table, ids...)}
 }
-// Patch updates the matching primary keys in one statement. It requires at least one ID and one selected field.
-func(q {{.Name}}Query) Patch(ctx context.Context, patch {{.Name}}Patch, ids ...{{.Key}}) error {
- values := make(map[string]any)
- {{range .Fields}}{{if and (eq .Kind "scalar") (ne .Name "ID")}}patch.{{.Name}}.Put(values,{{printf "%q" .SQL}})
- {{end}}{{end}}return q.UpdateIDs(ctx, ids, values)
+{{range .Fields}}{{if and (eq .Kind "scalar") (ne .Name "ID")}}
+// Set{{.Name}} includes {{.Name}} in the pending update.
+func(u *{{$m.Name}}Update) Set{{.Name}}(value {{.Type}}) *{{$m.Name}}Update {
+ u.write.SetColumn({{printf "%q" .SQL}},value)
+ return u
 }
+{{end}}{{end}}
+// Exec writes the selected fields in one statement.
+func(u *{{.Name}}Update) Exec(ctx context.Context) error {return u.write.Exec(ctx)}
 // Query starts a table query on the supplied database or transaction.
 func ({{.Name}}) Query(db *gorm.DB) {{.Name}}Query {
 	t := orm.Model(db, {{printf "%q" .SQL}},{{printf "%q" .KeySQL}},func(m *{{.Name}})*{{.Key}}{return &m.ID})
@@ -70,8 +74,8 @@ func(q {{$m.Name}}Query) With{{$name}}(children ...orm.Load[{{$target}},{{$key}}
 // renderQueries emits model entry points for packages whose relationships are inferred by sync.
 func renderQueries(pkg string, models []model) ([]byte, error) {
 	for _, m := range models {
-		if m.HasQueryPatch {
-			return nil, fmt.Errorf("%sQuery.Patch already exists", m.Name)
+		if _, field := m.fieldNamed("Update"); field || m.Methods["Update"] {
+			return nil, fmt.Errorf("%s.Update already exists", m.Name)
 		}
 		if m.HasRelationships || m.HasTableMethods {
 			return nil, fmt.Errorf("%s uses store-based hooks or table methods; keep its store binding", m.Name)

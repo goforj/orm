@@ -4,8 +4,6 @@ package wrongtypes
 import (
 	"context"
 
-	"github.com/goforj/orm"
-
 	"github.com/goforj/orm/examples/dashboard/uptime"
 	"github.com/goforj/orm/examples/fieldless"
 	"github.com/goforj/orm/internal/testapp/models"
@@ -34,9 +32,9 @@ func wrongCheckPath(q uptime.Monitor) {
 	q.WithChecks(uptime.Note{}.WithCheck())
 }
 
-// wrongPatch uses a misspelled column, a value of the wrong type, and changes intended for another model.
-func wrongPatch(ctx context.Context, q uptime.MonitorQuery) {
-	_ = uptime.MonitorPatch{LastStats: orm.Set("up")}
-	_ = uptime.MonitorPatch{Enabled: orm.Set("yes")}
-	_ = q.Patch(ctx, uptime.CheckPatch{}, 1)
+// wrongUpdate uses a misspelled setter, a value of the wrong type, and a primary-key setter.
+func wrongUpdate(u *uptime.MonitorUpdate) {
+	u.SetLastStats("up")
+	u.SetEnabled("yes")
+	u.SetID(1)
 }

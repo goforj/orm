@@ -430,8 +430,8 @@ func planPackage(db *gorm.DB, dir string, p *packageSource, known map[string]str
 	if queries {
 		for _, m := range models {
 			for _, file := range p.files {
-				if obj := file.Scope.Lookup(m.Name + "Patch"); obj != nil {
-					return nil, fmt.Errorf("%s: %sPatch already exists; schema sync requires this name for typed updates", p.fset.Position(obj.Pos()), m.Name)
+				if obj := file.Scope.Lookup(m.Name + "Update"); obj != nil {
+					return nil, fmt.Errorf("%s: %sUpdate already exists; schema sync requires this name for typed updates", p.fset.Position(obj.Pos()), m.Name)
 				}
 			}
 		}

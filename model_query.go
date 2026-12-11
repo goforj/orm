@@ -61,12 +61,31 @@ func (q Query[M, K, Q]) Limit(n int) Q {
 
 // Update writes the supplied scalar columns for one primary key, including zero and NULL.
 func (q Query[M, K, Q]) Update(ctx context.Context, id K, values map[string]any) error {
-	return q.UpdateIDs(ctx, []K{id}, values)
+	return q.Table.updateColumns(ctx, []K{id}, values)
 }
 
-// UpdateIDs applies the same values to matching primary keys in one statement.
-// It returns gorm.ErrRecordNotFound if none match. An empty selection is an error.
-func (q Query[M, K, Q]) UpdateIDs(ctx context.Context, ids []K, values map[string]any) error {
+// Update collects the fields chosen by a generated model update until Exec.
+type Update[M any, K ~int64] struct {
+	table  Table[M, K]
+	ids    []K
+	values map[string]any
+}
+
+// NewUpdate binds a generated update to its target IDs and connection.
+func NewUpdate[M any, K ~int64](table Table[M, K], ids ...K) Update[M, K] {
+	return Update[M, K]{table: table, ids: slices.Clone(ids), values: make(map[string]any)}
+}
+
+// SetColumn records the latest value from a generated field setter.
+func (u *Update[M, K]) SetColumn(name string, value any) { u.values[name] = value }
+
+// Exec writes the selected fields in one statement and returns gorm.ErrRecordNotFound if no ID matches.
+func (u *Update[M, K]) Exec(ctx context.Context) error {
+	return u.table.updateColumns(ctx, u.ids, u.values)
+}
+
+// updateColumns validates dynamic and generated writes before executing them on the bound table.
+func (t Table[M, K]) updateColumns(ctx context.Context, ids []K, values map[string]any) error {
 	if len(ids) == 0 {
 		return errors.New("orm: update requires a primary key")
 	}
@@ -74,11 +93,11 @@ func (q Query[M, K, Q]) UpdateIDs(ctx context.Context, ids []K, values map[strin
 		return errors.New("orm: update requires a column")
 	}
 	for name := range values {
-		if name == q.key.name || !q.layout.hasColumn(name) {
+		if name == t.key.name || !t.layout.hasColumn(name) {
 			return fmt.Errorf("orm: invalid update column %q", name)
 		}
 	}
-	return q.Table.update(ctx, ids, values)
+	return t.update(ctx, ids, values)
 }
 
 // Load selects relationships on a model when composing a query.

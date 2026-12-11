@@ -82,24 +82,6 @@ func (c Column[M, V]) Eq(v V) Predicate[M] {
 	return Predicate[M]{c.table, clause.Eq{Column: clause.Column{Name: c.name}, Value: v}}
 }
 
-// Change holds an optional value in a generated model patch. Its zero value leaves the column alone.
-type Change[V any] struct {
-	value    V
-	selected bool
-}
-
-// Set selects a patch field, including a zero value or a typed nil.
-func Set[V any](value V) Change[V] {
-	return Change[V]{value: value, selected: true}
-}
-
-// Put copies a selected value into the column map assembled by a generated patch.
-func (c Change[V]) Put(columns map[string]any, name string) {
-	if c.selected {
-		columns[name] = c.value
-	}
-}
-
 // Assignment describes an explicitly selected update, including zero and NULL.
 type Assignment[M any] struct {
 	owner *layout[M]

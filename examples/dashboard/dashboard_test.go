@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/glebarez/sqlite"
-	"github.com/goforj/orm"
 	"github.com/goforj/orm/examples/dashboard"
 	"github.com/goforj/orm/examples/dashboard/accounts"
 	"github.com/goforj/orm/examples/dashboard/uptime"
@@ -56,7 +55,7 @@ func openDashboard(t *testing.T, dialect gorm.Dialector) *gorm.DB {
 // checkDashboard exercises the dashboard and transaction workflows against independent schemas.
 func checkDashboard(t *testing.T, dialect gorm.Dialector) {
 	t.Helper()
-	t.Run("typed_patch", func(t *testing.T) { checkTypedPatch(t, openDashboard(t, dialect)) })
+	t.Run("typed_update", func(t *testing.T) { checkTypedUpdate(t, openDashboard(t, dialect)) })
 	t.Run("record_check", func(t *testing.T) { checkRecordCheck(t, openDashboard(t, dialect)) })
 	db := openDashboard(t, dialect)
 	must := func(err error) {
@@ -276,8 +275,8 @@ func checkRecordCheck(t *testing.T, db *gorm.DB) {
 	}
 }
 
-// checkTypedPatch verifies that one bulk UPDATE preserves omitted fields and writes explicit zero and NULL values.
-func checkTypedPatch(t *testing.T, db *gorm.DB) {
+// checkTypedUpdate verifies that one bulk UPDATE preserves omitted fields and writes explicit zero and NULL values.
+func checkTypedUpdate(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	ctx := t.Context()
 	if err := db.Exec("INSERT INTO users (id,name) VALUES (1,'Ada')").Error; err != nil {
@@ -287,16 +286,20 @@ func checkTypedPatch(t *testing.T, db *gorm.DB) {
 		t.Fatal(err)
 	}
 	var writes int
-	if err := db.Callback().Update().After("gorm:update").Register("dashboard:patch_count", func(*gorm.DB) { writes++ }); err != nil {
+	if err := db.Callback().Update().After("gorm:update").Register("dashboard:update_count", func(*gorm.DB) { writes++ }); err != nil {
 		t.Fatal(err)
 	}
 	q := uptime.Monitor{}.Query(db)
-	patch := uptime.MonitorPatch{LastStatus: orm.Set(""), Enabled: orm.Set(false), OwnerID: orm.Set[*int64](nil)}
-	if err := q.Patch(ctx, patch, []int64{1, 2, 404}...); err != nil {
+	ids := []int64{1, 2, 404}
+	monitor := uptime.Monitor{}
+	update := monitor.Update(db, ids...).SetLastStatus("").SetEnabled(false)
+	update.SetOwnerID(nil)
+	ids[0] = 3
+	if err := update.Exec(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if writes != 1 {
-		t.Fatalf("bulk patch issued %d updates", writes)
+		t.Fatalf("bulk update issued %d updates", writes)
 	}
 	rows, err := q.All(ctx)
 	if err != nil || len(rows) != 3 {
@@ -310,15 +313,15 @@ func checkTypedPatch(t *testing.T, db *gorm.DB) {
 	if m := rows[2]; m.Name != "Web" || !m.Enabled || m.OwnerID == nil || *m.OwnerID != 1 || m.LastStatus != "up" {
 		t.Fatal(m)
 	}
-	for _, err := range []error{q.Patch(ctx, patch), q.Patch(ctx, uptime.MonitorPatch{}, 1), q.Where("enabled = ?", true).Patch(ctx, patch, 3)} {
+	for _, err := range []error{monitor.Update(db).SetEnabled(false).Exec(ctx), monitor.Update(db, 1).Exec(ctx)} {
 		if err == nil {
-			t.Fatal("accepted an empty or scoped patch")
+			t.Fatal("accepted an empty or scoped update")
 		}
 	}
 	if writes != 1 {
-		t.Fatalf("invalid patch issued SQL: %d updates", writes)
+		t.Fatalf("invalid update issued SQL: %d updates", writes)
 	}
-	if err := q.Patch(ctx, patch, 404); !errors.Is(err, gorm.ErrRecordNotFound) {
+	if err := monitor.Update(db, 404).SetEnabled(false).Exec(ctx); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatal(err)
 	}
 }

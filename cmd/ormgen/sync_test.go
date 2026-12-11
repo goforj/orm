@@ -613,8 +613,8 @@ func TestMorphColumns(t *testing.T) {
 	}
 }
 
-// TestPatchNameConflict keeps a preexisting package declaration intact when generating typed updates.
-func TestPatchNameConflict(t *testing.T) {
+// TestUpdateNameConflict keeps a preexisting package declaration intact when generating typed updates.
+func TestUpdateNameConflict(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"))
 	if err != nil {
 		t.Fatal(err)
@@ -634,7 +634,7 @@ func TestPatchNameConflict(t *testing.T) {
 	if err := scaffold(db, dir, "devices", "Device"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "app.go"), []byte("package "+filepath.Base(dir)+"\nconst DevicePatch = 1\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "app.go"), []byte("package "+filepath.Base(dir)+"\nconst DeviceUpdate = 1\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	p, err := readPackage(dir)
@@ -642,7 +642,7 @@ func TestPatchNameConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = planPackage(db, dir, p, nil, true)
-	if err == nil || !strings.Contains(err.Error(), "DevicePatch already exists") {
+	if err == nil || !strings.Contains(err.Error(), "DeviceUpdate already exists") {
 		t.Fatal(err)
 	}
 }
