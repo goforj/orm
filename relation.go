@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/trace"
 	"slices"
 
 	"gorm.io/gorm"
@@ -399,6 +400,10 @@ func (p preloadPath[P, C, Q]) merge(other Relation[P]) (Relation[P], bool) {
 func (p preloadPath[P, C, Q]) load(ctx context.Context, db *gorm.DB, rows []P) error {
 	if len(rows) == 0 {
 		return nil
+	}
+	if trace.IsEnabled() {
+		region := trace.StartRegion(ctx, "orm.preload "+p.table.name+"."+p.field)
+		defer region.End()
 	}
 	child, edge := p.bind()
 	if len(p.children) == 0 {
