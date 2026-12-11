@@ -95,8 +95,14 @@ type Assignment[M any] struct {
 // Set marks this column as part of an update.
 func (c Column[M, V]) Set(v V) Assignment[M] { return Assignment[M]{c.table, c.name, v} }
 
+// Key accepts database-generated integers and caller-assigned strings, including named Go types.
+type Key interface{ ~int64 | ~string }
+
+// assignedKey identifies columns whose value must be supplied by the application.
+func assignedKey[K Key]() bool { return reflect.TypeFor[K]().Kind() == reflect.String }
+
 // Reader is an immutable query with a typed primary key.
-type Reader[M any, K ~int64] struct {
+type Reader[M any, K Key] struct {
 	layout     *layout[M]
 	key        Column[M, K]
 	predicates []Predicate[M]
@@ -107,17 +113,17 @@ type Reader[M any, K ~int64] struct {
 }
 
 // Table exposes key-scoped writes alongside the read API.
-type Table[M any, K ~int64] struct{ Reader[M, K] }
+type Table[M any, K Key] struct{ Reader[M, K] }
 
-// Define starts a mapping for a database-generated 64-bit integer primary key.
-func Define[M any, K ~int64](s Source, table, key string, ref func(*M) *K) Table[M, K] {
+// Define starts a mapping for a generated integer key or a caller-assigned string key.
+func Define[M any, K Key](s Source, table, key string, ref func(*M) *K) Table[M, K] {
 	t := Table[M, K]{Reader[M, K]{layout: &layout[M]{name: table, source: s}}}
 	t.key = Field(t, key, ref)
 	return t
 }
 
 // DefineInStore binds generated tables to the same per-store connection resolver and identity.
-func DefineInStore[M any, K ~int64](source *Source, table, key string, ref func(*M) *K) Table[M, K] {
+func DefineInStore[M any, K Key](source *Source, table, key string, ref func(*M) *K) Table[M, K] {
 	t := Define(*source, table, key, ref)
 	t.layout.store = source
 	return t
@@ -127,7 +133,7 @@ func DefineInStore[M any, K ~int64](source *Source, table, key string, ref func(
 func (t Table[M, K]) Primary() Column[M, K] { return t.key }
 
 // Field adds one mapped scalar during store construction.
-func Field[M any, K ~int64, V any](t Table[M, K], name string, ref func(*M) *V) Column[M, V] {
+func Field[M any, K Key, V any](t Table[M, K], name string, ref func(*M) *V) Column[M, V] {
 	for _, c := range t.layout.cols {
 		if c.name == name {
 			panic("orm: duplicate column " + name)
@@ -359,13 +365,13 @@ func read[M any](ctx context.Context, db *gorm.DB, t *layout[M], key string, ps 
 	return out, rows.Err()
 }
 
-// Insert writes mapped non-key columns only and copies the database-generated ID into the record.
+// Insert writes a new row, preserving its assigned string key or returning its generated integer key.
 func (t Table[M, K]) Insert(ctx context.Context, row *M) error {
 	if row == nil {
 		return errors.New("orm: nil insert")
 	}
-	if *t.key.ref(row) != 0 {
-		return errors.New("orm: insert expects an unset generated ID")
+	if err := t.validateInsertKey(row); err != nil {
+		return err
 	}
 	db, err := t.keySource(ctx)
 	if err != nil {
@@ -385,14 +391,17 @@ func (t Table[M, K]) InsertMany(ctx context.Context, rows []M) error {
 		return nil
 	}
 	for i := range rows {
-		if *t.key.ref(&rows[i]) != 0 {
-			return fmt.Errorf("orm: insert row %d has a generated ID", i)
+		if err := t.validateInsertKey(&rows[i]); err != nil {
+			return fmt.Errorf("orm: insert row %d: %w", i, err)
 		}
 	}
-	ids := make([]K, len(rows))
 	txDB := db.WithContext(ctx)
 	// A failed batch must preserve earlier work even when the caller handles the error and commits.
 	txDB.Config.DisableNestedTransaction = false
+	if assignedKey[K]() {
+		return txDB.Transaction(func(tx *gorm.DB) error { return t.insertAssignedBatch(tx, rows) })
+	}
+	ids := make([]K, len(rows))
 	err = txDB.Transaction(func(tx *gorm.DB) error {
 		if tx.Dialector.Name() == "postgres" && len(rows) > 1 {
 			return t.insertPostgresBatch(tx, rows, ids)
@@ -415,6 +424,21 @@ func (t Table[M, K]) InsertMany(ctx context.Context, rows []M) error {
 	return nil
 }
 
+// insertAssignedBatch writes keys with each row and stays inside the supported drivers' parameter limits.
+func (t Table[M, K]) insertAssignedBatch(tx *gorm.DB, rows []M) error {
+	for batch := range slices.Chunk(rows, min(128, max(1, 32766/len(t.layout.cols)))) {
+		values := make([]map[string]any, len(batch))
+		for i := range batch {
+			values[i] = t.recordValues(&batch[i])
+			values[i][t.key.name] = *t.key.ref(&batch[i])
+		}
+		if err := tx.Table(t.layout.name).Create(&values).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // recordValues projects persisted scalar fields, excluding the primary key and related models.
 func (t Table[M, K]) recordValues(row *M) map[string]any {
 	values := make(map[string]any, len(t.layout.cols))
@@ -426,10 +450,36 @@ func (t Table[M, K]) recordValues(row *M) map[string]any {
 	return values
 }
 
+// validateInsertKey prevents accidental new identities for both generated and assigned keys.
+func (t Table[M, K]) validateInsertKey(row *M) error {
+	var zero K
+	empty := *t.key.ref(row) == zero
+	if assignedKey[K]() && empty {
+		return errors.New("orm: insert requires a nonempty assigned ID")
+	}
+	if !assignedKey[K]() && !empty {
+		return errors.New("orm: insert expects an unset generated ID")
+	}
+	return nil
+}
+
+// setGeneratedKey preserves named integer types while ordinary int64 keys use a direct assignment.
+func setGeneratedKey[K Key](dest *K, id int64) {
+	if ptr, ok := any(dest).(*int64); ok {
+		*ptr = id
+		return
+	}
+	reflect.ValueOf(dest).Elem().SetInt(id)
+}
+
 // insertRow uses the write connection that owns the generated ID.
 func (t Table[M, K]) insertRow(ctx context.Context, db *gorm.DB, row *M) error {
 	values := t.recordValues(row)
 	insert := db.WithContext(ctx).Table(t.layout.name)
+	if assignedKey[K]() {
+		values[t.key.name] = *t.key.ref(row)
+		return insert.Create(&values).Error
+	}
 	if db.Dialector.Name() == "mysql" {
 		result := gorm.WithResult()
 		if err := insert.Clauses(result).Create(&values).Error; err != nil {
@@ -442,7 +492,7 @@ func (t Table[M, K]) insertRow(ctx context.Context, db *gorm.DB, row *M) error {
 		if err != nil {
 			return err
 		}
-		*t.key.ref(row) = K(id)
+		setGeneratedKey(t.key.ref(row), int64(id))
 		return nil
 	}
 	result := insert.Clauses(clause.Returning{Columns: []clause.Column{{Name: t.key.name}}}).Create(&values)
@@ -452,11 +502,11 @@ func (t Table[M, K]) insertRow(ctx context.Context, db *gorm.DB, row *M) error {
 	// pgx returns the declared SQL integer width for RETURNING, even when the model ID is int64.
 	switch id := values[t.key.name].(type) {
 	case int16:
-		*t.key.ref(row) = K(id)
+		setGeneratedKey(t.key.ref(row), int64(id))
 	case int32:
-		*t.key.ref(row) = K(id)
+		setGeneratedKey(t.key.ref(row), int64(id))
 	case int64:
-		*t.key.ref(row) = K(id)
+		setGeneratedKey(t.key.ref(row), int64(id))
 	default:
 		return fmt.Errorf("orm: generated key %q has type %T", t.key.name, id)
 	}
@@ -495,9 +545,16 @@ func (t Table[M, K]) update(ctx context.Context, id K, values map[string]any) er
 		if result.Error != nil || result.RowsAffected > 0 {
 			return result.Error
 		}
-		var key K
-		return scope.Clauses(clause.Locking{Strength: "UPDATE"}).Select(t.key.name).Take(&key).Error
+		_, err := lockedKey[K](scope, t.key.name)
+		return err
 	})
+}
+
+// lockedKey reads a scalar key under a row lock and preserves the missing-row contract for named types.
+func lockedKey[K Key](scope *gorm.DB, column string) (K, error) {
+	var keys []K
+	err := scope.Clauses(clause.Locking{Strength: "UPDATE"}).Limit(1).Pluck(column, &keys).Error
+	return firstRow(keys, err)
 }
 
 // Delete permanently removes one row, subject to database foreign key constraints.

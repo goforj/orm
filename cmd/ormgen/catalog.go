@@ -122,7 +122,11 @@ func resolveDeclaredKeys(db *gorm.DB, m *model) error {
 			return m.keyError(name, fmt.Errorf("%s.%s maps to %s.%s; use that field in the relationship declaration", m.SQL, col.Name(), m.Name, existing))
 		}
 		scalar, err := scalarType(col)
-		if err != nil || strings.TrimPrefix(scalar, "*") != "int64" {
+		if m.stringKey(want) {
+			if err != nil || strings.TrimPrefix(scalar, "*") != "string" {
+				return m.keyError(name, fmt.Errorf("relationship column %s.%s must be text", m.SQL, col.Name()))
+			}
+		} else if err != nil || strings.TrimPrefix(scalar, "*") != "int64" {
 			return m.keyError(name, fmt.Errorf("relationship column %s.%s must be an integer", m.SQL, col.Name()))
 		}
 		if _, storeCall := m.StoreKeyPositions[name]; storeCall && strings.HasPrefix(scalar, "*") {
@@ -173,7 +177,11 @@ func declaredKeys(db *gorm.DB, child *model, declarations []declaredLink, rows [
 			return nil, fmt.Errorf("%s.%s needs %s.%s mapped to a column on %s", parent.Name, decl.name, child.Name, key, child.SQL)
 		}
 		scalar, err := scalarType(cols[idx])
-		if err != nil || strings.TrimPrefix(scalar, "*") != "int64" {
+		if parent.stringKey(parent.Key) {
+			if err != nil || strings.TrimPrefix(scalar, "*") != "string" {
+				return nil, fmt.Errorf("%s.%s: relationship column %s.%s must be text", parent.Name, decl.name, child.SQL, column)
+			}
+		} else if err != nil || strings.TrimPrefix(scalar, "*") != "int64" {
 			return nil, fmt.Errorf("%s.%s: relationship column %s.%s must be an integer", parent.Name, decl.name, child.SQL, column)
 		}
 		if decl.kindField != "" {
@@ -406,6 +414,18 @@ func ownedField(m *model, f field) error {
 
 // checkPrimaryKey verifies that the Go ID maps to the database's sole primary key.
 func checkPrimaryKey(db *gorm.DB, table, key string) error {
+	keys, err := primaryColumns(db, table)
+	if err != nil {
+		return err
+	}
+	if len(keys) != 1 || keys[0] != key {
+		return fmt.Errorf("%s needs a single primary key mapped to %s", table, key)
+	}
+	return nil
+}
+
+// primaryColumns preserves the catalog's key order independently of column naming conventions.
+func primaryColumns(db *gorm.DB, table string) ([]string, error) {
 	var keys []string
 	var err error
 	switch db.Dialector.Name() {
@@ -420,15 +440,9 @@ func checkPrimaryKey(db *gorm.DB, table, key string) error {
 			JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=u.n
 			WHERE c.contype='p' AND c.conrelid=to_regclass(?)`, table).Scan(&keys).Error
 	default:
-		return fmt.Errorf("unsupported database %s", db.Dialector.Name())
+		return nil, fmt.Errorf("unsupported database %s", db.Dialector.Name())
 	}
-	if err != nil {
-		return err
-	}
-	if len(keys) != 1 || keys[0] != key {
-		return fmt.Errorf("%s needs a single primary key mapped to %s", table, key)
-	}
-	return nil
+	return keys, err
 }
 
 // keyError locates a failed schema lookup at the model declaration that requested it.

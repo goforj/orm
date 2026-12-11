@@ -92,7 +92,7 @@ func (r *slot[P, C]) load(ctx context.Context, db *gorm.DB, rows []P) error {
 }
 
 // Many names a collection on the parent and retains its primary key type.
-type Many[P, C any, K ~int64] struct {
+type Many[P, C any, K Key] struct {
 	slot[P, C]
 	key    Column[P, K]
 	assign func(*P, []C)
@@ -105,22 +105,22 @@ type One[C, P any] struct {
 }
 
 // Collection declares a destination for a generated slice field.
-func Collection[P, C any, K ~int64](t Table[P, K], set func(*P, []C)) *Many[P, C, K] {
+func Collection[P, C any, K Key](t Table[P, K], set func(*P, []C)) *Many[P, C, K] {
 	return &Many[P, C, K]{slot[P, C]{binding: &binding[P, C]{table: t.layout}}, t.key, set}
 }
 
 // Reference declares a destination for a generated parent pointer.
-func Reference[C, P any, K ~int64](t Table[C, K], set func(*C, *P)) *One[C, P] {
+func Reference[C, P any, K Key](t Table[C, K], set func(*C, *P)) *One[C, P] {
 	return &One[C, P]{slot[C, P]{binding: &binding[C, P]{table: t.layout}}, set}
 }
 
 // Nullable adapts an optional foreign key for relationship loading. SQL NULL has no parent.
-func Nullable[M any, K ~int64](c Column[M, *K]) Column[M, K] {
+func Nullable[M any, K Key](c Column[M, *K]) Column[M, K] {
 	return Column[M, K]{table: c.table, name: c.name, ref: func(m *M) *K { return *c.ref(m) }}
 }
 
 // HasMany pairs both directions through one typed foreign key during store construction.
-func HasMany[P, C any, K ~int64](m *Many[P, C, K], fk Column[C, K], inv *One[C, P]) {
+func HasMany[P, C any, K Key](m *Many[P, C, K], fk Column[C, K], inv *One[C, P]) {
 	if m.table.store != fk.table.store || inv.table != fk.table || inv.fetch != nil || m.fetch != nil {
 		panic("orm: conflicting relationship declaration")
 	}
@@ -129,7 +129,7 @@ func HasMany[P, C any, K ~int64](m *Many[P, C, K], fk Column[C, K], inv *One[C, 
 }
 
 // bindChildren loads a batch even when only the collection side was requested.
-func bindChildren[P, C any, K ~int64](m *Many[P, C, K], fk Column[C, K]) {
+func bindChildren[P, C any, K Key](m *Many[P, C, K], fk Column[C, K]) {
 	m.fetch = func(ctx context.Context, db *gorm.DB, parents []P, nested childPlan[C]) error {
 		grouped, err := matches(ctx, db, parents, m.key, fk, nested)
 		if err != nil {
@@ -147,7 +147,7 @@ func bindChildren[P, C any, K ~int64](m *Many[P, C, K], fk Column[C, K]) {
 }
 
 // bindParent shares required inverse semantics between one-to-one and one-to-many.
-func bindParent[P, C any, K ~int64](inv *One[C, P], fk Column[C, K], primary Column[P, K]) {
+func bindParent[P, C any, K Key](inv *One[C, P], fk Column[C, K], primary Column[P, K]) {
 	inv.fetch = func(ctx context.Context, db *gorm.DB, children []C, nested childPlan[P]) error {
 		grouped, err := matches(ctx, db, children, fk, primary, nested)
 		if err != nil {
@@ -174,11 +174,11 @@ func bindParent[P, C any, K ~int64](inv *One[C, P], fk Column[C, K], primary Col
 }
 
 // matches fetches each distinct key once and stays below driver parameter limits.
-func matches[S, T any, SK, TK ~int64](ctx context.Context, db *gorm.DB, rows []S, from Column[S, SK], to Column[T, TK], nested childPlan[T], filters ...Predicate[T]) (map[TK][]T, error) {
-	keys := make([]TK, 0, len(rows))
+func matches[S, T any, SK, TK Key](ctx context.Context, db *gorm.DB, rows []S, from Column[S, SK], to Column[T, TK], nested childPlan[T], filters ...Predicate[T]) (map[TK][]T, error) {
+	keys := make([]SK, 0, len(rows))
 	for i := range rows {
 		if id := from.ref(&rows[i]); id != nil {
-			keys = append(keys, TK(*id))
+			keys = append(keys, *id)
 		}
 	}
 	related, err := readKeys(ctx, db, to, keys, append(filters, scopePredicates(db, to.table, nested.scope)...), nested.scope.order...)
@@ -194,8 +194,8 @@ func matches[S, T any, SK, TK ~int64](ctx context.Context, db *gorm.DB, rows []S
 }
 
 // readKeys fetches each distinct key once, in batches below database parameter limits.
-func readKeys[M any, K ~int64](ctx context.Context, db *gorm.DB, column Column[M, K], ids []K, filters []Predicate[M], order ...clause.OrderByColumn) ([]M, error) {
-	seen := make(map[K]bool)
+func readKeys[M any, K, I Key](ctx context.Context, db *gorm.DB, column Column[M, K], ids []I, filters []Predicate[M], order ...clause.OrderByColumn) ([]M, error) {
+	seen := make(map[I]bool)
 	keys := make([]any, 0, len(ids))
 	for _, id := range ids {
 		if !seen[id] {
@@ -224,7 +224,7 @@ func groupRows[T any, K comparable](groups map[K][]T, rows []T, key Column[T, K]
 }
 
 // HasOne pairs an optional dependent row with its required parent. The database owns uniqueness.
-func HasOne[P, C any, K ~int64](out *One[P, C], primary Column[P, K], fk Column[C, K], inverse *One[C, P]) {
+func HasOne[P, C any, K Key](out *One[P, C], primary Column[P, K], fk Column[C, K], inverse *One[C, P]) {
 	if out.table.store != fk.table.store || out.table != primary.table || inverse.table != fk.table || out.fetch != nil || inverse.fetch != nil {
 		panic("orm: conflicting one-to-one declaration")
 	}
@@ -233,7 +233,7 @@ func HasOne[P, C any, K ~int64](out *One[P, C], primary Column[P, K], fk Column[
 }
 
 // bindDependent enforces the optional single child when loading a unique foreign key.
-func bindDependent[P, C any, K ~int64](out *One[P, C], primary Column[P, K], fk Column[C, K]) {
+func bindDependent[P, C any, K Key](out *One[P, C], primary Column[P, K], fk Column[C, K]) {
 	out.fetch = func(ctx context.Context, db *gorm.DB, parents []P, nested childPlan[C]) error {
 		grouped, err := matches(ctx, db, parents, primary, fk, nested)
 		if err != nil {
@@ -255,7 +255,7 @@ func bindDependent[P, C any, K ~int64](out *One[P, C], primary Column[P, K], fk 
 }
 
 // ManyToMany declares both directions of a many-to-many association using the join model's keys.
-func ManyToMany[A, B, J any, AK, BK ~int64](left *Many[A, B, AK], a Column[J, AK], b Column[J, BK], right *Many[B, A, BK]) {
+func ManyToMany[A, B, J any, AK, BK Key](left *Many[A, B, AK], a Column[J, AK], b Column[J, BK], right *Many[B, A, BK]) {
 	if left.table.store != a.table.store || right.table.store != a.table.store || a.table != b.table || left.fetch != nil || right.fetch != nil {
 		panic("orm: conflicting join table declaration")
 	}
@@ -264,7 +264,7 @@ func ManyToMany[A, B, J any, AK, BK ~int64](left *Many[A, B, AK], a Column[J, AK
 }
 
 // through batches both hops and attaches records in join primary-key order.
-func through[A, B, J any, AK, BK ~int64](out *Many[A, B, AK], from Column[J, AK], to Column[J, BK], target Column[B, BK]) {
+func through[A, B, J any, AK, BK Key](out *Many[A, B, AK], from Column[J, AK], to Column[J, BK], target Column[B, BK]) {
 	out.fetch = func(ctx context.Context, db *gorm.DB, parents []A, nested childPlan[B]) error {
 		if len(nested.scope.order) > 0 {
 			return orderedThrough(ctx, db, parents, out, from, to, target, nested)
@@ -301,6 +301,11 @@ func through[A, B, J any, AK, BK ~int64](out *Many[A, B, AK], from Column[J, AK]
 
 // PolymorphicMany loads rows matching both the parent's numeric ID and the model's discriminator.
 func PolymorphicMany[P, C any, K, FK ~int64](out *Many[P, C, K], kind Predicate[C], foreign Column[C, FK]) {
+	bindMorph(out, kind, foreign, func(id K) FK { return FK(id) })
+}
+
+// bindMorph preserves named integer key conversions for store bindings and exact keys for model queries.
+func bindMorph[P, C any, K, FK Key](out *Many[P, C, K], kind Predicate[C], foreign Column[C, FK], asForeign func(K) FK) {
 	if out.table.store != foreign.table.store || kind.owner != foreign.table || out.fetch != nil {
 		panic("orm: conflicting polymorphic declaration")
 	}
@@ -310,7 +315,7 @@ func PolymorphicMany[P, C any, K, FK ~int64](out *Many[P, C, K], kind Predicate[
 			return err
 		}
 		for i := range parents {
-			rows := grouped[FK(*out.key.ref(&parents[i]))]
+			rows := grouped[asForeign(*out.key.ref(&parents[i]))]
 			if rows == nil {
 				rows = []C{}
 			}
@@ -322,7 +327,7 @@ func PolymorphicMany[P, C any, K, FK ~int64](out *Many[P, C, K], kind Predicate[
 
 // Related groups matches by their owner's key without attaching query results to the records.
 // Each requested key has a slice, including owners with no matches.
-func Related[P, C any, K ~int64](ctx context.Context, parents []P, key Column[P, K], foreign Column[C, K]) (map[K][]C, error) {
+func Related[P, C any, K Key](ctx context.Context, parents []P, key Column[P, K], foreign Column[C, K]) (map[K][]C, error) {
 	db, err := foreign.table.source(ctx)
 	if err != nil {
 		return nil, err

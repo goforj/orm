@@ -85,7 +85,7 @@ func scalarType(col gorm.ColumnType) (string, error) {
 	switch strings.ToUpper(strings.Split(col.DatabaseTypeName(), "(")[0]) {
 	case "TINYINT", "MEDIUMINT", "SMALLINT", "INT", "INTEGER", "BIGINT", "INT2", "INT4", "INT8":
 		typ = "int64"
-	case "TEXT", "VARCHAR", "CHAR", "CHARACTER VARYING":
+	case "UUID", "TEXT", "VARCHAR", "CHAR", "CHARACTER VARYING":
 		typ = "string"
 	case "TIMESTAMP", "TIMESTAMPTZ", "DATETIME", "TIMESTAMP WITHOUT TIME ZONE", "TIMESTAMP WITH TIME ZONE":
 		typ = "time.Time"
@@ -119,9 +119,14 @@ func scaffold(db *gorm.DB, dir, table, name string) error {
 	if err != nil {
 		return err
 	}
-	if err := checkPrimaryKey(db, table, "id"); err != nil {
+	keys, err := primaryColumns(db, table)
+	if err != nil {
 		return err
 	}
+	if len(keys) != 1 {
+		return fmt.Errorf("%s needs a single primary key", table)
+	}
+	key := keys[0]
 	var body strings.Builder
 	importTime := ""
 	for _, col := range cols {
@@ -136,8 +141,14 @@ func scaffold(db *gorm.DB, dir, table, name string) error {
 		if !ast.IsExported(fieldName) || !token.IsIdentifier(fieldName) {
 			return fmt.Errorf("unsupported Go field name for %s.%s", table, col.Name())
 		}
-		if col.Name() == "id" && typ != "int64" {
-			return fmt.Errorf("%s needs an integer primary key", table)
+		if col.Name() == key {
+			fieldName = "ID"
+			typ = strings.TrimPrefix(typ, "*")
+			if typ != "string" && typ != "int64" {
+				return fmt.Errorf("%s needs an integer or string primary key", table)
+			}
+		} else if fieldName == "ID" {
+			return fmt.Errorf("%s.id conflicts with the model ID for %s", table, key)
 		}
 		fmt.Fprintf(&body, "%s %s", fieldName, typ)
 		if strings.ToLower(wordBoundary.ReplaceAllString(fieldName, "${1}_${2}")) != col.Name() {
@@ -413,14 +424,17 @@ func planPackage(db *gorm.DB, dir string, p *packageSource, known map[string]str
 	if err != nil {
 		return nil, err
 	}
+	stringKeys := stringKeyTypes(p.file)
 	for i := range models {
 		m := &models[i]
+		m.stringKeys = stringKeys
 		if err := resolveDeclaredKeys(db, m); err != nil {
 			return nil, err
 		}
 		if err := checkPrimaryKey(db, m.SQL, m.KeySQL); err != nil {
 			return nil, fmt.Errorf("inspect %s: %w", m.SQL, err)
 		}
+
 	}
 	storePath := filepath.Join(dir, "store_gen.go")
 	queryPath := filepath.Join(dir, "queries_gen.go")

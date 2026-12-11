@@ -101,11 +101,15 @@ func (q Query[M, K, Q]) importRows(ctx context.Context, rows []M, conflict Confl
 func (q Query[M, K, Q]) importRow(tx *gorm.DB, row *M, on clause.OnConflict, saved *M) error {
 	usingID := on.Columns[0].Name == q.key.name
 	id := *q.key.ref(row)
-	if usingID != (id != 0) {
+	var zero K
+	if assignedKey[K]() && id == zero {
+		return errors.New("orm: import requires a nonempty assigned ID")
+	}
+	if !assignedKey[K]() && usingID != (id != zero) {
 		return errors.New("orm: set an ID only when importing by primary key")
 	}
 	values := q.recordValues(row)
-	if usingID {
+	if usingID || assignedKey[K]() {
 		values[q.key.name] = id
 	}
 	match := make(map[string]any, len(on.Columns))
@@ -154,13 +158,12 @@ func (q Query[M, K, Q]) importMySQL(table *gorm.DB, values, match map[string]any
 		return err
 	}
 	// A locking read sees the committed winner under MySQL's default repeatable-read isolation.
-	var id K
-	lookup := table.Session(&gorm.Session{}).Where(match).Select(q.key.name).Clauses(clause.Locking{Strength: "UPDATE"}).Take(&id)
-	if errors.Is(lookup.Error, gorm.ErrRecordNotFound) {
+	id, lookupErr := lockedKey[K](table.Session(&gorm.Session{}).Where(match), q.key.name)
+	if errors.Is(lookupErr, gorm.ErrRecordNotFound) {
 		return err
 	}
-	if lookup.Error != nil {
-		return lookup.Error
+	if lookupErr != nil {
+		return lookupErr
 	}
 	if len(columns) == 0 {
 		return nil

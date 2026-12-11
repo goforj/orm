@@ -10,14 +10,14 @@ import (
 )
 
 // Pivot edits one owner's membership in a generated many-to-many relationship.
-type Pivot[K, T ~int64] struct {
+type Pivot[K, T Key] struct {
 	db                                                     *gorm.DB
 	owner                                                  K
 	parent, primary, target, targetPrimary, join, from, to string
 }
 
 // JoinMembership binds a generated model method to its owner's join rows.
-func JoinMembership[K, T ~int64](db *gorm.DB, owner K, parent, primary, target, targetPrimary, join, from, to string) Pivot[K, T] {
+func JoinMembership[K, T Key](db *gorm.DB, owner K, parent, primary, target, targetPrimary, join, from, to string) Pivot[K, T] {
 	return Pivot[K, T]{db, owner, parent, primary, target, targetPrimary, join, from, to}
 }
 
@@ -137,7 +137,7 @@ func (p Pivot[K, T]) reconcile(ctx context.Context, ids []T, replace bool) error
 }
 
 // pivotFilter binds each ID while keeping the mapped column dialect-quoted.
-func pivotFilter[T ~int64](column string, ids []T) clause.IN {
+func pivotFilter[T Key](column string, ids []T) clause.IN {
 	out := make([]any, len(ids))
 	for i, id := range ids {
 		out[i] = id

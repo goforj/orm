@@ -109,7 +109,7 @@ Use `orm.Value[*int64](ctx, active, "owner_id")` to read the first owner ID. A m
 
 ### Insert a batch
 
-Pass a slice of model values with unset IDs. On success, each element receives its database-generated ID.
+For database-generated integer IDs, pass a slice of model values with unset IDs. On success, each element receives its database-generated ID.
 
 ```go
 checks := []uptime.Check{
@@ -161,7 +161,7 @@ SQLite and PostgreSQL use their targeted conflict clause. MySQL checks the uniqu
 
 ### Save, change a column, or delete
 
-Use `monitor.Query(db).Save(ctx, &monitor)` for a complete model. An unset ID inserts a row and receives the generated ID. An assigned ID updates every mapped non-key scalar, including zero values and NULLs. A missing ID returns `gorm.ErrRecordNotFound`. Related records keep their own write operations.
+Use `monitor.Query(db).Save(ctx, &monitor)` for a complete model. An unset integer ID inserts a row and receives the generated ID. An assigned ID updates every mapped non-key scalar, including zero values and NULLs. A missing ID returns `gorm.ErrRecordNotFound`. Related records keep their own write operations.
 
 For a single-column change, `UpdateColumn` accepts an ordinary value or a GORM expression. This counter update increments each matching record inside the database.
 
@@ -178,6 +178,17 @@ Use `checks.Where("monitor_id = ?", id).DeleteWhere(ctx)` for a physical delete.
 | --- | --- |
 | Model declarations | [HasMany and MorphMany](#hasmany-and-morphmany) |
 | Model queries | [Query, Where, OrderBy, WithChecks and All](#quick-start) |
+
+### Primary keys
+
+Scaffold maps a single-column primary key to `ID`, including natural keys with a different SQL name. For example, a device's `slug` can be a named Go string. Supply the key when inserting a new device.
+
+```go
+device := Device{ID: "edge-west", Label: "West"}
+err := device.Query(db).Insert(ctx, &device)
+```
+
+PostgreSQL UUIDs use their string representation in Go. Use the same canonical spelling in related records because the loader groups keys by Go equality. Generated integer IDs retain their existing insert behavior.
 
 ### HasMany and MorphMany
 
@@ -228,7 +239,7 @@ For PostgreSQL or MySQL, set `ORM_DATABASE` to the DSN and pass `-driver postgre
 
 ## Development status
 
-Development preview. The current runtime supports a single generated integer primary key mapped to an `int64` model field. A requested reference to a missing parent returns an error. Test a port's writes and callbacks against the existing application. See the [design and migration notes](docs/prototype.md).
+Development preview. Models support a single integer or string key. A requested reference to a missing parent returns an error. Test a port's writes and callbacks against the existing application. See the [design and migration notes](docs/prototype.md).
 
 ## Examples and development
 
