@@ -33,8 +33,9 @@ func schemaCommand(command string, args []string) error {
 	dialect := set.String("driver", "sqlite", "sqlite, postgres, or mysql")
 	table := set.String("table", "", "database table to scaffold")
 	name := set.String("name", "", "Go model name")
-	var queries bool
+	var queries, check bool
 	if command == "sync" {
+		set.BoolVar(&check, "check", false, "report generated files that would change without writing them")
 		set.BoolVar(&queries, "model-queries", false, "generate model query methods for schema-inferred relationships")
 	}
 	if err := set.Parse(args); err != nil {
@@ -77,7 +78,7 @@ func schemaCommand(command string, args []string) error {
 	if command == "make:model" {
 		return scaffold(db, *root, *table, *name)
 	}
-	return syncMappings(db, *root, queries)
+	return runSync(db, *root, queries, check)
 }
 
 // textKeyColumn restricts string identities to columns with text or UUID equality semantics.
@@ -586,6 +587,11 @@ func syncModels(db *gorm.DB, root string) error {
 
 // syncMappings plans model and binding changes for the whole module before applying them.
 func syncMappings(db *gorm.DB, root string, queries bool) error {
+	return runSync(db, root, queries, false)
+}
+
+// runSync shares discovery and validation between CI checks and ordinary synchronization.
+func runSync(db *gorm.DB, root string, queries, check bool) error {
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return err
@@ -656,13 +662,26 @@ func syncMappings(db *gorm.DB, root string, queries bool) error {
 			return fmt.Errorf("%s changed during generation", c.path)
 		}
 	}
+	var drift []string
 	for _, c := range plans {
 		if bytes.Equal(c.before, c.after) {
+			continue
+		}
+		if check {
+			path, err := filepath.Rel(root, c.path)
+			if err != nil {
+				return err
+			}
+			drift = append(drift, filepath.ToSlash(path))
 			continue
 		}
 		if err := replaceFile(c); err != nil {
 			return err
 		}
+	}
+	if len(drift) > 0 {
+		slices.Sort(drift)
+		return fmt.Errorf("ormgen: run sync to update:\n%s", strings.Join(drift, "\n"))
 	}
 	return nil
 }

@@ -322,6 +322,34 @@ ORM_DATABASE=/path/to/app.db go run ./cmd/ormgen sync -model-queries -dir /path/
 
 For PostgreSQL or MySQL, set `ORM_DATABASE` to the DSN and pass `-driver postgres` or `-driver mysql` to both generator commands. Use `parseTime=true` in the MySQL DSN for timestamp fields. Each model package gets one `queries_gen.go`. Shared query execution lives in `github.com/goforj/orm`.
 
+### Check generated bindings in CI
+
+After applying migrations, run the same sync command with `-check`:
+
+```sh
+ORM_DATABASE=/path/to/app.db go run ./cmd/ormgen sync -model-queries -check -dir /path/to/app
+```
+
+The command exits successfully when the bindings match. On drift it lists the relative paths that a normal sync would create, rewrite or remove and exits with an error. Run sync without `-check` to apply those changes. When moving a model, check from a directory containing both its old and new locations so sync can remove the obsolete generated file.
+
+### Migrate a repository from GORM tags or relationship YAML
+
+Port one model query at a time against the existing schema. Keep `TableName()` and the stored primary key. For a nonconventional column, replace a tag such as `gorm:"column:probe_ref"` with an explicit mapping:
+
+```go
+MonitorID int64 //orm:column probe_ref
+```
+
+For a legacy YAML entry such as `1-many id->checks:probe_ref` under `monitors`, declare the same link on the owning model. Remove its old handwritten navigation field when sync takes ownership of that field.
+
+```go
+func (Monitor) Relationships(r orm.Relationships) {
+	r.HasMany(Check{}.MonitorID)
+}
+```
+
+Run sync and replace `db.Preload("Checks").Find(&monitors)` with `Monitor{}.Query(db).WithChecks().All(ctx)`. Compare the owner IDs and related IDs on existing records, including an owner with no children. For writes, also verify defaults, zero values, NULL, callbacks and rollback before switching callers. Keep tags required by remaining native GORM queries. Once every consumer of a YAML entry has migrated, remove the entry. Delete the YAML file and its generator configuration when the last consumer has moved.
+
 ## Development status
 
 Development preview. Models support integer, string, and composite primary keys. A requested reference to a missing parent returns an error. Test a port's writes and callbacks against the existing application. See the [design and migration notes](docs/prototype.md).
