@@ -56,15 +56,15 @@ func Project[T, M any, K comparable](ctx context.Context, source projectionSourc
 	result := []T{}
 	dest := make([]any, len(names))
 	for rows.Next() {
-		var item T
-		value := reflect.ValueOf(&item).Elem()
+		var zero T
+		result = append(result, zero)
+		value := reflect.ValueOf(&result[len(result)-1]).Elem()
 		for i, name := range names {
 			dest[i] = scanDestination(stmt.Schema.FieldsByDBName[name].ReflectValueOf(ctx, value).Addr().Interface())
 		}
 		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
-		result = append(result, item)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -128,11 +128,11 @@ func scalarPage[T, M any, K comparable](ctx context.Context, q Reader[M, K], col
 	defer rows.Close()
 	result := []T{}
 	for rows.Next() {
-		var v T
-		if err := rows.Scan(scanDestination(&v)); err != nil {
+		var zero T
+		result = append(result, zero)
+		if err := rows.Scan(scanDestination(&result[len(result)-1])); err != nil {
 			return nil, err
 		}
-		result = append(result, v)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

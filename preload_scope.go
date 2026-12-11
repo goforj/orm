@@ -137,7 +137,7 @@ func orderedThrough[A, B, J any, AK, BK Key](ctx context.Context, db *gorm.DB, p
 		if len(owners) > 0 {
 			sub := db.WithContext(ctx).Table(from.table.name).Clauses(clause.Select{Columns: []clause.Column{{Name: to.name}}}).Where(pivotFilter(from.name, keys))
 			filters := append(scopePredicates(db, target.table, plan.scope), Predicate[B]{target.table, clause.Expr{SQL: "? IN (?)", Vars: []any{clause.Column{Name: target.name}, sub}}})
-			rows, err := read(ctx, db, target.table, target.name, filters, plan.scope.order...)
+			rows, err := readInto(ctx, db, target.table, target.name, filters, []B{}, plan.scope.order...)
 			if err != nil {
 				return err
 			}

@@ -214,11 +214,11 @@ func readKeys[M any, K, I comparable](ctx context.Context, db *gorm.DB, column C
 			}
 			condition.expr = clause.Or(parts...)
 		}
-		part, err := read(ctx, db, column.table, column.table.defaultOrder(), append([]Predicate[M]{condition}, filters...), order...)
+		var err error
+		rows, err = readInto(ctx, db, column.table, column.table.defaultOrder(), append([]Predicate[M]{condition}, filters...), rows, order...)
 		if err != nil {
 			return nil, err
 		}
-		rows = append(rows, part...)
 	}
 	return rows, nil
 }
