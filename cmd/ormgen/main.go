@@ -26,7 +26,10 @@ func (o *optionList) String() string { return strings.Join(*o, ",") }
 func (o *optionList) Set(value string) error { *o = append(*o, value); return nil }
 
 // field describes one supported scalar or relation destination.
-type field struct{ Name, Type, SQL, Kind string }
+type field struct {
+	Name, Type, SQL, Kind string
+	Mapper                string
+}
 
 // model describes a generated table and its key type.
 type model struct {
@@ -280,7 +283,7 @@ func OpenStore(resolve orm.Source,within orm.Transaction)*Store{
 s:=&Store{within:within,scope:&resolve}
 {{range .Models}}{{$m:=.}}
 s.{{.Name}}s.Table=orm.DefineInStore(&resolve,{{printf "%q" .SQL}},{{printf "%q" .KeySQL}},func(m *{{.Name}})*{{.Key}}{return &m.ID})
-{{range .Fields}}s.{{$m.Name}}s.{{.Name}}={{if eq .Name "ID"}}s.{{$m.Name}}s.Primary(){{else if eq .Kind "one"}}orm.Reference(s.{{$m.Name}}s.Table,func(m *{{$m.Name}},v *{{.Type}}){m.{{.Name}}=v}){{else if eq .Kind "many"}}orm.Collection(s.{{$m.Name}}s.Table,func(m *{{$m.Name}},v []{{.Type}}){m.{{.Name}}=v}){{else}}orm.Field(s.{{$m.Name}}s.Table,{{printf "%q" .SQL}},func(m *{{$m.Name}})*{{.Type}}{return &m.{{.Name}}}){{end}}
+{{range .Fields}}s.{{$m.Name}}s.{{.Name}}={{if eq .Name "ID"}}s.{{$m.Name}}s.Primary(){{else if eq .Kind "one"}}orm.Reference(s.{{$m.Name}}s.Table,func(m *{{$m.Name}},v *{{.Type}}){m.{{.Name}}=v}){{else if eq .Kind "many"}}orm.Collection(s.{{$m.Name}}s.Table,func(m *{{$m.Name}},v []{{.Type}}){m.{{.Name}}=v}){{else}}orm.{{or .Mapper "Field"}}(s.{{$m.Name}}s.Table,{{printf "%q" .SQL}},func(m *{{$m.Name}})*{{.Type}}{return &m.{{.Name}}}){{end}}
 {{end}}{{end}}{{range .Models}}{{if .HasTableMethods}}s.{{.Name}}s.store = s
 {{end}}{{range .Inferred}}{{.}}
 {{end}}{{if .HasRelationships}}new({{.Name}}).Relationships(s)

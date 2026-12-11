@@ -13,7 +13,7 @@ import (
 func (t Table[M, K]) insertPostgresBatch(tx *gorm.DB, rows []M, ids []K) error {
 	columns := make([]clause.Column, 0, len(t.layout.cols)-1)
 	for _, c := range t.layout.cols {
-		if c.name != t.key.name {
+		if c.name != t.key.name && c.behavior != generatedColumn {
 			columns = append(columns, clause.Column{Name: c.name})
 		}
 	}
@@ -51,7 +51,7 @@ func (t Table[M, K]) insertPostgresChunk(tx *gorm.DB, rows []M, ids []K, columns
 			args = append(args, c)
 		}
 		for _, c := range t.layout.cols {
-			if c.name != t.key.name {
+			if c.name != t.key.name && c.behavior != generatedColumn {
 				args = append(args, c.value(&rows[i]))
 			}
 		}

@@ -179,6 +179,18 @@ Use `checks.Where("monitor_id = ?", id).DeleteWhere(ctx)` for a physical delete.
 | Model declarations | [HasMany and MorphMany](#hasmany-and-morphmany) |
 | Model queries | [Query, Where, OrderBy, WithChecks and All](#quick-start) |
 
+### Database defaults and generated columns
+
+Use `InsertWithDefaults` to let a database default supply a value. A regular insert writes the supplied value, including zero. Sync discovers default expressions and generated columns from the database schema.
+
+```go
+quota := Quota{}
+quotas := quota.Query(db)
+err := quotas.InsertWithDefaults(ctx, &quota, "units")
+```
+
+After a successful insert, use `quotas.ByID(ctx, quota.ID)` to read the assigned defaults and computed values. Inserts, saves, and imports omit generated columns. An explicit update to a generated column returns an error.
+
 ### Primary keys
 
 Scaffold maps a single-column primary key to `ID`, including natural keys with a different SQL name. For example, a device's `slug` can be a named Go string. Supply the key when inserting a new device.

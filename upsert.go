@@ -58,7 +58,7 @@ func (q Query[M, K, Q]) importRows(ctx context.Context, rows []M, conflict Confl
 	}
 	for _, group := range [][]string{conflict.Columns, conflict.Update} {
 		for _, name := range group {
-			if (name == q.key.name && !usingID) || !q.layout.hasColumn(name) || seen[name] {
+			if (name == q.key.name && !usingID) || !q.layout.writable(name) || seen[name] {
 				return fmt.Errorf("orm: invalid or repeated conflict column %q", name)
 			}
 			seen[name] = true

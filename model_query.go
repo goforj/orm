@@ -182,7 +182,7 @@ func (t Table[M, K]) validateColumns(values map[string]any) error {
 		return errors.New("orm: update requires a column")
 	}
 	for name := range values {
-		if name == t.key.name || !t.layout.hasColumn(name) {
+		if name == t.key.name || !t.layout.writable(name) {
 			return fmt.Errorf("orm: invalid update column %q", name)
 		}
 	}

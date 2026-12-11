@@ -53,8 +53,8 @@ type MonitorQuery struct {
 func (Monitor) Query(db *gorm.DB) MonitorQuery {
 	t := orm.Model(db, "monitors", "id", func(m *Monitor) *int64 { return &m.ID })
 	orm.Field(t, "name", func(m *Monitor) *string { return &m.Name })
-	orm.Field(t, "enabled", func(m *Monitor) *bool { return &m.Enabled })
-	orm.Field(t, "last_status", func(m *Monitor) *string { return &m.LastStatus })
+	orm.DefaultField(t, "enabled", func(m *Monitor) *bool { return &m.Enabled })
+	orm.DefaultField(t, "last_status", func(m *Monitor) *string { return &m.LastStatus })
 	orm.Field(t, "owner_id", func(m *Monitor) **int64 { return &m.OwnerID })
 	orm.MapUpdate[MonitorMaintenanceUpdate](t)
 	orm.MapUpdate[MonitorStatusUpdate](t)
