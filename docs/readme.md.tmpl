@@ -16,6 +16,21 @@ MySQL reports changed rows by default. A filtered `Update` can return zero for a
 
 The quick start calls [`RecordCheck`](examples/dashboard/uptime/check.go) to insert each observation and update the monitor's status in one GORM transaction. Both model queries use the callback's `tx`. A failed status update rolls back the observation.
 
+### Read a filtered page
+
+Reuse the filter for a total, a page, or a single match. Each query keeps its own ordering, offset, limit, and relationships.
+
+```go
+active := uptime.Monitor{}.Query(db).Where("enabled = ?", true)
+total, err := active.Count(ctx)
+if err != nil {
+	return err
+}
+page, err := active.OrderBy("name").Offset(20).Limit(10).WithChecks().All(ctx)
+```
+
+`Count` and `Exists` query only the matching root rows, before pagination. `First` respects the page and returns `gorm.ErrRecordNotFound` when it is empty. Equal sort values use primary key order. A zero limit returns an empty page. A negative limit removes the cap, and a nonpositive offset starts at the first match. [Executable page example](examples/dashboard/dashboard.go)
+
 ### Update by IDs or condition
 
 Declare a struct beside the model with the fields this operation writes. Name it after the model and end the name with `Update`. For example, in the uptime package:
@@ -36,7 +51,7 @@ affected, err := uptime.Monitor{}.Query(db).
 	Update(ctx, changes)
 ```
 
-This clears the status of the matching monitors in one SQL statement. Every declared field is written, including zero, false, and nil. Fields absent from the struct keep their stored values. An empty ID slice affects zero rows. Chain `Where` calls to narrow the selection. An unfiltered update or a query with a limit, ordering, or preloads returns an error.
+This clears the status of the matching monitors in one SQL statement. Every declared field is written, including zero, false, and nil. Fields absent from the struct keep their stored values. An empty ID slice affects zero rows. Chain `Where` calls to narrow the selection. An unfiltered update or a query with a limit, offset, ordering, or preloads returns an error.
 
 ## API
 

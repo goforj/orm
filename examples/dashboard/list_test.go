@@ -3,6 +3,7 @@ package dashboard_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/goforj/orm/examples/dashboard"
@@ -24,7 +25,11 @@ func checkList(t *testing.T, db *gorm.DB) {
 	firstPage := active.OrderBy("name").WithChecks().Limit(2)
 	page := firstPage.Offset(1)
 	reads := 0
-	countRead := func(*gorm.DB) { reads++ }
+	var statement string
+	countRead := func(tx *gorm.DB) {
+		reads++
+		statement = strings.ToLower(tx.Statement.SQL.String())
+	}
 	if err := db.Callback().Row().After("gorm:row").Register("list:read", countRead); err != nil {
 		t.Fatal(err)
 	}
@@ -42,9 +47,15 @@ func checkList(t *testing.T, db *gorm.DB) {
 		if err != nil || n != tc.total || reads != 1 {
 			t.Fatal("count", n, reads, err)
 		}
+		if !strings.HasPrefix(statement, "select count(*) from ") || strings.Contains(statement, "limit") || strings.Contains(statement, "order by") {
+			t.Fatal("count materialized or paginated the root", statement)
+		}
 		found, err := tc.query.Exists(ctx)
 		if err != nil || found != (tc.total != 0) || reads != 2 {
 			t.Fatal("exists", found, reads, err)
+		}
+		if !strings.HasPrefix(statement, "select 1 from ") || !strings.Contains(statement, "limit") || strings.Contains(statement, "offset") {
+			t.Fatal("existence probe", statement)
 		}
 	}
 	reads = 0
