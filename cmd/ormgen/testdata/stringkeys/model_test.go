@@ -399,6 +399,16 @@ func TestRetiredDevice(t *testing.T) {
 	if err := q.Upsert(ctx, Device{ID: d.ID, Label: "overwritten"}, orm.Conflict{Columns: []string{"slug"}, Update: []string{"label"}}); err != nil {
 		t.Fatal(err)
 	}
+	batch := []Device{{ID: d.ID, Label: "hidden update"}, {ID: "imported-active", Label: "Imported active"}}
+	if err := q.UpsertMany(ctx, batch, orm.Conflict{Columns: []string{"slug"}, Update: []string{"label"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.Query(db.Unscoped()).ByID(ctx, d.ID); err != nil || got.Label != d.Label {
+		t.Fatal("changed hidden row", got, err)
+	}
+	if got, err := q.ByID(ctx, batch[1].ID); err != nil || got.Label != batch[1].Label {
+		t.Fatal("missing active import", got, err)
+	}
 	if n, err := q.RestoreWhere(ctx); err == nil || n != 0 {
 		t.Fatal(n, err)
 	}

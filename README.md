@@ -262,7 +262,9 @@ err := catalog.Query(db).UpsertMany(ctx, items, conflict)
 
 Use `Upsert(ctx, item, conflict)` for one record. Omit `Update` to keep an existing row unchanged. To get the stored values from either outcome, call `catalog.Query(db).FindOrCreate(ctx, defaults, "source", "name")`. Imports leave caller values unchanged and apply the batch in one transaction. Use non-NULL conflict values. When targeting an assigned primary key, the schema must permit explicit ID inserts.
 
-SQLite and PostgreSQL use their targeted conflict clause. MySQL checks the unique index, attempts the insert, and reconciles a duplicate against the named key under a row lock. An unrelated unique violation still returns an error. A standalone import can retry an InnoDB deadlock up to twice. A caller-owned transaction must handle its own retry. [Concurrent import example](upsert_test.go)
+SQLite and PostgreSQL combine rows in bounded statements. Repeated keys apply in input order. On PostgreSQL, if one statement would update a target twice, the ORM rolls back that chunk to a savepoint and writes its rows individually. This can leave gaps in generated IDs. If statement-level triggers must run once per input row, call `Upsert` for each row inside a transaction.
+
+MySQL checks the unique index and inserts each row individually. On a duplicate it updates only the requested key. If no row changes, a locking read distinguishes an unchanged or hidden match from an unrelated conflict. An unrelated unique violation still returns an error. A standalone import can retry an InnoDB deadlock up to twice. A caller-owned transaction must handle its own retry. [Concurrent import example](upsert_test.go)
 
 ### Save, change a column, or delete
 
