@@ -40,8 +40,8 @@ type check struct {
 	ID        int64
 	MonitorID int64
 	Status    string
-	Monitor   *monitor      `gorm:"-"`
-	Notes     []uptime.Note `gorm:"-"`
+	Monitor   *monitor `gorm:"-"`
+	Notes     []note   `gorm:"foreignKey:OwnerID"`
 }
 
 // TableName selects the same child table used by the GoForj relationship.
@@ -73,6 +73,22 @@ func BenchmarkDatabase(b *testing.B) {
 			b.Fatal(err)
 		}
 		b.Cleanup(func() { pool.Close() })
+		for _, op := range []string{"filtered32", "nested32"} {
+			for _, api := range []string{"sql", "gorm", "goforj"} {
+				b.Run("op="+op+"/api="+api, func(b *testing.B) {
+					tx := graphFixture(b, db)
+					nested := op == "nested32"
+					switch api {
+					case "sql":
+						measurePage(b, sqlPage(b.Context(), tx, nested))
+					case "gorm":
+						measurePage(b, gormPage(b.Context(), tx, nested))
+					case "goforj":
+						measurePage(b, forjPage(b.Context(), tx, nested))
+					}
+				})
+			}
+		}
 		b.Run("op=insert32_without_ids/api=goforj", func(b *testing.B) {
 			tx := fixture(b, db)
 			var iterations int64
@@ -105,17 +121,25 @@ func BenchmarkDatabase(b *testing.B) {
 			}
 		}
 	}
-	b.Run("db=sqlite", func(b *testing.B) { run(b, sqlite.Open(":memory:")) })
-	if dsn := os.Getenv("ORM_MYSQL_DSN"); dsn != "" {
-		b.Run("db=mysql", func(b *testing.B) { run(b, mysql.Open(dsn)) })
-	}
-	if dsn := os.Getenv("ORM_POSTGRES_DSN"); dsn != "" {
-		b.Run("db=postgres", func(b *testing.B) { run(b, postgres.Open(dsn)) })
+	for _, d := range databaseDialects() {
+		b.Run("db="+d.Name(), func(b *testing.B) { run(b, d) })
 	}
 }
 
+// databaseDialects runs the same correctness checks and measurements on every configured engine.
+func databaseDialects() []gorm.Dialector {
+	dialects := []gorm.Dialector{sqlite.Open(":memory:")}
+	if dsn := os.Getenv("ORM_POSTGRES_DSN"); dsn != "" {
+		dialects = append(dialects, postgres.Open(dsn))
+	}
+	if dsn := os.Getenv("ORM_MYSQL_DSN"); dsn != "" {
+		dialects = append(dialects, mysql.Open(dsn))
+	}
+	return dialects
+}
+
 // fixture uses transaction-local temporary tables so every sample starts with the same indexed data.
-func fixture(b *testing.B, db *gorm.DB) *gorm.DB {
+func fixture(b testing.TB, db *gorm.DB) *gorm.DB {
 	b.Helper()
 	tx := db.Begin()
 	if tx.Error != nil {
@@ -152,7 +176,7 @@ func fixture(b *testing.B, db *gorm.DB) *gorm.DB {
 }
 
 // seedMySQL uses connection-local tables and explicit seed IDs to avoid INSERT SELECT reserving extra auto-increment values.
-func seedMySQL(b *testing.B, tx *gorm.DB) {
+func seedMySQL(b testing.TB, tx *gorm.DB) {
 	b.Helper()
 	// MySQL preserves temporary table definitions across rollback on the reused connection.
 	b.Cleanup(func() {

@@ -20,6 +20,21 @@ A single insert supplies four values and reads back the generated ID. Updates al
 
 The insert loop executes 32 inserts in the open transaction. The SQL and native GORM bulk cases use one multi-row INSERT. The GoForj bulk case calls InsertMany and includes the cost of protecting the batch inside the open transaction. The timing columns below are per complete operation.
 
+## Comparing query engines
+
+Run the same five operations on each engine with these commands.
+
+```sh
+ops='op=(select1|filtered32|nested32|update32|insert32_bulk)$'
+go test -run TestGraphPages -bench "BenchmarkDatabase/db=sqlite/$ops" -benchmem -benchtime=160x -count=5 -cpu=1 ./benchmarks
+./scripts/test-postgres -run TestGraphPages -bench "BenchmarkDatabase/db=postgres/$ops" -benchmem -benchtime=160x -count=5 -cpu=1 ./benchmarks
+./scripts/test-mysql -run TestGraphPages -bench "BenchmarkDatabase/db=mysql/$ops" -benchmem -benchtime=160x -count=5 -cpu=1 ./benchmarks
+```
+
+The filtered page selects 32 enabled monitors in descending ID order from a fixture with every other monitor disabled. The nested page adds 96 checks and 192 notes. Each check shares its ID with a different kind of note owner. The test verifies the owner, order and contents of the full graph across all three APIs. The SQL implementation reuses fixed placeholder lists because the fixture has a known number of children. A general loader also needs to handle variable fan-out and key batching.
+
+The update changes 32 rows in one statement. The batch insert measures the default identity sequence on a private table. SQL and native GORM rely on the fixture’s key order. On MySQL the SQL benchmark reads back the inserted keys in a second query. GoForj also protects the batch with a savepoint and preserves input-to-key correspondence.
+
 ## Local baseline
 
 Medians of nine samples with 160 operations per sample. The host was an Apple M4 Max running macOS 26.5.2 with Go 1.27.5 and one Go scheduler processor. The PostgreSQL server ran version 16.16 with its data directory on tmpfs. The raw samples include nanoseconds, bytes, and allocations per operation. [Benchmark output](testdata/m4-max.txt)
