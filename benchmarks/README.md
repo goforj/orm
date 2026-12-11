@@ -1,0 +1,55 @@
+# Database benchmarks
+
+These benchmarks compare GoForj, native GORM, and handwritten `database/sql` on the same monitor schema. To measure SQLite in memory, run the following command from the repository root.
+
+```sh
+go test -run '^$' -bench BenchmarkDatabase -benchmem -benchtime=160x -count=9 -cpu=1 ./benchmarks
+```
+
+To include PostgreSQL in a temporary Docker container, use the repository's test script.
+
+```sh
+./scripts/test-postgres -run '^$' -bench BenchmarkDatabase -benchmem -benchtime=160x -count=9 -cpu=1 ./benchmarks
+```
+
+## Workload
+
+Each sample starts with 128 monitors and three checks per monitor. All implementations use the same driver and run serially inside an open transaction on one connection. Timing includes query construction, driver calls, row scanning, and relationship assembly. Connection setup, seeding, committing, and durable storage are outside the measurement. PostgreSQL timings include the round trip to the local Docker container. Allocation metrics cover the Go process.
+
+A single insert supplies four values and reads back the generated ID. Updates alternate the status so each iteration changes the target rows. A page reads 32 monitors in primary-key order. The preload reads the same page plus 96 checks using two queries and attaches the checks to their parents. Each GoForj operation starts through the public model API. Native GORM uses its model API with a warmed schema cache. Handwritten SQL reuses the query text and binds its values on each call.
+
+The insert loop executes 32 inserts in the open transaction. The multi-row workload uses one INSERT and returns all 32 generated IDs. GoForj currently exposes the loop. The timing columns below are per complete operation.
+
+## Local baseline
+
+Medians of nine samples with 160 operations per sample. The host was an Apple M4 Max running macOS 26.5.2 with Go 1.27.5 and one Go scheduler processor. The PostgreSQL server ran version 16.16 with its data directory on tmpfs. The raw samples include nanoseconds, bytes, and allocations per operation. [Benchmark output](testdata/m4-max.txt)
+
+### SQLite
+
+| Operation | SQL µs | GORM µs | GoForj µs | SQL allocs | GORM allocs | GoForj allocs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Insert one | 5.1 | 8.1 | 8.9 | 26 | 76 | 112 |
+| Update one | 3.0 | 5.6 | 6.2 | 13 | 63 | 88 |
+| Select one | 9.1 | 11.6 | 11.4 | 29 | 78 | 100 |
+| Select 32 | 25.3 | 45.1 | 35.2 | 283 | 472 | 355 |
+| Update 32 | 9.0 | 11.3 | 11.6 | 13 | 63 | 88 |
+| Load 32 monitors and 96 checks | 133.8 | 200.9 | 149.1 | 820 | 1,866 | 997 |
+| Insert 32, loop | 176.2 | 329.7 | 377.0 | 885 | 2,488 | 3,637 |
+| Insert 32, one statement | 62.1 | 72.2 | n/a | 127 | 331 | n/a |
+
+### PostgreSQL
+
+| Operation | SQL µs | GORM µs | GoForj µs | SQL allocs | GORM allocs | GoForj allocs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Insert one | 87.1 | 89.5 | 89.4 | 23 | 73 | 107 |
+| Update one | 87.1 | 95.3 | 94.6 | 11 | 61 | 86 |
+| Select one | 87.7 | 91.4 | 91.3 | 36 | 87 | 107 |
+| Select 32 | 102.0 | 115.5 | 106.5 | 228 | 420 | 303 |
+| Update 32 | 165.5 | 168.0 | 169.0 | 11 | 61 | 86 |
+| Load 32 monitors and 96 checks | 296.3 | 331.5 | 287.6 | 674 | 1,724 | 854 |
+| Insert 32, loop | 2,630.1 | 2,850.8 | 3,013.0 | 767 | 2,367 | 3,455 |
+| Insert 32, one statement | 131.0 | 163.1 | n/a | 126 | 359 | n/a |
+
+On PostgreSQL, inserting 32 rows through the GoForj loop took 3.01 ms. Native GORM took 2.85 ms for the same loop and 0.163 ms with one multi-row insert. This makes a native batch insert a concrete optimization to try with the existing backend.
+
+Single-row PostgreSQL selects took about 91 µs through either ORM. GoForj allocated 107 times per select, native GORM 87, and handwritten SQL 36. PostgreSQL preload timings varied across samples, especially for handwritten SQL. Treat small timing differences on the Docker path as inconclusive.

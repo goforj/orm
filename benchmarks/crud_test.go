@@ -1,0 +1,263 @@
+// Package benchmarks compares application-level database operations on the same connection and schema.
+package benchmarks
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"testing"
+
+	"github.com/glebarez/sqlite"
+	"github.com/goforj/orm/examples/dashboard/uptime"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
+)
+
+const batchSize = 32
+const seedRows = 128
+const checksPerMonitor = 3
+
+// monitor maps the same five scalar columns and related records for native GORM and database/sql.
+type monitor struct {
+	ID         int64
+	Name       string
+	Enabled    bool
+	LastStatus string
+	OwnerID    *int64
+	Checks     []check
+	Notes      []uptime.Note `gorm:"-"`
+}
+
+// TableName selects the same table used by the generated model.
+func (monitor) TableName() string { return "monitors" }
+
+// check mirrors the GoForj check projection and the size of its navigation fields.
+type check struct {
+	ID        int64
+	MonitorID int64
+	Status    string
+	Monitor   *monitor      `gorm:"-"`
+	Notes     []uptime.Note `gorm:"-"`
+}
+
+// TableName selects the same child table used by the GoForj relationship.
+func (check) TableName() string { return "checks" }
+
+// client keeps the benchmark loop and result checks identical for all implementations.
+type client struct {
+	insert     func() (int64, error)
+	bulkInsert func() (int64, error)
+	update     func(size int, status string) (int64, error)
+	byID       func() (int64, error)
+	page       func(children bool) (int64, error)
+}
+
+// BenchmarkDatabase measures SQL execution separately from opening a connection or committing the transaction.
+func BenchmarkDatabase(b *testing.B) {
+	run := func(b *testing.B, dialect gorm.Dialector) {
+		db, err := gorm.Open(dialect, &gorm.Config{SkipDefaultTransaction: true, Logger: logger.Default.LogMode(logger.Silent)})
+		if err != nil {
+			b.Fatal(err)
+		}
+		pool, err := db.DB()
+		if err != nil {
+			b.Fatal(err)
+		}
+		pool.SetMaxOpenConns(1)
+		// Application models are normally cached after the first native GORM query.
+		if err := (&gorm.Statement{DB: db}).Parse(&monitor{}); err != nil {
+			b.Fatal(err)
+		}
+		b.Cleanup(func() { pool.Close() })
+		for _, op := range []string{"insert1", "update1", "select1", "select32", "update32", "insert32_loop", "insert32_bulk", "preload32"} {
+			for _, api := range []string{"sql", "gorm", "goforj"} {
+				if api == "goforj" && op == "insert32_bulk" {
+					continue
+				}
+				b.Run("op="+op+"/api="+api, func(b *testing.B) {
+					tx := fixture(b, db)
+					var c client
+					switch api {
+					case "sql":
+						c = sqlClient(b.Context(), tx)
+					case "gorm":
+						c = gormClient(b.Context(), tx)
+					case "goforj":
+						c = forjClient(b.Context(), tx)
+					}
+					measure(b, tx, c, op)
+				})
+			}
+		}
+	}
+	b.Run("db=sqlite", func(b *testing.B) { run(b, sqlite.Open(":memory:")) })
+	if dsn := os.Getenv("ORM_POSTGRES_DSN"); dsn != "" {
+		b.Run("db=postgres", func(b *testing.B) { run(b, postgres.Open(dsn)) })
+	}
+}
+
+// fixture uses transaction-local temporary tables so every sample starts with the same indexed data.
+func fixture(b *testing.B, db *gorm.DB) *gorm.DB {
+	b.Helper()
+	tx := db.Begin()
+	if tx.Error != nil {
+		b.Fatal(tx.Error)
+	}
+	b.Cleanup(func() {
+		if err := tx.Rollback().Error; err != nil {
+			b.Error(err)
+		}
+	})
+	key := "INTEGER PRIMARY KEY"
+	if tx.Dialector.Name() == "postgres" {
+		key = "BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY"
+	}
+	queries := []string{
+		"CREATE TEMP TABLE monitors (id " + key + ",name TEXT NOT NULL,enabled BOOLEAN NOT NULL,last_status TEXT NOT NULL,owner_id BIGINT)",
+		"CREATE TEMP TABLE checks (id " + key + ",monitor_id BIGINT NOT NULL,status TEXT NOT NULL)",
+		"CREATE INDEX checks_by_monitor ON checks(monitor_id)",
+		fmt.Sprintf("WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < %d) INSERT INTO monitors(name,enabled,last_status,owner_id) SELECT 'seed',true,'ready',n FROM seq ORDER BY n", seedRows),
+	}
+	for range checksPerMonitor {
+		queries = append(queries, "INSERT INTO checks(monitor_id,status) SELECT id,'ok' FROM monitors ORDER BY id")
+	}
+	for _, q := range queries {
+		if err := tx.Exec(q).Error; err != nil {
+			b.Fatal(err)
+		}
+	}
+	return tx
+}
+
+// measure checks identities, affected rows and materialized results for every measured operation.
+func measure(b *testing.B, tx *gorm.DB, c client, op string) {
+	b.Helper()
+	statuses := [2]string{"down", "up"}
+	var iterations int64
+	size := 1
+	if op == "insert32_loop" || op == "insert32_bulk" || op == "update32" || op == "select32" || op == "preload32" {
+		size = batchSize
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		var got, want int64
+		var err error
+		switch op {
+		case "insert1", "insert32_loop", "insert32_bulk":
+			if op == "insert32_bulk" {
+				got, err = c.bulkInsert()
+			} else {
+				for range size {
+					got, err = c.insert()
+					if err != nil {
+						break
+					}
+				}
+			}
+			want = seedRows + (iterations+1)*int64(size)
+		case "update1", "update32":
+			got, err = c.update(size, statuses[iterations%2])
+			want = int64(size)
+		case "select1":
+			got, err = c.byID()
+			want = 1
+		case "select32", "preload32":
+			children := op == "preload32"
+			got, err = c.page(children)
+			want = batchSize
+			if children {
+				want += batchSize * checksPerMonitor
+			}
+		}
+		if err != nil || got != want {
+			b.Fatalf("%s: got %d, want %d, err %v", op, got, want, err)
+		}
+		iterations++
+	}
+	b.ReportMetric(float64(size), "parents/op")
+	var count int64
+	switch op {
+	case "insert1", "insert32_loop", "insert32_bulk":
+		if err := tx.Table("monitors").Where("name = ? AND enabled = ? AND last_status = ? AND owner_id IS NULL", "new", true, "ready").Count(&count).Error; err != nil || count != int64(size)*iterations {
+			b.Fatal("inserted records", count, err)
+		}
+	case "update1", "update32":
+		if err := tx.Table("monitors").Where("last_status = ?", statuses[(iterations-1)%2]).Count(&count).Error; err != nil || count != int64(size) {
+			b.Fatal("updated records", count, err)
+		}
+	}
+}
+
+// forjClient exercises public model entry points, including construction of each operation's query.
+func forjClient(ctx context.Context, tx *gorm.DB) client {
+	return client{
+		insert: func() (int64, error) {
+			m := uptime.Monitor{Name: "new", Enabled: true, LastStatus: "ready"}
+			err := m.Query(tx).Insert(ctx, &m)
+			return m.ID, err
+		},
+		update: func(size int, status string) (int64, error) {
+			return uptime.Monitor{}.Query(tx).Where("id BETWEEN ? AND ?", 1, size).Update(ctx, uptime.MonitorStatusUpdate{LastStatus: status})
+		},
+		byID: func() (int64, error) {
+			m, err := (uptime.Monitor{}).Query(tx).ByID(ctx, 1)
+			return m.ID, err
+		},
+		page: func(children bool) (int64, error) {
+			q := uptime.Monitor{}.Query(tx).Limit(batchSize)
+			if children {
+				q = q.WithChecks()
+			}
+			rows, err := q.All(ctx)
+			n := len(rows)
+			for _, m := range rows {
+				n += len(m.Checks)
+			}
+			return int64(n), err
+		},
+	}
+}
+
+// gormClient uses the corresponding native, model-backed GORM operations on the same transaction.
+func gormClient(ctx context.Context, tx *gorm.DB) client {
+	returning := clause.Returning{Columns: []clause.Column{{Name: "id"}}}
+	return client{
+		insert: func() (int64, error) {
+			m := monitor{Name: "new", Enabled: true, LastStatus: "ready"}
+			err := tx.WithContext(ctx).Clauses(returning).Create(&m).Error
+			return m.ID, err
+		},
+		bulkInsert: func() (int64, error) {
+			rows := make([]monitor, batchSize)
+			for i := range rows {
+				rows[i] = monitor{Name: "new", Enabled: true, LastStatus: "ready"}
+			}
+			err := tx.WithContext(ctx).Clauses(returning).Create(&rows).Error
+			return rows[len(rows)-1].ID, err
+		},
+		update: func(size int, status string) (int64, error) {
+			r := tx.WithContext(ctx).Model(&monitor{}).Where("id BETWEEN ? AND ?", 1, size).Update("last_status", status)
+			return r.RowsAffected, r.Error
+		},
+		byID: func() (int64, error) {
+			var m monitor
+			err := tx.WithContext(ctx).First(&m, 1).Error
+			return m.ID, err
+		},
+		page: func(children bool) (int64, error) {
+			var rows []monitor
+			q := tx.WithContext(ctx).Order("id").Limit(batchSize)
+			if children {
+				q = q.Preload("Checks", func(d *gorm.DB) *gorm.DB { return d.Order("id") })
+			}
+			err := q.Find(&rows).Error
+			n := len(rows)
+			for _, m := range rows {
+				n += len(m.Checks)
+			}
+			return int64(n), err
+		},
+	}
+}
