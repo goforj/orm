@@ -409,7 +409,7 @@ func OnePath[P, C any, K Key, CK comparable, Q modelSource[C, CK]](field, column
 		child := open(record, parent.layout.db).tableHandle()
 		out := Reference(parent, set)
 		out.link = relationLink{local: parent.key.name, remote: column}
-		bindDependent(out, parent.Primary(), Column[C, K]{child.layout, column, key})
+		bindOne(out, parent.Primary(), Column[C, K]{child.layout, column, key}, false)
 		return child, out
 	}, paths...)
 }
@@ -445,7 +445,7 @@ func parentPath[C any, CK comparable, P any, K Key, Q modelSource[P, K]](field, 
 			out.link = *link
 			out.link.remote = parent.key.name
 		}
-		bindParent(out, Column[C, K]{child.layout, column, key}, parent.Primary())
+		bindOne(out, Column[C, K]{child.layout, column, key}, parent.Primary(), true)
 		return parent, out
 	}, paths...)
 }
