@@ -235,6 +235,12 @@ func TestCompoundKeys(t *testing.T) {
 		t.Fatal(order)
 	}
 	device := Device{}
+	parent := orm.InversePath[Membership, MembershipKey]("Device", "device_id", "", "", Device.Query,
+		func(row *Membership) *DeviceID { return &row.DeviceID }, func(*Membership, *Device) {})
+	labels, err := orm.RelatedMax[string](ctx, q, parent, "label")
+	if err != nil || len(labels) != 3 || labels[key] != "Hub A" || labels[other] != "Hub B" {
+		t.Fatal("composite owners", labels, err)
+	}
 	linked, err := device.Query(db).WhereHasAtLeast(device.WithLinkedEvents(), 2).All(ctx)
 	if err != nil || len(linked) != 1 || linked[0].ID != "hub-a" {
 		t.Fatal("composite pivot count", linked, err)
@@ -361,6 +367,16 @@ func TestRetiredDevice(t *testing.T) {
 	}
 	if ok, err := event.Query(db.Unscoped()).Where("event_key = ?", eventID).WhereHas(event.WithDevice()).Exists(ctx); err != nil || !ok {
 		t.Fatal("historical device missing", ok, err)
+	}
+	for _, historical := range []bool{false, true} {
+		source := db
+		if historical {
+			source = db.Unscoped()
+		}
+		visible, err := orm.RelatedExists(ctx, event.Query(source), event.WithDevice())
+		if ok, present := visible[eventID]; err != nil || !present || ok != historical {
+			t.Fatal("device visibility", visible, err)
+		}
 	}
 	hidden, err := event.Query(db).WithDevice().ByID(ctx, eventID)
 	if err != nil || hidden.Device != nil {

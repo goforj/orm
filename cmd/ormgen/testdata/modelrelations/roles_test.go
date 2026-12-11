@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/glebarez/sqlite"
+	"github.com/goforj/orm"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -79,6 +80,9 @@ func TestRoleQueries(t *testing.T) {
 	u := User{}
 	networkRoot := u.Query(tx)
 	following := u.WithFollowing(u.WithCreatedTickets().Where("id = ?", 11))
+	if totals, err := orm.RelatedSum[int64](ctx, networkRoot, u.WithFollowing(), "id"); err != nil || totals[1] != 3 || totals[2] != 2 {
+		t.Fatal("pivot sum", totals, err)
+	}
 	if matches, err := networkRoot.WhereHas(following).All(ctx); err != nil || len(matches) != 2 {
 		t.Fatal("nested following", matches, err)
 	}

@@ -322,10 +322,7 @@ func ParentPath[C any, CK comparable, P any, K Key, Q interface{ tableHandle() T
 // InversePath supplies the owner discriminator needed to filter inverse relationships in SQL.
 // A plain foreign key has an empty kind column and value.
 func InversePath[C any, CK comparable, P any, K Key, Q interface{ tableHandle() Table[P, K] }](field, column, kindColumn, kind string, open func(P, *gorm.DB) Q, key func(*C) *K, set func(*C, *P), paths ...Load[P, K]) Load[C, CK] {
-	link := &relationLink{local: column}
-	if kindColumn != "" {
-		link.ownerFilter = clause.Eq{Column: clause.Column{Name: kindColumn}, Value: kind}
-	}
+	link := &relationLink{local: column, ownerKindColumn: kindColumn, ownerKind: kind}
 	return parentPath[C, CK](field, column, link, open, key, set, paths...)
 }
 
