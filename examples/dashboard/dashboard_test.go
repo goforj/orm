@@ -64,6 +64,7 @@ func openDashboard(t *testing.T, dialect gorm.Dialector) *gorm.DB {
 // checkDashboard exercises the dashboard and transaction workflows against independent schemas.
 func checkDashboard(t *testing.T, dialect gorm.Dialector) {
 	t.Helper()
+	t.Run("batches", func(t *testing.T) { checkBatches(t, openDashboard(t, dialect)) })
 	t.Run("tags", func(t *testing.T) { checkTagQueries(t, openDashboard(t, dialect)) })
 	t.Run("composition", func(t *testing.T) { checkFilterComposition(t, openDashboard(t, dialect)) })
 	t.Run("projection", func(t *testing.T) { checkProjection(t, openDashboard(t, dialect)) })
