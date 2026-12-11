@@ -154,7 +154,7 @@ func (q Query[M, K, Q]) afterRow(row *M) (Predicate[M], error) {
 		nullsLast := !q.primaryColumn(term.Column.Name) && ((q.layout.db.Dialector.Name() == "postgres") != term.Desc)
 		next := afterValue(term, value, nullsLast)
 		if next != nil {
-			branches = append(branches, clause.And(append(slices.Clone(prefix), next)...))
+			branches = append(branches, clause.And(append(slices.Clip(prefix), next)...))
 		}
 		if term.Column.Name == q.key.name {
 			break

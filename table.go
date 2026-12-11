@@ -211,7 +211,7 @@ func mapField[M any, K comparable, V any](t Table[M, K], name string, ref func(*
 
 // Where adds a model-typed restriction.
 func (q Reader[M, K]) Where(p Predicate[M]) Reader[M, K] {
-	q.predicates = append(slices.Clone(q.predicates), p)
+	q.predicates = append(slices.Clip(q.predicates), p)
 	return q
 }
 

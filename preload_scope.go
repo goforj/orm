@@ -36,10 +36,10 @@ func (s loadScope) merge(other loadScope) loadScope {
 		s.limit = other.limit
 	}
 	if len(other.where) > 0 {
-		s.where = append(slices.Clone(s.where), other.where...)
+		s.where = append(slices.Clip(s.where), other.where...)
 	}
 	if len(other.order) > 0 {
-		s.order = append(slices.Clone(s.order), other.order...)
+		s.order = append(slices.Clip(s.order), other.order...)
 	}
 	return s
 }
