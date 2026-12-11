@@ -1,15 +1,19 @@
 package orm_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"testing"
 
 	"github.com/glebarez/sqlite"
+	"github.com/goforj/orm"
 	"github.com/goforj/orm/examples/dashboard/uptime"
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // TestBatchInsert exercises ID correspondence and independent rollback on each configured database.
@@ -135,5 +139,115 @@ func checkBatchInsert(t *testing.T, d gorm.Dialector) {
 	}
 	if err := q.InsertMany(ctx, rows); err == nil {
 		t.Fatal("accepted assigned IDs")
+	}
+	checkImport(t, db, key, &writes)
+}
+
+// checkImport checks that skipping key retrieval still protects the caller's transaction.
+func checkImport(t *testing.T, db *gorm.DB, key string, writes *int) {
+	t.Helper()
+	ctx := t.Context()
+	q := uptime.Check{}.Query(db)
+	if err := q.InsertManyWithoutIDs(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := q.InsertManyWithoutIDs(canceled, []uptime.Check{{}}); !errors.Is(err, context.Canceled) {
+		t.Fatal("canceled import", err)
+	}
+	if err := q.Limit(1).InsertManyWithoutIDs(ctx, []uptime.Check{{}}); err == nil {
+		t.Fatal("accepted limited import")
+	}
+	rows := make([]uptime.Check, 130)
+	for i := range rows {
+		rows[i].Status = fmt.Sprint("import-", i)
+	}
+	rows[129].ID = 1
+	*writes = 0
+	if err := q.InsertManyWithoutIDs(ctx, rows); err == nil || *writes != 0 {
+		t.Fatal("expected preflight failure", err, *writes)
+	}
+	rows[129].ID = 0
+	if err := q.InsertManyWithoutIDs(ctx, rows[:32]); err != nil || *writes != 1 {
+		t.Fatal("expected one statement", err, *writes)
+	}
+	for i := range rows[:32] {
+		if rows[i].ID != 0 || rows[i].Status != fmt.Sprint("import-", i) {
+			t.Fatal("mutated input", rows[i])
+		}
+	}
+	if db.Dialector.Name() == "postgres" {
+		if err := q.InsertManyWithoutIDs(ctx, []uptime.Check{{Status: "trigger-check"}, {Status: "skipped"}}); err == nil {
+			t.Fatal("accepted trigger-suppressed insert")
+		}
+	}
+	rows[0].Status = "keep-import"
+	for i := 1; i < 32; i++ {
+		rows[i].Status = fmt.Sprint("second-", i)
+	}
+	rows[129].Status = "keep-import"
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		inTx := uptime.Check{}.Query(tx)
+		if err := inTx.InsertManyWithoutIDs(ctx, rows[:1]); err != nil {
+			return err
+		}
+		*writes = 0
+		if err := inTx.InsertManyWithoutIDs(ctx, rows[1:]); err == nil || *writes != 2 {
+			t.Fatal("expected second chunk to fail", err, *writes)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := q.Count(ctx); err != nil || n != 66 {
+		t.Fatal("unexpected import count", n, err)
+	}
+	if ok, err := q.Where("status = ?", "keep-import").Exists(ctx); err != nil || !ok {
+		t.Fatal("lost prior write", err)
+	}
+
+	type entry struct{ ID int64 }
+	if err := db.Exec("CREATE TEMPORARY TABLE empty_entries (id " + key + ")").Error; err != nil {
+		t.Fatal(err)
+	}
+	entries := orm.Model(db, "empty_entries", "id", func(e *entry) *int64 { return &e.ID })
+	if err := entries.InsertManyWithoutIDs(ctx, make([]entry, 3)); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := entries.Count(ctx); err != nil || n != 3 {
+		t.Fatal("default-only rows", n, err)
+	}
+}
+
+// TestAssignedBatchConflict preserves existing InsertMany callers that supply a conflict policy.
+func TestAssignedBatchConflict(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := db.Exec("CREATE TABLE entries (slug TEXT PRIMARY KEY)").Error; err != nil {
+		t.Fatal(err)
+	}
+	type entry struct{ Slug string }
+	ctx := t.Context()
+	query := orm.Model(db.Clauses(clause.OnConflict{DoNothing: true}), "entries", "slug", func(e *entry) *string { return &e.Slug })
+	if err := query.InsertManyWithoutIDs(ctx, []entry{{"first"}, {"second"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := query.InsertMany(ctx, []entry{{"first"}, {"third"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := query.InsertManyWithoutIDs(ctx, []entry{{"first"}, {"fourth"}}); err == nil {
+		t.Fatal("accepted a partial import")
+	}
+	var count int64
+	if err := db.Table("entries").Count(&count).Error; err != nil || count != 3 {
+		t.Fatal("failed import did not roll back", count, err)
 	}
 }

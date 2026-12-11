@@ -73,6 +73,20 @@ func BenchmarkDatabase(b *testing.B) {
 			b.Fatal(err)
 		}
 		b.Cleanup(func() { pool.Close() })
+		b.Run("op=insert32_without_ids/api=goforj", func(b *testing.B) {
+			tx := fixture(b, db)
+			var iterations int64
+			b.ReportAllocs()
+			for b.Loop() {
+				rows := newMonitors()
+				if err := rows[0].Query(tx).InsertManyWithoutIDs(b.Context(), rows); err != nil {
+					b.Fatal(err)
+				}
+				iterations++
+			}
+			b.ReportMetric(batchSize, "parents/op")
+			checkInserted(b, tx, iterations*batchSize)
+		})
 		for _, op := range []string{"insert1", "update1", "select1", "select32", "update32", "insert32_loop", "insert32_bulk", "preload32"} {
 			for _, api := range []string{"sql", "gorm", "goforj"} {
 				b.Run("op="+op+"/api="+api, func(b *testing.B) {
@@ -218,13 +232,29 @@ func measure(b *testing.B, tx *gorm.DB, c client, op string) {
 	var count int64
 	switch op {
 	case "insert1", "insert32_loop", "insert32_bulk":
-		if err := tx.Table("monitors").Where("name = ? AND enabled = ? AND last_status = ? AND owner_id IS NULL", "new", true, "ready").Count(&count).Error; err != nil || count != int64(size)*iterations {
-			b.Fatal("inserted records", count, err)
-		}
+		checkInserted(b, tx, int64(size)*iterations)
 	case "update1", "update32":
 		if err := tx.Table("monitors").Where("last_status = ?", statuses[(iterations-1)%2]).Count(&count).Error; err != nil || count != int64(size) {
 			b.Fatal("updated records", count, err)
 		}
+	}
+}
+
+// newMonitors gives both GoForj batch operations the same inputs.
+func newMonitors() []uptime.Monitor {
+	rows := make([]uptime.Monitor, batchSize)
+	for i := range rows {
+		rows[i] = uptime.Monitor{Name: "new", Enabled: true, LastStatus: "ready"}
+	}
+	return rows
+}
+
+// checkInserted verifies persisted values outside the timed loop.
+func checkInserted(b *testing.B, tx *gorm.DB, want int64) {
+	b.Helper()
+	var count int64
+	if err := tx.Table("monitors").Where("name = ? AND enabled = ? AND last_status = ? AND owner_id IS NULL", "new", true, "ready").Count(&count).Error; err != nil || count != want {
+		b.Fatal("inserted records", count, err)
 	}
 }
 
@@ -237,10 +267,7 @@ func forjClient(ctx context.Context, tx *gorm.DB) client {
 			return m.ID, err
 		},
 		bulkInsert: func() (int64, error) {
-			rows := make([]uptime.Monitor, batchSize)
-			for i := range rows {
-				rows[i] = uptime.Monitor{Name: "new", Enabled: true, LastStatus: "ready"}
-			}
+			rows := newMonitors()
 			err := rows[0].Query(tx).InsertMany(ctx, rows)
 			return rows[len(rows)-1].ID, err
 		},
