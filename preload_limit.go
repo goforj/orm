@@ -82,17 +82,9 @@ func limitedLinks[A, B, J any, AK, BK Key](ctx context.Context, db *gorm.DB, par
 		join = "LEFT " + join
 	}
 	groups := make(map[AK][]J)
-	seen := make(map[AK]bool)
-	keys := make([]AK, 0, len(parents))
-	for i := range parents {
-		key := *out.key.ref(&parents[i])
-		if !seen[key] {
-			keys = append(keys, key)
-			seen[key] = true
-		}
-	}
-	for batch := range slices.Chunk(keys, 256) {
-		links := from.table.active(db.WithContext(ctx).Table(from.table.name)).Where(pivotFilter(from.name, batch))
+	keys := distinctKeys(parents, out.key.ref)
+	for batch := range slices.Chunk(keys, keyBatchSize) {
+		links := from.table.active(db.WithContext(ctx).Table(from.table.name)).Where(from.in(batch).expr)
 		source := db.WithContext(ctx).Table("(?) AS orm_links", links).
 			Joins(join, targets, clause.Column{Table: "orm_targets", Name: target.name}, clause.Column{Table: "orm_links", Name: to.name})
 		query := from.table.ranked(db.WithContext(ctx), source, clause.Column{Table: "orm_links", Name: from.name}, order, *scope.limit)
@@ -100,7 +92,7 @@ func limitedLinks[A, B, J any, AK, BK Key](ctx context.Context, db *gorm.DB, par
 		if err != nil {
 			return nil, err
 		}
-		groupRows(groups, rows, from)
+		groupRows(groups, rows, from, len(batch))
 	}
 	return groups, nil
 }

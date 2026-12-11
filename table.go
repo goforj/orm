@@ -393,7 +393,8 @@ func (t Table[M, K]) ByIDs(ctx context.Context, ids []K) (map[K]*M, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := readKeys(ctx, db, t.key, ids, nil, loadScope{})
+	keys := distinctKeys(ids, func(id *K) *K { return id })
+	rows, err := readKeys(ctx, db, t.key, keys, nil, loadScope{})
 	if err != nil {
 		return nil, err
 	}
@@ -472,6 +473,17 @@ func (t *layout[M]) columns() []clause.Column {
 	return cols
 }
 
+// pageCapacity bounds the initial reservation for a nonempty page by both row count and model size.
+func pageCapacity[M any](query *gorm.DB) int {
+	window, ok := query.Statement.Clauses["LIMIT"].Expression.(clause.Limit)
+	if !ok || window.Limit == nil || *window.Limit <= 1 {
+		return 1
+	}
+	const maxBytes = 16 << 10
+	width := max(1, int(reflect.TypeFor[M]().Size()))
+	return min(*window.Limit, 128, max(1, maxBytes/width))
+}
+
 // scanInto shares the cursor lifetime and model codecs across plain and ranked reads.
 func (t *layout[M]) scanInto(query *gorm.DB, out []M) ([]M, error) {
 	rows, err := query.Rows()
@@ -481,6 +493,9 @@ func (t *layout[M]) scanInto(query *gorm.DB, out []M) ([]M, error) {
 	defer rows.Close()
 	dest := make([]any, len(t.cols))
 	for rows.Next() {
+		if cap(out) == 0 {
+			out = make([]M, 0, pageCapacity[M](query))
+		}
 		var zero M
 		out = append(out, zero)
 		row := &out[len(out)-1]
