@@ -12,6 +12,8 @@ From a private checkout, run `go run ./examples/quickstart`. The program creates
 {{query}}
 ```
 
+The quick start calls [`RecordCheck`](examples/dashboard/uptime/check.go) to insert each observation and update the monitor's status in one GORM transaction. Both model queries use the callback's `tx`. A failed status update rolls back the observation.
+
 ## API
 
 | Category | Functions |
@@ -37,7 +39,7 @@ For PostgreSQL, set `ORM_DATABASE` to the DSN and add `-driver postgres`. Each m
 
 ## Development status
 
-Private development preview. The current runtime supports single, generated 64-bit integer primary keys. A requested reference to a missing parent returns an error. Test a port's writes and callbacks against the existing application. See the [design and migration notes](docs/prototype.md).
+Private development preview. The current runtime supports a single generated integer primary key mapped to an `int64` model field. A requested reference to a missing parent returns an error. Test a port's writes and callbacks against the existing application. See the [design and migration notes](docs/prototype.md).
 
 ## Examples and development
 

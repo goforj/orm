@@ -233,6 +233,6 @@ In a GoForj app, `store.Transaction` now delegates to the existing registry. An 
 
 ## Scope of the experiment
 
-The POC supports generated 64-bit integer primary keys, scalar model fields, nullable scalars, timestamps mapped to `time.Time` or `*time.Time`, and nested eager loading. The generator handles the model shapes shown here. UUID or composite keys, cursor pagination, generated defaults beyond the ID, and migration of legacy GORM callbacks are outside this implementation. PostgreSQL and SQLite are the verified engines. The module uses Go 1.25 or later because the framework-pinned PostgreSQL driver requires it.
+The POC supports generated integer primary keys mapped to 64-bit Go fields, scalar model fields, nullable scalars, timestamps mapped to `time.Time` or `*time.Time`, and nested eager loading. The generator handles the model shapes shown here. UUID or composite keys, cursor pagination, generated defaults beyond the ID, and migration of legacy GORM callbacks are outside this implementation. PostgreSQL and SQLite are the verified engines. The module uses Go 1.25 or later because the framework-pinned PostgreSQL driver requires it.
 
 The stock framework currently emits `.db-relationships.yaml` for its legacy model maker. The experimental renderer omits the starter file and leaves existing owner files alone. Port one repository at a time. Compare each legacy relationship with its typed declaration and verify its behavior before removing the app's old file. The POC includes no automatic conversion.

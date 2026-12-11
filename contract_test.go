@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/glebarez/sqlite"
+	"github.com/goforj/orm"
 	"github.com/goforj/orm/internal/fixture"
 	"github.com/goforj/orm/internal/testapp/models"
 	"github.com/goforj/orm/internal/testapp/monitoring"
@@ -40,6 +41,9 @@ func contract(t *testing.T, dialect gorm.Dialector) {
 	}
 	pool.SetMaxOpenConns(1)
 	t.Cleanup(func() { pool.Close() })
+	if dialect.Name() == "postgres" {
+		t.Run("returning_integer_widths", func(t *testing.T) { checkReturningKeys(t, db) })
+	}
 	if err := fixture.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
@@ -302,4 +306,35 @@ func checkModelRelations(t *testing.T, ctx context.Context, s *models.Store, a, 
 	}
 	must(s.MonitorTags.Delete(ctx, first.ID))
 	must(s.Profiles.Delete(ctx, p.ID))
+}
+
+// checkReturningKeys verifies the native key values pgx supplies after a map insert.
+func checkReturningKeys(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	type item struct {
+		ID    int64
+		Label string
+	}
+	// Each starting value exceeds the range of the next smaller SQL integer type.
+	for _, tc := range []struct {
+		width string
+		first int64
+	}{{"smallint", 301}, {"integer", 40001}, {"bigint", 1 << 40}} {
+		t.Run(tc.width, func(t *testing.T) {
+			name := "items_" + tc.width
+			if err := db.Exec(fmt.Sprintf("CREATE TEMP TABLE %s (id %s GENERATED ALWAYS AS IDENTITY (START WITH %d) PRIMARY KEY, label TEXT NOT NULL)", name, tc.width, tc.first)).Error; err != nil {
+				t.Fatal(err)
+			}
+			items := orm.Model(db, name, "id", func(m *item) *int64 { return &m.ID })
+			orm.Field(items, "label", func(m *item) *string { return &m.Label })
+			row := item{Label: "saved"}
+			if err := items.Insert(t.Context(), &row); err != nil || row.ID != tc.first {
+				t.Fatal(row, err)
+			}
+			got, err := items.ByID(t.Context(), row.ID)
+			if err != nil || got != row {
+				t.Fatal(got, err)
+			}
+		})
+	}
 }

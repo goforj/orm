@@ -1,6 +1,11 @@
 package uptime
 
-import "github.com/goforj/orm"
+import (
+	"context"
+
+	"github.com/goforj/orm"
+	"gorm.io/gorm"
+)
 
 // Check records a monitor observation.
 type Check struct {
@@ -19,4 +24,15 @@ func (Check) TableName() string { return "checks" }
 // Relationships selects notes recorded against this check.
 func (Check) Relationships(r orm.Relationships) {
 	r.MorphMany(Note{}.OwnerID, Note{}.OwnerKind, "check")
+}
+
+// RecordCheck appends an observation and sets the monitor's status in the same transaction.
+func RecordCheck(ctx context.Context, db *gorm.DB, monitorID int64, status string) error {
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		check := Check{MonitorID: monitorID, Status: status}
+		if err := check.Query(tx).Insert(ctx, &check); err != nil {
+			return err
+		}
+		return Monitor{}.Query(tx).Update(ctx, monitorID, map[string]any{"last_status": status})
+	})
 }

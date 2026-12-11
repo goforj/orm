@@ -292,11 +292,17 @@ func (t Table[M, K]) Insert(ctx context.Context, row *M) error {
 	if result.Error != nil {
 		return result.Error
 	}
-	id, ok := values[t.key.name].(int64)
-	if !ok {
-		return fmt.Errorf("orm: generated key %q has type %T", t.key.name, values[t.key.name])
+	// pgx returns the declared SQL integer width for RETURNING, even when the model ID is int64.
+	switch id := values[t.key.name].(type) {
+	case int16:
+		*t.key.ref(row) = K(id)
+	case int32:
+		*t.key.ref(row) = K(id)
+	case int64:
+		*t.key.ref(row) = K(id)
+	default:
+		return fmt.Errorf("orm: generated key %q has type %T", t.key.name, id)
 	}
-	*t.key.ref(row) = K(id)
 	return nil
 }
 
