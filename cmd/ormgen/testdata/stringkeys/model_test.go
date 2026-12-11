@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -157,4 +158,90 @@ func TestColumnWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	read(row.ID, 8)
+}
+
+// TestCompoundKeys verifies that records sharing either component remain independent.
+func TestCompoundKeys(t *testing.T) {
+	db := openCatalog(t)
+	ctx := t.Context()
+	q := Membership{}.Query(db)
+	devices := []Device{{ID: "hub-a", Label: "Hub A"}, {ID: "hub-b", Label: "Hub B"}}
+	if err := devices[0].Query(db).InsertMany(ctx, devices); err != nil {
+		t.Fatal(err)
+	}
+	const first = "cf2f5741-837b-4709-8cc3-db2890d91b64"
+	const second = "61ced802-78e3-411b-b1cc-dfce43afcaac"
+	events := []Event{{ID: first, DeviceID: "hub-a"}, {ID: second, DeviceID: "hub-a"}}
+	if err := events[0].Query(db).InsertMany(ctx, events); err != nil {
+		t.Fatal(err)
+	}
+	edge := Membership{DeviceID: "hub-a", EventID: first, Role: "owner"}
+	if err := q.Insert(ctx, &edge); err != nil {
+		t.Fatal(err)
+	}
+	rows := []Membership{{DeviceID: "hub-b", EventID: first, Role: "guest"}, {DeviceID: "hub-a", EventID: second, Role: "viewer"}}
+	if err := q.InsertMany(ctx, rows); err != nil {
+		t.Fatal(err)
+	}
+	partial := []Membership{{DeviceID: "new", EventID: first, Role: "guest"}, edge}
+	if err := q.InsertMany(ctx, partial); err == nil {
+		t.Fatal("duplicate membership accepted")
+	}
+	if n, err := q.Count(ctx); err != nil || n != 3 {
+		t.Fatal("batch rollback", n, err)
+	}
+	key := MembershipKey{DeviceID: "hub-a", EventID: first}
+	other := MembershipKey{DeviceID: "hub-b", EventID: first}
+	r, err := q.ByID(ctx, key)
+	if err != nil || r.Role != "owner" {
+		t.Fatal(r, err)
+	}
+	both, err := q.ByIDs(ctx, []MembershipKey{key, other, key, {DeviceID: "missing", EventID: second}})
+	if err != nil || len(both) != 2 || both[other].Role != "guest" {
+		t.Fatal(both, err)
+	}
+	r.Role = "admin"
+	if err := q.Save(ctx, &r); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.UpdateByID(ctx, key, map[string]any{"event_id": second}); err == nil {
+		t.Fatal("primary key update accepted")
+	}
+	if err := q.UpdateByID(ctx, key, map[string]any{"role": "owner"}); err != nil {
+		t.Fatal(err)
+	}
+	r.Role = "maintainer"
+	if err := q.Upsert(ctx, r, orm.Conflict{Columns: []string{"event_id", "device_id"}, Update: []string{"role"}}); err != nil {
+		t.Fatal(err)
+	}
+	winner, err := q.FindOrCreate(ctx, edge, "device_id", "event_id")
+	if err != nil || winner.Role != "maintainer" {
+		t.Fatal(winner, err)
+	}
+	var order []MembershipKey
+	for page, err := range q.Batches(ctx, 1) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		order = append(order, MembershipKey{DeviceID: page[0].DeviceID, EventID: page[0].EventID})
+		if len(order) > 3 {
+			t.Fatal("cursor repeated", order)
+		}
+	}
+	if !slices.Equal(order, []MembershipKey{{DeviceID: "hub-a", EventID: second}, key, other}) {
+		t.Fatal(order)
+	}
+	loaded, err := Device{}.Query(db).WithLinkedEvents().ByID(ctx, "hub-a")
+	if err != nil || len(loaded.LinkedEvents) != 2 {
+		t.Fatal(loaded, err)
+	}
+	if err := q.Delete(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.ByID(ctx, key); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatal(err)
+	}
+	if remaining, err := q.ByID(ctx, other); err != nil || remaining.Role != "guest" {
+		t.Fatal(remaining, err)
+	}
 }

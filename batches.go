@@ -92,8 +92,10 @@ func (q Query[M, K, Q]) cursorScope() error {
 // afterRow builds a lexicographic seek predicate ending at the unique primary key.
 func (q Query[M, K, Q]) afterRow(row *M) (Predicate[M], error) {
 	terms := slices.Clone(q.order)
-	if !slices.ContainsFunc(terms, func(o clause.OrderByColumn) bool { return o.Column.Name == q.key.name }) {
-		terms = append(terms, clause.OrderByColumn{Column: clause.Column{Name: q.key.name}})
+	for _, name := range q.layout.tieBreakers(q.key.name) {
+		if !slices.ContainsFunc(terms, func(o clause.OrderByColumn) bool { return o.Column.Name == name }) {
+			terms = append(terms, clause.OrderByColumn{Column: clause.Column{Name: name}})
+		}
 	}
 	var prefix, branches []clause.Expression
 	for _, term := range terms {
@@ -110,7 +112,7 @@ func (q Query[M, K, Q]) afterRow(row *M) (Predicate[M], error) {
 			value = bytes.Clone(b)
 		}
 		// Primary keys cannot be NULL, so their seek can use a single index range.
-		nullsLast := term.Column.Name != q.key.name && ((q.layout.db.Dialector.Name() == "postgres") != term.Desc)
+		nullsLast := !q.primaryColumn(term.Column.Name) && ((q.layout.db.Dialector.Name() == "postgres") != term.Desc)
 		next := afterValue(term, value, nullsLast)
 		if next != nil {
 			branches = append(branches, clause.And(append(slices.Clone(prefix), next)...))

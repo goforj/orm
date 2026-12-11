@@ -202,6 +202,15 @@ err := device.Query(db).Insert(ctx, &device)
 
 PostgreSQL UUIDs use their string representation in Go. Use the same canonical spelling in related records because the loader groups keys by Go equality. Generated integer IDs retain their existing insert behavior.
 
+For a composite primary key, sync generates a comparable Go key with one field per database column. Keep those fields on the ordinary model and use the key struct for a lookup or delete.
+
+```go
+key := MembershipKey{DeviceID: "edge-west", EventID: event.ID}
+membership, err := Membership{}.Query(db).ByID(ctx, key)
+```
+
+All components participate in lookups, updates, deletes and the ordering of keyset pages. Composite join models can carry pivot data and connect scalar-key owners and targets. Each component must be non-null. Relationships pointing to a multi-column target need a separate query with its complete key.
+
 ### HasMany and MorphMany
 
 The monitor model declares its check history and its notes. Sync reads the field selectors and generates both navigation fields and typed query methods in the model package.
@@ -251,7 +260,7 @@ For PostgreSQL or MySQL, set `ORM_DATABASE` to the DSN and pass `-driver postgre
 
 ## Development status
 
-Development preview. Models support a single integer or string key. A requested reference to a missing parent returns an error. Test a port's writes and callbacks against the existing application. See the [design and migration notes](docs/prototype.md).
+Development preview. Models support integer, string, and composite primary keys. A requested reference to a missing parent returns an error. Test a port's writes and callbacks against the existing application. See the [design and migration notes](docs/prototype.md).
 
 ## Examples and development
 

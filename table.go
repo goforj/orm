@@ -55,12 +55,13 @@ type columnMap[M any] struct {
 
 // layout is assembled once when the generated store is constructed.
 type layout[M any] struct {
-	db      *gorm.DB
-	name    string
-	cols    []columnMap[M]
-	updates []reflect.Type
-	source  Source
-	store   *Source
+	compound *compoundKey
+	db       *gorm.DB
+	name     string
+	cols     []columnMap[M]
+	updates  []reflect.Type
+	source   Source
+	store    *Source
 }
 
 // hasColumn checks caller-supplied SQL names against the model's scalar mapping.
@@ -97,6 +98,9 @@ type Predicate[M any] struct {
 
 // Eq passes the value separately from its quoted identifier.
 func (c Column[M, V]) Eq(v V) Predicate[M] {
+	if c.name == "" && c.table.compound != nil {
+		return Predicate[M]{c.table, c.table.compound.predicate(v)}
+	}
 	return Predicate[M]{c.table, clause.Eq{Column: clause.Column{Name: c.name}, Value: v}}
 }
 
@@ -114,10 +118,10 @@ func (c Column[M, V]) Set(v V) Assignment[M] { return Assignment[M]{c.table, c.n
 type Key interface{ ~int64 | ~string }
 
 // assignedKey identifies columns whose value must be supplied by the application.
-func assignedKey[K Key]() bool { return reflect.TypeFor[K]().Kind() == reflect.String }
+func assignedKey[K comparable]() bool { return reflect.TypeFor[K]().Kind() == reflect.String }
 
 // Reader is an immutable query with a typed primary key.
-type Reader[M any, K Key] struct {
+type Reader[M any, K comparable] struct {
 	layout     *layout[M]
 	key        Column[M, K]
 	predicates []Predicate[M]
@@ -128,7 +132,7 @@ type Reader[M any, K Key] struct {
 }
 
 // Table exposes key-scoped writes alongside the read API.
-type Table[M any, K Key] struct{ Reader[M, K] }
+type Table[M any, K comparable] struct{ Reader[M, K] }
 
 // Define starts a mapping for a generated integer key or a caller-assigned string key.
 func Define[M any, K Key](s Source, table, key string, ref func(*M) *K) Table[M, K] {
@@ -148,22 +152,22 @@ func DefineInStore[M any, K Key](source *Source, table, key string, ref func(*M)
 func (t Table[M, K]) Primary() Column[M, K] { return t.key }
 
 // Field adds one mapped scalar during store construction.
-func Field[M any, K Key, V any](t Table[M, K], name string, ref func(*M) *V) Column[M, V] {
+func Field[M any, K comparable, V any](t Table[M, K], name string, ref func(*M) *V) Column[M, V] {
 	return mapField(t, name, ref, ordinaryColumn)
 }
 
 // GeneratedField maps a database-computed value for reads and excludes it from writes.
-func GeneratedField[M any, K Key, V any](t Table[M, K], name string, ref func(*M) *V) Column[M, V] {
+func GeneratedField[M any, K comparable, V any](t Table[M, K], name string, ref func(*M) *V) Column[M, V] {
 	return mapField(t, name, ref, generatedColumn)
 }
 
 // DefaultField maps a writable column that InsertWithDefaults can leave to the database.
-func DefaultField[M any, K Key, V any](t Table[M, K], name string, ref func(*M) *V) Column[M, V] {
+func DefaultField[M any, K comparable, V any](t Table[M, K], name string, ref func(*M) *V) Column[M, V] {
 	return mapField(t, name, ref, defaultColumn)
 }
 
 // mapField keeps scan destinations and write behavior on the same scalar mapping.
-func mapField[M any, K Key, V any](t Table[M, K], name string, ref func(*M) *V, behavior columnBehavior) Column[M, V] {
+func mapField[M any, K comparable, V any](t Table[M, K], name string, ref func(*M) *V, behavior columnBehavior) Column[M, V] {
 	for _, c := range t.layout.cols {
 		if c.name == name {
 			panic("orm: duplicate column " + name)
@@ -346,16 +350,16 @@ func filteredTable[M any](ctx context.Context, db *gorm.DB, t *layout[M], ps []P
 
 // ordered appends the key when the requested columns leave ties.
 func ordered[M any](query *gorm.DB, t *layout[M], key string, order []clause.OrderByColumn) (*gorm.DB, error) {
-	hasKey := false
 	for _, term := range order {
 		if !t.hasColumn(term.Column.Name) {
 			return nil, fmt.Errorf("orm: unknown order column %q on %s", term.Column.Name, t.name)
 		}
 		query = query.Order(term)
-		hasKey = hasKey || term.Column.Name == key
 	}
-	if !hasKey {
-		query = query.Order(clause.OrderByColumn{Column: clause.Column{Name: key}})
+	for _, name := range t.tieBreakers(key) {
+		if !slices.ContainsFunc(order, func(term clause.OrderByColumn) bool { return term.Column.Name == name }) {
+			query = query.Order(clause.OrderByColumn{Column: clause.Column{Name: name}})
+		}
 	}
 	return query, nil
 }
@@ -405,7 +409,9 @@ func (t Table[M, K]) Insert(ctx context.Context, row *M) error {
 func (t Table[M, K]) InsertWithDefaults(ctx context.Context, row *M, first string, more ...string) error {
 	columns := append([]string{first}, more...)
 	for _, name := range columns {
-		if !slices.ContainsFunc(t.layout.cols, func(c columnMap[M]) bool { return c.name == name && c.behavior == defaultColumn }) {
+		if !slices.ContainsFunc(t.layout.cols, func(c columnMap[M]) bool {
+			return c.name == name && !t.primaryColumn(name) && c.behavior == defaultColumn
+		}) {
 			return fmt.Errorf("orm: column %q has no mapped default", name)
 		}
 	}
@@ -445,7 +451,7 @@ func (t Table[M, K]) InsertMany(ctx context.Context, rows []M) error {
 	txDB := db.WithContext(ctx)
 	// A failed batch must preserve earlier work even when the caller handles the error and commits.
 	txDB.Config.DisableNestedTransaction = false
-	if assignedKey[K]() {
+	if t.layout.compound != nil || assignedKey[K]() {
 		return txDB.Transaction(func(tx *gorm.DB) error { return t.insertAssignedBatch(tx, rows) })
 	}
 	ids := make([]K, len(rows))
@@ -477,7 +483,7 @@ func (t Table[M, K]) insertAssignedBatch(tx *gorm.DB, rows []M) error {
 		values := make([]map[string]any, len(batch))
 		for i := range batch {
 			values[i] = t.recordValues(&batch[i])
-			values[i][t.key.name] = *t.key.ref(&batch[i])
+			t.includeKey(values[i], &batch[i])
 		}
 		if err := tx.Table(t.layout.name).Create(&values).Error; err != nil {
 			return err
@@ -490,7 +496,7 @@ func (t Table[M, K]) insertAssignedBatch(tx *gorm.DB, rows []M) error {
 func (t Table[M, K]) recordValues(row *M) map[string]any {
 	values := make(map[string]any, len(t.layout.cols))
 	for _, c := range t.layout.cols {
-		if c.name != t.key.name && c.behavior != generatedColumn {
+		if !t.primaryColumn(c.name) && c.behavior != generatedColumn {
 			values[c.name] = c.value(row)
 		}
 	}
@@ -499,6 +505,9 @@ func (t Table[M, K]) recordValues(row *M) map[string]any {
 
 // validateInsertKey prevents accidental new identities for both generated and assigned keys.
 func (t Table[M, K]) validateInsertKey(row *M) error {
+	if t.layout.compound != nil {
+		return nil
+	}
 	var zero K
 	empty := *t.key.ref(row) == zero
 	if assignedKey[K]() && empty {
@@ -511,7 +520,7 @@ func (t Table[M, K]) validateInsertKey(row *M) error {
 }
 
 // setGeneratedKey preserves named integer types while ordinary int64 keys use a direct assignment.
-func setGeneratedKey[K Key](dest *K, id int64) {
+func setGeneratedKey[K comparable](dest *K, id int64) {
 	if ptr, ok := any(dest).(*int64); ok {
 		*ptr = id
 		return
@@ -526,8 +535,8 @@ func (t Table[M, K]) insertRow(ctx context.Context, db *gorm.DB, row *M, default
 		delete(values, name)
 	}
 	insert := db.WithContext(ctx).Table(t.layout.name)
-	if assignedKey[K]() {
-		values[t.key.name] = *t.key.ref(row)
+	if t.layout.compound != nil || assignedKey[K]() {
+		t.includeKey(values, row)
 		return insert.Create(&values).Error
 	}
 	if db.Dialector.Name() == "mysql" {
@@ -567,7 +576,7 @@ func (t Table[M, K]) insertRow(ctx context.Context, db *gorm.DB, row *M, default
 func (t Table[M, K]) Update(ctx context.Context, id K, first Assignment[M], more ...Assignment[M]) error {
 	values := map[string]any{}
 	for _, a := range append([]Assignment[M]{first}, more...) {
-		if a.owner != t.layout || a.name == t.key.name || !t.layout.writable(a.name) {
+		if a.owner != t.layout || t.primaryColumn(a.name) || !t.layout.writable(a.name) {
 			return errors.New("orm: invalid update column")
 		}
 		if _, exists := values[a.name]; exists {
@@ -595,16 +604,24 @@ func (t Table[M, K]) update(ctx context.Context, id K, values map[string]any) er
 		if result.Error != nil || result.RowsAffected > 0 {
 			return result.Error
 		}
-		_, err := lockedKey[K](scope, t.key.name)
-		return err
+		return lockExisting(scope)
 	})
 }
 
-// lockedKey reads a scalar key under a row lock and preserves the missing-row contract for named types.
-func lockedKey[K Key](scope *gorm.DB, column string) (K, error) {
-	var keys []K
-	err := scope.Clauses(clause.Locking{Strength: "UPDATE"}).Limit(1).Pluck(column, &keys).Error
-	return firstRow(keys, err)
+// lockExisting confirms that the selected unique row still exists under MySQL's write lock.
+func lockExisting(scope *gorm.DB) error {
+	rows, err := scope.Select("1").Clauses(clause.Locking{Strength: "UPDATE"}).Limit(1).Rows()
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	if rows.Next() {
+		return nil
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return gorm.ErrRecordNotFound
 }
 
 // Delete permanently removes one row, subject to database foreign key constraints.

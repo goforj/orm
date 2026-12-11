@@ -11,6 +11,7 @@ import (
 	"go/token"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"text/template"
@@ -33,6 +34,7 @@ type field struct {
 
 // model describes a generated table and its key type.
 type model struct {
+	KeyParts               []field
 	stringKeys             map[string]bool
 	HasRelationships       bool
 	HasTableMethods        bool
@@ -141,6 +143,11 @@ func relationshipMethod(fn *ast.FuncDecl) bool {
 
 // inspect extracts supported fields; unsupported shapes require an explicit design decision.
 func inspect(fset *token.FileSet, file *ast.File, names optionList, overrides optionList) ([]model, error) {
+	return inspectCatalog(fset, file, names, overrides, nil)
+}
+
+// inspectCatalog resolves composite identity fields against mapped Go names after applying overrides.
+func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides optionList, primary map[string][]string) ([]model, error) {
 	tables, err := parseOptions(names)
 	if err != nil {
 		return nil, err
@@ -242,6 +249,19 @@ func inspect(fset *token.FileSet, file *ast.File, names optionList, overrides op
 				m.KeySQL = col.SQL
 			}
 			m.Fields = append(m.Fields, col)
+		}
+		if keys := primary[m.SQL]; len(keys) > 1 {
+			m.Key, m.KeySQL = m.Name+"Key", ""
+			if packageNameUsed(file, m.Key) {
+				return nil, fmt.Errorf("%s conflicts with generated composite key type", m.Key)
+			}
+			for _, key := range keys {
+				i := slices.IndexFunc(m.Fields, func(f field) bool { return f.Kind == "scalar" && f.SQL == key })
+				if i < 0 || strings.HasPrefix(m.Fields[i].Type, "*") {
+					return nil, fmt.Errorf("%s requires a non-null scalar field for primary key column %s", m.Name, key)
+				}
+				m.KeyParts = append(m.KeyParts, m.Fields[i])
+			}
 		}
 		if m.Key == "" {
 			return nil, fmt.Errorf("%s needs an ID field", name)
@@ -359,4 +379,32 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+// packageNameUsed prevents generated key types from shadowing application declarations.
+func packageNameUsed(file *ast.File, name string) bool {
+	for _, d := range file.Decls {
+		switch node := d.(type) {
+		case *ast.FuncDecl:
+			if node.Recv == nil && node.Name.Name == name {
+				return true
+			}
+		case *ast.GenDecl:
+			for _, sp := range node.Specs {
+				switch spec := sp.(type) {
+				case *ast.TypeSpec:
+					if spec.Name.Name == name {
+						return true
+					}
+				case *ast.ValueSpec:
+					for _, n := range spec.Names {
+						if n.Name == name {
+							return true
+						}
+					}
+				}
+			}
+		}
+	}
+	return false
 }

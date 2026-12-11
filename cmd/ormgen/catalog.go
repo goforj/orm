@@ -241,6 +241,9 @@ func inferRelationships(db *gorm.DB, models []model, known map[string]string, de
 		if parent == nil || byName[d.child] == nil {
 			return fmt.Errorf("%s: %s and %s must both be mapped models in this package", d.pos, d.parent, d.child)
 		}
+		if len(parent.KeyParts) > 0 || (d.pivot != "" && len(byName[d.child].KeyParts) > 0) {
+			return fmt.Errorf("%s: a single relationship key cannot identify a composite target", d.pos)
+		}
 		if d.pivot != "" {
 			continue
 		}
@@ -257,7 +260,7 @@ func inferRelationships(db *gorm.DB, models []model, known map[string]string, de
 			width[fk.ConstraintID]++
 		}
 		for _, fk := range rows {
-			if parent := tables[fk.Target]; parent != nil && (width[fk.ConstraintID] != 1 || (fk.TargetColumn != "" && fk.TargetColumn != parent.KeySQL)) {
+			if parent := tables[fk.Target]; parent != nil && (len(parent.KeyParts) > 0 || width[fk.ConstraintID] != 1 || (fk.TargetColumn != "" && fk.TargetColumn != parent.KeySQL)) {
 				return fmt.Errorf("%s.%s: only single-column foreign keys to the model primary key are supported", child.SQL, fk.Column)
 			}
 		}
@@ -412,18 +415,6 @@ func ownedField(m *model, f field) error {
 	return nil
 }
 
-// checkPrimaryKey verifies that the Go ID maps to the database's sole primary key.
-func checkPrimaryKey(db *gorm.DB, table, key string) error {
-	keys, err := primaryColumns(db, table)
-	if err != nil {
-		return err
-	}
-	if len(keys) != 1 || keys[0] != key {
-		return fmt.Errorf("%s needs a single primary key mapped to %s", table, key)
-	}
-	return nil
-}
-
 // primaryColumns preserves the catalog's key order independently of column naming conventions.
 func primaryColumns(db *gorm.DB, table string) ([]string, error) {
 	var keys []string
@@ -436,11 +427,18 @@ func primaryColumns(db *gorm.DB, table string) ([]string, error) {
 			WHERE table_schema=DATABASE() AND table_name=? AND constraint_name='PRIMARY'
 			ORDER BY ordinal_position`, table).Scan(&keys).Error
 	case "postgres":
-		err = db.Raw(`SELECT a.attname FROM pg_constraint c CROSS JOIN LATERAL unnest(c.conkey) AS u(n)
+		err = db.Raw(`SELECT a.attname FROM pg_constraint c CROSS JOIN LATERAL unnest(c.conkey) WITH ORDINALITY AS u(n,position)
 			JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=u.n
-			WHERE c.contype='p' AND c.conrelid=to_regclass(?)`, table).Scan(&keys).Error
+			WHERE c.contype='p' AND c.conrelid=to_regclass(?) ORDER BY u.position`, table).Scan(&keys).Error
 	default:
 		return nil, fmt.Errorf("unsupported database %s", db.Dialector.Name())
+	}
+	if err == nil && db.Dialector.Name() == "sqlite" && len(keys) > 1 {
+		var nullable []string
+		err = db.Raw(`SELECT name FROM pragma_table_xinfo(?) WHERE pk>0 AND "notnull"=0 ORDER BY pk`, table).Scan(&nullable).Error
+		if err == nil && len(nullable) > 0 {
+			return nil, fmt.Errorf("%s: declare composite primary key columns %v NOT NULL so they uniquely identify a row", table, nullable)
+		}
 	}
 	return keys, err
 }
