@@ -1,0 +1,163 @@
+package orm
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+// loadScope holds the constraints for one edge, including repeated requests sharing that edge.
+type loadScope struct {
+	where []preloadFilter
+	order []clause.OrderByColumn
+}
+
+// preloadFilter retains bound arguments until the caller supplies a connection.
+type preloadFilter struct {
+	sql  string
+	args []any
+}
+
+// childPlan carries the target's selection separately from its descendants.
+type childPlan[C any] struct {
+	children []Relation[C]
+	scope    loadScope
+}
+
+// merge preserves call order and leaves independent query branches untouched.
+func (s loadScope) merge(other loadScope) loadScope {
+	if len(other.where) > 0 {
+		s.where = append(slices.Clone(s.where), other.where...)
+	}
+	if len(other.order) > 0 {
+		s.order = append(slices.Clone(s.order), other.order...)
+	}
+	return s
+}
+
+// Where restricts the selected relationship with a bound SQL condition and keeps every matching root.
+func (p Preload[Q, M]) Where(sql string, args ...any) Preload[Q, M] {
+	if strings.TrimSpace(sql) == "" {
+		return p
+	}
+	return p.withScope(loadScope{where: []preloadFilter{{sql, slices.Clone(args)}}})
+}
+
+// OrderBy sorts this relationship's targets by a mapped database column.
+func (p Preload[Q, M]) OrderBy(column string) Preload[Q, M] {
+	return p.withScope(loadScope{order: []clause.OrderByColumn{{Column: clause.Column{Name: column}}}})
+}
+
+// OrderByDesc sorts this relationship's targets in descending order.
+func (p Preload[Q, M]) OrderByDesc(column string) Preload[Q, M] {
+	return p.withScope(loadScope{order: []clause.OrderByColumn{{Column: clause.Column{Name: column}, Desc: true}}})
+}
+
+// withScope defers binding until the model path has a connection.
+func (p Preload[Q, M]) withScope(s loadScope) Preload[Q, M] {
+	if p == nil {
+		return nil
+	}
+	return func(q Q) Relation[M] {
+		r := p(q)
+		if r == nil {
+			return nil
+		}
+		return r.scoped(s)
+	}
+}
+
+// scoped keeps conditions on the slot through nested selection.
+func (r *slot[P, C]) scoped(s loadScope) Relation[P] {
+	if len(s.where) == 0 && len(s.order) == 0 {
+		return r
+	}
+	next := *r
+	next.scope = next.scope.merge(s)
+	return &next
+}
+
+// scoped records conditions on the generated path before common prefixes merge.
+func (p preloadPath[P, C, Q]) scoped(s loadScope) Relation[P] {
+	p.scope = p.scope.merge(s)
+	return p
+}
+
+// scopePredicates binds each child condition to its target layout.
+func scopePredicates[M any](db *gorm.DB, t *layout[M], s loadScope) []Predicate[M] {
+	var out []Predicate[M]
+	for _, filter := range s.where {
+		if expr := groupedCondition(db, filter.sql, filter.args); expr != nil {
+			out = append(out, Predicate[M]{t, expr})
+		}
+	}
+	return out
+}
+
+// load traverses descendants after the target cursor has closed.
+func (p childPlan[C]) load(ctx context.Context, db *gorm.DB, t *layout[C], rows []C) error {
+	for _, r := range p.children {
+		if r == nil || r.owner() != t {
+			return errors.New("orm: nested relation belongs to another table")
+		}
+		if len(rows) > 0 {
+			if err := r.load(ctx, db, rows); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// orderedThrough queries targets in database order for each batch of owners.
+// A join subquery keeps all of one owner's targets in one sort even across key batches.
+func orderedThrough[A, B, J any, AK, BK ~int64](ctx context.Context, db *gorm.DB, parents []A, out *Many[A, B, AK], from Column[J, AK], to Column[J, BK], target Column[B, BK], plan childPlan[B]) error {
+	for batch := range slices.Chunk(parents, 256) {
+		links, err := matches(ctx, db, batch, out.key, from, childPlan[J]{})
+		if err != nil {
+			return err
+		}
+		owners := make(map[BK][]int)
+		var keys []AK
+		children := make([][]B, len(batch))
+		for i := range batch {
+			key := *out.key.ref(&batch[i])
+			keys = append(keys, key)
+			children[i] = []B{}
+			for _, link := range links[key] {
+				id := *to.ref(&link)
+				owners[id] = append(owners[id], i)
+			}
+		}
+		if len(owners) > 0 {
+			sub := db.WithContext(ctx).Table(from.table.name).Clauses(clause.Select{Columns: []clause.Column{{Name: to.name}}}).Where(pivotFilter(from.name, keys))
+			filters := append(scopePredicates(db, target.table, plan.scope), Predicate[B]{target.table, clause.Expr{SQL: "? IN (?)", Vars: []any{clause.Column{Name: target.name}, sub}}})
+			rows, err := read(ctx, db, target.table, target.name, filters, plan.scope.order...)
+			if err != nil {
+				return err
+			}
+			if err := plan.load(ctx, db, target.table, rows); err != nil {
+				return err
+			}
+			for i := range rows {
+				id := *target.ref(&rows[i])
+				for _, owner := range owners[id] {
+					children[owner] = append(children[owner], rows[i])
+				}
+				delete(owners, id)
+			}
+			if len(owners) > 0 && len(plan.scope.where) == 0 {
+				return fmt.Errorf("orm: missing join target in %s", target.table.name)
+			}
+		}
+		for i := range batch {
+			out.assign(&batch[i], children[i])
+		}
+	}
+	return nil
+}

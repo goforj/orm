@@ -184,6 +184,16 @@ func (u User) Relationships(r orm.Relationships) {
 
 After sync, `User{}.Query(db).WithFollowing().All(ctx)` fills each user's `Following` slice. Pass child paths to `WithFollowing` to load another level in batches.
 
+Filter or sort a relationship on the selected path. This query keeps every monitor on the page and loads its failed checks, newest ID first.
+
+```go
+monitor := Monitor{}
+failed := monitor.WithChecks().Where("status = ?", "down").OrderByDesc("id")
+rows, err := monitor.Query(db).With(failed).Limit(20).All(ctx)
+```
+
+Nested paths accept the same modifiers. Requests that share a path combine its filters with AND and apply order columns in call order. An empty collection loads as an empty slice, and a filtered-out reference loads as nil.
+
 Use the persisted owner's ID to edit membership. Replacing a set keeps the join row and its metadata for each retained member.
 
 ```go

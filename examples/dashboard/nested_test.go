@@ -37,6 +37,24 @@ func checkNestedSelections(t *testing.T, db *gorm.DB, reads *int) {
 		t.Fatal("overlapping monitor and check IDs", parent, *reads, err)
 	}
 	t.Logf("monitor and check with the same ID loaded separate notes in %d SELECTs", *reads)
+	*reads = 0
+	checks := monitor.WithChecks(check.WithNotes()).OrderByDesc("status").OrderBy("id")
+	selected, err := monitor.Query(db).With(checks.Where("status = ? OR status = ?", "up", "down")).Limit(3).All(ctx)
+	if err != nil || len(selected) != 3 || len(selected[0].Checks) != 2 || selected[0].Checks[0].Status != "up" || len(selected[0].Checks[0].Notes) != 1 || len(selected[2].Checks) != 0 || *reads != 3 {
+		t.Fatal(selected, *reads, err)
+	}
+	*reads = 0
+	page, err := monitor.Query(db).With(checks.Where("status = ?", "down"), monitor.WithChecks(check.WithMonitor())).Limit(3).All(ctx)
+	if err != nil || len(page) != 3 || len(page[0].Checks) != 1 || page[0].Checks[0].Monitor == nil || page[1].Checks == nil || len(page[1].Checks) != 0 || *reads != 4 {
+		t.Fatal(page, *reads, err)
+	}
+	hidden, err := check.Query(db).With(check.WithMonitor().Where("id = ?", 99)).ByID(ctx, 1)
+	if err != nil || hidden.Monitor != nil {
+		t.Fatal(hidden, err)
+	}
+	if _, err := monitor.Query(db).With(checks.OrderBy("unknown")).All(ctx); err == nil {
+		t.Fatal("unmapped order column")
+	}
 	root := monitor.Query(db)
 	notes := root.WithChecks(check.WithNotes())
 	both := notes.With(monitor.WithChecks(check.WithMonitor(monitor.WithChecks()), check.WithNotes()))
