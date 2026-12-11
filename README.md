@@ -44,6 +44,24 @@ page, err := active.OrderBy("name").Offset(20).Limit(10).WithChecks().All(ctx)
 
 `Count` and `Exists` query only the matching root rows, before pagination. `First` respects the page and returns `gorm.ErrRecordNotFound` when it is empty. Equal sort values use primary key order. A zero limit returns an empty page. A negative limit removes the cap, and a nonpositive offset starts at the first match. [Executable page example](examples/dashboard/dashboard.go)
 
+### Walk large result sets
+
+`Batches` fetches the next page when the loop continues. The query adds the primary key to break ties in the requested order. Each page finishes loading its relationships and closes its SQL cursor before the loop body runs.
+
+```go
+active := uptime.Monitor{}.Query(db).Where("enabled = ?", true).OrderBy("name")
+for monitors, err := range active.WithChecks().Batches(ctx, 100) {
+	if err != nil {
+		return err
+	}
+	if err := process(monitors); err != nil {
+		return err
+	}
+}
+```
+
+For separate page requests, read the first page with `active.Limit(100).All(ctx)`. Pass its last model to `active.Limit(100).AllAfter(ctx, last)` with the same filters and ordering. The cursor uses the stored values of the sort columns, including the primary key. Concurrent changes can move records across that cursor. Use a transaction with suitable isolation when the scan needs a consistent snapshot.
+
 ### Reuse a filter
 
 Each `Where` call adds one parenthesized condition. Derive queries from the owner scope to keep the same restriction across reads and writes.
