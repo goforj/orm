@@ -180,12 +180,7 @@ func bindParent[P, C any, K Key](inv *One[C, P], fk Column[C, K], primary Column
 
 // matches fetches each distinct key once and stays below driver parameter limits.
 func matches[S, T any, SK, TK Key](ctx context.Context, db *gorm.DB, rows []S, from Column[S, SK], to Column[T, TK], nested childPlan[T], filters ...Predicate[T]) (map[TK][]T, error) {
-	keys := make([]SK, 0, len(rows))
-	for i := range rows {
-		if id := from.ref(&rows[i]); id != nil {
-			keys = append(keys, *id)
-		}
-	}
+	keys := distinctKeys(rows, from.ref)
 	related, err := readKeys(ctx, db, to, keys, append(filters, scopePredicates(db, to.table, nested.scope)...), nested.scope)
 	if err != nil {
 		return nil, err
@@ -193,8 +188,8 @@ func matches[S, T any, SK, TK Key](ctx context.Context, db *gorm.DB, rows []S, f
 	if err := nested.load(ctx, db, to.table, related); err != nil {
 		return nil, err
 	}
-	grouped := map[TK][]T{}
-	groupRows(grouped, related, to)
+	grouped := make(map[TK][]T, min(len(keys), len(related), keyBatchSize))
+	groupRows(grouped, related, to, len(keys))
 	return grouped, nil
 }
 
@@ -219,21 +214,38 @@ func (c Column[M, K]) in(keys []any) Predicate[M] {
 	return p
 }
 
-// readKeys fetches each distinct key once, in batches below database parameter limits.
-func readKeys[M any, K, I comparable](ctx context.Context, db *gorm.DB, column Column[M, K], ids []I, filters []Predicate[M], scope loadScope) ([]M, error) {
-	seen := make(map[I]bool)
-	keys := make([]any, 0, len(ids))
-	for _, id := range ids {
-		if !seen[id] {
-			seen[id] = true
-			keys = append(keys, id)
+// keyBatchSize bounds the parameters used by one association lookup.
+const keyBatchSize = 256
+
+// distinctKeys collects non-null keys in first-seen order directly into SQL arguments.
+func distinctKeys[M any, K comparable](rows []M, ref func(*M) *K) []any {
+	var keys []any
+	seen := make(map[K]bool)
+	for i := range rows {
+		id := ref(&rows[i])
+		if id == nil || seen[*id] {
+			continue
 		}
+		if keys == nil {
+			keys = make([]any, 0, min(len(rows), keyBatchSize))
+		}
+		seen[*id] = true
+		keys = append(keys, *id)
 	}
+	return keys
+}
+
+// readKeys splits distinct keys by the number of parameters needed for each identity.
+func readKeys[M any, K comparable](ctx context.Context, db *gorm.DB, column Column[M, K], keys []any, filters []Predicate[M], scope loadScope) ([]M, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	ps := make([]Predicate[M], len(filters)+1)
+	copy(ps[1:], filters)
 	var rows []M
-	for batch := range slices.Chunk(keys, max(1, 256/len(column.table.tieBreakers(column.name)))) {
-		condition := column.in(batch)
+	for batch := range slices.Chunk(keys, max(1, keyBatchSize/len(column.table.tieBreakers(column.name)))) {
+		ps[0] = column.in(batch)
 		var err error
-		ps := append([]Predicate[M]{condition}, filters...)
 		if scope.limited() {
 			rows, err = readLimited(ctx, db, column, ps, rows, scope)
 		} else {
@@ -247,7 +259,17 @@ func readKeys[M any, K, I comparable](ctx context.Context, db *gorm.DB, column C
 }
 
 // groupRows preserves SQL order within each owner's collection.
-func groupRows[T any, K comparable](groups map[K][]T, rows []T, key Column[T, K]) {
+func groupRows[T any, K comparable](groups map[K][]T, rows []T, key Column[T, K], owners int) {
+	// With at least three rows per owner, counting first avoids repeated slice growth and model copies.
+	if owners > 0 && len(rows)/owners >= 3 {
+		counts := make(map[K]int, min(owners, keyBatchSize))
+		for i := range rows {
+			counts[*key.ref(&rows[i])]++
+		}
+		for k, n := range counts {
+			groups[k] = slices.Grow(groups[k], n)
+		}
+	}
 	for i := range rows {
 		k := *key.ref(&rows[i])
 		groups[k] = append(groups[k], rows[i])

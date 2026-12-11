@@ -128,25 +128,26 @@ func (p childPlan[C]) load(ctx context.Context, db *gorm.DB, t *layout[C], rows 
 // orderedThrough queries targets in database order for each batch of owners.
 // A join subquery keeps all of one owner's targets in one sort even across key batches.
 func orderedThrough[A, B, J any, AK, BK Key](ctx context.Context, db *gorm.DB, parents []A, out *Many[A, B, AK], from Column[J, AK], to Column[J, BK], target Column[B, BK], plan childPlan[B]) error {
-	for batch := range slices.Chunk(parents, 256) {
+	for batch := range slices.Chunk(parents, keyBatchSize) {
 		links, err := matches(ctx, db, batch, out.key, from, childPlan[J]{})
 		if err != nil {
 			return err
 		}
 		owners := make(map[BK][]int)
-		var keys []AK
+		keys := make([]any, len(batch))
 		children := make([][]B, len(batch))
 		for i := range batch {
 			key := *out.key.ref(&batch[i])
-			keys = append(keys, key)
+			keys[i] = key
 			children[i] = []B{}
-			for _, link := range links[key] {
-				id := *to.ref(&link)
+			members := links[key]
+			for j := range members {
+				id := *to.ref(&members[j])
 				owners[id] = append(owners[id], i)
 			}
 		}
 		if len(owners) > 0 {
-			sub := db.WithContext(ctx).Table(from.table.name).Clauses(clause.Select{Columns: []clause.Column{{Name: to.name}}}).Where(pivotFilter(from.name, keys))
+			sub := db.WithContext(ctx).Table(from.table.name).Clauses(clause.Select{Columns: []clause.Column{{Name: to.name}}}).Where(from.in(keys).expr)
 			filters := append(scopePredicates(db, target.table, plan.scope), Predicate[B]{owner: target.table, expr: clause.Expr{SQL: "? IN (?)", Vars: []any{clause.Column{Name: target.name}, sub}}})
 			rows, err := readInto(ctx, db, target.table, target.name, filters, []B{}, plan.scope.order...)
 			if err != nil {
