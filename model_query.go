@@ -55,9 +55,52 @@ func (q Query[M, K, Q]) Where(sql string, args ...any) Q {
 		return q.wrap(q)
 	}
 	if condition := groupedCondition(q.layout.db, sql, slices.Clone(args)); condition != nil {
-		q.Reader = q.Reader.Where(Predicate[M]{owner: q.layout, expr: condition})
+		return q.condition(condition, nil)
 	}
 	return q.wrap(q)
+}
+
+// condition keeps invalid filters on the query so failure cannot broaden a write.
+func (q Query[M, K, Q]) condition(expr clause.Expression, err error) Q {
+	q.Reader = q.Reader.Where(Predicate[M]{owner: q.layout, expr: expr, err: err})
+	return q.wrap(q)
+}
+
+// WhereIn matches a mapped column against a slice of values. An empty slice matches nothing.
+func (q Query[M, K, Q]) WhereIn(column string, values any) Q {
+	return q.whereSet(column, values, false)
+}
+
+// WhereNotIn excludes a slice of values using SQL NOT IN semantics.
+// An empty slice adds no condition and cannot authorize a write on its own.
+func (q Query[M, K, Q]) WhereNotIn(column string, values any) Q {
+	return q.whereSet(column, values, true)
+}
+
+// whereSet snapshots slice elements and handles empty lists before GORM expands them.
+func (q Query[M, K, Q]) whereSet(column string, values any, exclude bool) Q {
+	if !q.layout.hasColumn(column) {
+		return q.condition(nil, fmt.Errorf("orm: unknown filter column %q", column))
+	}
+	list := reflect.ValueOf(values)
+	if values != nil && list.Kind() != reflect.Slice {
+		return q.condition(nil, fmt.Errorf("orm: expected a slice for %q, got %T", column, values))
+	}
+	if values == nil || list.Len() == 0 {
+		if exclude {
+			return q.wrap(q)
+		}
+		return q.condition(clause.Expr{SQL: "1 = 0"}, nil)
+	}
+	items := make([]any, list.Len())
+	for i := range items {
+		items[i] = list.Index(i).Interface()
+	}
+	in := clause.IN{Column: clause.Column{Name: column}, Values: items}
+	if exclude {
+		return q.condition(clause.Not(in), nil)
+	}
+	return q.condition(in, nil)
 }
 
 // WhereID narrows a query to one primary key while keeping existing filters.

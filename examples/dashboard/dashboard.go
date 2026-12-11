@@ -41,11 +41,35 @@ func Monitors(ctx context.Context, db *gorm.DB, limit int) ([]Row, error) {
 	return rows, nil
 }
 
+// enabled preserves any owner filters already applied by the caller.
+func enabled(q uptime.MonitorQuery) uptime.MonitorQuery {
+	return q.Where("enabled = ?", true)
+}
+
+// MonitorFilter describes optional search fields on the owner's dashboard.
+type MonitorFilter struct {
+	Statuses    []string
+	ExcludedIDs []int64
+	Search      string
+}
+
+// Apply narrows an existing query. A nil status list leaves status unrestricted.
+// An explicitly empty list selects no statuses.
+func (f MonitorFilter) Apply(q uptime.MonitorQuery) uptime.MonitorQuery {
+	if f.Statuses != nil {
+		q = q.WhereIn("last_status", f.Statuses)
+	}
+	if f.Search != "" {
+		pattern := "%" + f.Search + "%"
+		q = q.Where("name LIKE ? OR last_status LIKE ?", pattern, pattern)
+	}
+	return q.WhereNotIn("id", f.ExcludedIDs)
+}
+
 // EnabledMonitors loads the histories and notes shown for active endpoints.
 func EnabledMonitors(ctx context.Context, db *gorm.DB) ([]uptime.Monitor, error) {
 	check := uptime.Check{}
-	return uptime.Monitor{}.Query(db).
-		Where("enabled = ?", true).
+	return enabled(uptime.Monitor{}.Query(db)).
 		WithChecks(check.WithNotes()).
 		All(ctx)
 }
@@ -58,7 +82,7 @@ type MonitorPage struct {
 
 // ActivePage returns the total before pagination and can include checks for visible monitors.
 func ActivePage(ctx context.Context, db *gorm.DB, offset, size int, withChecks bool) (MonitorPage, error) {
-	active := uptime.Monitor{}.Query(db).Where("enabled = ?", true)
+	active := enabled(uptime.Monitor{}.Query(db))
 	total, err := active.Count(ctx)
 	if err != nil {
 		return MonitorPage{}, err
