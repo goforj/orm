@@ -1,0 +1,65 @@
+package monitoring
+
+import (
+	"errors"
+	"os"
+	"testing"
+	"time"
+
+	"gorm.io/driver/mysql"
+	"gorm.io/gorm"
+)
+
+// TestGeneratedMySQL exercises the freshly generated methods on the tables they came from.
+func TestGeneratedMySQL(t *testing.T) {
+	db, err := gorm.Open(mysql.Open(os.Getenv("ORM_MYSQL_DSN")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pool.Close() })
+	ctx := t.Context()
+	m := Monitor{Label: "checkout"}
+	if err := m.Query(db).Insert(ctx, &m); err != nil || m.ID == 0 {
+		t.Fatal(m, err)
+	}
+	check := Check{MonitorID: m.ID}
+	if err := check.Query(db).Insert(ctx, &check); err != nil || check.ID == 0 {
+		t.Fatal(check, err)
+	}
+	when := time.Date(2026, 1, 2, 12, 0, 0, 123456000, time.UTC)
+	profile := Profile{MonitorID: &m.ID, ReviewedAt: &when}
+	if err := profile.Query(db).Insert(ctx, &profile); err != nil {
+		t.Fatal(err)
+	}
+	row, err := m.Query(db).WithChecks(check.WithMonitor()).WithProfile().ByID(ctx, m.ID)
+	if err != nil || len(row.Checks) != 1 || row.Checks[0].ID != check.ID || row.Checks[0].Monitor == nil || row.Checks[0].Monitor.Label != m.Label || row.Profile == nil || row.Profile.ReviewedAt == nil || !row.Profile.ReviewedAt.Equal(when) {
+		t.Fatal(row, err)
+	}
+	var staged Check
+	var duplicateErr error
+	err = db.Transaction(func(tx *gorm.DB) error {
+		staged = Check{MonitorID: m.ID}
+		if err := staged.Query(tx).Insert(ctx, &staged); err != nil {
+			return err
+		}
+		duplicate := Profile{MonitorID: &m.ID}
+		duplicateErr = duplicate.Query(tx).Insert(ctx, &duplicate)
+		return duplicateErr
+	})
+	if err == nil || duplicateErr == nil || staged.ID == 0 {
+		t.Fatal("expected unique constraint failure on the second write", err)
+	}
+	if _, err := check.Query(db).ByID(ctx, staged.ID); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatal("rolled-back child", err)
+	}
+	if err := check.Query(db).Delete(ctx, check.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := check.Query(db).ByID(ctx, check.ID); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatal("deleted child", err)
+	}
+}

@@ -35,7 +35,8 @@ func RecordCheck(ctx context.Context, db *gorm.DB, monitorID int64, status strin
 		}
 		n, err := (Monitor{}).Query(tx).Where("id = ?", monitorID).Update(ctx, MonitorStatusUpdate{LastStatus: status})
 		if err == nil && n == 0 {
-			return gorm.ErrRecordNotFound
+			// MySQL can report zero when the parent already has this status.
+			_, err = (Monitor{}).Query(tx).ByID(ctx, monitorID)
 		}
 		return err
 	})

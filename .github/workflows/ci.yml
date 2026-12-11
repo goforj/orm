@@ -17,4 +17,4 @@ jobs:
           go-version: ${{ matrix.go }}
       - run: make vet test-race
       - if: matrix.go == 'stable'
-        run: make check-generated test-postgres
+        run: make check-generated test-postgres test-mysql
