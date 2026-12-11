@@ -73,9 +73,6 @@ func BenchmarkDatabase(b *testing.B) {
 		b.Cleanup(func() { pool.Close() })
 		for _, op := range []string{"insert1", "update1", "select1", "select32", "update32", "insert32_loop", "insert32_bulk", "preload32"} {
 			for _, api := range []string{"sql", "gorm", "goforj"} {
-				if api == "goforj" && op == "insert32_bulk" {
-					continue
-				}
 				b.Run("op="+op+"/api="+api, func(b *testing.B) {
 					tx := fixture(b, db)
 					var c client
@@ -197,6 +194,14 @@ func forjClient(ctx context.Context, tx *gorm.DB) client {
 			m := uptime.Monitor{Name: "new", Enabled: true, LastStatus: "ready"}
 			err := m.Query(tx).Insert(ctx, &m)
 			return m.ID, err
+		},
+		bulkInsert: func() (int64, error) {
+			rows := make([]uptime.Monitor, batchSize)
+			for i := range rows {
+				rows[i] = uptime.Monitor{Name: "new", Enabled: true, LastStatus: "ready"}
+			}
+			err := rows[0].Query(tx).InsertMany(ctx, rows)
+			return rows[len(rows)-1].ID, err
 		},
 		update: func(size int, status string) (int64, error) {
 			return uptime.Monitor{}.Query(tx).Where("id BETWEEN ? AND ?", 1, size).Update(ctx, uptime.MonitorStatusUpdate{LastStatus: status})

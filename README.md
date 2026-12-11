@@ -44,6 +44,20 @@ page, err := active.OrderBy("name").Offset(20).Limit(10).WithChecks().All(ctx)
 
 `Count` and `Exists` query only the matching root rows, before pagination. `First` respects the page and returns `gorm.ErrRecordNotFound` when it is empty. Equal sort values use primary key order. A zero limit returns an empty page. A negative limit removes the cap, and a nonpositive offset starts at the first match. [Executable page example](examples/dashboard/dashboard.go)
 
+### Insert a batch
+
+Pass a slice of model values with unset IDs. On success, each element receives its database-generated ID.
+
+```go
+checks := []uptime.Check{
+	{MonitorID: monitorID, Status: "up"},
+	{MonitorID: monitorID, Status: "down"},
+}
+err := (uptime.Check{}).Query(db).InsertMany(ctx, checks)
+```
+
+A failed batch rolls back its writes and leaves the slice's IDs unchanged. Pass a transaction to `Query` to include the batch in a larger operation. Its IDs become durable when the outer transaction commits.
+
 ### Update by IDs or condition
 
 Declare a struct beside the model with the fields this operation writes. Name it after the model and end the name with `Update`. For example, in the uptime package:

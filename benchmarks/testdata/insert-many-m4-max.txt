@@ -1,0 +1,66 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/goforj/orm/benchmarks
+cpu: Apple M4 Max
+BenchmarkDatabase/db=sqlite/op=insert32_loop/api=sql         	     160	    213403 ns/op	        32.00 parents/op	   53372 B/op	     930 allocs/op
+BenchmarkDatabase/db=sqlite/op=insert32_loop/api=sql         	     160	    191196 ns/op	        32.00 parents/op	   35298 B/op	     898 allocs/op
+BenchmarkDatabase/db=sqlite/op=insert32_loop/api=sql         	     160	    166696 ns/op	        32.00 parents/op	   30529 B/op	     883 allocs/op
+BenchmarkDatabase/db=sqlite/op=insert32_loop/api=sql         	     160	    191710 ns/op	        32.00 parents/op	   35034 B/op	     903 allocs/op
+BenchmarkDatabase/db=sqlite/op=insert32_loop/api=sql         	     160	    165137 ns/op	        32.00 parents/op	   30613 B/op	     888 allocs/op
+BenchmarkDatabase/db=sqlite/op=insert32_loop/api=gorm        	     160	    320876 ns/op	        32.00 parents/op	  202757 B/op	    2495 allocs/op
+BenchmarkDatabase/db=sqlite/op=insert32_loop/api=gorm        	     160	    327500 ns/op	        32.00 parents/op	  202739 B/op	    2494 allocs/op
+BenchmarkDatabase/db=sqlite/op=insert32_loop/api=gorm        	     160	    324795 ns/op	        32.00 parents/op	  202736 B/op	    2494 allocs/op
+BenchmarkDatabase/db=sqlite/op=insert32_loop/api=gorm        	     160	    329546 ns/op	        32.00 parents/op	  202727 B/op	    2493 allocs/op
+BenchmarkDatabase/db=sqlite/op=insert32_loop/api=gorm        	     160	    327667 ns/op	        32.00 parents/op	  202751 B/op	    2495 allocs/op
+BenchmarkDatabase/db=sqlite/op=insert32_loop/api=goforj      	     160	    365625 ns/op	        32.00 parents/op	  231647 B/op	    3644 allocs/op
+BenchmarkDatabase/db=sqlite/op=insert32_loop/api=goforj      	     160	    357249 ns/op	        32.00 parents/op	  231571 B/op	    3640 allocs/op
+BenchmarkDatabase/db=sqlite/op=insert32_loop/api=goforj      	     160	    370304 ns/op	        32.00 parents/op	  231653 B/op	    3645 allocs/op
+BenchmarkDatabase/db=sqlite/op=insert32_loop/api=goforj      	     160	    355501 ns/op	        32.00 parents/op	  231613 B/op	    3642 allocs/op
+BenchmarkDatabase/db=sqlite/op=insert32_loop/api=goforj      	     160	    351255 ns/op	        32.00 parents/op	  231569 B/op	    3640 allocs/op
+BenchmarkDatabase/db=sqlite/op=insert32_bulk/api=sql         	     160	     57789 ns/op	        32.00 parents/op	   11875 B/op	     127 allocs/op
+BenchmarkDatabase/db=sqlite/op=insert32_bulk/api=sql         	     160	     57747 ns/op	        32.00 parents/op	   11875 B/op	     127 allocs/op
+BenchmarkDatabase/db=sqlite/op=insert32_bulk/api=sql         	     160	     57819 ns/op	        32.00 parents/op	   11875 B/op	     127 allocs/op
+BenchmarkDatabase/db=sqlite/op=insert32_bulk/api=sql         	     160	     58736 ns/op	        32.00 parents/op	   11875 B/op	     127 allocs/op
+BenchmarkDatabase/db=sqlite/op=insert32_bulk/api=sql         	     160	     58515 ns/op	        32.00 parents/op	   11876 B/op	     127 allocs/op
+BenchmarkDatabase/db=sqlite/op=insert32_bulk/api=gorm        	     160	     68474 ns/op	        32.00 parents/op	   24717 B/op	     331 allocs/op
+BenchmarkDatabase/db=sqlite/op=insert32_bulk/api=gorm        	     160	     67404 ns/op	        32.00 parents/op	   24717 B/op	     331 allocs/op
+BenchmarkDatabase/db=sqlite/op=insert32_bulk/api=gorm        	     160	     66787 ns/op	        32.00 parents/op	   24717 B/op	     331 allocs/op
+BenchmarkDatabase/db=sqlite/op=insert32_bulk/api=gorm        	     160	     68214 ns/op	        32.00 parents/op	   24717 B/op	     331 allocs/op
+BenchmarkDatabase/db=sqlite/op=insert32_bulk/api=gorm        	     160	     67221 ns/op	        32.00 parents/op	   24717 B/op	     331 allocs/op
+BenchmarkDatabase/db=sqlite/op=insert32_bulk/api=goforj      	     160	    535968 ns/op	        32.00 parents/op	  209962 B/op	    3108 allocs/op
+BenchmarkDatabase/db=sqlite/op=insert32_bulk/api=goforj      	     160	    485360 ns/op	        32.00 parents/op	  210047 B/op	    3114 allocs/op
+BenchmarkDatabase/db=sqlite/op=insert32_bulk/api=goforj      	     160	    481578 ns/op	        32.00 parents/op	  209997 B/op	    3111 allocs/op
+BenchmarkDatabase/db=sqlite/op=insert32_bulk/api=goforj      	     160	    486986 ns/op	        32.00 parents/op	  210084 B/op	    3117 allocs/op
+BenchmarkDatabase/db=sqlite/op=insert32_bulk/api=goforj      	     160	    596640 ns/op	        32.00 parents/op	  209943 B/op	    3108 allocs/op
+BenchmarkDatabase/db=postgres/op=insert32_loop/api=sql       	     160	   2762902 ns/op	        32.00 parents/op	   44562 B/op	     767 allocs/op
+BenchmarkDatabase/db=postgres/op=insert32_loop/api=sql       	     160	   2657735 ns/op	        32.00 parents/op	   44539 B/op	     767 allocs/op
+BenchmarkDatabase/db=postgres/op=insert32_loop/api=sql       	     160	   2644127 ns/op	        32.00 parents/op	   44539 B/op	     767 allocs/op
+BenchmarkDatabase/db=postgres/op=insert32_loop/api=sql       	     160	   2586135 ns/op	        32.00 parents/op	   44539 B/op	     767 allocs/op
+BenchmarkDatabase/db=postgres/op=insert32_loop/api=sql       	     160	   2625267 ns/op	        32.00 parents/op	   44539 B/op	     767 allocs/op
+BenchmarkDatabase/db=postgres/op=insert32_loop/api=gorm      	     160	   2841873 ns/op	        32.00 parents/op	  217356 B/op	    2367 allocs/op
+BenchmarkDatabase/db=postgres/op=insert32_loop/api=gorm      	     160	   2805844 ns/op	        32.00 parents/op	  217351 B/op	    2367 allocs/op
+BenchmarkDatabase/db=postgres/op=insert32_loop/api=gorm      	     160	   2957935 ns/op	        32.00 parents/op	  217351 B/op	    2367 allocs/op
+BenchmarkDatabase/db=postgres/op=insert32_loop/api=gorm      	     160	   2797094 ns/op	        32.00 parents/op	  217351 B/op	    2367 allocs/op
+BenchmarkDatabase/db=postgres/op=insert32_loop/api=gorm      	     160	   2778220 ns/op	        32.00 parents/op	  217351 B/op	    2367 allocs/op
+BenchmarkDatabase/db=postgres/op=insert32_loop/api=goforj    	     160	   2920306 ns/op	        32.00 parents/op	  246025 B/op	    3455 allocs/op
+BenchmarkDatabase/db=postgres/op=insert32_loop/api=goforj    	     160	   2891459 ns/op	        32.00 parents/op	  246017 B/op	    3455 allocs/op
+BenchmarkDatabase/db=postgres/op=insert32_loop/api=goforj    	     160	   2876562 ns/op	        32.00 parents/op	  246017 B/op	    3455 allocs/op
+BenchmarkDatabase/db=postgres/op=insert32_loop/api=goforj    	     160	   2842865 ns/op	        32.00 parents/op	  246017 B/op	    3455 allocs/op
+BenchmarkDatabase/db=postgres/op=insert32_loop/api=goforj    	     160	   2842253 ns/op	        32.00 parents/op	  246017 B/op	    3455 allocs/op
+BenchmarkDatabase/db=postgres/op=insert32_bulk/api=sql       	     160	    126415 ns/op	        32.00 parents/op	   22297 B/op	     126 allocs/op
+BenchmarkDatabase/db=postgres/op=insert32_bulk/api=sql       	     160	    133820 ns/op	        32.00 parents/op	   22251 B/op	     126 allocs/op
+BenchmarkDatabase/db=postgres/op=insert32_bulk/api=sql       	     160	    128400 ns/op	        32.00 parents/op	   22251 B/op	     126 allocs/op
+BenchmarkDatabase/db=postgres/op=insert32_bulk/api=sql       	     160	    124821 ns/op	        32.00 parents/op	   22251 B/op	     126 allocs/op
+BenchmarkDatabase/db=postgres/op=insert32_bulk/api=sql       	     160	    128581 ns/op	        32.00 parents/op	   22251 B/op	     126 allocs/op
+BenchmarkDatabase/db=postgres/op=insert32_bulk/api=gorm      	     160	    142380 ns/op	        32.00 parents/op	   35228 B/op	     359 allocs/op
+BenchmarkDatabase/db=postgres/op=insert32_bulk/api=gorm      	     160	    138794 ns/op	        32.00 parents/op	   35214 B/op	     359 allocs/op
+BenchmarkDatabase/db=postgres/op=insert32_bulk/api=gorm      	     160	    136129 ns/op	        32.00 parents/op	   35213 B/op	     359 allocs/op
+BenchmarkDatabase/db=postgres/op=insert32_bulk/api=gorm      	     160	    137528 ns/op	        32.00 parents/op	   35213 B/op	     359 allocs/op
+BenchmarkDatabase/db=postgres/op=insert32_bulk/api=gorm      	     160	    137983 ns/op	        32.00 parents/op	   35214 B/op	     359 allocs/op
+BenchmarkDatabase/db=postgres/op=insert32_bulk/api=goforj    	     160	    407699 ns/op	        32.00 parents/op	   90831 B/op	     821 allocs/op
+BenchmarkDatabase/db=postgres/op=insert32_bulk/api=goforj    	     160	    379565 ns/op	        32.00 parents/op	   90734 B/op	     821 allocs/op
+BenchmarkDatabase/db=postgres/op=insert32_bulk/api=goforj    	     160	    374242 ns/op	        32.00 parents/op	   90735 B/op	     821 allocs/op
+BenchmarkDatabase/db=postgres/op=insert32_bulk/api=goforj    	     160	    367636 ns/op	        32.00 parents/op	   90734 B/op	     821 allocs/op
+BenchmarkDatabase/db=postgres/op=insert32_bulk/api=goforj    	     160	    368266 ns/op	        32.00 parents/op	   90734 B/op	     821 allocs/op
+PASS
+ok  	github.com/goforj/orm/benchmarks	8.931s

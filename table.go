@@ -356,6 +356,52 @@ func (t Table[M, K]) Insert(ctx context.Context, row *M) error {
 	if err != nil {
 		return err
 	}
+	return t.insertRow(ctx, db, row)
+}
+
+// InsertMany writes the batch atomically and fills generated IDs only after the batch succeeds.
+// IDs obtained inside a caller-owned transaction remain provisional until its commit.
+func (t Table[M, K]) InsertMany(ctx context.Context, rows []M) error {
+	db, err := t.keySource(ctx)
+	if err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	for i := range rows {
+		if *t.key.ref(&rows[i]) != 0 {
+			return fmt.Errorf("orm: insert row %d has a generated ID", i)
+		}
+	}
+	ids := make([]K, len(rows))
+	txDB := db.WithContext(ctx)
+	// A failed batch must preserve earlier work even when the caller handles the error and commits.
+	txDB.Config.DisableNestedTransaction = false
+	err = txDB.Transaction(func(tx *gorm.DB) error {
+		if tx.Dialector.Name() == "postgres" && len(rows) > 1 {
+			return t.insertPostgresBatch(tx, rows, ids)
+		}
+		for i := range rows {
+			copy := rows[i]
+			if err := t.insertRow(ctx, tx, &copy); err != nil {
+				return err
+			}
+			ids[i] = *t.key.ref(&copy)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for i := range rows {
+		*t.key.ref(&rows[i]) = ids[i]
+	}
+	return nil
+}
+
+// insertRow uses the write connection that owns the generated ID.
+func (t Table[M, K]) insertRow(ctx context.Context, db *gorm.DB, row *M) error {
 	values := make(map[string]any, len(t.layout.cols))
 	for _, c := range t.layout.cols {
 		if c.name != t.key.name {
