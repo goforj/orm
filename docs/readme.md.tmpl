@@ -130,6 +130,22 @@ affected, err := uptime.Monitor{}.Query(db).
 
 This clears the status of the matching monitors in one SQL statement. Every declared field is written, including zero, false, and nil. Fields absent from the struct keep their stored values. An empty ID slice affects zero rows. Chain `Where` calls to narrow the selection. An unfiltered update or a query with a limit, offset, ordering, or preloads returns an error.
 
+### Import by a unique key
+
+Name the columns of a database unique constraint and the fields this importer owns. A match keeps the existing row ID and any columns outside the update list.
+
+```go
+conflict := orm.Conflict{
+	Columns: []string{"source", "name"},
+	Update:  []string{"revision"},
+}
+err := catalog.Query(db).UpsertMany(ctx, items, conflict)
+```
+
+Use `Upsert(ctx, item, conflict)` for one record. Omit `Update` to keep an existing row unchanged. To get the stored values from either outcome, call `catalog.Query(db).FindOrCreate(ctx, defaults, "source", "name")`. Imports leave caller values unchanged and apply the batch in one transaction. Use non-NULL conflict values. When targeting an assigned primary key, the schema must permit explicit ID inserts.
+
+SQLite and PostgreSQL use their targeted conflict clause. MySQL checks the unique index, attempts the insert, and reconciles a duplicate against the named key under a row lock. An unrelated unique violation still returns an error. A standalone import can retry an InnoDB deadlock up to twice. A caller-owned transaction must handle its own retry. [Concurrent import example](upsert_test.go)
+
 ### Save, change a column, or delete
 
 Use `monitor.Query(db).Save(ctx, &monitor)` for a complete model. An unset ID inserts a row and receives the generated ID. An assigned ID updates every mapped non-key scalar, including zero values and NULLs. A missing ID returns `gorm.ErrRecordNotFound`. Related records keep their own write operations.
