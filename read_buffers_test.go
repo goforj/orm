@@ -20,22 +20,28 @@ func TestPageCapacity(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	if got := pageCapacity[int64](db); got != 1 {
-		t.Fatal("no limit", got)
+	if n, limit := pageCapacity[int64](db); n != 0 || limit != 0 {
+		t.Fatal("no limit", n, limit)
 	}
-	if got := pageCapacity[int64](db.Offset(3)); got != 1 {
-		t.Fatal("only offset", got)
+	if n, limit := pageCapacity[int64](db.Offset(3)); n != 0 || limit != 0 {
+		t.Fatal("only offset", n, limit)
 	}
-	for limit, want := range map[int]int{-1: 1, 0: 1, 1: 1, 32: 32, 128: 128, math.MaxInt: 128} {
-		if got := pageCapacity[int64](db.Limit(limit)); got != want {
-			t.Errorf("limit %d: got %d, want %d", limit, got, want)
+	for limit, want := range map[int][2]int{
+		-1: {}, 0: {}, 1: {1, 1}, 32: {32, 32},
+		128: {128, 128}, 129: {65, 129},
+		524288: {128, 524288}, 524289: {128, 128},
+		math.MaxInt: {128, 128},
+	} {
+		n, stop := pageCapacity[int64](db.Limit(limit))
+		if [2]int{n, stop} != want {
+			t.Errorf("limit %d: got %d, %d, want %v", limit, n, stop, want)
 		}
 	}
-	if got := pageCapacity[[4096]byte](db.Limit(math.MaxInt)); got != 4 {
-		t.Fatal("wide model", got)
+	if got, stop := pageCapacity[[4096]byte](db.Limit(math.MaxInt)); got != 4 || stop != 4 {
+		t.Fatal("wide model", got, stop)
 	}
-	if got := pageCapacity[[32768]byte](db.Limit(math.MaxInt)); got != 1 {
-		t.Fatal("oversized model", got)
+	if got, stop := pageCapacity[[32768]byte](db.Limit(math.MaxInt)); got != 1 || stop != 1 {
+		t.Fatal("oversized model", got, stop)
 	}
 	type item struct{ ID int64 }
 	items := Model(db, "items", "id", func(row *item) *int64 { return &row.ID })
@@ -50,8 +56,23 @@ func TestPageCapacity(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows, err = items.Limit(257).All(t.Context())
-	if err != nil || len(rows) != 257 || rows[256].ID != 257 {
+	if err != nil || len(rows) != 257 || cap(rows) != 257 || rows[256].ID != 257 {
 		t.Fatal("truncated page", len(rows), err)
+	}
+	rows, err = items.Limit(math.MaxInt).All(t.Context())
+	if err != nil || len(rows) != 300 || cap(rows) > 600 || rows[299].ID != 300 {
+		t.Fatal("sparse page", len(rows), cap(rows), err)
+	}
+	rows, err = items.All(t.Context())
+	if err != nil || len(rows) != 300 || rows[299].ID != 300 {
+		t.Fatal("unbounded page", len(rows), err)
+	}
+	// Existing key batches can already occupy more than the initial reservation.
+	prefix := make([]item, 200)
+	prefix[0].ID = -1
+	rows, err = items.layout.scanInto(db.Table("items").Order("id").Limit(257), prefix)
+	if err != nil || len(rows) != 457 || rows[0].ID != -1 || rows[456].ID != 257 {
+		t.Fatal("appended page", len(rows), err)
 	}
 }
 
@@ -149,6 +170,41 @@ func FuzzKeyGrouping(f *testing.F) {
 			if !slices.Equal(got[id], expected) {
 				t.Fatalf("owner %d: got %v, want %v", id, got[id], expected)
 			}
+		}
+	})
+}
+
+// FuzzPageCapacity checks reservations without allocating a caller-sized slice.
+func FuzzPageCapacity(f *testing.F) {
+	for _, limit := range []int{-1, 0, 1, 127, 129, 257, 10000, math.MaxInt} {
+		f.Add(limit)
+	}
+	db, err := gorm.Open(sqlite.Open(":memory:"))
+	if err != nil {
+		f.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Cleanup(func() { pool.Close() })
+	f.Fuzz(func(t *testing.T, limit int) {
+		n, stop := pageCapacity[[300]byte](db.Limit(limit))
+		if limit <= 0 {
+			if n != 0 || stop != 0 {
+				t.Fatal(limit, n, stop)
+			}
+			return
+		}
+		if n < 1 || n > min(limit, (16<<10)/300) {
+			t.Fatal("initial", limit, n)
+		}
+		want := limit
+		if limit > (4<<20)/300 {
+			want = n
+		}
+		if stop != want {
+			t.Fatal("ceiling", limit, n, stop)
 		}
 	})
 }
