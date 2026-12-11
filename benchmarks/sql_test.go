@@ -103,21 +103,8 @@ func sqlClient(ctx context.Context, db *gorm.DB) client {
 			return m.ID, err
 		},
 		page: func(load bool) (int64, error) {
-			rows, err := tx.QueryContext(ctx, page, batchSize)
+			monitors, err := readMonitors(ctx, tx, page, batchSize)
 			if err != nil {
-				return 0, err
-			}
-			var monitors []monitor
-			for rows.Next() {
-				var m monitor
-				if err := rows.Scan(&m.ID, &m.Name, &m.Enabled, &m.LastStatus, &m.OwnerID); err != nil {
-					rows.Close()
-					return 0, err
-				}
-				monitors = append(monitors, m)
-			}
-			rows.Close()
-			if err := rows.Err(); err != nil {
 				return 0, err
 			}
 			if load {
@@ -176,4 +163,22 @@ func loadChecks(ctx context.Context, tx *sql.Tx, query string, parents []monitor
 		parent.Checks = append(parent.Checks, c)
 	}
 	return rows.Err()
+}
+
+// readMonitors scans the same scalar projection for all SQL page shapes.
+func readMonitors(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]monitor, error) {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var monitors []monitor
+	for rows.Next() {
+		var m monitor
+		if err := rows.Scan(&m.ID, &m.Name, &m.Enabled, &m.LastStatus, &m.OwnerID); err != nil {
+			return nil, err
+		}
+		monitors = append(monitors, m)
+	}
+	return monitors, rows.Err()
 }
