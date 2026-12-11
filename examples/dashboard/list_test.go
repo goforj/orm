@@ -94,6 +94,12 @@ func checkList(t *testing.T, db *gorm.DB) {
 	if err := (uptime.Monitor{}).Query(db).Offset(1).Delete(ctx, 1); err == nil {
 		t.Fatal("offset delete")
 	}
+	failed := db.Session(&gorm.Session{})
+	failure := errors.New("connection unavailable")
+	failed.AddError(failure)
+	if found, err := (uptime.Monitor{}).Query(failed).Exists(ctx); found || !errors.Is(err, failure) {
+		t.Fatal(found, err)
+	}
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
 	if _, err := page.First(canceled); !errors.Is(err, context.Canceled) {

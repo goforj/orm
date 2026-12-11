@@ -3,7 +3,6 @@ package orm
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"math"
@@ -243,12 +242,13 @@ func (q Reader[M, K]) Exists(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	var one int
-	err = db.Select("1").Limit(1).Row().Scan(&one)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+	rows, err := db.Select("1").Limit(1).Rows()
+	if err != nil {
+		return false, err
 	}
-	return err == nil, err
+	defer rows.Close()
+	found := rows.Next()
+	return found, rows.Err()
 }
 
 // rootFilter resolves the same connection and predicates used for a full root read.
