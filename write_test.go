@@ -1,0 +1,171 @@
+package orm_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/glebarez/sqlite"
+	"github.com/goforj/orm"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+)
+
+// counter models a shared database counter and a nullable annotation.
+type counter struct {
+	ID, Attempts int64
+	Note         *string
+}
+
+// counterQuery exposes the shared API on a table isolated to one test.
+type counterQuery struct {
+	orm.Query[counter, int64, counterQuery]
+}
+
+// counters binds a fresh model query to the supplied pool or transaction.
+func counters(db *gorm.DB, name string) counterQuery {
+	t := orm.Model(db, name, "id", func(c *counter) *int64 { return &c.ID })
+	orm.Field(t, "attempts", func(c *counter) *int64 { return &c.Attempts })
+	orm.Field(t, "note", func(c *counter) **string { return &c.Note })
+	return orm.Start(t, func(q orm.Query[counter, int64, counterQuery]) counterQuery { return counterQuery{q} })
+}
+
+// TestModelWrites checks generated keys, zero values, missing IDs, scope guards and concurrent increments.
+func TestModelWrites(t *testing.T) {
+	drivers := []gorm.Dialector{sqlite.Open(filepath.Join(t.TempDir(), "counter.db") + "?_pragma=busy_timeout(10000)")}
+	if dsn := os.Getenv("ORM_POSTGRES_DSN"); dsn != "" {
+		drivers = append(drivers, postgres.Open(dsn))
+	}
+	if dsn := os.Getenv("ORM_MYSQL_DSN"); dsn != "" {
+		drivers = append(drivers, mysql.Open(dsn))
+	}
+	for _, d := range drivers {
+		t.Run(d.Name(), func(t *testing.T) { checkModelWrites(t, d) })
+	}
+}
+
+// checkModelWrites runs concurrent callers on a shared table with multiple available connections.
+func checkModelWrites(t *testing.T, d gorm.Dialector) {
+	ctx := t.Context()
+	db, err := gorm.Open(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pool.Close() })
+	pool.SetMaxOpenConns(4)
+	name := fmt.Sprintf("orm_write_%d", time.Now().UnixNano())
+	key := map[string]string{"sqlite": "INTEGER PRIMARY KEY", "postgres": "BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY", "mysql": "BIGINT AUTO_INCREMENT PRIMARY KEY"}[d.Name()]
+	if err := db.Exec("CREATE TABLE " + name + " (id " + key + ", attempts BIGINT NOT NULL, note VARCHAR(64))").Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Exec("DROP TABLE " + name).Error; err != nil {
+			t.Error(err)
+		}
+	})
+	q := counters(db, name)
+	msg := "new"
+	row := counter{Attempts: 9, Note: &msg}
+	if err := q.Save(ctx, &row); err != nil || row.ID == 0 {
+		t.Fatal(row, err)
+	}
+	idTable := orm.Model(db, name, "id", func(c *counter) *int64 { return &c.ID })
+	idQuery := orm.Start(idTable, func(q orm.Query[counter, int64, counterQuery]) counterQuery { return counterQuery{q} })
+	if err := idQuery.Save(ctx, &row); err != nil {
+		t.Fatal("key-only save", err)
+	}
+	if err := idQuery.Where("id = ?", row.ID).Save(ctx, &row); err == nil {
+		t.Fatal("scoped key-only save")
+	}
+	row.Attempts = 0
+	row.Note = nil
+	if err := q.Save(ctx, &row); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := q.ByID(ctx, row.ID)
+	if err != nil || saved.Attempts != 0 || saved.Note != nil {
+		t.Fatal(saved, err)
+	}
+	selected := q.Where("id = ?", row.ID)
+	if n, err := selected.UpdateColumn(ctx, "note", msg); err != nil || n != 1 {
+		t.Fatal("ordinary value", n, err)
+	}
+	if n, err := selected.UpdateColumn(ctx, "note", nil); err != nil || n != 1 {
+		t.Fatal("NULL assignment", n, err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := selected.DeleteWhere(canceled); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if _, err := selected.UpdateColumn(canceled, "note", msg); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if err := q.Save(canceled, &row); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	const workers = 8
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for range workers {
+		wg.Go(func() {
+			<-start
+			for range 4 {
+				n, err := selected.UpdateColumn(ctx, "attempts", gorm.Expr("attempts + ?", 1))
+				if err != nil || n != 1 {
+					t.Errorf("increment: %d, %v", n, err)
+					return
+				}
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	saved, err = q.ByID(ctx, row.ID)
+	if err != nil || saved.Attempts != workers*4 {
+		t.Fatal(saved, err)
+	}
+	for _, bad := range []counterQuery{q, q.Where(" "), selected.Limit(1), selected.Offset(1), selected.OrderBy("id"), selected.With(nil)} {
+		if _, err := bad.DeleteWhere(ctx); err == nil {
+			t.Fatal("accepted invalid delete scope")
+		}
+		if _, err := bad.UpdateColumn(ctx, "attempts", 2); err == nil {
+			t.Fatal("accepted invalid update scope")
+		}
+	}
+	for _, col := range []string{"id", "missing"} {
+		if _, err := selected.UpdateColumn(ctx, col, 0); err == nil {
+			t.Fatal("accepted column", col)
+		}
+	}
+	if err := q.Save(ctx, nil); err == nil {
+		t.Fatal("accepted nil record")
+	}
+	if err := selected.Save(ctx, &row); err == nil {
+		t.Fatal("accepted scoped save")
+	}
+	for _, want := range []int64{1, 0} {
+		if n, err := selected.DeleteWhere(ctx); err != nil || n != want {
+			t.Fatal(n, err)
+		}
+	}
+	if err := q.Save(ctx, &row); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatal("missing save", err)
+	}
+	if err := idQuery.Save(ctx, &row); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatal("missing key-only record", err)
+	}
+	if n, err := q.Count(ctx); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+}

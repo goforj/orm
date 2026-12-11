@@ -86,11 +86,9 @@ func MapUpdate[T Changes[M], M any, K ~int64](t Table[M, K]) {
 
 // Update writes a model projection to rows selected by Where and reports the driver's affected-row count.
 func (q Query[M, K, Q]) Update(ctx context.Context, changes Changes[M]) (int64, error) {
-	if len(q.predicates) == 0 {
-		return 0, errors.New("orm: update requires Where")
-	}
-	if q.limit != nil || q.offset != nil || len(q.order) > 0 || len(q.includes) > 0 {
-		return 0, errors.New("orm: update does not support Limit, Offset, OrderBy or preloads")
+	stmt, err := q.filteredWrite(ctx, "update")
+	if err != nil {
+		return 0, err
 	}
 	v := reflect.ValueOf(changes)
 	if !v.IsValid() || (v.Kind() == reflect.Pointer && v.IsNil()) {
@@ -103,12 +101,64 @@ func (q Query[M, K, Q]) Update(ctx context.Context, changes Changes[M]) (int64, 
 	if err := q.validateColumns(values); err != nil {
 		return 0, err
 	}
-	stmt, err := q.rootFilter(ctx)
+	result := stmt.Updates(values)
+	return result.RowsAffected, result.Error
+}
+
+// filteredWrite keeps model read scopes from being silently discarded by a bulk write.
+func (q Query[M, K, Q]) filteredWrite(ctx context.Context, op string) (*gorm.DB, error) {
+	if len(q.predicates) == 0 {
+		return nil, fmt.Errorf("orm: %s requires Where", op)
+	}
+	if q.limit != nil || q.offset != nil || len(q.order) > 0 || len(q.includes) > 0 {
+		return nil, fmt.Errorf("orm: %s does not support Limit, Offset, OrderBy or preloads", op)
+	}
+	return q.rootFilter(ctx)
+}
+
+// DeleteWhere physically deletes the rows selected by Where and reports the affected count.
+func (q Query[M, K, Q]) DeleteWhere(ctx context.Context) (int64, error) {
+	stmt, err := q.filteredWrite(ctx, "delete")
 	if err != nil {
+		return 0, err
+	}
+	result := stmt.Delete(map[string]any{})
+	return result.RowsAffected, result.Error
+}
+
+// UpdateColumn writes one mapped non-key column using a value or a bound GORM expression.
+func (q Query[M, K, Q]) UpdateColumn(ctx context.Context, column string, value any) (int64, error) {
+	stmt, err := q.filteredWrite(ctx, "update")
+	if err != nil {
+		return 0, err
+	}
+	values := map[string]any{column: value}
+	if err := q.validateColumns(values); err != nil {
 		return 0, err
 	}
 	result := stmt.Updates(values)
 	return result.RowsAffected, result.Error
+}
+
+// Save inserts a new record or replaces the mapped scalar fields of an existing record.
+// An assigned ID must already exist. Associations are never saved implicitly.
+func (q Query[M, K, Q]) Save(ctx context.Context, row *M) error {
+	if row == nil {
+		return errors.New("orm: nil record")
+	}
+	id := *q.key.ref(row)
+	if id == 0 {
+		return q.Insert(ctx, row)
+	}
+	values := q.recordValues(row)
+	if len(values) == 0 {
+		if _, err := q.keySource(ctx); err != nil {
+			return err
+		}
+		_, err := q.ByID(ctx, id)
+		return err
+	}
+	return q.Table.update(ctx, id, values)
 }
 
 // UpdateByID writes dynamic column assignments to a single primary key.

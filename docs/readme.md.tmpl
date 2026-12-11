@@ -130,6 +130,19 @@ affected, err := uptime.Monitor{}.Query(db).
 
 This clears the status of the matching monitors in one SQL statement. Every declared field is written, including zero, false, and nil. Fields absent from the struct keep their stored values. An empty ID slice affects zero rows. Chain `Where` calls to narrow the selection. An unfiltered update or a query with a limit, offset, ordering, or preloads returns an error.
 
+### Save, change a column, or delete
+
+Use `monitor.Query(db).Save(ctx, &monitor)` for a complete model. An unset ID inserts a row and receives the generated ID. An assigned ID updates every mapped non-key scalar, including zero values and NULLs. A missing ID returns `gorm.ErrRecordNotFound`. Related records keep their own write operations.
+
+For a single-column change, `UpdateColumn` accepts an ordinary value or a GORM expression. This counter update increments each matching record inside the database.
+
+```go
+affected, err := counters.Where("id = ?", id).
+	UpdateColumn(ctx, "attempts", gorm.Expr("attempts + ?", 1))
+```
+
+Use `checks.Where("monitor_id = ?", id).DeleteWhere(ctx)` for a physical delete. Both operations require an explicit condition, reject ordering, pagination and preloads, and return the driver's affected-row count. [Concurrent update and delete example](write_test.go)
+
 ## API
 
 | Category | Functions |
