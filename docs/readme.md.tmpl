@@ -31,6 +31,30 @@ page, err := active.OrderBy("name").Offset(20).Limit(10).WithChecks().All(ctx)
 
 `Count` and `Exists` query only the matching root rows, before pagination. `First` respects the page and returns `gorm.ErrRecordNotFound` when it is empty. Equal sort values use primary key order. A zero limit returns an empty page. A negative limit removes the cap, and a nonpositive offset starts at the first match. [Executable page example](examples/dashboard/dashboard.go)
 
+### Coordinate concurrent workers
+
+To claim a known job on SQLite, PostgreSQL, or MySQL, use a conditional update. Both workers may have seen the same ready row. Only the worker whose update changes its state owns the claim.
+
+```go
+n, err := uptime.Monitor{}.Query(db).
+	Where("id = ? AND last_status = ?", id, "ready").
+	Update(ctx, uptime.MonitorStatusUpdate{LastStatus: "running"})
+if err != nil {
+	return err
+}
+if n == 1 {
+	return process(ctx, id)
+}
+```
+
+For PostgreSQL and MySQL queue consumers selecting the next available row, pass `tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})` to `Query` inside a transaction. Select and mark the job on that transaction before committing. An empty selection returns `gorm.ErrRecordNotFound`.
+
+Pass `&sql.TxOptions{Isolation: sql.LevelRepeatableRead}` to GORM’s `Transaction` when a PostgreSQL or MySQL reader needs a stable snapshot. A nested `tx.Transaction` uses a savepoint with the default GORM configuration. Returning an error from the nested callback rolls back its changes. The outer callback can handle the error and commit its own work.
+
+The transaction owner decides whether to replay the entire callback after a transient database error. Keep external side effects outside replayable work. The MySQL importer retries an InnoDB deadlock up to twice when it owns the transaction and returns the error to the owner when called inside an existing transaction.
+
+Pass the request context to model and SQL operations. PostgreSQL and MySQL can interrupt a running SELECT. With the bundled SQLite driver, a long computation inside one `Rows.Next` call can continue past the deadline. Keep SQLite reads bounded when a prompt response to cancellation matters.
+
 ### Walk large result sets
 
 `Batches` fetches the next page when the loop continues. The query adds the primary key to break ties in the requested order. Each page finishes loading its relationships and closes its SQL cursor before the loop body runs.

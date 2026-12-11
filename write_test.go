@@ -46,13 +46,17 @@ func TestModelWrites(t *testing.T) {
 		drivers = append(drivers, mysql.Open(dsn))
 	}
 	for _, d := range drivers {
-		t.Run(d.Name(), func(t *testing.T) { checkModelWrites(t, d) })
+		t.Run(d.Name(), func(t *testing.T) {
+			db, table := openCounterTable(t, d)
+			t.Run("writes", func(t *testing.T) { checkModelWrites(t, db, table) })
+			t.Run("transactions", func(t *testing.T) { checkTransactions(t, db, table) })
+		})
 	}
 }
 
-// checkModelWrites runs concurrent callers on a shared table with multiple available connections.
-func checkModelWrites(t *testing.T, d gorm.Dialector) {
-	ctx := t.Context()
+// openCounterTable gives concurrent workers separate connections to the same test table.
+func openCounterTable(t *testing.T, d gorm.Dialector) (*gorm.DB, string) {
+	t.Helper()
 	db, err := gorm.Open(d)
 	if err != nil {
 		t.Fatal(err)
@@ -73,6 +77,13 @@ func checkModelWrites(t *testing.T, d gorm.Dialector) {
 			t.Error(err)
 		}
 	})
+	return db, name
+}
+
+// checkModelWrites exercises key-scoped and conditional writes under contention.
+func checkModelWrites(t *testing.T, db *gorm.DB, name string) {
+	t.Helper()
+	ctx := t.Context()
 	q := counters(db, name)
 	msg := "new"
 	row := counter{Attempts: 9, Note: &msg}
