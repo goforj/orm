@@ -135,7 +135,7 @@ func (q Query[M, K, Q]) filteredWrite(ctx context.Context, op string) (*gorm.DB,
 	if len(q.predicates) == 0 {
 		return nil, fmt.Errorf("orm: %s requires Where", op)
 	}
-	if q.limit != nil || q.offset != nil || len(q.order) > 0 || len(q.includes) > 0 {
+	if q.hasReadOptions() {
 		return nil, fmt.Errorf("orm: %s does not support Limit, Offset, OrderBy or preloads", op)
 	}
 	if op == "restore" {
@@ -218,6 +218,35 @@ func (t Table[M, K]) validateColumns(values map[string]any) error {
 
 // Load selects relationships on a model when composing a query.
 type Load[M any, K comparable] = Preload[Table[M, K], M]
+
+// Load replaces the selected relationships on existing models without rereading the roots.
+// Supply already authorized rows and an unfiltered connection or transaction.
+// The slice is updated only after all requested paths succeed.
+func (q Query[M, K, Q]) Load(ctx context.Context, rows []M) error {
+	db, err := q.layout.source(ctx)
+	if err != nil {
+		return err
+	}
+	if db.Error != nil {
+		return db.Error
+	}
+	if len(q.predicates) > 0 || q.hasPage() || len(db.Statement.Clauses) > 0 || len(db.Statement.Joins) > 0 {
+		return errors.New("orm: Load requires an unfiltered root; apply conditions to the relationship")
+	}
+	if err := q.validateIncludes(); err != nil {
+		return err
+	}
+	if len(rows) == 0 || len(q.includes) == 0 {
+		return nil
+	}
+	// Generated loaders replace relationship fields, so a shallow copy isolates failed loads.
+	staged := slices.Clone(rows)
+	if err := q.loadRelations(ctx, db, staged); err != nil {
+		return err
+	}
+	copy(rows, staged)
+	return nil
+}
 
 // With merges model selections so common path prefixes share a read.
 func (q Query[M, K, Q]) With(paths ...Load[M, K]) Q {
