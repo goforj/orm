@@ -37,7 +37,9 @@ func (q Query[M, K, Q]) Where(sql string, args ...any) Q {
 	}
 	exprs := q.layout.db.Statement.BuildCondition(sql, slices.Clone(args)...)
 	if len(exprs) > 0 {
-		q.Reader = q.Reader.Where(Predicate[M]{q.layout, clause.And(exprs...)})
+		// Preserve the boundary of each filter regardless of whitespace around SQL operators.
+		group := clause.Expr{SQL: "(?\n)", Vars: []any{clause.And(exprs...)}}
+		q.Reader = q.Reader.Where(Predicate[M]{q.layout, group})
 	}
 	return q.wrap(q)
 }
