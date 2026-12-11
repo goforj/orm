@@ -56,9 +56,9 @@ func (q Query[M, K, Q]) importRows(ctx context.Context, rows []M, conflict Confl
 	for i, name := range conflict.Columns {
 		key[i] = clause.Column{Name: name}
 	}
-	for _, group := range [][]string{conflict.Columns, conflict.Update} {
+	for index, group := range [][]string{conflict.Columns, conflict.Update} {
 		for _, name := range group {
-			if (name == q.key.name && !usingID) || !q.layout.writable(name) || seen[name] {
+			if (index == 1 && q.primaryColumn(name)) || (name == q.key.name && !usingID) || !q.layout.writable(name) || seen[name] {
 				return fmt.Errorf("orm: invalid or repeated conflict column %q", name)
 			}
 			seen[name] = true
@@ -105,12 +105,12 @@ func (q Query[M, K, Q]) importRow(tx *gorm.DB, row *M, on clause.OnConflict, sav
 	if assignedKey[K]() && id == zero {
 		return errors.New("orm: import requires a nonempty assigned ID")
 	}
-	if !assignedKey[K]() && usingID != (id != zero) {
+	if q.layout.compound == nil && !assignedKey[K]() && usingID != (id != zero) {
 		return errors.New("orm: set an ID only when importing by primary key")
 	}
 	values := q.recordValues(row)
-	if usingID || assignedKey[K]() {
-		values[q.key.name] = id
+	if q.layout.compound != nil || usingID || assignedKey[K]() {
+		q.includeKey(values, row)
 	}
 	match := make(map[string]any, len(on.Columns))
 	for _, col := range on.Columns {
@@ -158,7 +158,7 @@ func (q Query[M, K, Q]) importMySQL(table *gorm.DB, values, match map[string]any
 		return err
 	}
 	// A locking read sees the committed winner under MySQL's default repeatable-read isolation.
-	id, lookupErr := lockedKey[K](table.Session(&gorm.Session{}).Where(match), q.key.name)
+	lookupErr := lockExisting(table.Session(&gorm.Session{}).Where(match))
 	if errors.Is(lookupErr, gorm.ErrRecordNotFound) {
 		return err
 	}
@@ -173,7 +173,7 @@ func (q Query[M, K, Q]) importMySQL(table *gorm.DB, values, match map[string]any
 		name := assignment.Column.Name
 		updates[name] = values[name]
 	}
-	return table.Where(q.key.Eq(id).expr).Updates(updates).Error
+	return table.Where(match).Updates(updates).Error
 }
 
 // checkMySQLUnique verifies the complete key before a competing insert can be treated as a match.

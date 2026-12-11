@@ -110,7 +110,7 @@ func Collection[P, C any, K Key](t Table[P, K], set func(*P, []C)) *Many[P, C, K
 }
 
 // Reference declares a destination for a generated parent pointer.
-func Reference[C, P any, K Key](t Table[C, K], set func(*C, *P)) *One[C, P] {
+func Reference[C, P any, K comparable](t Table[C, K], set func(*C, *P)) *One[C, P] {
 	return &One[C, P]{slot[C, P]{binding: &binding[C, P]{table: t.layout}}, set}
 }
 
@@ -194,7 +194,7 @@ func matches[S, T any, SK, TK Key](ctx context.Context, db *gorm.DB, rows []S, f
 }
 
 // readKeys fetches each distinct key once, in batches below database parameter limits.
-func readKeys[M any, K, I Key](ctx context.Context, db *gorm.DB, column Column[M, K], ids []I, filters []Predicate[M], order ...clause.OrderByColumn) ([]M, error) {
+func readKeys[M any, K, I comparable](ctx context.Context, db *gorm.DB, column Column[M, K], ids []I, filters []Predicate[M], order ...clause.OrderByColumn) ([]M, error) {
 	seen := make(map[I]bool)
 	keys := make([]any, 0, len(ids))
 	for _, id := range ids {
@@ -204,9 +204,16 @@ func readKeys[M any, K, I Key](ctx context.Context, db *gorm.DB, column Column[M
 		}
 	}
 	var rows []M
-	for batch := range slices.Chunk(keys, 256) {
+	for batch := range slices.Chunk(keys, max(1, 256/len(column.table.tieBreakers(column.name)))) {
 		condition := Predicate[M]{column.table, clause.IN{Column: clause.Column{Name: column.name}, Values: batch}}
-		part, err := read(ctx, db, column.table, column.table.cols[0].name, append([]Predicate[M]{condition}, filters...), order...)
+		if column.name == "" && column.table.compound != nil {
+			parts := make([]clause.Expression, len(batch))
+			for i, key := range batch {
+				parts[i] = column.table.compound.predicate(key)
+			}
+			condition.expr = clause.Or(parts...)
+		}
+		part, err := read(ctx, db, column.table, column.table.defaultOrder(), append([]Predicate[M]{condition}, filters...), order...)
 		if err != nil {
 			return nil, err
 		}

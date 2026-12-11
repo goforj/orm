@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -123,10 +124,9 @@ func scaffold(db *gorm.DB, dir, table, name string) error {
 	if err != nil {
 		return err
 	}
-	if len(keys) != 1 {
+	if len(keys) == 0 {
 		return fmt.Errorf("%s needs a single primary key", table)
 	}
-	key := keys[0]
 	var body strings.Builder
 	importTime := ""
 	for _, col := range cols {
@@ -141,14 +141,16 @@ func scaffold(db *gorm.DB, dir, table, name string) error {
 		if !ast.IsExported(fieldName) || !token.IsIdentifier(fieldName) {
 			return fmt.Errorf("unsupported Go field name for %s.%s", table, col.Name())
 		}
-		if col.Name() == key {
-			fieldName = "ID"
+		if slices.Contains(keys, col.Name()) {
+			if len(keys) == 1 {
+				fieldName = "ID"
+			}
 			typ = strings.TrimPrefix(typ, "*")
 			if typ != "string" && typ != "int64" {
 				return fmt.Errorf("%s needs an integer or string primary key", table)
 			}
-		} else if fieldName == "ID" {
-			return fmt.Errorf("%s.id conflicts with the model ID for %s", table, key)
+		} else if len(keys) == 1 && fieldName == "ID" {
+			return fmt.Errorf("%s.id conflicts with the model ID for %s", table, keys[0])
 		}
 		fmt.Fprintf(&body, "%s %s", fieldName, typ)
 		if strings.ToLower(wordBoundary.ReplaceAllString(fieldName, "${1}_${2}")) != col.Name() {
@@ -420,7 +422,16 @@ type change struct {
 
 // planPackage produces all model edits before any changes are written.
 func planPackage(db *gorm.DB, dir string, p *packageSource, known map[string]string, queries bool) ([]change, error) {
-	models, err := inspect(p.fset, p.file, p.names, p.cols)
+	primary := map[string][]string{}
+	for _, mapping := range p.names {
+		_, table, _ := strings.Cut(mapping, "=")
+		keys, err := primaryColumns(db, table)
+		if err != nil {
+			return nil, err
+		}
+		primary[table] = keys
+	}
+	models, err := inspectCatalog(p.fset, p.file, p.names, p.cols, primary)
 	if err != nil {
 		return nil, err
 	}
@@ -431,10 +442,9 @@ func planPackage(db *gorm.DB, dir string, p *packageSource, known map[string]str
 		if err := resolveDeclaredKeys(db, m); err != nil {
 			return nil, err
 		}
-		if err := checkPrimaryKey(db, m.SQL, m.KeySQL); err != nil {
-			return nil, fmt.Errorf("inspect %s: %w", m.SQL, err)
+		if keys := primary[m.SQL]; len(keys) == 0 || (len(keys) == 1 && keys[0] != m.KeySQL) {
+			return nil, fmt.Errorf("%s needs a single primary key mapped to %s", m.SQL, m.KeySQL)
 		}
-
 	}
 	storePath := filepath.Join(dir, "store_gen.go")
 	queryPath := filepath.Join(dir, "queries_gen.go")
@@ -443,6 +453,14 @@ func planPackage(db *gorm.DB, dir string, p *packageSource, known map[string]str
 		return nil, err
 	}
 	queries = queries || len(p.declarations) > 0 || len(p.inlineFiles) > 0 || bytes.HasPrefix(oldQueries, []byte(syncHeader))
+	if !queries && slices.ContainsFunc(models, func(m model) bool { return len(m.KeyParts) > 0 }) {
+		if _, err := os.Stat(storePath); err == nil {
+			return nil, fmt.Errorf("composite models require model queries; run sync -model-queries to migrate %s", dir)
+		} else if !os.IsNotExist(err) {
+			return nil, err
+		}
+		queries = true
+	}
 	if err := inferRelationships(db, models, known, p.declarations); err != nil {
 		return nil, err
 	}

@@ -191,8 +191,8 @@ func TestDiscoveryErrors(t *testing.T) {
 		t.Fatal("partial write after ambiguous migration")
 	}
 	must(db.Exec("CREATE TABLE pairs(x INTEGER,y INTEGER,PRIMARY KEY(x,y))").Error)
-	if err := scaffold(db, dir, "pairs", "Pair"); err == nil {
-		t.Fatal("accepted composite primary key")
+	if err := scaffold(db, dir, "pairs", "Pair"); err == nil || !strings.Contains(err.Error(), "NOT NULL") {
+		t.Fatal("ambiguous nullable composite key", err)
 	}
 }
 

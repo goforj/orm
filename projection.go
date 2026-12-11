@@ -11,13 +11,13 @@ import (
 )
 
 // projectionSource accepts generated queries and their shared reader.
-type projectionSource[M any, K Key] interface{ reader() Reader[M, K] }
+type projectionSource[M any, K comparable] interface{ reader() Reader[M, K] }
 
 // reader exposes the root selection to result-typed operations.
 func (q Reader[M, K]) reader() Reader[M, K] { return q }
 
 // Project reads the mapped columns named by the exported fields of a result struct.
-func Project[T, M any, K Key](ctx context.Context, source projectionSource[M, K]) ([]T, error) {
+func Project[T, M any, K comparable](ctx context.Context, source projectionSource[M, K]) ([]T, error) {
 	q := source.reader()
 	if reflect.TypeFor[T]().Kind() != reflect.Struct {
 		return nil, errors.New("orm: Project requires a struct result")
@@ -73,12 +73,12 @@ func Project[T, M any, K Key](ctx context.Context, source projectionSource[M, K]
 }
 
 // Values reads a single mapped column in the requested page order.
-func Values[T, M any, K Key](ctx context.Context, source projectionSource[M, K], column string) ([]T, error) {
+func Values[T, M any, K comparable](ctx context.Context, source projectionSource[M, K], column string) ([]T, error) {
 	return scalarPage[T](ctx, source.reader(), column, false)
 }
 
 // Value reads the first selected value. A nullable result type preserves SQL NULL.
-func Value[T, M any, K Key](ctx context.Context, source projectionSource[M, K], column string) (T, error) {
+func Value[T, M any, K comparable](ctx context.Context, source projectionSource[M, K], column string) (T, error) {
 	q := source.reader()
 	if q.limit == nil || *q.limit != 0 {
 		q = q.Limit(1)
@@ -87,7 +87,7 @@ func Value[T, M any, K Key](ctx context.Context, source projectionSource[M, K], 
 }
 
 // DistinctValues reads each distinct value once, ordered by the selected column before pagination.
-func DistinctValues[T, M any, K Key](ctx context.Context, source projectionSource[M, K], column string) ([]T, error) {
+func DistinctValues[T, M any, K comparable](ctx context.Context, source projectionSource[M, K], column string) ([]T, error) {
 	return scalarPage[T](ctx, source.reader(), column, true)
 }
 
@@ -100,7 +100,7 @@ func (q Reader[M, K]) projectionDB(ctx context.Context) (*gorm.DB, error) {
 }
 
 // scalarPage scans directly into T so database/sql preserves nullable and Scanner types.
-func scalarPage[T, M any, K Key](ctx context.Context, q Reader[M, K], column string, distinct bool) ([]T, error) {
+func scalarPage[T, M any, K comparable](ctx context.Context, q Reader[M, K], column string, distinct bool) ([]T, error) {
 	if !q.layout.hasColumn(column) {
 		return nil, fmt.Errorf("orm: unknown projection column %q", column)
 	}
@@ -142,30 +142,30 @@ func scalarPage[T, M any, K Key](ctx context.Context, q Reader[M, K], column str
 
 // Sum reads the sum of a mapped column over matching roots before pagination.
 // Use a nullable result type when the filtered set can be empty or entirely NULL.
-func Sum[T, M any, K Key](ctx context.Context, source projectionSource[M, K], column string) (T, error) {
+func Sum[T, M any, K comparable](ctx context.Context, source projectionSource[M, K], column string) (T, error) {
 	return aggregate[T](ctx, source.reader(), "SUM", column)
 }
 
 // Avg reads the average of a mapped column over matching roots before pagination.
 // Use a nullable result type when the filtered set can be empty or entirely NULL.
-func Avg[T, M any, K Key](ctx context.Context, source projectionSource[M, K], column string) (T, error) {
+func Avg[T, M any, K comparable](ctx context.Context, source projectionSource[M, K], column string) (T, error) {
 	return aggregate[T](ctx, source.reader(), "AVG", column)
 }
 
 // Min reads the minimum of a mapped column over matching roots before pagination.
 // Use a nullable result type when the filtered set can be empty or entirely NULL.
-func Min[T, M any, K Key](ctx context.Context, source projectionSource[M, K], column string) (T, error) {
+func Min[T, M any, K comparable](ctx context.Context, source projectionSource[M, K], column string) (T, error) {
 	return aggregate[T](ctx, source.reader(), "MIN", column)
 }
 
 // Max reads the maximum of a mapped column over matching roots before pagination.
 // Use a nullable result type when the filtered set can be empty or entirely NULL.
-func Max[T, M any, K Key](ctx context.Context, source projectionSource[M, K], column string) (T, error) {
+func Max[T, M any, K comparable](ctx context.Context, source projectionSource[M, K], column string) (T, error) {
 	return aggregate[T](ctx, source.reader(), "MAX", column)
 }
 
 // aggregate binds the selected column as an identifier and scans SQL NULL through database/sql.
-func aggregate[T, M any, K Key](ctx context.Context, q Reader[M, K], function, column string) (T, error) {
+func aggregate[T, M any, K comparable](ctx context.Context, q Reader[M, K], function, column string) (T, error) {
 	var result T
 	if !q.layout.hasColumn(column) {
 		return result, fmt.Errorf("orm: unknown aggregate column %q", column)

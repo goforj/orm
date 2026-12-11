@@ -13,13 +13,13 @@ import (
 )
 
 // Query carries the root filter and selected paths for a model on a database or transaction.
-type Query[M any, K Key, Q any] struct {
+type Query[M any, K comparable, Q any] struct {
 	Table[M, K]
 	wrap func(Query[M, K, Q]) Q
 }
 
 // Start binds a model's scalar projection to its generated fluent methods.
-func Start[M any, K Key, Q any](t Table[M, K], wrap func(Query[M, K, Q]) Q) Q {
+func Start[M any, K comparable, Q any](t Table[M, K], wrap func(Query[M, K, Q]) Q) Q {
 	return wrap(Query[M, K, Q]{Table: t, wrap: wrap})
 }
 
@@ -86,7 +86,7 @@ type Changes[M any] interface {
 
 // MapUpdate records the exact struct types accepted by the generated model query.
 // An unsynced struct embedding another update must not silently write only its embedded fields.
-func MapUpdate[T Changes[M], M any, K Key](t Table[M, K]) {
+func MapUpdate[T Changes[M], M any, K comparable](t Table[M, K]) {
 	t.layout.updates = append(t.layout.updates, reflect.TypeFor[T]())
 }
 
@@ -154,7 +154,7 @@ func (q Query[M, K, Q]) Save(ctx context.Context, row *M) error {
 	}
 	id := *q.key.ref(row)
 	var zero K
-	if id == zero {
+	if q.layout.compound == nil && id == zero {
 		return q.Insert(ctx, row)
 	}
 	values := q.recordValues(row)
@@ -182,7 +182,7 @@ func (t Table[M, K]) validateColumns(values map[string]any) error {
 		return errors.New("orm: update requires a column")
 	}
 	for name := range values {
-		if name == t.key.name || !t.layout.writable(name) {
+		if t.primaryColumn(name) || !t.layout.writable(name) {
 			return fmt.Errorf("orm: invalid update column %q", name)
 		}
 	}
@@ -190,7 +190,7 @@ func (t Table[M, K]) validateColumns(values map[string]any) error {
 }
 
 // Load selects relationships on a model when composing a query.
-type Load[M any, K Key] = Preload[Table[M, K], M]
+type Load[M any, K comparable] = Preload[Table[M, K], M]
 
 // With merges model selections so common path prefixes share a read.
 func (q Query[M, K, Q]) With(paths ...Load[M, K]) Q {
@@ -208,7 +208,7 @@ func (q Query[M, K, Q]) With(paths ...Load[M, K]) Q {
 func (t Table[M, K]) tableHandle() Table[M, K] { return t }
 
 // ManyPath attaches child collections through the given foreign key.
-func ManyPath[P, C any, K, CK Key, Q interface{ tableHandle() Table[C, CK] }](field, column string, open func(C, *gorm.DB) Q, key func(*C) *K, set func(*P, []C), paths ...Load[C, CK]) Load[P, K] {
+func ManyPath[P, C any, K Key, CK comparable, Q interface{ tableHandle() Table[C, CK] }](field, column string, open func(C, *gorm.DB) Q, key func(*C) *K, set func(*P, []C), paths ...Load[C, CK]) Load[P, K] {
 	return PreloadField(field, func(parent Table[P, K]) (Table[C, CK], NestedRelation[P, C]) {
 		var record C
 		child := open(record, parent.layout.db).tableHandle()
@@ -219,7 +219,7 @@ func ManyPath[P, C any, K, CK Key, Q interface{ tableHandle() Table[C, CK] }](fi
 }
 
 // ThroughPath batches a collection through the join model on the root query's connection.
-func ThroughPath[P, C, J any, K, CK, JK Key, CQ interface{ tableHandle() Table[C, CK] }, JQ interface{ tableHandle() Table[J, JK] }](field string, open func(C, *gorm.DB) CQ, pivot func(J, *gorm.DB) JQ, from, to string, source func(*J) *K, target func(*J) *CK, set func(*P, []C), paths ...Load[C, CK]) Load[P, K] {
+func ThroughPath[P, C, J any, K, CK Key, JK comparable, CQ interface{ tableHandle() Table[C, CK] }, JQ interface{ tableHandle() Table[J, JK] }](field string, open func(C, *gorm.DB) CQ, pivot func(J, *gorm.DB) JQ, from, to string, source func(*J) *K, target func(*J) *CK, set func(*P, []C), paths ...Load[C, CK]) Load[P, K] {
 	return PreloadField(field, func(parent Table[P, K]) (Table[C, CK], NestedRelation[P, C]) {
 		var record C
 		var link J
@@ -232,7 +232,7 @@ func ThroughPath[P, C, J any, K, CK, JK Key, CQ interface{ tableHandle() Table[C
 }
 
 // MorphManyPath batches children by owner ID and restricts the query to the declared owner kind.
-func MorphManyPath[P, C any, K, CK Key, Q interface{ tableHandle() Table[C, CK] }](field, column, kindColumn, kind string, open func(C, *gorm.DB) Q, key func(*C) *K, set func(*P, []C), paths ...Load[C, CK]) Load[P, K] {
+func MorphManyPath[P, C any, K Key, CK comparable, Q interface{ tableHandle() Table[C, CK] }](field, column, kindColumn, kind string, open func(C, *gorm.DB) Q, key func(*C) *K, set func(*P, []C), paths ...Load[C, CK]) Load[P, K] {
 	return PreloadField(field, func(parent Table[P, K]) (Table[C, CK], NestedRelation[P, C]) {
 		var record C
 		child := open(record, parent.layout.db).tableHandle()
@@ -244,7 +244,7 @@ func MorphManyPath[P, C any, K, CK Key, Q interface{ tableHandle() Table[C, CK] 
 }
 
 // OnePath attaches the unique dependent, if present, through its foreign key.
-func OnePath[P, C any, K, CK Key, Q interface{ tableHandle() Table[C, CK] }](field, column string, open func(C, *gorm.DB) Q, key func(*C) *K, set func(*P, *C), paths ...Load[C, CK]) Load[P, K] {
+func OnePath[P, C any, K Key, CK comparable, Q interface{ tableHandle() Table[C, CK] }](field, column string, open func(C, *gorm.DB) Q, key func(*C) *K, set func(*P, *C), paths ...Load[C, CK]) Load[P, K] {
 	return PreloadField(field, func(parent Table[P, K]) (Table[C, CK], NestedRelation[P, C]) {
 		var record C
 		child := open(record, parent.layout.db).tableHandle()
@@ -255,7 +255,7 @@ func OnePath[P, C any, K, CK Key, Q interface{ tableHandle() Table[C, CK] }](fie
 }
 
 // ParentPath resolves a foreign key on each child to its parent.
-func ParentPath[C any, CK Key, P any, K Key, Q interface{ tableHandle() Table[P, K] }](field, column string, open func(P, *gorm.DB) Q, key func(*C) *K, set func(*C, *P), paths ...Load[P, K]) Load[C, CK] {
+func ParentPath[C any, CK comparable, P any, K Key, Q interface{ tableHandle() Table[P, K] }](field, column string, open func(P, *gorm.DB) Q, key func(*C) *K, set func(*C, *P), paths ...Load[P, K]) Load[C, CK] {
 	return PreloadField(field, func(child Table[C, CK]) (Table[P, K], NestedRelation[C, P]) {
 		var record P
 		parent := open(record, child.layout.db).tableHandle()

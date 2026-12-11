@@ -36,12 +36,18 @@ import (
 )
 
 {{range .Models}}{{$m := .}}
+{{if .KeyParts}}
+// {{.Key}} identifies a {{.Name}} by its complete database primary key.
+type {{.Key}} struct { {{range .KeyParts}}{{.Name}} {{.Type}}
+{{end}} }
+{{end}}
 // {{.Name}}Query adds this model's named relationship methods to the shared ORM query.
 type {{.Name}}Query struct {orm.Query[{{.Name}},{{.Key}},{{.Name}}Query]}
 // Query starts a table query on the supplied database or transaction.
 func ({{.Name}}) Query(db *gorm.DB) {{.Name}}Query {
-	t := orm.Model(db, {{printf "%q" .SQL}},{{printf "%q" .KeySQL}},func(m *{{.Name}})*{{.Key}}{return &m.ID})
-	{{range .Fields}}{{if and (eq .Kind "scalar") (ne .Name "ID")}}orm.{{or .Mapper "Field"}}(t,{{printf "%q" .SQL}},func(m *{{$m.Name}})*{{.Type}}{return &m.{{.Name}}})
+	{{if .KeyParts}}t := orm.CompositeModel(db,{{printf "%q" .SQL}},func(m *{{.Name}}) {{.Key}} { return {{.Key}}{ {{range .KeyParts}}{{.Name}}: m.{{.Name}},{{end}} } },func(k {{.Key}}) []any {return []any{ {{range .KeyParts}}k.{{.Name}},{{end}} } },{{range .KeyParts}}{{printf "%q" .SQL}},{{end}})
+	{{else}}t := orm.Model(db, {{printf "%q" .SQL}},{{printf "%q" .KeySQL}},func(m *{{.Name}})*{{.Key}}{return &m.ID}){{end}}
+	{{range .Fields}}{{if and (eq .Kind "scalar") (or $m.KeyParts (ne .Name "ID"))}}orm.{{or .Mapper "Field"}}(t,{{printf "%q" .SQL}},func(m *{{$m.Name}})*{{.Type}}{return &m.{{.Name}}})
 	{{end}}{{end}}{{range .Updates}}orm.MapUpdate[{{.Name}}](t)
  {{end}}return orm.Start(t,func(q orm.Query[{{.Name}},{{.Key}},{{.Name}}Query]) {{.Name}}Query {return {{.Name}}Query{q}})
 }
