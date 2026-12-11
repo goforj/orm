@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 
@@ -101,6 +102,7 @@ type Reader[M any, K ~int64] struct {
 	predicates []Predicate[M]
 	includes   []Relation[M]
 	limit      *int
+	offset     *int
 	order      []clause.OrderByColumn
 }
 
@@ -153,6 +155,12 @@ func (q Reader[M, K]) Limit(n int) Reader[M, K] {
 	return q
 }
 
+// Offset skips root rows after ordering. Zero and negative offsets start at the first row.
+func (q Reader[M, K]) Offset(n int) Reader[M, K] {
+	q.offset = &n
+	return q
+}
+
 // All returns the ordered root records with their requested associations, using the primary key to resolve ties.
 func (q Reader[M, K]) All(ctx context.Context) ([]M, error) {
 	db, err := q.layout.source(ctx)
@@ -170,6 +178,13 @@ func (q Reader[M, K]) All(ctx context.Context) ([]M, error) {
 	root := db
 	if q.limit != nil {
 		root = db.Session(&gorm.Session{}).Limit(*q.limit)
+	}
+	if q.offset != nil {
+		root = root.Session(&gorm.Session{}).Offset(*q.offset)
+		// MySQL requires LIMIT when OFFSET appears, even for an otherwise unbounded page.
+		if *q.offset > 0 && root.Dialector.Name() == "mysql" && (q.limit == nil || *q.limit < 0) {
+			root = root.Limit(math.MaxInt)
+		}
 	}
 	rows, err := read(ctx, root, q.layout, q.key.name, q.predicates, q.order...)
 	if err != nil {
@@ -190,10 +205,17 @@ func (q Reader[M, K]) All(ctx context.Context) ([]M, error) {
 	return rows, nil
 }
 
-// ByID preserves filters and requested associations, returning GORM's usual missing-row error.
-func (q Reader[M, K]) ByID(ctx context.Context, id K) (M, error) {
+// First returns the first row of the ordered page with its selected relationships.
+func (q Reader[M, K]) First(ctx context.Context) (M, error) {
+	if q.limit == nil || *q.limit != 0 {
+		q = q.Limit(1)
+	}
+	return firstRow(q.All(ctx))
+}
+
+// firstRow preserves the missing-record contract for single-record reads.
+func firstRow[M any](rows []M, err error) (M, error) {
 	var zero M
-	rows, err := q.Where(q.key.Eq(id)).All(ctx)
 	if err != nil {
 		return zero, err
 	}
@@ -203,9 +225,49 @@ func (q Reader[M, K]) ByID(ctx context.Context, id K) (M, error) {
 	return rows[0], nil
 }
 
+// Count returns the number of matching root records before ordering, pagination and eager loading.
+func (q Reader[M, K]) Count(ctx context.Context) (int64, error) {
+	db, err := q.rootFilter(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var count int64
+	err = db.Count(&count).Error
+	return count, err
+}
+
+// Exists reports whether any root record matches the filters, ignoring pagination and eager loading.
+func (q Reader[M, K]) Exists(ctx context.Context) (bool, error) {
+	db, err := q.rootFilter(ctx)
+	if err != nil {
+		return false, err
+	}
+	rows, err := db.Select("1").Limit(1).Rows()
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	found := rows.Next()
+	return found, rows.Err()
+}
+
+// rootFilter resolves the same connection and predicates used for a full root read.
+func (q Reader[M, K]) rootFilter(ctx context.Context) (*gorm.DB, error) {
+	db, err := q.layout.source(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return filteredTable(ctx, db, q.layout, q.predicates)
+}
+
+// ByID preserves filters and requested associations, returning GORM's usual missing-row error.
+func (q Reader[M, K]) ByID(ctx context.Context, id K) (M, error) {
+	return firstRow(q.Where(q.key.Eq(id)).All(ctx))
+}
+
 // keySource keeps key operations from silently discarding a filter, limit, or preload.
 func (t Table[M, K]) keySource(ctx context.Context) (*gorm.DB, error) {
-	if len(t.predicates) != 0 || t.limit != nil || len(t.includes) != 0 || len(t.order) != 0 {
+	if len(t.predicates) != 0 || t.limit != nil || t.offset != nil || len(t.includes) != 0 || len(t.order) != 0 {
 		return nil, errors.New("orm: key operations require an unfiltered root query")
 	}
 	return t.layout.source(ctx)
@@ -228,13 +290,29 @@ func (t Table[M, K]) ByIDs(ctx context.Context, ids []K) (map[K]*M, error) {
 	return found, nil
 }
 
+// filteredTable binds the mapped table and validates each predicate against its owner.
+func filteredTable[M any](ctx context.Context, db *gorm.DB, t *layout[M], ps []Predicate[M]) (*gorm.DB, error) {
+	query := db.WithContext(ctx).Table(t.name)
+	for _, p := range ps {
+		if p.owner != t || p.expr == nil {
+			return nil, errors.New("orm: predicate belongs to another table")
+		}
+		query = query.Where(p.expr)
+	}
+	return query, nil
+}
+
 // read finishes scanning a cursor before a relationship uses the same connection.
 func read[M any](ctx context.Context, db *gorm.DB, t *layout[M], key string, ps []Predicate[M], order ...clause.OrderByColumn) ([]M, error) {
 	cols := make([]clause.Column, len(t.cols))
 	for i, c := range t.cols {
 		cols[i] = clause.Column{Name: c.name}
 	}
-	query := db.WithContext(ctx).Table(t.name).Clauses(clause.Select{Columns: cols})
+	query, err := filteredTable(ctx, db, t, ps)
+	if err != nil {
+		return nil, err
+	}
+	query = query.Clauses(clause.Select{Columns: cols})
 	hasKey := false
 	for _, term := range order {
 		if !t.hasColumn(term.Column.Name) {
@@ -245,12 +323,6 @@ func read[M any](ctx context.Context, db *gorm.DB, t *layout[M], key string, ps 
 	}
 	if !hasKey {
 		query = query.Order(clause.OrderByColumn{Column: clause.Column{Name: key}})
-	}
-	for _, p := range ps {
-		if p.owner != t {
-			return nil, errors.New("orm: predicate belongs to another table")
-		}
-		query = query.Where(p.expr)
 	}
 	rows, err := query.Rows()
 	if err != nil {

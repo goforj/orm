@@ -64,6 +64,12 @@ func (q Query[M, K, Q]) Limit(n int) Q {
 	return q.wrap(q)
 }
 
+// Offset skips root records while retaining the generated model's relationship methods.
+func (q Query[M, K, Q]) Offset(n int) Q {
+	q.Reader = q.Reader.Offset(n)
+	return q.wrap(q)
+}
+
 // Changes identifies a generated update projection for M.
 type Changes[M any] interface {
 	// ORMColumns supplies all declared fields, including zero and NULL values.
@@ -81,8 +87,8 @@ func (q Query[M, K, Q]) Update(ctx context.Context, changes Changes[M]) (int64, 
 	if len(q.predicates) == 0 {
 		return 0, errors.New("orm: update requires Where")
 	}
-	if q.limit != nil || len(q.order) > 0 || len(q.includes) > 0 {
-		return 0, errors.New("orm: update does not support Limit, OrderBy or preloads")
+	if q.limit != nil || q.offset != nil || len(q.order) > 0 || len(q.includes) > 0 {
+		return 0, errors.New("orm: update does not support Limit, Offset, OrderBy or preloads")
 	}
 	v := reflect.ValueOf(changes)
 	if !v.IsValid() || (v.Kind() == reflect.Pointer && v.IsNil()) {
@@ -95,16 +101,9 @@ func (q Query[M, K, Q]) Update(ctx context.Context, changes Changes[M]) (int64, 
 	if err := q.validateColumns(values); err != nil {
 		return 0, err
 	}
-	db, err := q.layout.source(ctx)
+	stmt, err := q.rootFilter(ctx)
 	if err != nil {
 		return 0, err
-	}
-	stmt := db.WithContext(ctx).Table(q.layout.name)
-	for _, p := range q.predicates {
-		if p.owner != q.layout || p.expr == nil {
-			return 0, errors.New("orm: invalid update predicate")
-		}
-		stmt = stmt.Where(p.expr)
 	}
 	result := stmt.Updates(values)
 	return result.RowsAffected, result.Error
