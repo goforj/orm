@@ -23,6 +23,17 @@ func Start[M any, K comparable, Q any](t Table[M, K], wrap func(Query[M, K, Q]) 
 	return wrap(Query[M, K, Q]{Table: t, wrap: wrap})
 }
 
+// PrepareQuery constructs generated queries whose only field is the embedded Query.
+// As in PrepareModel, build runs once with a nil database. Each call to the returned
+// function binds the generated methods to the supplied database or transaction.
+func PrepareQuery[Q ~struct{ Query[M, K, Q] }, M any, K comparable](build func(*gorm.DB) Table[M, K]) func(*gorm.DB) Q {
+	open := PrepareModel(build)
+	wrap := func(q Query[M, K, Q]) Q { return Q{q} }
+	return func(db *gorm.DB) Q {
+		return Start(open(db), wrap)
+	}
+}
+
 // PrepareModel builds a scalar mapping once for generated query constructors.
 // The builder receives a nil database and must only declare the model and its fields.
 // Each call to the returned function binds an independent table to the supplied database or transaction.
@@ -406,6 +417,15 @@ func OnePath[P, C any, K Key, CK comparable, Q modelSource[C, CK]](field, column
 // ParentPath resolves a foreign key on each child to its parent.
 func ParentPath[C any, CK comparable, P any, K Key, Q modelSource[P, K]](field, column string, open func(P, *gorm.DB) Q, key func(*C) *K, set func(*C, *P), paths ...Load[P, K]) Load[C, CK] {
 	return parentPath[C, CK](field, column, nil, open, key, set, paths...)
+}
+
+// MorphKey exposes a polymorphic foreign key only to the matching parent type.
+// Generated inverse paths use it before collecting IDs so unrelated owners require no query.
+func MorphKey[K Key](id *K, actual, kind string) *K {
+	if actual != kind {
+		return nil
+	}
+	return id
 }
 
 // InversePath supplies the owner discriminator needed to filter inverse relationships in SQL.
