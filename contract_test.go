@@ -44,6 +44,7 @@ func contract(t *testing.T, dialect gorm.Dialector) {
 	if dialect.Name() == "postgres" {
 		t.Run("returning_integer_widths", func(t *testing.T) { checkReturningKeys(t, db) })
 	}
+	t.Run("references", func(t *testing.T) { checkReferences(t, db) })
 	if err := fixture.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
@@ -336,5 +337,57 @@ func checkReturningKeys(t *testing.T, db *gorm.DB) {
 				t.Fatal(got, err)
 			}
 		})
+	}
+}
+
+// checkReferences uses tables without uniqueness constraints to expose ambiguous references in either direction.
+func checkReferences(t *testing.T, db *gorm.DB) {
+	exec := func(sql string) {
+		t.Helper()
+		if err := db.Exec(sql).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("CREATE TEMPORARY TABLE owners (id BIGINT, removed TIMESTAMP)")
+	exec("CREATE TEMPORARY TABLE profiles (id BIGINT, owner_id BIGINT)")
+	exec("INSERT INTO owners VALUES (0, NULL), (1, CURRENT_TIMESTAMP), (2, NULL)")
+	exec("INSERT INTO profiles VALUES (10, 0), (11, 1), (12, NULL)")
+
+	type profile struct {
+		ID      int64
+		OwnerID *int64
+	}
+	type owner struct {
+		ID      int64
+		Removed orm.DeletedAt
+		Profile *profile
+	}
+	owners := orm.Model(db, "owners", "id", func(o *owner) *int64 { return &o.ID })
+	orm.SoftDeleteField(owners, "removed", func(o *owner) *orm.DeletedAt { return &o.Removed })
+	profiles := orm.Model(db, "profiles", "id", func(p *profile) *int64 { return &p.ID })
+	key := orm.Field(profiles, "owner_id", func(p *profile) **int64 { return &p.OwnerID })
+	child := orm.Reference(owners, func(o *owner, p *profile) { o.Profile = p })
+	assigned := make(map[int64]*owner)
+	parent := orm.Reference(profiles, func(p *profile, o *owner) { assigned[p.ID] = o })
+	orm.HasOne(child, owners.Primary(), orm.Nullable(key), parent)
+
+	ctx := t.Context()
+	if _, err := profiles.With(parent).All(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(assigned) != 3 || assigned[10] == nil || assigned[10].ID != 0 || assigned[11] != nil || assigned[12] != nil {
+		t.Fatalf("zero, hidden and null references: %v", assigned)
+	}
+	empty, err := owners.With(child).ByID(ctx, 2)
+	if err != nil || empty.Profile != nil {
+		t.Fatalf("optional profile: %+v, %v", empty, err)
+	}
+	exec("INSERT INTO profiles VALUES (13, 0)")
+	if rows, err := owners.With(child).All(ctx); err == nil || err.Error() != "orm: expected at most one row matching profiles.owner_id" || len(rows) != 0 {
+		t.Fatalf("duplicate child: %+v, %v", rows, err)
+	}
+	exec("INSERT INTO owners VALUES (0, NULL)")
+	if rows, err := profiles.With(parent).All(ctx); err == nil || err.Error() != "orm: expected at most one row matching owners.id" || len(rows) != 0 {
+		t.Fatalf("duplicate parent: %+v, %v", rows, err)
 	}
 }

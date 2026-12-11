@@ -127,52 +127,63 @@ func HasMany[P, C any, K Key](m *Many[P, C, K], fk Column[C, K], inv *One[C, P])
 		panic("orm: conflicting relationship declaration")
 	}
 	bindChildren(m, fk)
-	bindParent(inv, fk, m.key)
+	bindOne(inv, fk, m.key, true)
 }
 
 // bindChildren loads a batch even when only the collection side was requested.
 func bindChildren[P, C any, K Key](m *Many[P, C, K], fk Column[C, K]) {
 	m.fetch = func(ctx context.Context, db *gorm.DB, parents []P, nested childPlan[C]) error {
-		grouped, err := matches(ctx, db, parents, m.key, fk, nested)
-		if err != nil {
-			return err
-		}
-		for i := range parents {
-			children := grouped[*m.key.ref(&parents[i])]
-			if children == nil {
-				children = []C{}
-			}
-			m.assign(&parents[i], children)
-		}
-		return nil
+		return loadChildren(ctx, db, parents, nested, m, fk, func(id K) K { return id })
 	}
 }
 
-// bindParent shares required inverse semantics between one-to-one and one-to-many.
-func bindParent[P, C any, K Key](inv *One[C, P], fk Column[C, K], primary Column[P, K]) {
-	inv.fetch = func(ctx context.Context, db *gorm.DB, children []C, nested childPlan[P]) error {
+// loadChildren attaches plain and polymorphic collections through the same batch lookup.
+// Store bindings may use different named integer keys on either side.
+func loadChildren[P, C any, K, FK Key](ctx context.Context, db *gorm.DB, parents []P, nested childPlan[C], out *Many[P, C, K], foreign Column[C, FK], asForeign func(K) FK, filters ...Predicate[C]) error {
+	grouped, err := matches(ctx, db, parents, out.key, foreign, nested, filters...)
+	if err != nil {
+		return err
+	}
+	for i := range parents {
+		rows := grouped[asForeign(*out.key.ref(&parents[i]))]
+		if rows == nil {
+			rows = []C{}
+		}
+		out.assign(&parents[i], rows)
+	}
+	return nil
+}
+
+// bindOne resolves both directions of a single-valued relationship. A non-null
+// foreign key requires a parent unless a visibility rule can exclude that row.
+func bindOne[S, T any, K Key](out *One[S, T], from Column[S, K], to Column[T, K], required bool) {
+	out.fetch = func(ctx context.Context, db *gorm.DB, rows []S, nested childPlan[T]) error {
 		if nested.scope.limited() {
 			return errors.New("orm: preload Limit requires a collection")
 		}
-		grouped, err := matches(ctx, db, children, fk, primary, nested)
+		grouped, err := matches(ctx, db, rows, from, to, nested)
 		if err != nil {
 			return err
 		}
-		for i := range children {
-			id := fk.ref(&children[i])
+		strict := required && !to.table.filtersTargets(db, nested.scope)
+		for i := range rows {
+			id := from.ref(&rows[i])
 			if id == nil {
-				inv.assign(&children[i], nil)
+				out.assign(&rows[i], nil)
 				continue
 			}
-			parents := grouped[*id]
-			if len(parents) == 0 && (len(nested.scope.where) > 0 || primary.table.hidesDeleted(db)) {
-				inv.assign(&children[i], nil)
-				continue
+			targets := grouped[*id]
+			switch len(targets) {
+			case 0:
+				if strict {
+					return fmt.Errorf("orm: required %s.%s parent missing", from.table.name, from.name)
+				}
+				out.assign(&rows[i], nil)
+			case 1:
+				out.assign(&rows[i], &targets[0])
+			default:
+				return fmt.Errorf("orm: expected at most one row matching %s.%s", to.table.name, to.name)
 			}
-			if len(parents) != 1 {
-				return fmt.Errorf("orm: required %s.%s parent missing", fk.table.name, fk.name)
-			}
-			inv.assign(&children[i], &parents[0])
 		}
 		return nil
 	}
@@ -293,33 +304,8 @@ func HasOne[P, C any, K Key](out *One[P, C], primary Column[P, K], fk Column[C, 
 	if out.table.store != fk.table.store || out.table != primary.table || inverse.table != fk.table || out.fetch != nil || inverse.fetch != nil {
 		panic("orm: conflicting one-to-one declaration")
 	}
-	bindDependent(out, primary, fk)
-	bindParent(inverse, fk, primary)
-}
-
-// bindDependent enforces the optional single child when loading a unique foreign key.
-func bindDependent[P, C any, K Key](out *One[P, C], primary Column[P, K], fk Column[C, K]) {
-	out.fetch = func(ctx context.Context, db *gorm.DB, parents []P, nested childPlan[C]) error {
-		if nested.scope.limited() {
-			return errors.New("orm: preload Limit requires a collection")
-		}
-		grouped, err := matches(ctx, db, parents, primary, fk, nested)
-		if err != nil {
-			return err
-		}
-		for i := range parents {
-			rows := grouped[*primary.ref(&parents[i])]
-			switch len(rows) {
-			case 0:
-				out.assign(&parents[i], nil)
-			case 1:
-				out.assign(&parents[i], &rows[0])
-			default:
-				return fmt.Errorf("orm: expected at most one %s for %s", fk.table.name, fk.name)
-			}
-		}
-		return nil
-	}
+	bindOne(out, primary, fk, false)
+	bindOne(inverse, fk, primary, true)
 }
 
 // ManyToMany declares both directions of a many-to-many association using the join model's keys.
@@ -364,7 +350,7 @@ func through[A, B, J any, AK, BK Key](out *Many[A, B, AK], from Column[J, AK], t
 		if len(targets) != len(related) {
 			return fmt.Errorf("orm: duplicate join target in %s", target.table.name)
 		}
-		filtered := len(nested.scope.where) > 0 || target.table.hidesDeleted(db)
+		filtered := target.table.filtersTargets(db, nested.scope)
 		for i := range parents {
 			group := links[*out.key.ref(&parents[i])]
 			children := []B{}
@@ -398,18 +384,7 @@ func bindMorph[P, C any, K, FK Key](out *Many[P, C, K], kind Predicate[C], forei
 		panic("orm: conflicting polymorphic declaration")
 	}
 	out.fetch = func(ctx context.Context, db *gorm.DB, parents []P, nested childPlan[C]) error {
-		grouped, err := matches(ctx, db, parents, out.key, foreign, nested, kind)
-		if err != nil {
-			return err
-		}
-		for i := range parents {
-			rows := grouped[asForeign(*out.key.ref(&parents[i]))]
-			if rows == nil {
-				rows = []C{}
-			}
-			out.assign(&parents[i], rows)
-		}
-		return nil
+		return loadChildren(ctx, db, parents, nested, out, foreign, asForeign, kind)
 	}
 }
 

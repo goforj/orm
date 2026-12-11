@@ -77,7 +77,7 @@ func limitedLinks[A, B, J any, AK, BK Key](ctx context.Context, db *gorm.DB, par
 	}
 	targets = targets.Clauses(clause.Select{Columns: columns})
 	join := "JOIN (?) AS orm_targets ON ? = ?"
-	if len(scope.where) == 0 && !target.table.hidesDeleted(db) {
+	if !target.table.filtersTargets(db, scope) {
 		// Retain dangling links for the ordinary missing-target check.
 		join = "LEFT " + join
 	}

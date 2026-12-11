@@ -99,6 +99,11 @@ func (p preloadPath[P, C, Q]) scoped(s loadScope) Relation[P] {
 	return p
 }
 
+// filtersTargets distinguishes a hidden record from a dangling foreign key.
+func (t *layout[M]) filtersTargets(db *gorm.DB, scope loadScope) bool {
+	return len(scope.where) > 0 || t.hidesDeleted(db)
+}
+
 // scopePredicates binds each child condition to its target layout.
 func scopePredicates[M any](db *gorm.DB, t *layout[M], s loadScope) []Predicate[M] {
 	var out []Predicate[M]
@@ -163,7 +168,7 @@ func orderedThrough[A, B, J any, AK, BK Key](ctx context.Context, db *gorm.DB, p
 				}
 				delete(owners, id)
 			}
-			if len(owners) > 0 && len(plan.scope.where) == 0 && !target.table.hidesDeleted(db) {
+			if len(owners) > 0 && !target.table.filtersTargets(db, plan.scope) {
 				return fmt.Errorf("orm: missing join target in %s", target.table.name)
 			}
 		}
