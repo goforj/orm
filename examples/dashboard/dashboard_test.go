@@ -74,6 +74,7 @@ func checkDashboard(t *testing.T, dialect gorm.Dialector) {
 	t.Run("tags", func(t *testing.T) { checkTagQueries(t, openDashboard(t, dialect)) })
 	t.Run("composition", func(t *testing.T) { checkFilterComposition(t, openDashboard(t, dialect)) })
 	t.Run("projection", func(t *testing.T) { checkProjection(t, openDashboard(t, dialect)) })
+	t.Run("branches", func(t *testing.T) { checkQueryBranches(t, openDashboard(t, dialect)) })
 	t.Run("list", func(t *testing.T) { checkList(t, openDashboard(t, dialect)) })
 	t.Run("typed_update", func(t *testing.T) { checkTypedUpdate(t, openDashboard(t, dialect)) })
 	t.Run("update_each", func(t *testing.T) { checkUpdateEach(t, openDashboard(t, dialect)) })

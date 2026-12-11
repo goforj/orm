@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/goforj/orm/examples/dashboard"
@@ -110,5 +111,55 @@ func checkList(t *testing.T, db *gorm.DB) {
 	}
 	if _, err := page.Exists(canceled); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
+	}
+}
+
+// checkQueryBranches exercises concurrent extensions of the same root and child filters.
+func checkQueryBranches(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	if err := db.Exec("INSERT INTO monitors (id,name) VALUES (1,'API'),(2,'API'),(3,'API')").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO checks VALUES (1,1,'up'),(2,1,'down'),(3,2,'up'),(4,2,'down'),(5,3,'up'),(6,3,'down')").Error; err != nil {
+		t.Fatal(err)
+	}
+	monitor := uptime.Monitor{}
+	checks := monitor.WithChecks().Where("id > ?", 0).OrderBy("monitor_id")
+	base := monitor.Query(db).Where("enabled = ?", true).Where("name = ?", "API").Where("id > ?", 0).
+		OrderBy("name").OrderBy("enabled").OrderBy("last_status").With(checks)
+	var workers sync.WaitGroup
+	for i := range 32 {
+		workers.Go(func() {
+			branch := base
+			status := "up"
+			want := [2]int64{1, 2}
+			if i%2 == 0 {
+				branch = branch.Where("id < ?", 3).OrderBy("id")
+			} else {
+				branch = branch.Where("id > ?", 1).OrderByDesc("id")
+				status = "down"
+				want = [2]int64{3, 2}
+			}
+			rows, err := branch.With(monitor.WithChecks().Where("status = ?", status)).All(t.Context())
+			if err != nil || len(rows) != len(want) {
+				t.Errorf("branch %d: %v, %v", i, rows, err)
+				return
+			}
+			for j, row := range rows {
+				if row.ID != want[j] || len(row.Checks) != 1 || row.Checks[0].Status != status || row.Checks[0].MonitorID != row.ID {
+					t.Errorf("branch %d: unexpected row %+v", i, row)
+				}
+			}
+		})
+	}
+	workers.Wait()
+	rows, err := base.All(t.Context())
+	if err != nil || len(rows) != 3 {
+		t.Fatal("base query", rows, err)
+	}
+	for i, row := range rows {
+		if row.ID != int64(i+1) || len(row.Checks) != 2 {
+			t.Fatal("base query inherited branch constraints", row)
+		}
 	}
 }

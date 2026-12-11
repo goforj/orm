@@ -46,6 +46,20 @@ func BenchmarkQuerySetup(b *testing.B) {
 			retainedQuery = uptime.Monitor{}.Query(db).WhereIDs(ids)
 		}
 	})
+	b.Run("compound", func(b *testing.B) {
+		for b.Loop() {
+			retainedQuery = uptime.Monitor{}.Query(db).
+				Where("enabled = ?", true).Where("id > ?", 50).Where("name LIKE ?", "api%").
+				OrderBy("name").OrderByDesc("id").Limit(32)
+		}
+	})
+	b.Run("scoped_checks", func(b *testing.B) {
+		for b.Loop() {
+			checks := uptime.Monitor{}.WithChecks().Where("id > ?", 1).Where("id < ?", 500).
+				OrderBy("monitor_id").OrderByDesc("id")
+			retainedQuery = uptime.Monitor{}.Query(db).With(checks)
+		}
+	})
 	b.Run("page", func(b *testing.B) {
 		for b.Loop() {
 			retainedQuery = uptime.Monitor{}.Query(db).Where("enabled = ?", true).OrderBy("name").Limit(32)

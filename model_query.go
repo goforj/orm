@@ -141,7 +141,7 @@ func (q Query[M, K, Q]) OrderByDesc(column string) Q {
 
 // orderBy keeps sort precedence in call order and preserves independent branches of a query.
 func (q Query[M, K, Q]) orderBy(column string, desc bool) Q {
-	q.order = append(slices.Clone(q.order), clause.OrderByColumn{Column: clause.Column{Name: column}, Desc: desc})
+	q.order = append(slices.Clip(q.order), clause.OrderByColumn{Column: clause.Column{Name: column}, Desc: desc})
 	return q.wrap(q)
 }
 
