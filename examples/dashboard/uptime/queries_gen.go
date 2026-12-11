@@ -27,7 +27,7 @@ func (Check) Query(db *gorm.DB) CheckQuery {
 
 // WithMonitor selects the relationship and any requested descendants.
 func (Check) WithMonitor(children ...orm.Load[Monitor, int64]) orm.Load[Check, int64] {
-	return orm.ParentPath[Check, int64]("Monitor", "monitor_id", Monitor.Query,
+	return orm.InversePath[Check, int64]("Monitor", "monitor_id", "", "", Monitor.Query,
 		func(c *Check) *int64 { return &c.MonitorID },
 		func(m *Check, v *Monitor) { m.Monitor = v }, children...)
 }
@@ -130,7 +130,7 @@ func (Note) Query(db *gorm.DB) NoteQuery {
 
 // WithCheck selects the relationship and any requested descendants.
 func (Note) WithCheck(children ...orm.Load[Check, int64]) orm.Load[Note, int64] {
-	return orm.ParentPath[Note, int64]("Check", "owner_id", Check.Query,
+	return orm.InversePath[Note, int64]("Check", "owner_id", "owner_kind", "check", Check.Query,
 		func(c *Note) *int64 {
 			if c.OwnerKind != "check" {
 				return nil
@@ -147,7 +147,7 @@ func (q NoteQuery) WithCheck(children ...orm.Load[Check, int64]) NoteQuery {
 
 // WithMonitor selects the relationship and any requested descendants.
 func (Note) WithMonitor(children ...orm.Load[Monitor, int64]) orm.Load[Note, int64] {
-	return orm.ParentPath[Note, int64]("Monitor", "owner_id", Monitor.Query,
+	return orm.InversePath[Note, int64]("Monitor", "owner_id", "owner_kind", "monitor", Monitor.Query,
 		func(c *Note) *int64 {
 			if c.OwnerKind != "monitor" {
 				return nil

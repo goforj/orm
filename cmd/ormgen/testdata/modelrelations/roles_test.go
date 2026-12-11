@@ -76,6 +76,21 @@ func TestRoleQueries(t *testing.T) {
 	if err := second.EditFollowing(tx).Attach(ctx, 2); err != nil {
 		t.Fatal(err)
 	}
+	u := User{}
+	networkRoot := u.Query(tx)
+	following := u.WithFollowing(u.WithCreatedTickets().Where("id = ?", 11))
+	if matches, err := networkRoot.WhereHas(following).All(ctx); err != nil || len(matches) != 2 {
+		t.Fatal("nested following", matches, err)
+	}
+	if matches, err := networkRoot.WhereHasAtLeast(u.WithFollowing(), 2).All(ctx); err != nil || len(matches) != 1 || matches[0].ID != 1 {
+		t.Fatal("following minimum", matches, err)
+	}
+	if rows, err := networkRoot.WhereHas(u.WithProfile()).All(ctx); err != nil || len(rows) != 1 || rows[0].ID != 2 {
+		t.Fatal("dependent filter", rows, err)
+	}
+	if rows, err := (Ticket{}).Query(tx).WhereMissing(Ticket{}.WithAssignedTo()).All(ctx); err != nil || len(rows) != 1 || rows[0].ID != 11 {
+		t.Fatal("nullable inverse", rows, err)
+	}
 	counter.count = 0
 	ordered := User{}.WithFollowing(User{}.WithCreatedTickets()).OrderByDesc("id")
 	network, err := User{}.Query(tx.Session(&gorm.Session{Logger: counter})).With(ordered).All(ctx)

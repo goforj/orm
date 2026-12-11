@@ -23,6 +23,7 @@ type Relation[M any] interface {
 type binding[P, C any] struct {
 	table *layout[P]
 	fetch func(context.Context, *gorm.DB, []P, childPlan[C]) error
+	link  relationLink
 }
 
 // slot carries the requested children separately from the store's immutable binding.
@@ -209,7 +210,7 @@ func readKeys[M any, K, I comparable](ctx context.Context, db *gorm.DB, column C
 	}
 	var rows []M
 	for batch := range slices.Chunk(keys, max(1, 256/len(column.table.tieBreakers(column.name)))) {
-		condition := Predicate[M]{column.table, clause.IN{Column: clause.Column{Name: column.name}, Values: batch}}
+		condition := Predicate[M]{owner: column.table, expr: clause.IN{Column: clause.Column{Name: column.name}, Values: batch}}
 		if column.name == "" && column.table.compound != nil {
 			parts := make([]clause.Expression, len(batch))
 			for i, key := range batch {

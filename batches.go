@@ -117,7 +117,7 @@ func (q Query[M, K, Q]) afterRow(row *M) (Predicate[M], error) {
 		}
 		prefix = append(prefix, clause.Eq{Column: term.Column, Value: value})
 	}
-	return Predicate[M]{q.layout, clause.Or(branches...)}, nil
+	return Predicate[M]{owner: q.layout, expr: clause.Or(branches...)}, nil
 }
 
 // afterValue follows the database's default NULL placement for this sort direction.

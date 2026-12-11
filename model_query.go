@@ -55,7 +55,7 @@ func (q Query[M, K, Q]) Where(sql string, args ...any) Q {
 		return q.wrap(q)
 	}
 	if condition := groupedCondition(q.layout.db, sql, slices.Clone(args)); condition != nil {
-		q.Reader = q.Reader.Where(Predicate[M]{q.layout, condition})
+		q.Reader = q.Reader.Where(Predicate[M]{owner: q.layout, expr: condition})
 	}
 	return q.wrap(q)
 }
@@ -269,6 +269,7 @@ func ManyPath[P, C any, K Key, CK comparable, Q interface{ tableHandle() Table[C
 		var record C
 		child := open(record, parent.layout.db).tableHandle()
 		out := Collection(parent, set)
+		out.link = relationLink{local: parent.key.name, remote: column}
 		bindChildren(out, Column[C, K]{child.layout, column, key})
 		return child, out
 	}, paths...)
@@ -282,6 +283,7 @@ func ThroughPath[P, C, J any, K, CK Key, JK comparable, CQ interface{ tableHandl
 		child := open(record, parent.layout.db).tableHandle()
 		join := pivot(link, parent.layout.db).tableHandle()
 		out := Collection(parent, set)
+		out.link = relationLink{local: parent.key.name, remote: child.key.name, pivot: &pivotLink{table: join.layout.name, from: from, to: to, deleted: join.layout.deleted}}
 		through(out, Column[J, K]{join.layout, from, source}, Column[J, CK]{join.layout, to, target}, child.Primary())
 		return child, out
 	}, paths...)
@@ -294,6 +296,7 @@ func MorphManyPath[P, C any, K Key, CK comparable, Q interface{ tableHandle() Ta
 		child := open(record, parent.layout.db).tableHandle()
 		out := Collection(parent, set)
 		filter := Predicate[C]{owner: child.layout, expr: clause.Eq{Column: clause.Column{Name: kindColumn}, Value: kind}}
+		out.link = relationLink{local: parent.key.name, remote: column, targetFilter: filter.expr}
 		bindMorph(out, filter, Column[C, K]{child.layout, column, key}, func(id K) K { return id })
 		return child, out
 	}, paths...)
@@ -305,6 +308,7 @@ func OnePath[P, C any, K Key, CK comparable, Q interface{ tableHandle() Table[C,
 		var record C
 		child := open(record, parent.layout.db).tableHandle()
 		out := Reference(parent, set)
+		out.link = relationLink{local: parent.key.name, remote: column}
 		bindDependent(out, parent.Primary(), Column[C, K]{child.layout, column, key})
 		return child, out
 	}, paths...)
@@ -312,10 +316,29 @@ func OnePath[P, C any, K Key, CK comparable, Q interface{ tableHandle() Table[C,
 
 // ParentPath resolves a foreign key on each child to its parent.
 func ParentPath[C any, CK comparable, P any, K Key, Q interface{ tableHandle() Table[P, K] }](field, column string, open func(P, *gorm.DB) Q, key func(*C) *K, set func(*C, *P), paths ...Load[P, K]) Load[C, CK] {
+	return parentPath[C, CK](field, column, nil, open, key, set, paths...)
+}
+
+// InversePath supplies the owner discriminator needed to filter inverse relationships in SQL.
+// A plain foreign key has an empty kind column and value.
+func InversePath[C any, CK comparable, P any, K Key, Q interface{ tableHandle() Table[P, K] }](field, column, kindColumn, kind string, open func(P, *gorm.DB) Q, key func(*C) *K, set func(*C, *P), paths ...Load[P, K]) Load[C, CK] {
+	link := &relationLink{local: column}
+	if kindColumn != "" {
+		link.ownerFilter = clause.Eq{Column: clause.Column{Name: kindColumn}, Value: kind}
+	}
+	return parentPath[C, CK](field, column, link, open, key, set, paths...)
+}
+
+// parentPath preserves the original loader for bindings generated before inverse filters.
+func parentPath[C any, CK comparable, P any, K Key, Q interface{ tableHandle() Table[P, K] }](field, column string, link *relationLink, open func(P, *gorm.DB) Q, key func(*C) *K, set func(*C, *P), paths ...Load[P, K]) Load[C, CK] {
 	return PreloadField(field, func(child Table[C, CK]) (Table[P, K], NestedRelation[C, P]) {
 		var record P
 		parent := open(record, child.layout.db).tableHandle()
 		out := Reference(child, set)
+		if link != nil {
+			out.link = *link
+			out.link.remote = parent.key.name
+		}
 		bindParent(out, Column[C, K]{child.layout, column, key}, parent.Primary())
 		return parent, out
 	}, paths...)

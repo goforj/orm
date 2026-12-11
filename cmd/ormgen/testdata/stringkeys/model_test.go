@@ -235,6 +235,10 @@ func TestCompoundKeys(t *testing.T) {
 		t.Fatal(order)
 	}
 	device := Device{}
+	linked, err := device.Query(db).WhereHasAtLeast(device.WithLinkedEvents(), 2).All(ctx)
+	if err != nil || len(linked) != 1 || linked[0].ID != "hub-a" {
+		t.Fatal("composite pivot count", linked, err)
+	}
 	limited, err := device.Query(db).With(device.WithLinkedEvents().Limit(1)).ByID(ctx, "hub-a")
 	if err != nil || len(limited.LinkedEvents) != 1 || limited.LinkedEvents[0].ID != second {
 		t.Fatal("composite pivot order", limited, err)
@@ -351,6 +355,12 @@ func TestRetiredDevice(t *testing.T) {
 	}
 	if n, err := q.RestoreWhere(ctx); err == nil || n != 0 {
 		t.Fatal(n, err)
+	}
+	if ok, err := event.Query(db).Where("event_key = ?", eventID).WhereHas(event.WithDevice()).Exists(ctx); err != nil || ok {
+		t.Fatal("filtered on hidden device", ok, err)
+	}
+	if ok, err := event.Query(db.Unscoped()).Where("event_key = ?", eventID).WhereHas(event.WithDevice()).Exists(ctx); err != nil || !ok {
+		t.Fatal("historical device missing", ok, err)
 	}
 	hidden, err := event.Query(db).WithDevice().ByID(ctx, eventID)
 	if err != nil || hidden.Device != nil {
