@@ -27,16 +27,27 @@ for _, monitor := range monitors {
 
 The quick start calls [`RecordCheck`](examples/dashboard/uptime/check.go) to insert each observation and update the monitor's status in one GORM transaction. Both model queries use the callback's `tx`. A failed status update rolls back the observation.
 
-To pause several monitors and clear their last status in one SQL statement, pass their IDs to `Update`:
+### Update by IDs or condition
+
+Declare a struct beside the model with the fields this operation writes. Name it after the model and end the name with `Update`. For example, in the uptime package:
 
 ```go
-err := uptime.Monitor{}.Update(db, monitorIDs...).
-	SetEnabled(false).
-	SetLastStatus("").
-	Exec(ctx)
+type MonitorStatusUpdate struct {
+	LastStatus string
+}
 ```
 
-Each setter selects a field to write. For a nullable field such as `OwnerID`, call `SetOwnerID(nil)` to write SQL NULL. Fields you skip keep their stored values. `Exec` requires at least one ID and one setter, and returns `gorm.ErrRecordNotFound` if none of the IDs match.
+Run `ormgen sync` in model-query mode after changing the declaration. The generator checks the fields against the model and uses its existing column mappings. A struct can embed another local struct by value.
+
+```go
+changes := uptime.MonitorStatusUpdate{LastStatus: ""}
+
+affected, err := uptime.Monitor{}.Query(db).
+	Where("id IN ?", monitorIDs).
+	Update(ctx, changes)
+```
+
+This clears the status of the matching monitors in one SQL statement. Every declared field is written, including zero, false, and nil. Fields absent from the struct keep their stored values. An empty ID slice affects zero rows. Chain `Where` calls to narrow the selection. An unfiltered update or a query with a limit, ordering, or preloads returns an error.
 
 ## API
 

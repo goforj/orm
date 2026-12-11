@@ -32,9 +32,7 @@ func wrongCheckPath(q uptime.Monitor) {
 	q.WithChecks(uptime.Note{}.WithCheck())
 }
 
-// wrongUpdate uses a misspelled setter, a value of the wrong type, and a primary-key setter.
-func wrongUpdate(u *uptime.MonitorUpdate) {
-	u.SetLastStats("up")
-	u.SetEnabled("yes")
-	u.SetID(1)
+// wrongUpdate passes monitor changes to a check query.
+func wrongUpdate(ctx context.Context, q uptime.CheckQuery) {
+	_, _ = q.Update(ctx, uptime.MonitorStatusUpdate{})
 }

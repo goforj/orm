@@ -33,6 +33,7 @@ type model struct {
 	HasRelationships       bool
 	HasTableMethods        bool
 	GenerateRelations      bool
+	Updates                []updateShape
 	Navigations            []field
 	QueryLinks             []queryLink
 	Inferred               []string

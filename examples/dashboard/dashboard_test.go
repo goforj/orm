@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/glebarez/sqlite"
+	"github.com/goforj/orm"
 	"github.com/goforj/orm/examples/dashboard"
 	"github.com/goforj/orm/examples/dashboard/accounts"
 	"github.com/goforj/orm/examples/dashboard/uptime"
@@ -103,8 +104,8 @@ func checkDashboard(t *testing.T, dialect gorm.Dialector) {
 	err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		users := accounts.User{}.Query(tx)
 		monitors := uptime.Monitor{}.Query(tx)
-		must(users.Update(ctx, 1, map[string]any{"name": "temporary owner"}))
-		must(monitors.Update(ctx, 1, map[string]any{"name": "temporary monitor"}))
+		must(users.UpdateByID(ctx, 1, map[string]any{"name": "temporary owner"}))
+		must(monitors.UpdateByID(ctx, 1, map[string]any{"name": "temporary monitor"}))
 		rows, err := dashboard.Monitors(ctx, tx, 1)
 		must(err)
 		if len(rows) != 1 || rows[0].Owner == nil || rows[0].Owner.Name != "temporary owner" || rows[0].Monitor.Name != "temporary monitor" || len(rows[0].Monitor.Checks) != 2 {
@@ -202,11 +203,11 @@ func checkModelFilters(t *testing.T, db *gorm.DB) {
 	if err := active.Delete(ctx, 2); err == nil {
 		t.Fatal("scoped delete ignored filter")
 	}
-	if err := active.Update(ctx, 2, map[string]any{"enabled": true}); err == nil {
+	if err := active.UpdateByID(ctx, 2, map[string]any{"enabled": true}); err == nil {
 		t.Fatal("scoped update ignored filter")
 	}
 	for _, fields := range []map[string]any{nil, {"id": 3}, {"checks": 2}} {
-		if err := root.Update(ctx, 2, fields); err == nil {
+		if err := root.UpdateByID(ctx, 2, fields); err == nil {
 			t.Fatal("accepted invalid update", fields)
 		}
 	}
@@ -290,13 +291,10 @@ func checkTypedUpdate(t *testing.T, db *gorm.DB) {
 		t.Fatal(err)
 	}
 	q := uptime.Monitor{}.Query(db)
-	ids := []int64{1, 2, 404}
-	monitor := uptime.Monitor{}
-	update := monitor.Update(db, ids...).SetLastStatus("").SetEnabled(false)
-	update.SetOwnerID(nil)
-	ids[0] = 3
-	if err := update.Exec(ctx); err != nil {
-		t.Fatal(err)
+	changes := uptime.MonitorMaintenanceUpdate{}
+	n, err := q.Where("id IN ?", []int64{1, 2, 3, 404}).Where("name <> ?", "Web").Update(ctx, changes)
+	if err != nil || n != 2 {
+		t.Fatal(n, err)
 	}
 	if writes != 1 {
 		t.Fatalf("bulk update issued %d updates", writes)
@@ -313,15 +311,35 @@ func checkTypedUpdate(t *testing.T, db *gorm.DB) {
 	if m := rows[2]; m.Name != "Web" || !m.Enabled || m.OwnerID == nil || *m.OwnerID != 1 || m.LastStatus != "up" {
 		t.Fatal(m)
 	}
-	for _, err := range []error{monitor.Update(db).SetEnabled(false).Exec(ctx), monitor.Update(db, 1).Exec(ctx)} {
-		if err == nil {
-			t.Fatal("accepted an empty or scoped update")
+	selected := q.Where("id = ?", 3)
+	for _, bad := range []uptime.MonitorQuery{q, q.Where(" "), selected.Limit(1), selected.OrderBy("id"), selected.WithChecks()} {
+		if _, err := bad.Update(ctx, changes); err == nil {
+			t.Fatal("invalid write scope")
+		}
+	}
+	var missing *uptime.MonitorMaintenanceUpdate
+	type unsynced struct {
+		*uptime.MonitorStatusUpdate
+		NewField string
+	}
+	for _, v := range []orm.Changes[uptime.Monitor]{nil, missing, unsynced{}} {
+		if _, err := selected.Update(ctx, v); err == nil {
+			t.Fatal("missing update value")
 		}
 	}
 	if writes != 1 {
-		t.Fatalf("invalid update issued SQL: %d updates", writes)
+		t.Fatalf("invalid update executed SQL: %d statements", writes)
 	}
-	if err := monitor.Update(db, 404).SetEnabled(false).Exec(ctx); !errors.Is(err, gorm.ErrRecordNotFound) {
-		t.Fatal(err)
+	for _, ids := range [][]int64{nil, {}, {404}} {
+		if n, err := q.Where("id IN ?", ids).Update(ctx, &changes); err != nil || n != 0 {
+			t.Fatal(n, err)
+		}
 	}
+	claim := q.Where("id = ?", 3).Where("last_status = ?", "up")
+	for _, want := range []int64{1, 0} {
+		if n, err := claim.Update(ctx, uptime.MonitorStatusUpdate{LastStatus: "running"}); err != nil || n != want {
+			t.Fatalf("claim: affected %d, want %d, err %v", n, want, err)
+		}
+	}
+
 }

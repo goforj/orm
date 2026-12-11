@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
+	"strings"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -30,6 +32,9 @@ func Model[M any, K ~int64](db *gorm.DB, name, key string, id func(*M) *K) Table
 
 // Where delegates parameterized SQL conditions to GORM and keeps them on the root query.
 func (q Query[M, K, Q]) Where(sql string, args ...any) Q {
+	if strings.TrimSpace(sql) == "" {
+		return q.wrap(q)
+	}
 	exprs := q.layout.db.Statement.BuildCondition(sql, slices.Clone(args)...)
 	if len(exprs) > 0 {
 		q.Reader = q.Reader.Where(Predicate[M]{q.layout, clause.And(exprs...)})
@@ -59,36 +64,62 @@ func (q Query[M, K, Q]) Limit(n int) Q {
 	return q.wrap(q)
 }
 
-// Update writes the supplied scalar columns for one primary key, including zero and NULL.
-func (q Query[M, K, Q]) Update(ctx context.Context, id K, values map[string]any) error {
-	return q.Table.updateColumns(ctx, []K{id}, values)
+// Changes identifies a generated update projection for M.
+type Changes[M any] interface {
+	// ORMColumns supplies all declared fields, including zero and NULL values.
+	ORMColumns(*M) map[string]any
 }
 
-// Update collects the fields chosen by a generated model update until Exec.
-type Update[M any, K ~int64] struct {
-	table  Table[M, K]
-	ids    []K
-	values map[string]any
+// MapUpdate records the exact struct types accepted by the generated model query.
+// An unsynced struct embedding another update must not silently write only its embedded fields.
+func MapUpdate[T Changes[M], M any, K ~int64](t Table[M, K]) {
+	t.layout.updates = append(t.layout.updates, reflect.TypeFor[T]())
 }
 
-// NewUpdate binds a generated update to its target IDs and connection.
-func NewUpdate[M any, K ~int64](table Table[M, K], ids ...K) Update[M, K] {
-	return Update[M, K]{table: table, ids: slices.Clone(ids), values: make(map[string]any)}
-}
-
-// SetColumn records the latest value from a generated field setter.
-func (u *Update[M, K]) SetColumn(name string, value any) { u.values[name] = value }
-
-// Exec writes the selected fields in one statement and returns gorm.ErrRecordNotFound if no ID matches.
-func (u *Update[M, K]) Exec(ctx context.Context) error {
-	return u.table.updateColumns(ctx, u.ids, u.values)
-}
-
-// updateColumns validates dynamic and generated writes before executing them on the bound table.
-func (t Table[M, K]) updateColumns(ctx context.Context, ids []K, values map[string]any) error {
-	if len(ids) == 0 {
-		return errors.New("orm: update requires a primary key")
+// Update writes a model projection to rows selected by Where and reports the driver's affected-row count.
+func (q Query[M, K, Q]) Update(ctx context.Context, changes Changes[M]) (int64, error) {
+	if len(q.predicates) == 0 {
+		return 0, errors.New("orm: update requires Where")
 	}
+	if q.limit != nil || len(q.order) > 0 || len(q.includes) > 0 {
+		return 0, errors.New("orm: update does not support Limit, OrderBy or preloads")
+	}
+	v := reflect.ValueOf(changes)
+	if !v.IsValid() || (v.Kind() == reflect.Pointer && v.IsNil()) {
+		return 0, errors.New("orm: missing update struct")
+	}
+	if !slices.Contains(q.layout.updates, reflect.Indirect(v).Type()) {
+		return 0, fmt.Errorf("orm: unmapped update %T; run ormgen sync", changes)
+	}
+	values := changes.ORMColumns(new(M))
+	if err := q.validateColumns(values); err != nil {
+		return 0, err
+	}
+	db, err := q.layout.source(ctx)
+	if err != nil {
+		return 0, err
+	}
+	stmt := db.WithContext(ctx).Table(q.layout.name)
+	for _, p := range q.predicates {
+		if p.owner != q.layout || p.expr == nil {
+			return 0, errors.New("orm: invalid update predicate")
+		}
+		stmt = stmt.Where(p.expr)
+	}
+	result := stmt.Updates(values)
+	return result.RowsAffected, result.Error
+}
+
+// UpdateByID writes dynamic column assignments to a single primary key.
+func (q Query[M, K, Q]) UpdateByID(ctx context.Context, id K, values map[string]any) error {
+	if err := q.validateColumns(values); err != nil {
+		return err
+	}
+	return q.Table.update(ctx, id, values)
+}
+
+// validateColumns prevents empty writes or changes to an unmapped column or primary key.
+func (t Table[M, K]) validateColumns(values map[string]any) error {
 	if len(values) == 0 {
 		return errors.New("orm: update requires a column")
 	}
@@ -97,7 +128,7 @@ func (t Table[M, K]) updateColumns(ctx context.Context, ids []K, values map[stri
 			return fmt.Errorf("orm: invalid update column %q", name)
 		}
 	}
-	return t.update(ctx, ids, values)
+	return nil
 }
 
 // Load selects relationships on a model when composing a query.

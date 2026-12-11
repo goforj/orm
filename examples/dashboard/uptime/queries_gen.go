@@ -3,8 +3,6 @@
 package uptime
 
 import (
-	"context"
-
 	"github.com/goforj/orm"
 	"gorm.io/gorm"
 )
@@ -13,29 +11,6 @@ import (
 type CheckQuery struct {
 	orm.Query[Check, int64, CheckQuery]
 }
-
-// CheckUpdate holds the scalar changes for a single SQL update.
-type CheckUpdate struct{ write orm.Update[Check, int64] }
-
-// Update starts a write against the matching primary keys on this database or transaction.
-func (m Check) Update(db *gorm.DB, ids ...int64) *CheckUpdate {
-	return &CheckUpdate{write: orm.NewUpdate(m.Query(db).Table, ids...)}
-}
-
-// SetMonitorID includes MonitorID in the pending update.
-func (u *CheckUpdate) SetMonitorID(value int64) *CheckUpdate {
-	u.write.SetColumn("monitor_id", value)
-	return u
-}
-
-// SetStatus includes Status in the pending update.
-func (u *CheckUpdate) SetStatus(value string) *CheckUpdate {
-	u.write.SetColumn("status", value)
-	return u
-}
-
-// Exec writes the selected fields in one statement.
-func (u *CheckUpdate) Exec(ctx context.Context) error { return u.write.Exec(ctx) }
 
 // Query starts a table query on the supplied database or transaction.
 func (Check) Query(db *gorm.DB) CheckQuery {
@@ -74,41 +49,6 @@ type MonitorQuery struct {
 	orm.Query[Monitor, int64, MonitorQuery]
 }
 
-// MonitorUpdate holds the scalar changes for a single SQL update.
-type MonitorUpdate struct{ write orm.Update[Monitor, int64] }
-
-// Update starts a write against the matching primary keys on this database or transaction.
-func (m Monitor) Update(db *gorm.DB, ids ...int64) *MonitorUpdate {
-	return &MonitorUpdate{write: orm.NewUpdate(m.Query(db).Table, ids...)}
-}
-
-// SetName includes Name in the pending update.
-func (u *MonitorUpdate) SetName(value string) *MonitorUpdate {
-	u.write.SetColumn("name", value)
-	return u
-}
-
-// SetEnabled includes Enabled in the pending update.
-func (u *MonitorUpdate) SetEnabled(value bool) *MonitorUpdate {
-	u.write.SetColumn("enabled", value)
-	return u
-}
-
-// SetLastStatus includes LastStatus in the pending update.
-func (u *MonitorUpdate) SetLastStatus(value string) *MonitorUpdate {
-	u.write.SetColumn("last_status", value)
-	return u
-}
-
-// SetOwnerID includes OwnerID in the pending update.
-func (u *MonitorUpdate) SetOwnerID(value *int64) *MonitorUpdate {
-	u.write.SetColumn("owner_id", value)
-	return u
-}
-
-// Exec writes the selected fields in one statement.
-func (u *MonitorUpdate) Exec(ctx context.Context) error { return u.write.Exec(ctx) }
-
 // Query starts a table query on the supplied database or transaction.
 func (Monitor) Query(db *gorm.DB) MonitorQuery {
 	t := orm.Model(db, "monitors", "id", func(m *Monitor) *int64 { return &m.ID })
@@ -116,7 +56,23 @@ func (Monitor) Query(db *gorm.DB) MonitorQuery {
 	orm.Field(t, "enabled", func(m *Monitor) *bool { return &m.Enabled })
 	orm.Field(t, "last_status", func(m *Monitor) *string { return &m.LastStatus })
 	orm.Field(t, "owner_id", func(m *Monitor) **int64 { return &m.OwnerID })
+	orm.MapUpdate[MonitorMaintenanceUpdate](t)
+	orm.MapUpdate[MonitorStatusUpdate](t)
 	return orm.Start(t, func(q orm.Query[Monitor, int64, MonitorQuery]) MonitorQuery { return MonitorQuery{q} })
+}
+
+// ORMColumns maps the selected Monitor fields to their database columns.
+func (v MonitorMaintenanceUpdate) ORMColumns(m *Monitor) map[string]any {
+	m.LastStatus = v.LastStatus
+	m.Enabled = v.Enabled
+	m.OwnerID = v.OwnerID
+	return map[string]any{"last_status": m.LastStatus, "enabled": m.Enabled, "owner_id": m.OwnerID}
+}
+
+// ORMColumns maps the selected Monitor fields to their database columns.
+func (v MonitorStatusUpdate) ORMColumns(m *Monitor) map[string]any {
+	m.LastStatus = v.LastStatus
+	return map[string]any{"last_status": m.LastStatus}
 }
 
 // WithChecks selects the relationship and any requested descendants.
@@ -147,35 +103,6 @@ func (q MonitorQuery) WithNotes(children ...orm.Load[Note, int64]) MonitorQuery 
 type NoteQuery struct {
 	orm.Query[Note, int64, NoteQuery]
 }
-
-// NoteUpdate holds the scalar changes for a single SQL update.
-type NoteUpdate struct{ write orm.Update[Note, int64] }
-
-// Update starts a write against the matching primary keys on this database or transaction.
-func (m Note) Update(db *gorm.DB, ids ...int64) *NoteUpdate {
-	return &NoteUpdate{write: orm.NewUpdate(m.Query(db).Table, ids...)}
-}
-
-// SetOwnerID includes OwnerID in the pending update.
-func (u *NoteUpdate) SetOwnerID(value int64) *NoteUpdate {
-	u.write.SetColumn("owner_id", value)
-	return u
-}
-
-// SetOwnerKind includes OwnerKind in the pending update.
-func (u *NoteUpdate) SetOwnerKind(value string) *NoteUpdate {
-	u.write.SetColumn("owner_kind", value)
-	return u
-}
-
-// SetBody includes Body in the pending update.
-func (u *NoteUpdate) SetBody(value string) *NoteUpdate {
-	u.write.SetColumn("body", value)
-	return u
-}
-
-// Exec writes the selected fields in one statement.
-func (u *NoteUpdate) Exec(ctx context.Context) error { return u.write.Exec(ctx) }
 
 // Query starts a table query on the supplied database or transaction.
 func (Note) Query(db *gorm.DB) NoteQuery {

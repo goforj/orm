@@ -3,8 +3,6 @@
 package accounts
 
 import (
-	"context"
-
 	"github.com/goforj/orm"
 	"gorm.io/gorm"
 )
@@ -13,23 +11,6 @@ import (
 type UserQuery struct {
 	orm.Query[User, int64, UserQuery]
 }
-
-// UserUpdate holds the scalar changes for a single SQL update.
-type UserUpdate struct{ write orm.Update[User, int64] }
-
-// Update starts a write against the matching primary keys on this database or transaction.
-func (m User) Update(db *gorm.DB, ids ...int64) *UserUpdate {
-	return &UserUpdate{write: orm.NewUpdate(m.Query(db).Table, ids...)}
-}
-
-// SetName includes Name in the pending update.
-func (u *UserUpdate) SetName(value string) *UserUpdate {
-	u.write.SetColumn("name", value)
-	return u
-}
-
-// Exec writes the selected fields in one statement.
-func (u *UserUpdate) Exec(ctx context.Context) error { return u.write.Exec(ctx) }
 
 // Query starts a table query on the supplied database or transaction.
 func (User) Query(db *gorm.DB) UserQuery {

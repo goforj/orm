@@ -24,3 +24,13 @@ func (Monitor) Relationships(r orm.Relationships) {
 	r.HasMany(Check{}.MonitorID)
 	r.MorphMany(Note{}.OwnerID, Note{}.OwnerKind, "monitor")
 }
+
+// MonitorStatusUpdate records an observation's status, including the empty status.
+type MonitorStatusUpdate struct{ LastStatus string }
+
+// MonitorMaintenanceUpdate changes the status, enabled flag and owner together.
+type MonitorMaintenanceUpdate struct {
+	MonitorStatusUpdate
+	Enabled bool
+	OwnerID *int64
+}

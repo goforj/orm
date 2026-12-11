@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 
 	"gorm.io/gorm"
@@ -52,11 +53,12 @@ type columnMap[M any] struct {
 
 // layout is assembled once when the generated store is constructed.
 type layout[M any] struct {
-	db     *gorm.DB
-	name   string
-	cols   []columnMap[M]
-	source Source
-	store  *Source
+	db      *gorm.DB
+	name    string
+	cols    []columnMap[M]
+	updates []reflect.Type
+	source  Source
+	store   *Source
 }
 
 // hasColumn checks caller-supplied SQL names against the model's scalar mapping.
@@ -318,16 +320,16 @@ func (t Table[M, K]) Update(ctx context.Context, id K, first Assignment[M], more
 		}
 		values[a.name] = a.value
 	}
-	return t.update(ctx, []K{id}, values)
+	return t.update(ctx, id, values)
 }
 
-// update applies validated assignments to matching primary keys in one SQL statement.
-func (t Table[M, K]) update(ctx context.Context, ids []K, values map[string]any) error {
+// update applies the validated assignments to one primary key.
+func (t Table[M, K]) update(ctx context.Context, id K, values map[string]any) error {
 	db, err := t.keySource(ctx)
 	if err != nil {
 		return err
 	}
-	return affected(db.WithContext(ctx).Table(t.layout.name).Where("? IN ?", clause.Column{Name: t.key.name}, ids).Updates(values))
+	return affected(db.WithContext(ctx).Table(t.layout.name).Where(t.key.Eq(id).expr).Updates(values))
 }
 
 // Delete permanently removes one row, subject to database foreign key constraints.

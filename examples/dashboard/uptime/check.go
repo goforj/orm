@@ -33,6 +33,10 @@ func RecordCheck(ctx context.Context, db *gorm.DB, monitorID int64, status strin
 		if err := check.Query(tx).Insert(ctx, &check); err != nil {
 			return err
 		}
-		return Monitor{}.Update(tx, monitorID).SetLastStatus(status).Exec(ctx)
+		n, err := (Monitor{}).Query(tx).Where("id = ?", monitorID).Update(ctx, MonitorStatusUpdate{LastStatus: status})
+		if err == nil && n == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		return err
 	})
 }
