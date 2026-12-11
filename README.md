@@ -100,6 +100,24 @@ rows, err := alerts.Where("id IN (?)", late).All(ctx)
 
 The subquery runs inside the root SELECT with its parameters bound. Reuse `alerts.Update(ctx, changes)` to update all matching monitors for that owner. `Where("id IN ?", ids)` matches zero records for an empty ID slice. Use `Where("owner_id IS NULL")` to select unassigned records.
 
+A reusable scope can be an ordinary Go function. Accept the generated query so the caller keeps its owner filter and transaction.
+
+```go
+func alerts(q uptime.MonitorQuery, excluded []int64) uptime.MonitorQuery {
+	return q.WhereIn("last_status", []string{"down", "late"}).
+		WhereNotIn("id", excluded)
+}
+```
+
+```go
+owned := uptime.Monitor{}.Query(db).Where("owner_id = ?", ownerID)
+rows, err := alerts(owned, excludedIDs).WithChecks().All(ctx)
+```
+
+`WhereIn` and `WhereNotIn` check the mapped column name and accept a slice. An empty inclusion matches nothing. An empty exclusion leaves the query unchanged and cannot authorize an unfiltered update or delete. Nonempty lists use SQL NULL semantics. In particular, a NULL in a `NOT IN` list can prevent every row from matching.
+
+Use `Where("id BETWEEN ? AND ?", low, high)` for ranges and `Where("name LIKE ? OR last_status LIKE ?", pattern, pattern)` to group search terms. The [dashboard filter](examples/dashboard/dashboard.go) treats a nil status slice as an omitted filter and an explicitly empty slice as no matches.
+
 ### Filter by related records
 
 Use the same typed paths for relationship filters and eager loads. The query below selects monitors with at least two failed checks and then loads only those failed checks.

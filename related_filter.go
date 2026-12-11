@@ -36,8 +36,7 @@ func (q Query[M, K, Q]) WhereMissing(path Load[M, K]) Q {
 // WhereHasAtLeast requires a positive number of matching immediate children.
 func (q Query[M, K, Q]) WhereHasAtLeast(path Load[M, K], minimum int) Q {
 	if minimum < 1 {
-		q.Reader = q.Reader.Where(Predicate[M]{owner: q.layout, err: errors.New("orm: relationship minimum must be positive")})
-		return q.wrap(q)
+		return q.condition(nil, errors.New("orm: relationship minimum must be positive"))
 	}
 	return q.related(path, minimum)
 }
@@ -48,9 +47,7 @@ func (q Query[M, K, Q]) related(path Load[M, K], minimum int) Q {
 	if path != nil {
 		edge = path(q.Table)
 	}
-	expr, err := relatedCondition(q.layout.db, q.layout, edge, minimum)
-	q.Reader = q.Reader.Where(Predicate[M]{owner: q.layout, expr: expr, err: err})
-	return q.wrap(q)
+	return q.condition(relatedCondition(q.layout.db, q.layout, edge, minimum))
 }
 
 // filterPath is implemented only by paths with queryable model metadata.
