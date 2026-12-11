@@ -52,7 +52,7 @@ func (t Table[M, K]) insertPostgresChunk(tx *gorm.DB, rows []M, ids []K, columns
 		}
 		for _, c := range t.layout.cols {
 			if c.name != t.key.name && c.behavior != generatedColumn {
-				args = append(args, c.value(&rows[i]))
+				args = append(args, c.insertValue(&rows[i]))
 			}
 		}
 		args = append(args, clause.Column{Name: t.key.name})

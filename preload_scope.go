@@ -151,7 +151,7 @@ func orderedThrough[A, B, J any, AK, BK Key](ctx context.Context, db *gorm.DB, p
 				}
 				delete(owners, id)
 			}
-			if len(owners) > 0 && len(plan.scope.where) == 0 {
+			if len(owners) > 0 && len(plan.scope.where) == 0 && !target.table.hidesDeleted(db) {
 				return fmt.Errorf("orm: missing join target in %s", target.table.name)
 			}
 		}

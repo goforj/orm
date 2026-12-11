@@ -134,3 +134,36 @@ func TestTimeFieldImports(t *testing.T) {
 		}
 	}
 }
+
+// TestLifecycleMarker rejects ambiguous declarations and resolves the marker's import.
+func TestLifecycleMarker(t *testing.T) {
+	for _, tc := range []struct{ pkg, fields, want string }{
+		{"github.com/goforj/orm", "Retired db.DeletedAt", ""},
+		{"github.com/goforj/orm", "A db.DeletedAt; B db.DeletedAt", "multiple soft deletion timestamps"},
+		{"other/orm", "Retired db.DeletedAt", "unsupported"},
+		{"github.com/goforj/orm", "Retired *db.DeletedAt", "unsupported"},
+	} {
+		set := token.NewFileSet()
+		src := "package example\nimport db \"" + tc.pkg + "\"\ntype Item struct{ ID int64; " + tc.fields + " }"
+		file, err := parser.ParseFile(set, "item.go", src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		models, err := inspect(set, file, optionList{"Item=items"}, nil)
+		if tc.want != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatal(tc, err)
+			}
+		} else if err != nil || models[0].Fields[1].Mapper != "SoftDeleteField" {
+			t.Fatal(models, err)
+		} else {
+			update, err := parser.ParseFile(set, "update.go", "package example; import db \"github.com/goforj/orm\"; type ItemRetireUpdate struct{ Retired db.DeletedAt }", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := discoverUpdates(set, update, models); err == nil || !strings.Contains(err.Error(), "not a writable field") {
+				t.Fatal(err)
+			}
+		}
+	}
+}

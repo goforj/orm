@@ -160,7 +160,7 @@ func bindParent[P, C any, K Key](inv *One[C, P], fk Column[C, K], primary Column
 				continue
 			}
 			parents := grouped[*id]
-			if len(parents) == 0 && len(nested.scope.where) > 0 {
+			if len(parents) == 0 && (len(nested.scope.where) > 0 || primary.table.hidesDeleted(db)) {
 				inv.assign(&children[i], nil)
 				continue
 			}
@@ -292,7 +292,7 @@ func through[A, B, J any, AK, BK Key](out *Many[A, B, AK], from Column[J, AK], t
 			children := []B{}
 			for _, link := range links[*out.key.ref(&parents[i])] {
 				rows := targets[*to.ref(&link)]
-				if len(rows) == 0 && len(nested.scope.where) > 0 {
+				if len(rows) == 0 && (len(nested.scope.where) > 0 || target.table.hidesDeleted(db)) {
 					continue
 				}
 				if len(rows) != 1 {

@@ -76,6 +76,9 @@ func (q Query[M, K, Q]) importRows(ctx context.Context, rows []M, conflict Confl
 			}
 		}
 		on := clause.OnConflict{Columns: key, DoNothing: len(conflict.Update) == 0, DoUpdates: clause.AssignmentColumns(conflict.Update)}
+		if len(on.DoUpdates) > 0 && q.layout.hidesDeleted(tx) {
+			on.Where.Exprs = []clause.Expression{clause.Eq{Column: clause.Column{Table: q.layout.name, Name: q.layout.deleted}, Value: nil}}
+		}
 		for i := range rows {
 			if err := q.importRow(tx, &rows[i], on, saved); err != nil {
 				return fmt.Errorf("orm: import row %d: %w", i, err)
@@ -173,7 +176,7 @@ func (q Query[M, K, Q]) importMySQL(table *gorm.DB, values, match map[string]any
 		name := assignment.Column.Name
 		updates[name] = values[name]
 	}
-	return table.Where(match).Updates(updates).Error
+	return q.layout.active(table.Where(match)).Updates(updates).Error
 }
 
 // checkMySQLUnique verifies the complete key before a competing insert can be treated as a match.

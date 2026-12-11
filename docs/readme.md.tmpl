@@ -102,6 +102,32 @@ JSON columns also scaffold as strings. Decode them with `encoding/json` when you
 
 For an existing wire format, give the model field an application-defined type that implements `sql.Scanner` on its pointer receiver and `driver.Valuer` on its value receiver. Model reads and typed updates use those methods. [Length-prefixed binary example](cmd/ormgen/testdata/stringkeys/envelope.go)
 
+### Soft deletion and recovery
+
+To keep deleted rows, change one nullable timestamp field on the model from `*time.Time` to `orm.DeletedAt` and run `ormgen sync`. The field still holds an ordinary `*time.Time`. Existing non-NULL timestamps identify historical rows as soon as the new bindings are used.
+
+```go
+type Device struct {
+	ID      int64
+	Label   string
+	Removed orm.DeletedAt
+}
+```
+
+```go
+devices := Device{}.Query(db)
+if err := devices.Delete(ctx, id); err != nil {
+	return err
+}
+archived, err := (Device{}).Query(db.Unscoped()).ByID(ctx, id)
+if err != nil {
+	return err
+}
+return devices.Restore(ctx, archived.ID)
+```
+
+Normal reads, counts, and preloads return active records. Passing GORM's `db.Unscoped()` includes historical records throughout the selected graph. A child with a deleted parent loads with a nil parent under the normal scope. Use `Where(...).DeleteWhere(ctx)` or `Where(...).RestoreWhere(ctx)` for a filtered batch and its affected count. Both operations use the caller's transaction. Models without the marker use physical deletion. Membership commands such as `Detach` and `Clear` operate directly on join rows. Use the join model’s `Delete` and `Restore` methods when the membership itself needs a deletion history.
+
 ### Insert a batch
 
 For database-generated integer IDs, pass a slice of model values with unset IDs. On success, each element receives its database-generated ID.
