@@ -94,6 +94,14 @@ summaries, err := orm.Project[MonitorSummary](ctx, active.OrderBy("name"))
 
 Use `orm.Value[*int64](ctx, active, "owner_id")` to read the first owner ID. A missing monitor returns `gorm.ErrRecordNotFound`. An existing monitor with a NULL owner returns nil without an error. `Values` and `DistinctValues` return slices. `Sum`, `Avg`, `Min`, and `Max` use the filters before pagination. Use a nullable result type for an aggregate over an empty set.
 
+### Map stored values
+
+Schema discovery maps PostgreSQL and MySQL exact decimals to Go strings so reads preserve the stored precision. On SQLite, use a TEXT column when every decimal digit must round-trip. SQLite can convert numeric text in a NUMERIC column to floating point before the ORM reads it.
+
+JSON columns also scaffold as strings. Decode them with `encoding/json` when you need their contents. A binary column scaffolds as `[]byte`: SQL NULL reads as nil, and a zero-length BLOB reads as an empty slice.
+
+For an existing wire format, give the model field an application-defined type that implements `sql.Scanner` on its pointer receiver and `driver.Valuer` on its value receiver. Model reads and typed updates use those methods. [Length-prefixed binary example](cmd/ormgen/testdata/stringkeys/envelope.go)
+
 ### Insert a batch
 
 For database-generated integer IDs, pass a slice of model values with unset IDs. On success, each element receives its database-generated ID.

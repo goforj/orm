@@ -1,12 +1,15 @@
 package catalog
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/glebarez/sqlite"
 	"github.com/goforj/orm"
@@ -243,5 +246,63 @@ func TestCompoundKeys(t *testing.T) {
 	}
 	if remaining, err := q.ByID(ctx, other); err != nil || remaining.Role != "guest" {
 		t.Fatal(remaining, err)
+	}
+}
+
+// TestSnapshotTypes round-trips the existing wire format, decimal precision, JSON and nullable values.
+func TestSnapshotTypes(t *testing.T) {
+	db := openCatalog(t)
+	ctx := t.Context()
+	q := Snapshot{}.Query(db)
+	table := (Snapshot{}).TableName()
+	const amount = "98765432109876543210.123456789"
+	at := time.Date(2025, 3, 4, 5, 6, 7, 123456000, time.UTC)
+	if err := db.Exec("INSERT INTO "+table+" (amount,payload,encoded,captured) VALUES (?,?,?,?)", amount, `{"seq":1}`, []byte{3, 'o', 'l', 'd'}, at).Error; err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := q.First(ctx)
+	if err != nil || legacy.Amount != amount || legacy.Encoded.Label != "old" || legacy.Retired != nil || legacy.Extra != nil || !legacy.Captured.Equal(at) {
+		t.Fatal(legacy, err)
+	}
+	change := SnapshotContentUpdate{Encoded: Envelope{Label: "new"}, Payload: `{"seq":2}`}
+	if n, err := q.Where("id = ?", legacy.ID).Update(ctx, change); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	var raw []byte
+	if err := db.Table(table).Where("id = ?", legacy.ID).Select("encoded").Row().Scan(&raw); err != nil || !bytes.Equal(raw, []byte{3, 'n', 'e', 'w'}) {
+		t.Fatal(raw, err)
+	}
+	again, err := q.ByID(ctx, legacy.ID)
+	var content struct{ Seq int }
+	if err != nil || again.Amount != amount || json.Unmarshal([]byte(again.Payload), &content) != nil || content.Seq != 2 || again.Encoded.Label != "new" {
+		t.Fatal(again, err)
+	}
+	again.ID = 0
+	again.Extra = []byte{}
+	again.Retired = &at
+	if err := q.Insert(ctx, &again); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := q.ByID(ctx, again.ID)
+	if err != nil || saved.Extra == nil || len(saved.Extra) != 0 || saved.Retired == nil || !saved.Retired.Equal(at) {
+		t.Fatal(saved, err)
+	}
+	rawValues, err := orm.Values[[]byte](ctx, q.OrderBy("id"), "extra")
+	if err != nil || len(rawValues) != 2 || rawValues[0] != nil || rawValues[1] == nil || len(rawValues[1]) != 0 {
+		t.Fatal(rawValues, err)
+	}
+	projected, err := orm.Project[struct{ Extra []byte }](ctx, q.OrderBy("id"))
+	if err != nil || len(projected) != 2 || projected[0].Extra != nil || projected[1].Extra == nil {
+		t.Fatal(projected, err)
+	}
+	again.Encoded.Label = strings.Repeat("x", 256)
+	if err := q.Save(ctx, &again); err == nil || !strings.Contains(err.Error(), "exceeds 255") {
+		t.Fatal("encoding error", err)
+	}
+	if err := db.Table(table).Where("id = ?", legacy.ID).Update("encoded", []byte{4, 'x'}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.ByID(ctx, legacy.ID); err == nil || !strings.Contains(err.Error(), "invalid envelope") {
+		t.Fatal("decoding error", err)
 	}
 }
