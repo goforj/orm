@@ -181,6 +181,17 @@ func bindParent[P, C any, K Key](inv *One[C, P], fk Column[C, K], primary Column
 // matches fetches each distinct key once and stays below driver parameter limits.
 func matches[S, T any, SK, TK Key](ctx context.Context, db *gorm.DB, rows []S, from Column[S, SK], to Column[T, TK], nested childPlan[T], filters ...Predicate[T]) (map[TK][]T, error) {
 	keys := distinctKeys(rows, from.ref)
+	related, err := loadMatches(ctx, db, keys, to, nested, filters...)
+	if err != nil {
+		return nil, err
+	}
+	grouped := make(map[TK][]T, min(len(keys), len(related), keyBatchSize))
+	groupRows(grouped, related, to, len(keys))
+	return grouped, nil
+}
+
+// loadMatches finishes the selected descendants before indexing rows by a primary or foreign key.
+func loadMatches[T any, K Key](ctx context.Context, db *gorm.DB, keys []any, to Column[T, K], nested childPlan[T], filters ...Predicate[T]) ([]T, error) {
 	related, err := readKeys(ctx, db, to, keys, append(filters, scopePredicates(db, to.table, nested.scope)...), nested.scope)
 	if err != nil {
 		return nil, err
@@ -188,9 +199,7 @@ func matches[S, T any, SK, TK Key](ctx context.Context, db *gorm.DB, rows []S, f
 	if err := nested.load(ctx, db, to.table, related); err != nil {
 		return nil, err
 	}
-	grouped := make(map[TK][]T, min(len(keys), len(related), keyBatchSize))
-	groupRows(grouped, related, to, len(keys))
-	return grouped, nil
+	return related, nil
 }
 
 // in shares key matching between explicit scopes and batched relationship reads.
@@ -219,8 +228,11 @@ const keyBatchSize = 256
 
 // distinctKeys collects non-null keys in first-seen order directly into SQL arguments.
 func distinctKeys[M any, K comparable](rows []M, ref func(*M) *K) []any {
-	var keys []any
-	seen := make(map[K]bool)
+	return appendKeys(nil, make(map[K]bool), rows, ref)
+}
+
+// appendKeys keeps one deduplication set across groups without flattening all join records.
+func appendKeys[M any, K comparable](keys []any, seen map[K]bool, rows []M, ref func(*M) *K) []any {
 	for i := range rows {
 		id := ref(&rows[i])
 		if id == nil || seen[*id] {
@@ -337,25 +349,37 @@ func through[A, B, J any, AK, BK Key](out *Many[A, B, AK], from Column[J, AK], t
 		if err != nil {
 			return err
 		}
-		var joins []J
-		for _, group := range links {
-			joins = append(joins, group...)
+		var keys []any
+		seen := make(map[BK]bool)
+		// Visit owners in input order so batch boundaries are independent of map iteration.
+		for i := range parents {
+			group := links[*out.key.ref(&parents[i])]
+			keys = appendKeys(keys, seen, group, to.ref)
 		}
-		targets, err := matches(ctx, db, joins, to, target, nested)
+		related, err := loadMatches(ctx, db, keys, target, nested)
 		if err != nil {
 			return err
 		}
+		targets := indexRows(related, target)
+		if len(targets) != len(related) {
+			return fmt.Errorf("orm: duplicate join target in %s", target.table.name)
+		}
+		filtered := len(nested.scope.where) > 0 || target.table.hidesDeleted(db)
 		for i := range parents {
+			group := links[*out.key.ref(&parents[i])]
 			children := []B{}
-			for _, link := range links[*out.key.ref(&parents[i])] {
-				rows := targets[*to.ref(&link)]
-				if len(rows) == 0 && (len(nested.scope.where) > 0 || target.table.hidesDeleted(db)) {
+			if !filtered {
+				children = make([]B, 0, len(group))
+			}
+			for j := range group {
+				row := targets[*to.ref(&group[j])]
+				if row == nil && filtered {
 					continue
 				}
-				if len(rows) != 1 {
+				if row == nil {
 					return fmt.Errorf("orm: missing join target in %s", target.table.name)
 				}
-				children = append(children, rows[0])
+				children = append(children, *row)
 			}
 			out.assign(&parents[i], children)
 		}

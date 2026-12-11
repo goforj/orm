@@ -398,11 +398,16 @@ func (t Table[M, K]) ByIDs(ctx context.Context, ids []K) (map[K]*M, error) {
 	if err != nil {
 		return nil, err
 	}
+	return indexRows(rows, t.key), nil
+}
+
+// indexRows points into the completed result slice so primary-key lookups need no per-row copies.
+func indexRows[M any, K comparable](rows []M, c Column[M, K]) map[K]*M {
 	found := make(map[K]*M, len(rows))
 	for i := range rows {
-		found[*t.key.ref(&rows[i])] = &rows[i]
+		found[*c.ref(&rows[i])] = &rows[i]
 	}
-	return found, nil
+	return found
 }
 
 // filteredTable binds the mapped table and validates each predicate against its owner.

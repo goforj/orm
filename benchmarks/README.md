@@ -1,6 +1,6 @@
 # Database benchmarks
 
-These benchmarks compare GoForj, native GORM, and handwritten `database/sql` on the same monitor schema. To measure SQLite in memory, run the following command from the repository root.
+These benchmarks compare GoForj, native GORM, and handwritten `database/sql` on the same schema for each workload. To measure SQLite in memory, run the following command from the repository root.
 
 ```sh
 go test -run '^$' -bench BenchmarkDatabase -benchmem -benchtime=160x -count=9 -cpu=1 ./benchmarks
@@ -19,6 +19,18 @@ Each sample starts with 128 monitors and three checks per monitor. All implement
 A single insert supplies four values and reads back the generated ID. Updates alternate the status so each iteration changes the target rows. A page reads 32 monitors in primary-key order. The preload reads the same page plus 96 checks using two queries and attaches the checks to their parents. Each GoForj operation starts through the public model API. Native GORM uses its model API with a warmed schema cache. Handwritten SQL reuses the query text and binds its values on each call.
 
 The insert loop executes 32 inserts in the open transaction. The SQL and native GORM bulk cases use one multi-row INSERT. The GoForj bulk case calls InsertMany and includes the cost of protecting the batch inside the open transaction. The timing columns below are per complete operation.
+
+## Many-to-many reads
+
+Run the membership benchmark to compare loading 300 owners and 1,500 links. The shared case reuses five tags. The unique case loads a different tag for every link. The filtered case returns one tag for 299 owners and an empty slice for the last owner.
+
+```sh
+go test -run Membership -bench BenchmarkMemberships -benchmem -benchtime=40x -count=5 -cpu=1 ./benchmarks
+./scripts/test-postgres -run Membership -bench 'BenchmarkMemberships/db=postgres' -benchmem -benchtime=40x -count=5 -cpu=1 ./benchmarks
+./scripts/test-mysql -run Membership -bench 'BenchmarkMemberships/db=mysql' -benchmem -benchtime=40x -count=5 -cpu=1 ./benchmarks
+```
+
+Each sample uses connection-local temporary tables. The SQL reader uses one left join and reconstructs the collections. GORM uses three reads. GoForj splits key lists into batches of 256, so it uses four reads for shared and filtered tags and nine for unique tags. The fixture gives tags and links the same relative order. A separate GoForj test reverses the pivot order for one owner and checks that the other owners keep their order.
 
 ## Comparing query engines
 
