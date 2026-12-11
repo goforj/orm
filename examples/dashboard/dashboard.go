@@ -17,14 +17,53 @@ type Row struct {
 
 // Monitors returns the first limit monitors with their checks and optional owners.
 func Monitors(ctx context.Context, db *gorm.DB, limit int) ([]Row, error) {
-	monitors, err := uptime.Monitor{}.Query(db).WithChecks().Limit(limit).All(ctx)
+	q := uptime.Monitor{}.Query(db).WithChecks().Limit(limit)
+	return monitorRows(ctx, db, q)
+}
+
+// OwnerFailures groups enabled monitors by the account responsible for investigating them.
+// A nil owner groups monitors with no assigned or available account.
+type OwnerFailures struct {
+	Owner    *accounts.User
+	Monitors []uptime.Monitor
+}
+
+// FailuresByOwner reports the newest failed check per enabled monitor after the supplied check ID.
+// Groups follow the first appearance of each owner in monitor ID order.
+func FailuresByOwner(ctx context.Context, db *gorm.DB, afterCheckID int64) ([]OwnerFailures, error) {
+	m := uptime.Monitor{}
+	failed := m.WithChecks().Where("status = ? AND id > ?", "down", afterCheckID)
+	q := enabled(m.Query(db)).WhereHas(failed).With(failed.OrderByDesc("id").Limit(1))
+	rows, err := monitorRows(ctx, db, q)
 	if err != nil {
 		return nil, err
 	}
-	var ids []int64
-	for _, m := range monitors {
-		if m.OwnerID != nil {
-			ids = append(ids, *m.OwnerID)
+
+	groups := make([]OwnerFailures, 0)
+	// Each lookup in the same ByIDs result shares one pointer per account.
+	index := make(map[*accounts.User]int)
+	for _, row := range rows {
+		i, ok := index[row.Owner]
+		if !ok {
+			i = len(groups)
+			index[row.Owner] = i
+			groups = append(groups, OwnerFailures{Owner: row.Owner})
+		}
+		groups[i].Monitors = append(groups[i].Monitors, row.Monitor)
+	}
+	return groups, nil
+}
+
+// monitorRows keeps the account lookup in the package that owns both views.
+func monitorRows(ctx context.Context, db *gorm.DB, q uptime.MonitorQuery) ([]Row, error) {
+	monitors, err := q.All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]int64, 0, len(monitors))
+	for i := range monitors {
+		if id := monitors[i].OwnerID; id != nil {
+			ids = append(ids, *id)
 		}
 	}
 	owners, err := accounts.User{}.Query(db).ByIDs(ctx, ids)

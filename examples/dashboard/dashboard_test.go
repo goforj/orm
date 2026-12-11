@@ -64,6 +64,7 @@ func openDashboard(t *testing.T, dialect gorm.Dialector) *gorm.DB {
 // checkDashboard exercises the dashboard and transaction workflows against independent schemas.
 func checkDashboard(t *testing.T, dialect gorm.Dialector) {
 	t.Helper()
+	t.Run("owners", func(t *testing.T) { checkOwnerReport(t, openDashboard(t, dialect)) })
 	t.Run("related", func(t *testing.T) { checkRelatedFilters(t, openDashboard(t, dialect)) })
 	t.Run("limits", func(t *testing.T) { checkLimits(t, openDashboard(t, dialect)) })
 	t.Run("deferred", func(t *testing.T) { checkDeferredLoads(t, openDashboard(t, dialect)) })
@@ -195,7 +196,17 @@ func checkDashboard(t *testing.T, dialect gorm.Dialector) {
 	if len(rows) != 1 || rows[0].Owner != nil || selects != 2 {
 		t.Fatal("all-null keys", rows, selects)
 	}
+	must(db.Exec("INSERT INTO checks VALUES (1,1,'down'),(2,2,'down')").Error)
+	selects = 0
+	unassigned, err := dashboard.FailuresByOwner(ctx, db, 0)
+	must(err)
+	if len(unassigned) != 1 || unassigned[0].Owner != nil || len(unassigned[0].Monitors) != 2 || selects != 3 {
+		t.Fatal("unassigned and missing owners", unassigned, selects)
+	}
 	must(db.Exec("DROP TABLE users").Error)
+	if groups, err := dashboard.FailuresByOwner(ctx, db, 0); err == nil || groups != nil {
+		t.Fatal("partial failure report", groups, err)
+	}
 	if rows, err := dashboard.Monitors(ctx, db, 2); err == nil || rows != nil {
 		t.Fatal("failed target", rows, err)
 	}

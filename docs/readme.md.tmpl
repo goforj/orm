@@ -149,6 +149,22 @@ page, err := tagged.OrderBy("name").Limit(20).All(ctx)
 
 `TaggedMonitors` joins tags inside an `EXISTS` condition. Each monitor occupies one place in the outer query. For reports with one result per group, use the same GORM connection or transaction. The dashboard's `TagCounts` report uses a left join to include untagged monitors and a bound `HAVING` condition to select a minimum tag count. [Query and report implementation](examples/dashboard/tags.go)
 
+### Combine models from separate packages
+
+The [dashboard](examples/dashboard/dashboard.go) imports both `uptime` and `accounts`. A monitor stores an optional owner ID, so neither model package imports the other. Both views use the same `monitorRows` function to collect owner IDs and attach users.
+
+```go
+rows, err := dashboard.Monitors(ctx, db, 20)
+if err != nil {
+	return err
+}
+groups, err := dashboard.FailuresByOwner(ctx, db, afterCheckID)
+```
+
+The page includes full check histories. The report groups enabled monitors by owner and shows each monitor’s latest failure after `afterCheckID`, even if a later check succeeded. Monitors with a missing or unassigned account share a group with a nil owner.
+
+`accounts.User{}.Query(db).ByIDs(ctx, ids)` reads each distinct owner once per call. Pass the same transaction to both model queries when they need to see pending changes. The [report test](examples/dashboard/owners_test.go) loads 300 monitors with 300 distinct owners in five reads. One selects monitors, two load checks, and two load users.
+
 ### Summarize related records
 
 Count failed checks for a page of monitors without loading check histories.
