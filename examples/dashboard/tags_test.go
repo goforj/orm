@@ -54,7 +54,7 @@ func checkTagQueries(t *testing.T, db *gorm.DB) {
 	}
 	marker := errors.New("rollback")
 	err = db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec("INSERT INTO monitor_tags VALUES (3,2)").Error; err != nil {
+		if err := tx.Exec("INSERT INTO monitor_tags VALUES (?, ?)", 3, 2).Error; err != nil {
 			return err
 		}
 		n, err := dashboard.TaggedMonitors(tx, "critical").Count(ctx)
@@ -64,6 +64,13 @@ func checkTagQueries(t *testing.T, db *gorm.DB) {
 		if n != 2 {
 			t.Fatalf("transaction saw %d monitors", n)
 		}
+		counts, err := dashboard.TagCounts(ctx, tx, 1)
+		if err != nil {
+			return err
+		}
+		if len(counts) != 3 || counts[2] != (dashboard.TagCount{MonitorID: 3, Tags: 1}) {
+			t.Fatalf("audit omitted uncommitted membership: %+v", counts)
+		}
 		return marker
 	})
 	if !errors.Is(err, marker) {
@@ -72,6 +79,10 @@ func checkTagQueries(t *testing.T, db *gorm.DB) {
 	n, err := dashboard.TaggedMonitors(db, "critical").Count(ctx)
 	if err != nil || n != 1 {
 		t.Fatal(n, err)
+	}
+	counts, err := dashboard.TagCounts(ctx, db, 1)
+	if err != nil || len(counts) != 2 || counts[1].MonitorID != 2 {
+		t.Fatal("audit after rollback", counts, err)
 	}
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()

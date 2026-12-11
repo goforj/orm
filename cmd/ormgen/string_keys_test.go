@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"go/format"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -121,6 +122,7 @@ func checkStringKeys(t *testing.T, d gorm.Dialector) {
 	if err := syncMappings(db, dir, true); err != nil {
 		t.Fatal(err)
 	}
+	checkSnapshotMigration(t, db, dir, prefix+"snapshots")
 	bindings := filepath.Join(dir, "queries_gen.go")
 	first, err := os.ReadFile(bindings)
 	if err != nil {
@@ -141,6 +143,39 @@ func checkStringKeys(t *testing.T, d gorm.Dialector) {
 		t.Fatal(err)
 	}
 	runGeneratedApp(t, dir, d.Name())
+}
+
+// checkSnapshotMigration verifies that sync picks up an app-owned scalar field after an additive migration.
+func checkSnapshotMigration(t *testing.T, db *gorm.DB, dir, table string) {
+	t.Helper()
+	path := filepath.Join(dir, "snapshot.go")
+	src, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.ExecContext(t.Context(), "ALTER TABLE "+table+" ADD COLUMN revision INTEGER NOT NULL DEFAULT 1"); err != nil {
+		t.Fatal(err)
+	}
+	updated := strings.Replace(string(src), "type Snapshot struct {", "type Snapshot struct {\nRevision int64", 1)
+	updated += "\n// IsOriginal reports whether a snapshot has its initial revision.\nfunc (s Snapshot) IsOriginal() bool { return s.Revision == 1 }\n"
+	manual, err := format.Source([]byte(updated))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, manual, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncMappings(db, dir, true); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(after, manual) {
+		t.Fatal("regeneration changed the application model", err)
+	}
 }
 
 // TestKeyDiagnostics reports schema conflicts before creating a model file.
