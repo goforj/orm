@@ -158,13 +158,12 @@ func (q Query[M, K, Q]) importMySQL(table *gorm.DB, values, match map[string]any
 		return err
 	}
 	// A locking read sees the committed winner under MySQL's default repeatable-read isolation.
-	var id K
-	lookup := table.Session(&gorm.Session{}).Where(match).Select(q.key.name).Clauses(clause.Locking{Strength: "UPDATE"}).Take(&id)
-	if errors.Is(lookup.Error, gorm.ErrRecordNotFound) {
+	id, lookupErr := lockedKey[K](table.Session(&gorm.Session{}).Where(match), q.key.name)
+	if errors.Is(lookupErr, gorm.ErrRecordNotFound) {
 		return err
 	}
-	if lookup.Error != nil {
-		return lookup.Error
+	if lookupErr != nil {
+		return lookupErr
 	}
 	if len(columns) == 0 {
 		return nil

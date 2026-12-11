@@ -545,9 +545,16 @@ func (t Table[M, K]) update(ctx context.Context, id K, values map[string]any) er
 		if result.Error != nil || result.RowsAffected > 0 {
 			return result.Error
 		}
-		var key K
-		return scope.Clauses(clause.Locking{Strength: "UPDATE"}).Select(t.key.name).Take(&key).Error
+		_, err := lockedKey[K](scope, t.key.name)
+		return err
 	})
+}
+
+// lockedKey reads a scalar key under a row lock and preserves the missing-row contract for named types.
+func lockedKey[K Key](scope *gorm.DB, column string) (K, error) {
+	var keys []K
+	err := scope.Clauses(clause.Locking{Strength: "UPDATE"}).Limit(1).Pluck(column, &keys).Error
+	return firstRow(keys, err)
 }
 
 // Delete permanently removes one row, subject to database foreign key constraints.
