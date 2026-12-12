@@ -161,32 +161,69 @@ func bindOne[S, T any, K Key](out *One[S, T], from Column[S, K], to Column[T, K]
 		if nested.scope.limited() {
 			return errors.New("orm: preload Limit requires a collection")
 		}
-		grouped, err := matches(ctx, db, rows, from, to, nested)
+		strict := required && !to.table.filtersTargets(db, nested.scope)
+		targets, err := readReferences(ctx, db, relationKeys(rows, from.ref), to, nested, strict)
 		if err != nil {
 			return err
 		}
-		strict := required && !to.table.filtersTargets(db, nested.scope)
 		for i := range rows {
 			id := from.ref(&rows[i])
 			if id == nil {
 				out.assign(&rows[i], nil)
 				continue
 			}
-			targets := grouped[*id]
-			switch len(targets) {
-			case 0:
-				if strict {
-					return fmt.Errorf("orm: required %s.%s parent missing", from.table.name, from.name)
-				}
-				out.assign(&rows[i], nil)
-			case 1:
-				out.assign(&rows[i], &targets[0])
-			default:
+			target, found := targets[*id]
+			if found && target == nil {
 				return fmt.Errorf("orm: expected at most one row matching %s.%s", to.table.name, to.name)
 			}
+			if !found && strict {
+				return fmt.Errorf("orm: required %s.%s parent missing", from.table.name, from.name)
+			}
+			out.assign(&rows[i], target)
 		}
 		return nil
 	}
+}
+
+// readReferences keeps one owned record per key so retaining one parent cannot retain the batch.
+func readReferences[T any, K Key](ctx context.Context, db *gorm.DB, keys []any, to Column[T, K], nested childPlan[T], strict bool) (map[K]*T, error) {
+	// Only required, visible references have one target for every requested key.
+	hint := len(keys)
+	if !strict {
+		hint = min(hint, keyBatchSize)
+	}
+	var targets map[K]*T
+	add := func(row *T) {
+		if targets == nil {
+			targets = make(map[K]*T, hint)
+		}
+		id := *to.ref(row)
+		if _, found := targets[id]; found {
+			// A nil entry preserves duplicate detection in the caller's original key order.
+			targets[id] = nil
+		} else {
+			record := *row
+			targets[id] = &record
+		}
+	}
+	if len(nested.children) == 0 {
+		filters := scopePredicates(db, to.table, nested.scope)
+		err := forKeyBatches(ctx, db, to, keys, filters, nested.scope, func(query *gorm.DB) error {
+			return to.table.scanEach(query, func(row *T) error {
+				add(row)
+				return nil
+			})
+		})
+		return targets, err
+	}
+	rows, err := loadMatches(ctx, db, keys, to, nested)
+	if err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		add(&rows[i])
+	}
+	return targets, nil
 }
 
 // matches fetches each distinct key once and stays below driver parameter limits.
@@ -291,27 +328,44 @@ func appendKeys[M any, K comparable](keys []any, seen map[K]bool, rows []M, ref 
 	return keys
 }
 
-// readKeys splits distinct keys by the number of parameters needed for each identity.
+// readKeys collects every batch before nested relationships load their own keys.
 func readKeys[M any, K comparable](ctx context.Context, db *gorm.DB, column Column[M, K], keys []any, filters []Predicate[M], scope loadScope) ([]M, error) {
+	var rows []M
+	err := forKeyBatches(ctx, db, column, keys, filters, scope, func(query *gorm.DB) error {
+		var err error
+		rows, err = column.table.scanInto(query, rows)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// forKeyBatches keeps parameter limits, filters and ordering common to all key lookups.
+func forKeyBatches[M any, K comparable](ctx context.Context, db *gorm.DB, column Column[M, K], keys []any, filters []Predicate[M], scope loadScope, read func(*gorm.DB) error) error {
 	if len(keys) == 0 {
-		return nil, nil
+		return nil
 	}
 	ps := make([]Predicate[M], len(filters)+1)
 	copy(ps[1:], filters)
-	var rows []M
 	for batch := range slices.Chunk(keys, max(1, keyBatchSize/len(column.table.tieBreakers(column.name)))) {
 		ps[0] = column.in(batch)
+		var query *gorm.DB
 		var err error
 		if scope.limited() {
-			rows, err = readLimited(ctx, db, column, ps, rows, scope)
+			query, err = limitedQuery(ctx, db, column, ps, scope)
 		} else {
-			rows, err = readInto(ctx, db, column.table, column.table.defaultOrder(), ps, rows, scope.order...)
+			query, err = selectRows(ctx, db, column.table, column.table.defaultOrder(), ps, scope.order)
 		}
 		if err != nil {
-			return nil, err
+			return err
+		}
+		if err := read(query); err != nil {
+			return err
 		}
 	}
-	return rows, nil
+	return nil
 }
 
 // groupRows preserves SQL order within each owner's collection.
@@ -367,33 +421,16 @@ const linkCapacity = 8
 func readLinks[A, J any, AK, BK Key](ctx context.Context, db *gorm.DB, parents []A, owner Column[A, AK], from Column[J, AK], to Column[J, BK]) (map[AK][]BK, error) {
 	keys := relationKeys(parents, owner.ref)
 	groups := make(map[AK][]BK, min(len(keys), keyBatchSize))
-	for batch := range slices.Chunk(keys, keyBatchSize) {
-		query, err := selectRows(ctx, db, from.table, from.table.defaultOrder(), []Predicate[J]{from.in(batch)}, nil)
-		if err != nil {
-			return nil, err
-		}
-		if err := scanLinks(query, groups, from, to, linkCapacity); err != nil {
-			return nil, err
-		}
-	}
-	return groups, nil
+	err := forKeyBatches(ctx, db, from, keys, nil, loadScope{}, func(query *gorm.DB) error {
+		return scanLinks(query, groups, from, to, linkCapacity)
+	})
+	return groups, err
 }
 
 // scanLinks decodes the full mapping so custom fields and scan errors behave like ordinary reads.
 func scanLinks[J any, AK, BK Key](query *gorm.DB, groups map[AK][]BK, from Column[J, AK], to Column[J, BK], reserve int) error {
-	rows, err := query.Rows()
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	dest := make([]any, len(from.table.cols))
-	var row, zero J
-	for rows.Next() {
-		row = zero
-		if err := from.table.scanRow(rows, &row, dest); err != nil {
-			return err
-		}
-		source, target := from.ref(&row), to.ref(&row)
+	return from.table.scanEach(query, func(row *J) error {
+		source, target := from.ref(row), to.ref(row)
 		if source == nil || target == nil {
 			return fmt.Errorf("orm: null join key in %s", from.table.name)
 		}
@@ -403,8 +440,8 @@ func scanLinks[J any, AK, BK Key](query *gorm.DB, groups map[AK][]BK, from Colum
 			group = make([]BK, 0, reserve)
 		}
 		groups[owner] = append(group, id)
-	}
-	return rows.Err()
+		return nil
+	})
 }
 
 // through batches both hops and attaches records in join primary-key order.

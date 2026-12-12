@@ -31,8 +31,8 @@ func (t *layout[M]) ranked(db, source *gorm.DB, owner clause.Column, order claus
 		Where(clause.Lte{Column: rank, Value: limit}).Order(clause.OrderByColumn{Column: rank})
 }
 
-// readLimited ranks after applying ownership, visibility and caller filters.
-func readLimited[M any, K comparable](ctx context.Context, db *gorm.DB, owner Column[M, K], filters []Predicate[M], rows []M, scope loadScope) ([]M, error) {
+// limitedQuery ranks after applying ownership, visibility and caller filters.
+func limitedQuery[M any, K comparable](ctx context.Context, db *gorm.DB, owner Column[M, K], filters []Predicate[M], scope loadScope) (*gorm.DB, error) {
 	t := owner.table
 	order, err := t.mappedOrder(t.defaultOrder(), scope.order)
 	if err != nil {
@@ -42,8 +42,7 @@ func readLimited[M any, K comparable](ctx context.Context, db *gorm.DB, owner Co
 	if err != nil {
 		return nil, err
 	}
-	query := t.ranked(db.WithContext(ctx), source, clause.Column{Name: owner.name}, order, *scope.limit)
-	return t.scanInto(query, rows)
+	return t.ranked(db.WithContext(ctx), source, clause.Column{Name: owner.name}, order, *scope.limit), nil
 }
 
 // limitedLinks ranks pivot rows by their matching targets before loading the selected records.

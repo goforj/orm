@@ -578,6 +578,27 @@ func (t *layout[M]) scanRow(rows *sql.Rows, row *M, dest []any) error {
 	return rows.Scan(dest...)
 }
 
+// scanEach reuses a scratch row for consumers that copy the values they need before advancing.
+func (t *layout[M]) scanEach(query *gorm.DB, visit func(*M) error) error {
+	rows, err := query.Rows()
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	dest := make([]any, len(t.cols))
+	var row, zero M
+	for rows.Next() {
+		row = zero
+		if err := t.scanRow(rows, &row, dest); err != nil {
+			return err
+		}
+		if err := visit(&row); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
 // scanRows keeps cursor cleanup, error handling and bounded page growth consistent across result types.
 func scanRows[M any](query *gorm.DB, out []M, scan func(*sql.Rows, *M) error) ([]M, error) {
 	rows, err := query.Rows()
