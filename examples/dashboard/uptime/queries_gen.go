@@ -61,9 +61,9 @@ var ormMappingMonitor = orm.PrepareQuery[MonitorQuery](func(db *gorm.DB) orm.Tab
 	orm.DefaultField(t, "enabled", func(m *Monitor) *bool { return &m.Enabled })
 	orm.DefaultField(t, "last_status", func(m *Monitor) *string { return &m.LastStatus })
 	orm.Field(t, "owner_id", func(m *Monitor) **int64 { return &m.OwnerID })
-	orm.MapUpdate[MonitorEditUpdate](t)
-	orm.MapUpdate[MonitorMaintenanceUpdate](t)
-	orm.MapUpdate[MonitorStatusUpdate](t)
+	orm.MapUpdateInto(t, ormColumnsMonitorEditUpdate)
+	orm.MapUpdateInto(t, ormColumnsMonitorMaintenanceUpdate)
+	orm.MapUpdateInto(t, ormColumnsMonitorStatusUpdate)
 	return t
 })
 
@@ -75,33 +75,52 @@ func (Monitor) Query(db *gorm.DB) MonitorQuery {
 // ORMColumns maps the selected Monitor fields to their database columns.
 func (v MonitorEditUpdate) ORMColumns(m *Monitor) map[string]any {
 	values := map[string]any{}
+	ormColumnsMonitorEditUpdate(v, m, values)
+	return values
+}
 
+// ormColumnsMonitorEditUpdate preserves field selection for shared and per-record updates.
+func ormColumnsMonitorEditUpdate(v MonitorEditUpdate, m *Monitor, values map[string]any) {
 	if v := v.MonitorStatusUpdate; v != nil {
 		m.LastStatus = v.LastStatus
 		values["last_status"] = m.LastStatus
 	}
-
 	if v := v.Assignment; v != nil {
 		m.OwnerID = v.OwnerID
 		values["owner_id"] = m.OwnerID
 		m.Enabled = v.Enabled
 		values["enabled"] = m.Enabled
 	}
-	return values
 }
 
 // ORMColumns maps the selected Monitor fields to their database columns.
 func (v MonitorMaintenanceUpdate) ORMColumns(m *Monitor) map[string]any {
+	values := map[string]any{}
+	ormColumnsMonitorMaintenanceUpdate(v, m, values)
+	return values
+}
+
+// ormColumnsMonitorMaintenanceUpdate preserves field selection for shared and per-record updates.
+func ormColumnsMonitorMaintenanceUpdate(v MonitorMaintenanceUpdate, m *Monitor, values map[string]any) {
 	m.LastStatus = v.MonitorStatusUpdate.LastStatus
+	values["last_status"] = m.LastStatus
 	m.Enabled = v.Enabled
+	values["enabled"] = m.Enabled
 	m.OwnerID = v.OwnerID
-	return map[string]any{"last_status": m.LastStatus, "enabled": m.Enabled, "owner_id": m.OwnerID}
+	values["owner_id"] = m.OwnerID
 }
 
 // ORMColumns maps the selected Monitor fields to their database columns.
 func (v MonitorStatusUpdate) ORMColumns(m *Monitor) map[string]any {
+	values := map[string]any{}
+	ormColumnsMonitorStatusUpdate(v, m, values)
+	return values
+}
+
+// ormColumnsMonitorStatusUpdate preserves field selection for shared and per-record updates.
+func ormColumnsMonitorStatusUpdate(v MonitorStatusUpdate, m *Monitor, values map[string]any) {
 	m.LastStatus = v.LastStatus
-	return map[string]any{"last_status": m.LastStatus}
+	values["last_status"] = m.LastStatus
 }
 
 // WithChecks selects the relationship and any requested descendants.

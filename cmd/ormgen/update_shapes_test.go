@@ -58,6 +58,26 @@ func TestUpdateShapes(t *testing.T) {
 	}
 }
 
+// TestUpdateWriterName leaves existing package declarations intact on regeneration.
+func TestUpdateWriterName(t *testing.T) {
+	set := token.NewFileSet()
+	file, err := parser.ParseFile(set, "model.go", `package things
+var ormColumnsThingEditUpdate = 1
+const ormColumnsThingEditUpdate_ = 2
+type ThingEditUpdate struct{ Count int }
+`, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	models := []model{{Name: "Thing", KeySQL: "id", Fields: []field{{Name: "Count", Kind: "scalar", SQL: "count", Type: "int"}}}}
+	if err := discoverUpdates(set, file, models); err != nil {
+		t.Fatal(err)
+	}
+	if got := models[0].Updates[0].Writer; got != "ormColumnsThingEditUpdate__" {
+		t.Fatal(got)
+	}
+}
+
 // TestUpdatePermissions checks live column metadata before replacing the last valid bindings.
 func TestUpdatePermissions(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"))
@@ -115,7 +135,7 @@ func (Link) TableName() string { return "links" }
 	}
 	bindings := filepath.Join(dir, "queries_gen.go")
 	original := read(bindings)
-	if !strings.Contains(original, "orm.MapUpdate[LinkScoreUpdate]") || !strings.Contains(original, `orm.DefaultField(t, "id",`) {
+	if !strings.Contains(original, "orm.MapUpdateInto(t, ormColumnsLinkScoreUpdate)") || !strings.Contains(original, `orm.DefaultField(t, "id",`) {
 		t.Fatal("defaulted non-key fields omitted")
 	}
 	for _, tc := range []struct{ name, fields string }{

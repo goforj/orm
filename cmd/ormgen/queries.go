@@ -39,8 +39,7 @@ func (link queryLink) KeyExpr() string {
 }
 
 // optionalUpdateTemplate scopes each embedded pointer before reading its fields.
-const optionalUpdateTemplate = `{{define "optional"}}{{range .Optional}}
- if v:=v.{{.Name}};v!=nil{
+const optionalUpdateTemplate = `{{define "optional"}}{{range .Optional}} if v:=v.{{.Name}};v!=nil{
  {{range .Fields}}m.{{.Name}}=v.{{.Selector}}
  values[{{printf "%q" .SQL}}]=m.{{.Name}}
  {{end}}{{template "optional" .}}}
@@ -69,7 +68,7 @@ var ormMapping{{.Name}} = orm.PrepareQuery[{{.Name}}Query](func(db *gorm.DB) orm
 	{{if .KeyParts}}t := orm.CompositeModel(db,{{printf "%q" .SQL}},func(m *{{.Name}}) {{.Key}} { return {{.Key}}{ {{range .KeyParts}}{{.Name}}: m.{{.Name}},{{end}} } },func(k {{.Key}}) []any {return []any{ {{range .KeyParts}}k.{{.Name}},{{end}} } },{{range .KeyParts}}{{printf "%q" .SQL}},{{end}})
 	{{else}}t := orm.Model(db, {{printf "%q" .SQL}},{{printf "%q" .KeySQL}},func(m *{{.Name}})*{{.Key}}{return &m.ID}){{end}}
 	{{range .Fields}}{{if and (eq .Kind "scalar") (or $m.KeyParts (ne .Name "ID"))}}orm.{{or .Mapper "Field"}}(t,{{printf "%q" .SQL}},func(m *{{$m.Name}})*{{.Type}}{return &m.{{.Name}}})
-	{{end}}{{end}}{{range .Updates}}orm.MapUpdate[{{.Name}}](t)
+	{{end}}{{end}}{{range .Updates}}orm.MapUpdateInto(t,{{.Writer}})
  {{end}}return t
 })
 
@@ -80,10 +79,15 @@ func ({{.Name}}) Query(db *gorm.DB) {{.Name}}Query {
 {{range .Updates}}
 // ORMColumns maps the selected {{ $m.Name }} fields to their database columns.
 func(v {{.Name}}) ORMColumns(m *{{$m.Name}}) map[string]any {
- {{range .Fields}}m.{{.Name}}=v.{{.Selector}}
- {{end}}{{if .Optional}}values:={{else}}return {{end}}map[string]any{ {{range .Fields}}{{printf "%q" .SQL}}:m.{{.Name}},{{end}} }{{if .Optional}}
- {{template "optional" .}}return values{{end}}
+ values:=map[string]any{}
+ {{.Writer}}(v,m,values)
+ return values
 }
+// {{.Writer}} preserves field selection for shared and per-record updates.
+func {{.Writer}}(v {{.Name}}, m *{{$m.Name}}, values map[string]any){
+ {{range .Fields}}m.{{.Name}}=v.{{.Selector}}
+ values[{{printf "%q" .SQL}}]=m.{{.Name}}
+ {{end}}{{template "optional" .}}}
 {{end}}{{range .QueryLinks}}{{$name := .Field}}{{$target := .Child}}{{$key := .ChildKey}}{{if .Inverse}}{{$target = .Parent}}{{$key = .ParentKey}}{{end}}
 // With{{$name}} selects the relationship and any requested descendants.
 func ({{$m.Name}}) With{{$name}}(children ...orm.Load[{{$target}},{{$key}}]) orm.Load[{{$m.Name}},{{$m.Key}}] {
