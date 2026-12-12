@@ -283,12 +283,9 @@ func TestScalarBinding(t *testing.T) {
 func TestSingleOwnerTags(t *testing.T) {
 	for _, dialect := range []native.Dialect{native.SQLite, native.Postgres, native.MySQL} {
 		t.Run(string(dialect), func(t *testing.T) {
-			pool := poolFor(t, dialect)
+			pool := tagTables(t, dialect)
 			ctx := t.Context()
 			for _, stmt := range []string{
-				"CREATE TEMPORARY TABLE accounts (id BIGINT PRIMARY KEY, tenant_id BIGINT, name VARCHAR(40), version BIGINT, deleted_at TIMESTAMP NULL)",
-				"CREATE TEMPORARY TABLE tags (id VARCHAR(40) PRIMARY KEY, tenant_id BIGINT, label VARCHAR(40))",
-				"CREATE TEMPORARY TABLE memberships (account_id BIGINT, tag_id VARCHAR(40), PRIMARY KEY(account_id,tag_id))",
 				"INSERT INTO accounts VALUES (1,1,'one',1,NULL),(2,1,'two',1,NULL)",
 				"INSERT INTO tags VALUES ('a',1,'visible'),('b',1,'visible'),('c',2,'hidden'),('d',1,'different owner')",
 				"INSERT INTO memberships VALUES (1,'a'),(1,'b'),(1,'c'),(2,'d')",
@@ -330,6 +327,165 @@ func TestSingleOwnerTags(t *testing.T) {
 				return nil
 			}
 			if _, err := query().WithTags().ByID(ctx, 1); !errors.Is(err, native.ErrScope) {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// tagTables isolates the relationship fixture on one connection on every server.
+func tagTables(t testing.TB, dialect native.Dialect) *sql.DB {
+	t.Helper()
+	pool := poolFor(t, dialect)
+
+	for _, stmt := range []string{
+		"CREATE TEMPORARY TABLE accounts (id BIGINT PRIMARY KEY, tenant_id BIGINT, name VARCHAR(40), version BIGINT, deleted_at TIMESTAMP NULL)",
+		"CREATE TEMPORARY TABLE tags (id VARCHAR(40) PRIMARY KEY, tenant_id BIGINT, label VARCHAR(40))",
+		"CREATE TEMPORARY TABLE memberships (account_id BIGINT, tag_id VARCHAR(40), PRIMARY KEY(account_id,tag_id))",
+	} {
+		if _, err := pool.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return pool
+}
+
+// BenchmarkOwnerPages compares two visible tags per owner with shared and distinct targets.
+func BenchmarkOwnerPages(b *testing.B) {
+	for _, dialect := range []native.Dialect{native.SQLite, native.Postgres, native.MySQL} {
+		b.Run(string(dialect), func(b *testing.B) {
+			for _, shared := range []bool{false, true} {
+				name := "distinct"
+				if shared {
+					name = "shared"
+				}
+				b.Run(name, func(b *testing.B) {
+					pool := tagTables(b, dialect)
+					ctx := b.Context()
+					db := native.Open(pool, native.Config{Dialect: dialect, Policy: tenantPolicy}).Shard("1")
+					const ownerCount = 16
+					tags := []catalog.Tag{}
+					links := []catalog.Membership{}
+					for i := range ownerCount {
+						owner := int64(i + 1)
+						if _, err := pool.Exec(fmt.Sprintf("INSERT INTO accounts VALUES (%d,1,'owner',1,NULL)", owner)); err != nil {
+							b.Fatal(err)
+						}
+						for j := range 128 {
+							id := fmt.Sprintf("tag%04d", i*128+j)
+							if shared {
+								id = fmt.Sprintf("tag%04d", j)
+							}
+							if !shared || i == 0 {
+								tags = append(tags, catalog.Tag{ID: id, TenantID: 1, Label: fmt.Sprintf("%03d", j)})
+							}
+							links = append(links, catalog.Membership{AccountID: owner, TagID: id})
+						}
+					}
+					if err := tags[0].Query(db).InsertMany(ctx, tags); err != nil {
+						b.Fatal(err)
+					}
+					if err := links[0].Query(db).InsertMany(ctx, links); err != nil {
+						b.Fatal(err)
+					}
+					a := catalog.Account{}
+					b.ReportAllocs()
+					for b.Loop() {
+						got, err := a.Query(db).With(a.WithTags().OrderByDesc("label").Limit(2)).All(ctx)
+						if err != nil || len(got) != ownerCount {
+							b.Fatal(err, len(got))
+						}
+						for _, row := range got {
+							if len(row.Tags) != 2 || row.Tags[0].Label != "127" || row.Tags[1].Label != "126" {
+								b.Fatal(row)
+							}
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+// TestOwnerPages exercises shared tags, sparse owners and nested loads on a single connection.
+func TestOwnerPages(t *testing.T) {
+	for _, dialect := range []native.Dialect{native.SQLite, native.Postgres, native.MySQL} {
+		t.Run(string(dialect), func(t *testing.T) {
+			pool := tagTables(t, dialect)
+			ctx := t.Context()
+			for _, stmt := range []string{
+				"INSERT INTO accounts VALUES (1,1,'one',1,NULL),(2,1,'two',1,NULL),(3,1,'three',1,NULL),(4,1,'four',1,NULL)",
+				"INSERT INTO tags VALUES ('a',1,'top'),('b',1,'top'),('c',1,'top'),('d',1,'last'),('e',2,'zzz')",
+				"INSERT INTO memberships VALUES (1,'a'),(1,'b'),(1,'c'),(1,'d'),(1,'e'),(2,'a'),(2,'c'),(2,'d'),(3,'e')",
+			} {
+				if _, err := pool.Exec(stmt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var events []native.Event
+			cfg := native.Config{Dialect: dialect, Policy: tenantPolicy}
+			cfg.Hooks.Observe = func(e native.Event, _ time.Duration, _ error) { events = append(events, e) }
+			owner := catalog.Account{}
+			q := owner.Query(native.Open(pool, cfg).Shard("1")).OrderBy("id")
+			// The nested path records each selected target before the loader copies it to owners.
+			visited := ""
+			model := native.Model[catalog.Membership]{Name: "memberships", Columns: []string{"tag_id"}, Bind: func(m *catalog.Membership, d []any) { d[0] = &m.TagID }}
+			nested := native.Related(&model, "tag_id", func(t *catalog.Tag) *string { return &t.ID }, func(m *catalog.Membership) *string { return &m.TagID }, func(t *catalog.Tag, links []catalog.Membership) {
+				visited += t.ID
+				t.Label = fmt.Sprint(len(links))
+			})
+			page := owner.WithTags(nested).OrderByDesc("label").Limit(2)
+			got, err := q.WhereIDs([]int64{1, 2, 4}).With(page).All(ctx)
+			if err != nil || len(got) != 3 || len(got[0].Tags) != 2 || len(got[1].Tags) != 2 || got[2].Tags != nil {
+				t.Fatal(got, err)
+			}
+			if visited != "abc" || got[0].Tags[0].ID != "a" || got[0].Tags[1].ID != "b" || got[1].Tags[0].ID != "a" || got[1].Tags[1].ID != "c" || got[1].Tags[0].Label != "2" {
+				t.Fatal(visited, got)
+			}
+			if len(events) != 4 || events[2].Table != "tags" || events[2].Rows != 3 {
+				t.Fatalf("unexpected reads %+v", events)
+			}
+			events = nil
+			visited = ""
+			got, err = q.With(page).All(ctx)
+			if err != nil || len(got) != 4 || got[2].Tags != nil || got[3].Tags != nil || visited != "abc" {
+				t.Fatal(visited, got, err)
+			}
+			if len(events) != 4 || events[2].Rows != 4 {
+				t.Fatalf("expected exhausted cursor %+v", events)
+			}
+			events = nil
+			if err := owner.Query(native.Open(pool, cfg).Shard("1")).With(owner.WithTags().Limit(0)).Load(ctx, got); err != nil || got[0].Tags != nil || len(events) != 1 {
+				t.Fatal(got, events, err)
+			}
+			if err := q.WithTags().Each(ctx, func(catalog.Account) error { return nil }); err == nil {
+				t.Fatal("streaming dropped requested paths")
+			}
+			invalid := owner.WithTags(nested.Where("missing = ?", 0)).Limit(2)
+			if got, err := q.With(invalid).All(ctx); err == nil || got != nil {
+				t.Fatal("invalid nested path exposed a partial page", got, err)
+			}
+			blocked := errors.New("read denied")
+			for _, table := range []string{"memberships", "tags"} {
+				cfg.Policy = func(ctx context.Context, r native.Route) ([]native.Constraint, error) {
+					if r.Table == table {
+						return nil, blocked
+					}
+					return tenantPolicy(ctx, r)
+				}
+				scoped := native.Open(pool, cfg).Shard("1")
+				if got, err := owner.Query(scoped).With(page).All(ctx); !errors.Is(err, blocked) || got != nil {
+					t.Fatalf("%s failure exposed a partial page: %v %v", table, got, err)
+				}
+			}
+			cfg.Policy = tenantPolicy
+			cfg.Hooks.Before = func(_ context.Context, _ native.DB, e native.Event) error {
+				if e.Table == "memberships" {
+					return native.ErrScope
+				}
+				return nil
+			}
+			if _, err := owner.Query(native.Open(pool, cfg).Shard("1")).With(page).All(ctx); !errors.Is(err, native.ErrScope) {
 				t.Fatal(err)
 			}
 		})

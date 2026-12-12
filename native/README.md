@@ -66,6 +66,8 @@ rows, err := active.WhereHas(down).
 
 `WhereHas` filters parents. `With` controls which children appear. A limited direct path uses a partitioned window with key tie breakers. `WithChecks()` loads only checks. Add nested paths as arguments. Reuse a base query by value. For models already in memory, call `monitors.WithChecks().Load(ctx, rows)` on an unfiltered root. Under a policy or soft deletion, Load checks the supplied identities. It cannot authenticate arbitrary scalar values supplied by the caller.
 
+A limit on a many-to-many path applies to each parent. The loader adds the target key to break ties. When the two link columns form the primary key and no record or operation hooks need the full results, the loader can stop scanning once every linked parent has a full page. Shared targets load their descendants once per group. A limit of zero clears the relationship without reading the links in this case.
+
 ### Count failures on a page
 
 Use `ProjectWith` when you need a summary for each monitor. Define the result in the caller. The following query reads the first 32 enabled monitors and counts their failed checks in one statement.

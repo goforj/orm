@@ -71,10 +71,16 @@ func (q Query[T]) Inspect(ctx context.Context) (string, int, error) {
 
 // Each streams scalar models on one connection. Returning an error closes the cursor.
 func (q Query[T]) Each(ctx context.Context, visit func(T) error) error {
+	return q.each(ctx, nil, func(row *T) (bool, error) { return true, visit(*row) }, nil)
+}
+
+// each lets the loader release a cursor once all requested pages are full.
+// Only internal link scans can reuse a scratch row. A binding may retain pointers to its own fields.
+func (q Query[T]) each(ctx context.Context, scratch *T, visit func(*T) (bool, error), selected *[]T) error {
 	if q.err != nil {
 		return q.err
 	}
-	if len(q.loads) > 0 {
+	if len(q.loads) > 0 && selected == nil {
 		return errors.New("streaming does not load relationships")
 	}
 	return q.db.run(ctx, q.model.Name, "select", q.lock, false, func(ctx context.Context, d DB, e *Event) error {
@@ -93,20 +99,43 @@ func (q Query[T]) Each(ctx context.Context, visit func(T) error) error {
 		defer rows.Close()
 		dest := make([]any, len(q.model.Columns))
 		for rows.Next() {
-			var row T
-			q.model.Bind(&row, dest)
+			row := scratch
+			if row == nil {
+				row = new(T)
+			} else {
+				var zero T
+				*row = zero
+			}
+			q.model.Bind(row, dest)
 			if err := rows.Scan(dest...); err != nil {
 				return err
 			}
 			e.Rows++
-			if err := visit(row); err != nil {
+			more, err := visit(row)
+			if err != nil {
 				return err
 			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			if !more {
+				break
+			}
 		}
-		return rows.Err()
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if selected != nil && len(*selected) > 0 {
+			for _, load := range q.loads {
+				if err := load.attach(ctx, d, *selected); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	})
 }
 

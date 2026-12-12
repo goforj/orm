@@ -188,7 +188,14 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 	unique := len(join.Keys) == 2 && left != joinRight && slices.Contains(join.Keys, left) && slices.Contains(join.Keys, joinRight)
 	p.link = func(ctx context.Context, d DB, parents []P, q Query[C], limit int) error {
 		hooks := d.cfg.Hooks
-		if len(parents) == 1 && unique && !joinHook && !targetHook && hooks.Before == nil && hooks.After == nil && limit != 0 {
+		direct := unique && !joinHook && !targetHook && hooks.Before == nil && hooks.After == nil
+		if direct && limit == 0 {
+			for i := range parents {
+				set(&parents[i], nil)
+			}
+			return nil
+		}
+		if len(parents) == 1 && direct {
 			linked := join.Query(d).Where(left+" = ?", parent(&parents[0]))
 			if limit > 0 {
 				q = q.stableOrder().Limit(limit)
@@ -209,31 +216,37 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 				ids[i] = parent(&group[i])
 			}
 			linked := join.Query(d).ownedSet(left, ids, false)
-			links, err := linked.All(ctx)
+			owners := make(map[B][]A)
+			var rows []C
+			var err error
+			targets := q
+			if limit > 0 {
+				targets = q.stableOrder()
+			}
+			targets = membership(targets, right, linked, joinRight)
+			if direct && limit > 0 {
+				rows, err = limitedTargets(ctx, linked, targets, owners, limit, source, dest, key)
+			} else {
+				links, linkErr := linked.All(ctx)
+				if linkErr != nil {
+					return linkErr
+				}
+				for i := range links {
+					k := dest(&links[i])
+					owners[k] = append(owners[k], source(&links[i]))
+				}
+				if len(links) > 0 && limit != 0 {
+					rows, err = targets.All(ctx)
+				}
+			}
 			if err != nil {
 				return err
 			}
-			owners := map[B][]A{}
-			for i := range links {
-				k := dest(&links[i])
-				owners[k] = append(owners[k], source(&links[i]))
-			}
-			matches := map[A][]C{}
-			if len(links) > 0 && limit != 0 {
-				// Keep ordering global even when one owner has more targets than the bind budget.
-				targetQuery := q
-				if limit > 0 {
-					targetQuery = q.stableOrder()
-				}
-				rows, err := membership(targetQuery, right, linked, joinRight).All(ctx)
-				if err != nil {
-					return err
-				}
-				for i := range rows {
-					for _, id := range owners[key(&rows[i])] {
-						if limit < 0 || len(matches[id]) < limit {
-							matches[id] = append(matches[id], rows[i])
-						}
+			matches := make(map[A][]C, len(group))
+			for i := range rows {
+				for _, id := range owners[key(&rows[i])] {
+					if limit < 0 || len(matches[id]) < limit {
+						matches[id] = append(matches[id], rows[i])
 					}
 				}
 			}
@@ -244,4 +257,39 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 		return nil
 	}
 	return p
+}
+
+// limitedTargets retains each visible target once, even when several owners need it.
+// Scanning stops only when every linked owner has a full page. A hidden target can
+// leave its owner under the limit, in which case the cursor runs to exhaustion.
+func limitedTargets[J, C any, A, B comparable](ctx context.Context, linked Query[J], q Query[C], owners map[B][]A, limit int, source func(*J) A, dest func(*J) B, key func(*C) B) ([]C, error) {
+	remaining := make(map[A]int)
+	err := linked.each(ctx, new(J), func(link *J) (bool, error) {
+		id, owner := dest(link), source(link)
+		owners[id] = append(owners[id], owner)
+		remaining[owner] = limit
+		return true, nil
+	}, nil)
+	if err != nil || len(owners) == 0 {
+		return nil, err
+	}
+	var selected []C
+	err = q.each(ctx, nil, func(row *C) (bool, error) {
+		keep := false
+		for _, owner := range owners[key(row)] {
+			if n := remaining[owner]; n > 0 {
+				keep = true
+				if n == 1 {
+					delete(remaining, owner)
+				} else {
+					remaining[owner] = n - 1
+				}
+			}
+		}
+		if keep {
+			selected = append(selected, *row)
+		}
+		return len(remaining) > 0, nil
+	}, &selected)
+	return selected, err
 }

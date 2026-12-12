@@ -192,3 +192,21 @@ func TestChildOrder(t *testing.T) {
 		})
 	}
 }
+
+// TestEachBindingOwnership checks that a custom binding can refer to its own scanned fields.
+func TestEachBindingOwnership(t *testing.T) {
+	type record struct {
+		ID  int64
+		Ref *int64
+	}
+	pool := poolFor(t, native.SQLite)
+	if _, err := pool.Exec("INSERT INTO monitors (name,enabled) VALUES ('a',1),('b',1)"); err != nil {
+		t.Fatal(err)
+	}
+	m := native.Model[record]{Name: "monitors", Columns: []string{"id"}, Bind: func(row *record, dest []any) { row.Ref = &row.ID; dest[0] = &row.ID }}
+	var saved []record
+	err := m.Query(native.Open(pool, native.Config{Dialect: native.SQLite})).OrderBy("id").Each(t.Context(), func(row record) error { saved = append(saved, row); return nil })
+	if err != nil || len(saved) != 2 || *saved[0].Ref != saved[0].ID || *saved[1].Ref != saved[1].ID {
+		t.Fatalf("retained rows changed: %+v, %v", saved, err)
+	}
+}

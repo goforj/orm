@@ -85,6 +85,31 @@ On SQLite, median time fell from 1.497 ms to 0.764 ms. Allocated bytes fell from
 go -C native/integration test -run '^$' -bench '^BenchmarkLimitedTags$' -cpu=4 -benchtime=180x .
 ```
 
+### Two tags per account
+
+[BenchmarkOwnerPages](integration/catalog_test.go) requests two tags for each of 16 accounts. Each account has 128 links. In the distinct case the accounts share no tags. In the shared case every account has the same 128 tags.
+
+The loader reads link keys into an index and streams visible tags in the requested order. It closes the cursor when every linked account has two tags. If one account has too few visible tags, the cursor runs to the end. Only selected tags need nested loads. The database still executes the ordered query and the driver can receive more rows than Go scans.
+
+| Database | Tags | Before | After | Bytes per read before | Bytes per read after |
+|---|---|---:|---:|---:|---:|
+| SQLite | Distinct | 3.327 ms | 2.458 ms | 1,069,693 | 509,962 |
+| SQLite | Shared | 1.294 ms | 1.223 ms | 331,584 | 152,453 |
+| PostgreSQL | Distinct | 3.096 ms | 2.734 ms | 973,342 | 478,044 |
+| PostgreSQL | Shared | 1.232 ms | 1.203 ms | 296,718 | 121,567 |
+| MySQL | Distinct | 3.986 ms | 2.818 ms | 1,023,314 | 495,823 |
+| MySQL | Shared | 1.809 ms | 1.896 ms | 316,070 | 138,902 |
+
+The baseline was `171918d`. Each binary ran six samples of 224 reads in alternating order. The table reports medians. Allocated bytes fell by more than half in all six cases. Server latency varied, particularly for shared tags on MySQL. In six longer samples of 768 reads per binary, the MySQL shared case took 2.102 ms before and 2.710 ms after. In 20 alternating pairs of 128 reads, the medians were 1.888 ms before and 1.791 ms after. The new version won 13 pairs. Treat the latency difference for shared MySQL tags as inconclusive.
+
+Run one sample for each database from the repository root.
+
+```sh
+go -C native/integration test -run '^$' -bench '^BenchmarkOwnerPages$/sqlite/' -cpu=4 -benchtime=224x .
+./scripts/test-postgres -run '^$' -bench '^BenchmarkOwnerPages$/postgres/' -cpu=4 -benchtime=224x ./native/integration
+./scripts/test-mysql -run '^$' -bench '^BenchmarkOwnerPages$/mysql/' -cpu=4 -benchtime=224x ./native/integration
+```
+
 ### Scalar key binding
 
 After the main comparison, the generator stopped emitting a key adapter for scalar IDs. A follow-up SQLite run compared two native binaries against the same benchmark fixture, using commit `0908b50` as the baseline. Eight samples per binary alternated in ABBA order with Go 1.27.5, four CPUs and 400 ms per case. The median `select1` allocation count fell from 51 to 49 per lookup. Counts held at 28 for `update1`, 47 for `insert1`, 971 for `insert32_bulk` and 2,133 for `nested32`. The original table retains its measured values. The update case measures a filtered set update. MySQL's additional locking read for `UpdateOne` is outside this comparison.
