@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -212,5 +213,39 @@ func checkModelWrites(t *testing.T, db *gorm.DB, name string) {
 	}
 	if n, err := q.Count(ctx); err != nil || n != 0 {
 		t.Fatal(n, err)
+	}
+}
+
+// TestScopedLookup keeps inherited and grouped conditions on both reads and writes.
+func TestScopedLookup(t *testing.T) {
+	for _, d := range writeDialects(filepath.Join(t.TempDir(), "lookup.db")) {
+		t.Run(d.Name(), func(t *testing.T) {
+			db, table := openCounterTable(t, d)
+			ctx := t.Context()
+			all := counters(db, table)
+			rows := []counter{{Attempts: 1}, {Attempts: 2}, {Attempts: 3}}
+			if err := all.InsertMany(ctx, rows); err != nil {
+				t.Fatal(err)
+			}
+			scoped := counters(db.Where("attempts > ?", 1), table).
+				Where("attempts = ? OR attempts = ?", 1, 2).
+				Where("note IS NULL")
+			for _, i := range []int{0, 2} {
+				if _, err := scoped.ByID(ctx, rows[i].ID); !errors.Is(err, gorm.ErrRecordNotFound) {
+					t.Fatal("escaped filters", i, err)
+				}
+			}
+			if got, err := scoped.ByID(ctx, rows[1].ID); err != nil || got != rows[1] {
+				t.Fatal(got, err)
+			}
+			if n, err := scoped.Add(ctx, "attempts", 10); err != nil || n != 1 {
+				t.Fatal(n, err)
+			}
+			rows[1].Attempts += 10
+			got, err := all.All(ctx)
+			if err != nil || !slices.Equal(got, rows) {
+				t.Fatal(got, err)
+			}
+		})
 	}
 }

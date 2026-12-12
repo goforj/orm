@@ -100,3 +100,34 @@ func BenchmarkKeyFilter(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkLookupFilters measures an ID lookup after composing independent application filters.
+func BenchmarkLookupFilters(b *testing.B) {
+	for _, dialect := range databaseDialects() {
+		b.Run(dialect.Name(), func(b *testing.B) {
+			db, err := gorm.Open(dialect)
+			if err != nil {
+				b.Fatal(err)
+			}
+			pool, err := db.DB()
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.Cleanup(func() { pool.Close() })
+			tx := fixture(b, db)
+			b.ReportAllocs()
+			for b.Loop() {
+				row, err := uptime.Monitor{}.Query(tx).
+					Where("owner_id = ?", 1).
+					Where("enabled = ?", true).
+					Where("last_status = ?", "ready").
+					Where("name LIKE ?", "se%").
+					Where("id > ?", 0).
+					ByID(b.Context(), 1)
+				if err != nil || row.ID != 1 {
+					b.Fatal(row.ID, err)
+				}
+			}
+		})
+	}
+}

@@ -481,16 +481,22 @@ func readSession(ctx context.Context, db *gorm.DB, newDB bool) *gorm.DB {
 // filteredTable binds the mapped table and validates each predicate against its owner.
 func filteredTable[M any](ctx context.Context, db *gorm.DB, t *layout[M], ps []Predicate[M]) (*gorm.DB, error) {
 	query := t.active(readSession(ctx, db, false).Table(t.name))
-	for _, p := range ps {
+	if len(ps) == 0 {
+		return query, nil
+	}
+	// Merge once so each new filter does not copy all preceding expressions.
+	exprs := make([]clause.Expression, len(ps))
+	for i, p := range ps {
 		if p.err != nil {
 			return nil, p.err
 		}
 		if p.owner != t || p.expr == nil {
 			return nil, errors.New("orm: predicate belongs to another table")
 		}
-		query = query.Where(p.expr)
+		// Match GORM Where grouping, including a single OR after an inherited scope.
+		exprs[i] = clause.And(p.expr)
 	}
-	return query, nil
+	return query.Clauses(clause.Where{Exprs: exprs}), nil
 }
 
 // stableOrder gives root reads, keyset cursors and per-owner windows identical tie breakers.
