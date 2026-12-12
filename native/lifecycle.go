@@ -158,9 +158,13 @@ func afterWrite(ctx context.Context, d DB, row any, op string) error {
 	return nil
 }
 
-// Save replaces writable fields of one existing record, including zero and null values.
-// It never inserts a missing key.
-func (q Query[T]) Save(ctx context.Context, row *T) error { return q.record(ctx, row, "update") }
+// Save inserts a record with an unset generated key or replaces an existing row, including zero values.
+func (q Query[T]) Save(ctx context.Context, row *T) error {
+	if row != nil && q.model.ID != nil && *q.model.ID(row) == 0 {
+		return q.Insert(ctx, row)
+	}
+	return q.record(ctx, row, "update")
+}
 
 // DeleteRecord invokes record callbacks for an existing identity within the current scope.
 func (q Query[T]) DeleteRecord(ctx context.Context, row *T) error {

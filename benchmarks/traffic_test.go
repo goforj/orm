@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/goforj/orm/native"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -45,8 +46,22 @@ func newMonitorTraffic(t testing.TB, d gorm.Dialector, api string, connections i
 	query := prepareCounter(name)
 	selectSQL := bindSQL("SELECT id,hits FROM "+name+" WHERE id IN (?,?,?,?,?) ORDER BY id", db.Name() == "postgres")
 	updateSQL := bindSQL("UPDATE "+name+" SET hits=hits+? WHERE id=?", db.Name() == "postgres")
+	var session native.DB
+	var model native.Model[counterRow]
+	if api == "native" {
+		// The native operations below each execute a single statement. Count successful
+		// operations separately because database/sql owns its concrete transaction type.
+		session = native.Open(pool.DB, native.Config{Dialect: native.Dialect(d.Name()), Hooks: native.Hooks{Observe: func(_ native.Event, _ time.Duration, err error) {
+			if err == nil {
+				pool.statements.Add(1)
+			}
+		}}})
+		model = native.Model[counterRow]{Name: name, Columns: []string{"id", "hits"}, Bind: func(r *counterRow, a []any) { a[0], a[1] = &r.ID, &r.Hits }}
+	}
 	traffic.read = func(ids []string) ([]counterRow, error) {
 		switch api {
+		case "native":
+			return model.Query(session).Where("id IN ?", ids).OrderBy("id").All(ctx)
 		case "goforj":
 			return query(db).WhereIDs(ids).All(ctx)
 		case "gorm":
@@ -58,6 +73,20 @@ func newMonitorTraffic(t testing.TB, d gorm.Dialector, api string, connections i
 		}
 	}
 	traffic.record = func(total, bucket string) error {
+		if api == "native" {
+			err := session.Transaction(ctx, func(tx native.DB) error {
+				for _, id := range []string{total, bucket} {
+					if _, err := model.Query(tx).Where("id = ?", id).Add(ctx, "hits", 1); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			if err == nil {
+				pool.commits.Add(1)
+			}
+			return err
+		}
 		return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			for _, id := range []string{total, bucket} {
 				var err error
@@ -195,7 +224,7 @@ func (m *monitorTraffic) verify(t testing.TB, n int) {
 // TestMonitorTraffic exercises partial cycles with more workers than connections.
 func TestMonitorTraffic(t *testing.T) {
 	for _, d := range databaseDialects() {
-		for _, api := range []string{"sql", "gorm", "goforj"} {
+		for _, api := range []string{"sql", "gorm", "goforj", "native"} {
 			t.Run(d.Name()+"/"+api, func(t *testing.T) {
 				m := newMonitorTraffic(t, d, api, 4)
 				m.run(t, 8, 513, nil)
@@ -208,7 +237,7 @@ func TestMonitorTraffic(t *testing.T) {
 // BenchmarkMonitorTraffic measures snapshot reads and atomic failure counts at three pool sizes.
 func BenchmarkMonitorTraffic(b *testing.B) {
 	for _, d := range databaseDialects() {
-		for _, api := range []string{"sql", "gorm", "goforj"} {
+		for _, api := range []string{"sql", "gorm", "goforj", "native"} {
 			for _, size := range [][2]int{{1, 1}, {8, 4}, {8, 8}} {
 				b.Run(fmt.Sprintf("%s/%s/%dw-%dc", d.Name(), api, size[0], size[1]), func(b *testing.B) {
 					m := newMonitorTraffic(b, d, api, size[1])

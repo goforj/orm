@@ -3,9 +3,11 @@ package integration_test
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/goforj/orm/native"
 	"github.com/goforj/orm/native/dashboard"
@@ -241,5 +243,65 @@ func TestExplicitDefaults(t *testing.T) {
 	}
 	if got, err := q.ByID(ctx, a.ID); err != nil || got.Version != 0 {
 		t.Fatal(got, err)
+	}
+}
+
+// TestDeferredPublication keeps caller rows unchanged on a late path failure or panic.
+func TestDeferredPublication(t *testing.T) {
+	pool, db := catalogDB(t)
+	ctx := t.Context()
+	a := catalog.Account{TenantID: 1, Name: "new"}
+	q := a.Query(db)
+	if err := q.Save(ctx, &a); err != nil || a.ID == 0 {
+		t.Fatal(a, err)
+	}
+	a.Tags = []catalog.Tag{{ID: "unchanged"}}
+	page := []catalog.Account{a}
+	if err := q.WithTags().With(a.WithProfile().Where("oops = ?", 0)).Load(ctx, page); err == nil || len(page[0].Tags) != 1 {
+		t.Fatal(page, err)
+	}
+	var success bool
+	db = native.Open(pool, native.Config{Dialect: native.SQLite, Policy: tenantPolicy, Observers: []native.Observer{
+		func(ctx context.Context, _ native.Event) (context.Context, func(native.Event, time.Duration, bool)) {
+			return ctx, func(_ native.Event, _ time.Duration, ok bool) { success = ok }
+		},
+	}, Hooks: native.Hooks{After: func(context.Context, native.DB, native.Event) error { panic("test") }}}).Shard("1")
+	success = true
+	func() {
+		defer func() {
+			if recover() != "test" {
+				t.Fatal("lost panic")
+			}
+		}()
+		_, _ = a.Query(db).WhereID(a.ID).Delete(ctx)
+	}()
+	if success {
+		t.Fatal("recorded a panicked operation as successful")
+	}
+	if _, err := q.ByID(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type encodedTenant struct{ calls int }
+
+// Value simulates a codec which would bind a different tenant if evaluated twice.
+func (v *encodedTenant) Value() (driver.Value, error) { v.calls++; return int64(v.calls), nil }
+
+// TestCheckedBinding pins the exact driver value accepted by the policy.
+func TestCheckedBinding(t *testing.T) {
+	_, db := catalogDB(t)
+	ctx := t.Context()
+	type row struct {
+		ID     int64
+		Tenant encodedTenant
+	}
+	m := native.Model[row]{Name: "accounts", Columns: []string{"id", "tenant_id", "name", "version"}, ID: func(v *row) *int64 { return &v.ID }, Values: func(v *row, args []any) { args[0], args[1], args[2] = &v.Tenant, "encoded", 0 }}
+	r := row{}
+	if err := m.Query(db).Insert(ctx, &r); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := (catalog.Account{}).Query(db).ByID(ctx, r.ID); err != nil || got.TenantID != 1 || r.Tenant.calls != 1 {
+		t.Fatal(got, err, r)
 	}
 }

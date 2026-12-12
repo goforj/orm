@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-
 	"slices"
 	"strconv"
 	"strings"
@@ -327,7 +326,10 @@ func (q Query[T]) scalar(ctx context.Context, exists bool) (int64, error) {
 		e.Rows = n
 		return err
 	})
-	return n, err
+	if err != nil {
+		return 0, err
+	}
+	return n, nil
 }
 
 // Pluck binds a single projected column using the driver's normal conversions.

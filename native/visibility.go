@@ -34,11 +34,12 @@ func (q Query[T]) secure(ctx context.Context, d DB, write bool) (Query[T], error
 			return q, err
 		}
 		q.rules = slices.Clone(rules)
-		for _, r := range q.rules {
+		for i, r := range q.rules {
 			val, err := driver.DefaultParameterConverter.ConvertValue(r.Value)
 			if err != nil || val == nil || !slices.Contains(q.model.Columns, r.Column) {
 				return q, ErrScope
 			}
+			q.rules[i].Value = val
 			q = q.Where(r.Column+" = ?", val)
 		}
 	}
@@ -63,18 +64,17 @@ func (q Query[T]) validateValues(values []any) error {
 		if err != nil {
 			return err
 		}
-		b, err := driver.DefaultParameterConverter.ConvertValue(rule.Value)
-		if err != nil {
-			return err
-		}
-		if !reflect.DeepEqual(a, b) {
+		if !reflect.DeepEqual(a, rule.Value) {
 			return ErrScope
 		}
+		// Execute the checked value even when the input is a stateful driver.Valuer.
+		values[i] = a
 	}
 	if q.model.Deleted != "" {
 		i := slices.Index(q.model.insertColumns(), q.model.Deleted)
 		if i >= 0 {
 			v, err := driver.DefaultParameterConverter.ConvertValue(values[i])
+			values[i] = v
 			if err != nil || v != nil {
 				return ErrScope
 			}

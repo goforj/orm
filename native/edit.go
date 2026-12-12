@@ -2,7 +2,10 @@ package native
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"maps"
+	"reflect"
 	"slices"
 )
 
@@ -13,11 +16,17 @@ type increment int64
 
 // Add applies a signed delta without a read-modify-write race.
 func (q Query[T]) Add(ctx context.Context, column string, delta int64) (int64, error) {
+	if !q.model.numeric(column) {
+		return 0, errors.New("expected numeric column")
+	}
 	return q.modify(ctx, "update", []string{column}, []any{increment(delta)})
 }
 
 // CompareAndSwap increments the revision only when the key, filters and revision all match.
 func (b Bound[T, K, Q]) CompareAndSwap(ctx context.Context, key K, column string, revision int64, change Change[T]) error {
+	if !b.model.numeric(column) {
+		return errors.New("expected numeric revision")
+	}
 	cols, values := change.Assignments(nil)
 	if len(cols) == 0 || len(cols) != len(values) {
 		return errors.New("invalid change")
@@ -65,4 +74,51 @@ func (b Bound[T, K, Q]) UpdateEach(ctx context.Context, edits ...Edit[K, T]) (in
 		return 0, err
 	}
 	return total, nil
+}
+
+// numeric validates counter operations before engines such as SQLite coerce text to zero.
+func (m *Model[T]) numeric(column string) bool {
+	if !m.writable(column) {
+		return false
+	}
+	dest := make([]any, len(m.Columns))
+	m.Bind(new(T), dest)
+	t := reflect.TypeOf(dest[slices.Index(m.Columns, column)])
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t.Kind() >= reflect.Int && t.Kind() <= reflect.Float64
+}
+
+// UpdateColumn applies a single bound value to a mapped field.
+func (q Query[T]) UpdateColumn(ctx context.Context, column string, value any) (int64, error) {
+	return q.modify(ctx, "update", []string{column}, []any{value})
+}
+
+// DeleteWhere applies the model's deletion policy to a caller-filtered set.
+func (q Query[T]) DeleteWhere(ctx context.Context) (int64, error) { return q.Delete(ctx) }
+
+// UpdateByID keeps caller predicates and sorts dynamic assignments for statement reuse.
+func (b Bound[T, K, Q]) UpdateByID(ctx context.Context, id K, values map[string]any) error {
+	if len(values) == 0 {
+		return errors.New("missing assignments")
+	}
+	cols := slices.Sorted(maps.Keys(values))
+	args := make([]any, len(cols))
+	for i, k := range cols {
+		args[i] = values[k]
+	}
+	q := b.byKey(id)
+	n, err := q.modify(ctx, "update", cols, args)
+	if err != nil || n > 0 {
+		return err
+	}
+	if q.db.cfg.Dialect == MySQL {
+		q.db = q.db.Primary()
+		ok, err := q.Exists(ctx)
+		if err != nil || ok {
+			return err
+		}
+	}
+	return sql.ErrNoRows
 }

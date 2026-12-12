@@ -161,3 +161,39 @@ func BenchmarkConcurrentLookup(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkNativeSession isolates callback and preparation costs on a reused caller transaction.
+func BenchmarkNativeSession(b *testing.B) {
+	for _, d := range databaseDialects() {
+		for _, mode := range []string{"plain", "hook", "prepared"} {
+			b.Run(d.Name()+"/"+mode, func(b *testing.B) {
+				tx := writeFixture(b, d)
+				db := nativeSession(tx)
+				if mode == "hook" {
+					pool, err := tx.DB()
+					if err != nil {
+						b.Fatal(err)
+					}
+					db = native.Open(pool, native.Config{Dialect: native.Dialect(d.Name()), Hooks: native.Hooks{Before: func(ctx context.Context, _ native.DB, _ native.Event) error { return ctx.Err() }}}).BindTx(tx.Statement.ConnPool.(*sql.Tx))
+				}
+				run := func(session native.DB) error {
+					b.ReportAllocs()
+					for b.Loop() {
+						m, err := dashboard.Monitor{}.Query(session).ByID(b.Context(), 1)
+						if err != nil || m.ID != 1 {
+							b.Fatal(err, m)
+						}
+					}
+					return nil
+				}
+				if mode == "prepared" {
+					if err := db.Prepared(4, run); err != nil {
+						b.Fatal(err)
+					}
+				} else if err := run(db); err != nil {
+					b.Fatal(err)
+				}
+			})
+		}
+	}
+}

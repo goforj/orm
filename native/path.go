@@ -63,11 +63,13 @@ func (q Query[T]) Load(ctx context.Context, rows []T) error {
 	if err := q.authorizePage(ctx, d, rows); err != nil {
 		return err
 	}
+	pending := slices.Clone(rows)
 	for _, load := range q.loads {
-		if err := load.attach(ctx, d, rows); err != nil {
+		if err := load.attach(ctx, d, pending); err != nil {
 			return err
 		}
 	}
+	copy(rows, pending)
 	return nil
 }
 
