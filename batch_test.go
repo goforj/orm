@@ -2,6 +2,7 @@ package orm_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -285,15 +286,6 @@ func TestMySQLBatchPreparation(t *testing.T) {
 	if err := tx.Exec("CREATE TEMPORARY TABLE checks (id BIGINT AUTO_INCREMENT PRIMARY KEY, monitor_id BIGINT NOT NULL, status VARCHAR(64) NOT NULL)").Error; err != nil {
 		t.Fatal(err)
 	}
-	// Session counters include only commands executed on the transaction's connection.
-	counter := func(name string) int {
-		var label string
-		var n int
-		if err := tx.Raw("SHOW SESSION STATUS LIKE '"+name+"'").Row().Scan(&label, &n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
 	calls := 0
 	if err := db.Callback().Create().Before("gorm:create").Register("batch:pool", func(current *gorm.DB) {
 		calls++
@@ -305,13 +297,15 @@ func TestMySQLBatchPreparation(t *testing.T) {
 	}
 	q := uptime.Check{}.Query(tx)
 	rows := make([]uptime.Check, 32)
-	prepared, executed, closed := counter("Com_stmt_prepare"), counter("Com_stmt_execute"), counter("Com_stmt_close")
+	prepared := mysqlCommands(t, tx, "Com_stmt_prepare")
+	executed := mysqlCommands(t, tx, "Com_stmt_execute")
+	closed := mysqlCommands(t, tx, "Com_stmt_close")
 	if err := q.InsertMany(t.Context(), rows); err != nil {
 		t.Fatal(err)
 	}
-	prepared = counter("Com_stmt_prepare") - prepared
-	executed = counter("Com_stmt_execute") - executed
-	closed = counter("Com_stmt_close") - closed
+	prepared = mysqlCommands(t, tx, "Com_stmt_prepare") - prepared
+	executed = mysqlCommands(t, tx, "Com_stmt_execute") - executed
+	closed = mysqlCommands(t, tx, "Com_stmt_close") - closed
 	t.Logf("prepared=%d executed=%d closed=%d", prepared, executed, closed)
 	if prepared != 1 || executed != len(rows) || closed != 1 || calls != len(rows) {
 		t.Fatalf("expected one reusable insert with a callback per row, got %d callbacks", calls)
@@ -438,5 +432,84 @@ func checkCanceledImport(t *testing.T, db *gorm.DB) {
 				t.Fatalf("committed %d canceled rows, err %v", n, err)
 			}
 		})
+	}
+}
+
+// mysqlCommands observes only statements on this transaction's connection.
+func mysqlCommands(t *testing.T, tx *gorm.DB, name string) int {
+	t.Helper()
+	var label string
+	var n int
+	if err := tx.Raw("SHOW SESSION STATUS LIKE '"+name+"'").Row().Scan(&label, &n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// TestMySQLImportPreparation checks the preparation budget and pool visibility inside a caller transaction.
+func TestMySQLImportPreparation(t *testing.T) {
+	dsn := os.Getenv("ORM_MYSQL_DSN")
+	if dsn == "" {
+		t.Skip("requires MySQL")
+	}
+	db, name := openImportTable(t, mysql.Open(dsn))
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx := db.Begin()
+	if tx.Error != nil {
+		t.Fatal(tx.Error)
+	}
+	defer tx.Rollback()
+	q := items(tx, name)
+	rows := make([]item, 32)
+	for i := range rows {
+		n := fmt.Sprint(i)
+		rows[i] = item{Source: "src", Name: n, Label: n}
+	}
+	if err := q.InsertDirect(t.Context(), rows); err != nil {
+		t.Fatal(err)
+	}
+	for i := range rows {
+		rows[i].Revision = 1
+	}
+	updates := 0
+	if err := db.Callback().Update().Before("gorm:update").Register("import:pool", func(current *gorm.DB) {
+		updates++
+		if got, err := current.DB(); err != nil || got != pool {
+			t.Fatal("lost active pool", err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	prepared, closed := mysqlCommands(t, tx, "Com_stmt_prepare"), mysqlCommands(t, tx, "Com_stmt_close")
+	conflict := orm.Conflict{Columns: []string{"source", "name"}, Update: []string{"revision"}}
+	if err := q.UpsertMany(t.Context(), rows, conflict); err != nil {
+		t.Fatal(err)
+	}
+	prepared = mysqlCommands(t, tx, "Com_stmt_prepare") - prepared
+	closed = mysqlCommands(t, tx, "Com_stmt_close") - closed
+	// Index discovery can add a third prepare depending on the driver's interpolation setting.
+	if prepared < 2 || prepared > 3 || closed != prepared || updates != len(rows) {
+		t.Fatalf("prepared=%d closed=%d callbacks=%d", prepared, closed, updates)
+	}
+	// A different unique index rejects the second input after the first update succeeded.
+	rows[0].Revision = 2
+	rows[1].Name = "unrelated"
+	prepared, closed = mysqlCommands(t, tx, "Com_stmt_prepare"), mysqlCommands(t, tx, "Com_stmt_close")
+	if err := q.UpsertMany(t.Context(), rows[:2], conflict); err == nil {
+		t.Fatal("accepted unrelated duplicate")
+	}
+	prepared = mysqlCommands(t, tx, "Com_stmt_prepare") - prepared
+	closed = mysqlCommands(t, tx, "Com_stmt_close") - closed
+	if prepared < 2 || closed != prepared {
+		t.Fatal("leaked statement after rollback", prepared, closed)
+	}
+	if _, ok := tx.Statement.ConnPool.(*sql.Tx); !ok {
+		t.Fatal("changed caller's connection")
+	}
+	if n, err := q.Where("revision = ?", 1).Count(t.Context()); err != nil || n != int64(len(rows)) {
+		t.Fatal(n, err)
 	}
 }

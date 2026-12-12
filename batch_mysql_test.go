@@ -44,7 +44,7 @@ func TestBatchStatement(t *testing.T) {
 	if _, err := b.ExecContext(ctx, insert, 1); err != nil {
 		t.Fatal(err)
 	}
-	if b.stmt == nil {
+	if b.insert.stmt == nil {
 		t.Fatal("expected prepared insert")
 	}
 	if _, err := b.ExecContext(ctx, "INSERT INTO entries (value) VALUES (? + 1)", 1); err != nil {
@@ -67,8 +67,27 @@ func TestBatchStatement(t *testing.T) {
 	if _, err := fallback.ExecContext(ctx, insert, 3); err != nil {
 		t.Fatal(err)
 	}
-	if fallback.stmt != nil {
+	if fallback.insert.stmt != nil {
 		t.Fatal("retried preparation")
+	}
+	const update = "UPDATE entries SET value=value+? WHERE id=?"
+	if _, err := b.ExecContext(ctx, update, 10, 1); err != nil {
+		t.Fatal(err)
+	}
+	b.update = new(mysqlStatement)
+	if _, err := b.ExecContext(ctx, update, 10, 2); err != nil || b.update.stmt == nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ExecContext(ctx, "UPDATE entries SET value=? WHERE id=?", 99, 3); err != nil {
+		t.Fatal(err)
+	}
+	b.close()
+	if _, err := b.update.stmt.ExecContext(ctx, 1, 1); err == nil {
+		t.Fatal("update statement still open")
+	}
+	var sum int
+	if err := tx.Table("entries").Select("SUM(value)").Row().Scan(&sum); err != nil || sum != 122 {
+		t.Fatal(sum, err)
 	}
 	var count int64
 	if err := tx.Table("entries").Count(&count).Error; err != nil || count != 3 {

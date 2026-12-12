@@ -79,6 +79,15 @@ func (q Query[M, K, Q]) importRows(ctx context.Context, rows []M, conflict Confl
 			if err := checkMySQLUnique(tx, q.layout.name, conflict.Columns); err != nil {
 				return err
 			}
+			if len(rows) > 1 {
+				if batch := prepareMySQLBatch(tx); batch != nil {
+					defer batch.close()
+					batch.update = new(mysqlStatement)
+					// Isolate the connection wrapper from later writes on the caller's transaction.
+					tx = tx.WithContext(ctx)
+					tx.Statement.ConnPool = batch
+				}
+			}
 		} else if len(rows) > 1 {
 			return q.importBatches(tx, rows, on)
 		}
