@@ -174,10 +174,24 @@ type Changes[M any] interface {
 	ORMColumns(*M) map[string]any
 }
 
+// updateMapping pairs an exact type with its optional generated writer.
+// Storing the concrete function avoids boxing each edit or matching a promoted method.
+type updateMapping struct {
+	typ   reflect.Type
+	write any
+}
+
 // MapUpdate records the exact struct types accepted by the generated model query.
 // An unsynced struct embedding another update must not silently write only its embedded fields.
 func MapUpdate[T Changes[M], M any, K comparable](t Table[M, K]) {
-	t.layout.updates = append(t.layout.updates, reflect.TypeFor[T]())
+	t.layout.updates = append(t.layout.updates, updateMapping{typ: reflect.TypeFor[T]()})
+}
+
+// MapUpdateInto registers the generated writer for a concrete update struct.
+// The writer must produce the same fields as ORMColumns and must not retain the
+// destination map. UpdateEach clears and reuses it between records.
+func MapUpdateInto[T Changes[M], M any, K comparable](t Table[M, K], write func(T, *M, map[string]any)) {
+	t.layout.updates = append(t.layout.updates, updateMapping{typ: reflect.TypeFor[T](), write: write})
 }
 
 // Update writes a model projection to rows selected by Where and reports the driver's affected-row count.
@@ -200,7 +214,8 @@ func (q Table[M, K]) updateValues(changes Changes[M]) (map[string]any, error) {
 	if !v.IsValid() || (v.Kind() == reflect.Pointer && v.IsNil()) {
 		return nil, errors.New("orm: missing update struct")
 	}
-	if !slices.Contains(q.layout.updates, reflect.Indirect(v).Type()) {
+	typ := reflect.Indirect(v).Type()
+	if !slices.ContainsFunc(q.layout.updates, func(mapping updateMapping) bool { return mapping.typ == typ }) {
 		return nil, fmt.Errorf("orm: unmapped update %T; run ormgen sync", changes)
 	}
 	values := changes.ORMColumns(new(M))

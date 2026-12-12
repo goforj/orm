@@ -14,6 +14,7 @@ import (
 
 // updateShape associates an app-owned struct with writable columns on one model.
 type updateShape struct {
+	Writer   string
 	Name     string
 	Fields   []updateField
 	Optional []updateShape
@@ -59,6 +60,14 @@ func discoverUpdates(fset *token.FileSet, file *ast.File, models []model) error 
 			}
 		}
 	}
+	// The package can already own the preferred private helper name.
+	used := map[string]bool{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && strings.HasPrefix(id.Name, "ormColumns") {
+			used[id.Name] = true
+		}
+		return true
+	})
 	for _, name := range sortedUpdateNames(structs) {
 		var owner *model
 		for i := range models {
@@ -79,7 +88,11 @@ func discoverUpdates(fset *token.FileSet, file *ast.File, models []model) error 
 		if existing[name] {
 			return fmt.Errorf("%s.ORMColumns already exists", name)
 		}
-		shape := updateShape{Name: name}
+		writer := "ormColumns" + name
+		for used[writer] {
+			writer += "_"
+		}
+		shape := updateShape{Name: name, Writer: writer}
 		parser := updateParser{fset: fset, file: file, structs: structs, owner: owner, active: map[string]bool{}, seen: map[string]bool{}}
 		if err := parser.collect(&shape, name, ""); err != nil {
 			return fmt.Errorf("%s: %s: %w", fset.Position(structs[name].Pos()), name, err)

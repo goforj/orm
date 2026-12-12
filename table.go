@@ -101,7 +101,7 @@ type layout[M any] struct {
 	db       *gorm.DB
 	name     string
 	cols     []columnMap[M]
-	updates  []reflect.Type
+	updates  []updateMapping
 	source   Source
 	store    *Source
 }

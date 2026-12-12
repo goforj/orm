@@ -2,6 +2,8 @@ package orm
 
 import (
 	"context"
+	"reflect"
+	"slices"
 	"strings"
 
 	"gorm.io/gorm"
@@ -31,9 +33,21 @@ func UpdateEach[M any, K comparable, T Changes[M]](ctx context.Context, source m
 		size := min(len(changes), batchSize(width+(width+1)*len(t.layout.cols)))
 		keys := make([]any, 0, size)
 		cases := make(map[string][]any)
+		write := batchEncoder[M, T](t.layout.updates)
+		var values map[string]any
+		if write != nil {
+			values = make(map[string]any)
+		}
 		remaining := len(changes)
 		for id, change := range changes {
-			values, err := t.updateValues(change)
+			var err error
+			if write == nil {
+				values, err = t.updateValues(change)
+			} else {
+				clear(values)
+				write(change, new(M), values)
+				err = t.validateColumns(values)
+			}
 			if err != nil {
 				return err
 			}
@@ -62,6 +76,15 @@ func UpdateEach[M any, K comparable, T Changes[M]](ctx context.Context, source m
 			if err != nil {
 				return err
 			}
+			// Each CASE arm binds the key and value. Sparse columns can omit entire groups.
+			if len(keys) > 1 {
+				params := len(keys) * width
+				for _, args := range cases {
+					params += len(args) / 2 * (width + 1)
+				}
+				stmt.Statement.SQL.Grow(96 + params*8)
+				stmt.Statement.Vars = slices.Grow(stmt.Statement.Vars, params)
+			}
 			result := stmt.Where(t.key.in(keys).expr).Updates(caseAssignments(cases, t.key.name))
 			if result.Error != nil {
 				return result.Error
@@ -76,6 +99,19 @@ func UpdateEach[M any, K comparable, T Changes[M]](ctx context.Context, source m
 		return 0, err
 	}
 	return total, nil
+}
+
+// batchEncoder selects only the exact registered struct writer. Pointer and
+// interface inputs still need nil and concrete type checks for every edit.
+func batchEncoder[M any, T Changes[M]](updates []updateMapping) func(T, *M, map[string]any) {
+	if reflect.TypeFor[T]().Kind() == reflect.Struct {
+		for _, mapping := range updates {
+			if write, ok := mapping.write.(func(T, *M, map[string]any)); ok {
+				return write
+			}
+		}
+	}
+	return nil
 }
 
 // caseAssignments retains the column's SQL type even when every new value is NULL.
