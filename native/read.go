@@ -193,7 +193,7 @@ func Aggregate[R, T any](ctx context.Context, source querySource[T], function, c
 		if err != nil {
 			return err
 		}
-		if err := d.conn().QueryRowContext(ctx, query, args...).Scan(&value); err != nil {
+		if err := d.scanRow(ctx, &value, query, args...); err != nil {
 			return err
 		}
 		e.Rows = 1

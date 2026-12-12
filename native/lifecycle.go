@@ -196,7 +196,7 @@ func (q Query[T]) record(ctx context.Context, row *T, op string) error {
 			return err
 		}
 		var found int
-		if err = d.conn().QueryRowContext(ctx, sqlText, args...).Scan(&found); err != nil {
+		if err = d.scanRow(ctx, &found, sqlText, args...); err != nil {
 			return err
 		}
 		hook := d.callback(*e)

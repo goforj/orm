@@ -59,6 +59,7 @@ type Config struct {
 
 // DB is a copyable session. A pinned session never resolves another pool.
 type DB struct {
+	prepared                 *statements
 	cfg                      *Config
 	frame                    *frame
 	readOnly                 bool
@@ -114,6 +115,14 @@ func (d DB) pin(ctx context.Context, table string, write bool) (DB, error) {
 	if err := ctx.Err(); err != nil {
 		return d, err
 	}
+	if d.prepared != nil {
+		d.prepared.mu.Lock()
+		closed := d.prepared.items == nil
+		d.prepared.mu.Unlock()
+		if closed {
+			return d, sql.ErrTxDone
+		}
+	}
 	if d.invalid || write && d.readOnly || d.pinned && write && !d.primary {
 		return d, errors.New("native: cannot reroute pinned session")
 	}
@@ -138,11 +147,13 @@ func (d DB) pin(ctx context.Context, table string, write bool) (DB, error) {
 type executor interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
 // conn preserves the transaction boundary across all execution paths.
 func (d DB) conn() executor {
+	if d.prepared != nil {
+		return d.prepared
+	}
 	if d.tx != nil {
 		return d.tx
 	}

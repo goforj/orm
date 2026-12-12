@@ -148,7 +148,7 @@ func (q Query[T]) replaceExisting(ctx context.Context, cols []string, args []any
 		return false, err
 	}
 	var found int
-	err = q.db.conn().QueryRowContext(ctx, text, params...).Scan(&found)
+	err = q.db.scanRow(ctx, &found, text, params...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

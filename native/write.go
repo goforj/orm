@@ -161,7 +161,7 @@ func (q Query[T]) InsertMany(ctx context.Context, rows []T) error {
 						return err
 					}
 				}
-			} else if err := d.conn().QueryRowContext(ctx, query, args...).Scan(id); err != nil {
+			} else if err := d.scanRow(ctx, id, query, args...); err != nil {
 				return err
 			}
 			if hooks {

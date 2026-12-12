@@ -320,7 +320,7 @@ func (q Query[T]) scalar(ctx context.Context, exists bool) (int64, error) {
 		if exists {
 			query += " LIMIT 1"
 		}
-		err = d.conn().QueryRowContext(ctx, query, args...).Scan(&n)
+		err = d.scanRow(ctx, &n, query, args...)
 		if exists && errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
