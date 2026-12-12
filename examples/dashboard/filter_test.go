@@ -57,6 +57,7 @@ func checkFilterComposition(t *testing.T, db *gorm.DB) {
 	if err != nil || status != "down" {
 		t.Fatal("other owner", status, err)
 	}
+	checkFilterBuffers(t, root)
 	n, err = root.Where("owner_id IS NULL").Count(ctx)
 	if err != nil || n != 1 {
 		t.Fatal("NULL", n, err)
@@ -203,4 +204,24 @@ func FuzzMonitorFilter(f *testing.F) {
 			t.Fatalf("ids %v, want %v: %v", got, want, err)
 		}
 	})
+}
+
+// checkFilterBuffers reuses the same request buffers before executing a write and preload.
+func checkFilterBuffers(t *testing.T, root uptime.MonitorQuery) {
+	t.Helper()
+	ctx := t.Context()
+	type identifiers []int64
+	ids := identifiers{2}
+	statuses := []string{"late"}
+	selected := root.Where("id IN ?", ids)
+	checks := uptime.Monitor{}.WithChecks().Where("status IN ?", statuses)
+	ids[0] = 3
+	statuses[0] = "ok"
+	if n, err := selected.Update(ctx, uptime.MonitorStatusUpdate{LastStatus: "edited"}); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	rows, err := root.Where("last_status = ?", "edited").With(checks).All(ctx)
+	if err != nil || len(rows) != 1 || rows[0].ID != 2 || len(rows[0].Checks) != 1 || rows[0].Checks[0].ID != 1 {
+		t.Fatal(rows, err)
+	}
 }

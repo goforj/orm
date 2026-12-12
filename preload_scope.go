@@ -45,11 +45,12 @@ func (s loadScope) merge(other loadScope) loadScope {
 }
 
 // Where restricts the selected relationship with a bound SQL condition and keeps every matching root.
+// Slice arguments follow the same ownership rules as Query.Where.
 func (p Preload[Q, M]) Where(sql string, args ...any) Preload[Q, M] {
 	if strings.TrimSpace(sql) == "" {
 		return p
 	}
-	return p.withScope(loadScope{where: []preloadFilter{{sql, slices.Clone(args)}}})
+	return p.withScope(loadScope{where: []preloadFilter{{sql, filterArgs(args)}}})
 }
 
 // Limit caps the number of matching children per owner after ordering.
