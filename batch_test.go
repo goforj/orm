@@ -523,3 +523,78 @@ func TestMySQLImportPreparation(t *testing.T) {
 		t.Fatal(n, err)
 	}
 }
+
+// TestSQLiteIdentity separates a mapped key from the implicit rowid and checks trigger gaps and suppressed rows.
+func TestSQLiteIdentity(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	pool.SetMaxOpenConns(1)
+	exec := func(sql string) {
+		t.Helper()
+		if err := db.Exec(sql).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := t.Context()
+	q := uptime.Check{}.Query(db)
+
+	exec("CREATE TABLE checks (id BIGINT PRIMARY KEY DEFAULT 700,monitor_id INTEGER,status TEXT)")
+	rows := []uptime.Check{{MonitorID: 1, Status: "visible"}}
+	if err := q.InsertMany(ctx, rows); err != nil || rows[0].ID != 700 {
+		t.Fatal(rows, err)
+	}
+	exec("DROP TABLE checks")
+	exec("CREATE TABLE checks (id INTEGER PRIMARY KEY,monitor_id INTEGER,status TEXT)")
+	exec("CREATE TRIGGER gaps AFTER INSERT ON checks WHEN NEW.monitor_id>0 BEGIN INSERT INTO checks (monitor_id,status) VALUES (0,'audit'); END")
+	exec("CREATE TRIGGER skip BEFORE INSERT ON checks WHEN NEW.status='skip' BEGIN SELECT RAISE(IGNORE); END")
+	rows = []uptime.Check{{MonitorID: 1}, {MonitorID: 2}, {MonitorID: 3}}
+	if err := q.InsertMany(ctx, rows); err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range rows {
+		if r.ID != int64(2*i+1) {
+			t.Fatal(rows)
+		}
+	}
+	rejected := []uptime.Check{{MonitorID: 4}, {Status: "skip"}}
+	if err := q.InsertMany(ctx, rejected); err == nil || rejected[0].ID != 0 || rejected[1].ID != 0 {
+		t.Fatal(rejected, err)
+	}
+	if count, err := q.Count(ctx); err != nil || count != 6 {
+		t.Fatal(count, err)
+	}
+}
+
+// TestIgnoredMySQLIdentity requires a stored row for every generated key, even with INSERT IGNORE.
+func TestIgnoredMySQLIdentity(t *testing.T) {
+	dsn := os.Getenv("ORM_MYSQL_DSN")
+	if dsn == "" {
+		t.Skip("requires MySQL")
+	}
+	db, table := openImportTable(t, mysql.Open(dsn))
+	ctx := t.Context()
+	q := items(db, table)
+	first := item{Name: "a", Source: "feed", Label: "a"}
+	if err := q.Insert(ctx, &first); err != nil {
+		t.Fatal(err)
+	}
+	ignored := items(db.Clauses(clause.Insert{Modifier: "IGNORE"}), table)
+	duplicate := item{Name: "a", Source: "feed", Label: "a"}
+	if err := ignored.Insert(ctx, &duplicate); err == nil || duplicate.ID != 0 {
+		t.Fatal(duplicate, err)
+	}
+	rows := []item{{Name: "b", Source: "feed", Label: "b"}, duplicate}
+	if err := ignored.InsertMany(ctx, rows); err == nil || rows[0].ID != 0 || rows[1].ID != 0 {
+		t.Fatal(rows, err)
+	}
+	if n, err := q.Count(ctx); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+}
