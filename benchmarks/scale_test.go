@@ -275,3 +275,71 @@ func TestScanPages(t *testing.T) {
 		})
 	}
 }
+
+// TestLargeReads checks variable-length fields and scan order across multiple blocks.
+func TestLargeReads(t *testing.T) {
+	for _, d := range databaseDialects() {
+		t.Run(d.Name(), func(t *testing.T) {
+			const n = 4097
+			db, c := scanFixture(t, d, n)
+			narrow.checkGrowth(t, db, c, n)
+			wide.checkGrowth(t, db, c, n)
+		})
+	}
+}
+
+// checkGrowth compares unbounded and sparse reads with an independently scanned page.
+func (s scanCase[M]) checkGrowth(t *testing.T, db *gorm.DB, c *readCounter, n int) {
+	t.Helper()
+	want, err := s.reader(t.Context(), db, c, "sql", n)()
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := s.open(db)
+	for _, read := range []func(context.Context) ([]M, error){q.All, q.Limit(1_000_000).All} {
+		c.reads = 0
+		rows, err := read(t.Context())
+		if err != nil || c.reads != 1 || !reflect.DeepEqual(rows, want) {
+			t.Fatalf("rows=%d reads=%d err=%v", len(rows), c.reads, err)
+		}
+	}
+}
+
+// BenchmarkLargeReads compares growth with no limit, a full page and a sparse page.
+func BenchmarkLargeReads(b *testing.B) {
+	for _, d := range databaseDialects() {
+		for _, n := range []int{1025, 10000, 20000} {
+			b.Run(fmt.Sprintf("%s/%d", d.Name(), n), func(b *testing.B) {
+				db, c := scanFixture(b, d, n)
+				b.Run("narrow", func(b *testing.B) { narrow.measureGrowth(b, db, c, n) })
+				b.Run("wide", func(b *testing.B) { wide.measureGrowth(b, db, c, n) })
+			})
+		}
+	}
+}
+
+// measureGrowth reports the result slice capacity in bytes, excluding referenced values.
+func (s scanCase[M]) measureGrowth(b *testing.B, db *gorm.DB, c *readCounter, n int) {
+	q := s.open(db)
+	for _, tc := range []struct {
+		name string
+		read func(context.Context) ([]M, error)
+	}{{"all", q.All}, {"full", q.Limit(n).All}, {"sparse", q.Limit(1_000_000).All}} {
+		b.Run(tc.name, func(b *testing.B) {
+			c.reads = 0
+			var capacity int
+			b.ReportAllocs()
+			for b.Loop() {
+				rows, err := tc.read(b.Context())
+				if err != nil || len(rows) != n {
+					b.Fatal(len(rows), err)
+				}
+				capacity = cap(rows)
+			}
+			if c.reads != b.N {
+				b.Fatal(c.reads, b.N)
+			}
+			b.ReportMetric(float64(capacity)*float64(reflect.TypeFor[M]().Size()), "inline-B")
+		})
+	}
+}
