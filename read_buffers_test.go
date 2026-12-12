@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"math"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -331,5 +332,65 @@ func TestRelatedCollation(t *testing.T) {
 	groups, err := Related(t.Context(), []string{"east"}, parent.Primary(), owner)
 	if err != nil || len(groups["east"]) != 1 || groups["east"][0].ID != 1 || len(groups["East"]) != 1 || groups["East"][0].ID != 2 {
 		t.Fatal(groups, err)
+	}
+}
+
+// TestReadStatementIsolation checks that branches inherit caller settings without sharing pagination or context.
+func TestReadStatementIsolation(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pool.Close() })
+	pool.SetMaxOpenConns(1)
+	if err := db.Exec("CREATE TABLE items (id INTEGER PRIMARY KEY); INSERT INTO items VALUES (1), (2), (3), (4)").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("CREATE TABLE parts (id INTEGER PRIMARY KEY, item_id INTEGER); INSERT INTO parts VALUES (1,2), (2,3), (3,4)").Error; err != nil {
+		t.Fatal(err)
+	}
+	type item struct {
+		ID    int64
+		Parts int
+	}
+	type part struct{ ID, ItemID int64 }
+	parent := db.Session(&gorm.Session{SkipHooks: true}).Unscoped().Where("id > ?", 1).Set("tenant", "a")
+	items := Model(parent, "items", "id", func(r *item) *int64 { return &r.ID })
+	parts := Model(db, "parts", "id", func(r *part) *int64 { return &r.ID })
+	key := Field(parts, "item_id", func(r *part) *int64 { return &r.ItemID })
+	children := Collection(items, func(r *item, rows []part) { r.Parts = len(rows) })
+	HasMany(children, key, Reference(parts, func(*part, *item) {}))
+	if err := db.Callback().Row().Before("gorm:row").Register("test:scope", func(q *gorm.DB) {
+		if tenant, ok := q.Get("tenant"); !ok || tenant != "a" || !q.Statement.Unscoped || !q.Statement.SkipHooks {
+			t.Error("lost caller settings", q.Statement.Table)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for offset := range 3 {
+		t.Run(strconv.Itoa(offset), func(t *testing.T) {
+			t.Parallel()
+			page := items.With(children).Limit(1).Offset(offset)
+			ctx := t.Context()
+			_, query, err := page.rootSelect(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if query.Statement.Context != ctx {
+				t.Fatal("lost request context")
+			}
+			got, err := page.All(ctx)
+			if err != nil || !slices.Equal(got, []item{{ID: int64(offset + 2), Parts: 1}}) {
+				t.Fatal(got, err)
+			}
+			all, err := items.All(ctx)
+			if err != nil || !slices.Equal(all, []item{{2, 0}, {3, 0}, {4, 0}}) {
+				t.Fatal(all, err)
+			}
+		})
 	}
 }

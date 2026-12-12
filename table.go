@@ -263,20 +263,19 @@ func (q Reader[M, K]) Offset(n int) Reader[M, K] {
 	return q
 }
 
-// page applies root pagination without modifying another branch of the query.
+// page applies the window to the private statement returned by filteredTable.
 func (q Reader[M, K]) page(db *gorm.DB) *gorm.DB {
-	root := db
 	if q.limit != nil {
-		root = db.Session(&gorm.Session{}).Limit(*q.limit)
+		db = db.Limit(*q.limit)
 	}
 	if q.offset != nil {
-		root = root.Session(&gorm.Session{}).Offset(*q.offset)
+		db = db.Offset(*q.offset)
 		// MySQL requires LIMIT when OFFSET appears, even for an otherwise unbounded page.
-		if *q.offset > 0 && isMySQL(root) && (q.limit == nil || *q.limit < 0) {
-			root = root.Limit(math.MaxInt)
+		if *q.offset > 0 && isMySQL(db) && (q.limit == nil || *q.limit < 0) {
+			db = db.Limit(math.MaxInt)
 		}
 	}
-	return root
+	return db
 }
 
 // All returns the ordered root records with their requested associations, using the primary key to resolve ties.
@@ -311,8 +310,11 @@ func (q Reader[M, K]) rootSelect(ctx context.Context) (source, query *gorm.DB, e
 	if err := q.validateIncludes(); err != nil {
 		return nil, nil, err
 	}
-	query, err = selectRows(ctx, q.page(source), q.layout, q.key.name, q.predicates, q.order)
-	return source, query, err
+	query, err = selectRows(ctx, source, q.layout, q.key.name, q.predicates, q.order)
+	if err != nil {
+		return nil, nil, err
+	}
+	return source, q.page(query), nil
 }
 
 // readPage removes the extra cursor row before loading any relationships.
@@ -354,7 +356,7 @@ func (q Reader[M, K]) loadRelations(ctx context.Context, db *gorm.DB, rows []M) 
 	if len(q.includes) == 0 {
 		return nil
 	}
-	child := db.Session(&gorm.Session{NewDB: true, Initialized: true, Context: ctx, SkipHooks: db.Statement.SkipHooks})
+	child := readSession(ctx, db, true)
 	child.Statement.Unscoped = db.Statement.Unscoped
 	db.Statement.Settings.Range(func(k, v any) bool { child.Statement.Settings.Store(k, v); return true })
 	for _, r := range q.includes {
@@ -466,9 +468,19 @@ func indexRows[M any, K comparable](rows []M, c Column[M, K]) map[K]*M {
 	return found
 }
 
+// readSession isolates the statement before binding its context. WithContext would
+// clone the statement here and again on the first chained operation.
+func readSession(ctx context.Context, db *gorm.DB, newDB bool) *gorm.DB {
+	query := db.Session(&gorm.Session{Initialized: true, NewDB: newDB})
+	if ctx != nil {
+		query.Statement.Context = ctx
+	}
+	return query
+}
+
 // filteredTable binds the mapped table and validates each predicate against its owner.
 func filteredTable[M any](ctx context.Context, db *gorm.DB, t *layout[M], ps []Predicate[M]) (*gorm.DB, error) {
-	query := t.active(db.WithContext(ctx).Table(t.name))
+	query := t.active(readSession(ctx, db, false).Table(t.name))
 	for _, p := range ps {
 		if p.err != nil {
 			return nil, p.err
