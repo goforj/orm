@@ -2,6 +2,7 @@ package orm
 
 import (
 	"database/sql"
+	"database/sql/driver"
 	"math"
 	"slices"
 	"strconv"
@@ -399,5 +400,29 @@ func TestReadStatementIsolation(t *testing.T) {
 				t.Fatal(all, err)
 			}
 		})
+	}
+}
+
+// filterValue lets the driver observe the original backing array.
+type filterValue []byte
+
+// Value defers encoding until the query executes.
+func (v filterValue) Value() (driver.Value, error) { return []byte(v), nil }
+
+// TestFilterArgs preserves custom expressions and distinguishes NULL from empty binary values.
+func TestFilterArgs(t *testing.T) {
+	binary := []byte{1, 2}
+	custom := filterValue{1}
+	values := sql.RawBytes{1}
+	args := []any{binary, []byte(nil), []byte{}, nil, custom, values}
+	got := filterArgs(args)
+	binary[0] = 3
+	values[0] = 2
+	args[3] = true
+	if !slices.Equal(got[0].([]byte), []byte{1, 2}) || got[1].([]byte) != nil || got[2].([]byte) == nil {
+		t.Fatal(got)
+	}
+	if got[3] != nil || &got[4].(filterValue)[0] != &custom[0] || got[5].(sql.RawBytes)[0] != 1 {
+		t.Fatal(got)
 	}
 }

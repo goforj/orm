@@ -61,11 +61,12 @@ func Model[M any, K Key](db *gorm.DB, name, key string, id func(*M) *K) Table[M,
 }
 
 // Where delegates parameterized SQL conditions to GORM and keeps them on the root query.
+// Where copies top-level slice arguments without methods. Keep nested values, pointers and custom driver values stable until execution.
 func (q Query[M, K, Q]) Where(sql string, args ...any) Q {
 	if strings.TrimSpace(sql) == "" {
 		return q.wrap(q)
 	}
-	if condition := groupedCondition(q.layout.db, sql, slices.Clone(args)); condition != nil {
+	if condition := groupedCondition(q.layout.db, sql, filterArgs(args)); condition != nil {
 		return q.condition(condition, nil)
 	}
 	return q.wrap(q)
@@ -129,6 +130,21 @@ func (q Query[M, K, Q]) WhereIDs(ids []K) Q {
 	}
 	q.Reader = q.Reader.Where(q.key.in(keys))
 	return q.wrap(q)
+}
+
+// filterArgs snapshots request buffers while leaving custom SQL values in control of their encoding.
+func filterArgs(args []any) []any {
+	out := slices.Clone(args)
+	for i, arg := range out {
+		v := reflect.ValueOf(arg)
+		if v.Kind() != reflect.Slice || v.Len() == 0 || v.Type().NumMethod() != 0 {
+			continue
+		}
+		owned := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
+		reflect.Copy(owned, v)
+		out[i] = owned.Interface()
+	}
+	return out
 }
 
 // groupedCondition preserves a filter's SQL boundary when callers combine it with an owner or tenant constraint.
