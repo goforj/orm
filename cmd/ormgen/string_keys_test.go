@@ -39,7 +39,7 @@ func checkStringKeys(t *testing.T, db *gorm.DB) {
 	}
 	for _, spec := range []struct{ name, table, ddl string }{
 		{"Snapshot", prefix + "snapshots", "id " + identity + ", amount " + amount + " NOT NULL, payload " + payload + " NOT NULL, encoded " + binary + " NOT NULL, extra " + binary + ", captured " + stamp + " NOT NULL, retired " + stamp},
-		{"Membership", prefix + "memberships", "device_id VARCHAR(64) NOT NULL, event_id " + uuid + " NOT NULL, role VARCHAR(40) NOT NULL DEFAULT 'watcher', PRIMARY KEY(event_id,device_id)"},
+		{"Membership", prefix + "memberships", "device_id VARCHAR(64) NOT NULL, event_id " + uuid + " NOT NULL, id INTEGER, role VARCHAR(40) NOT NULL DEFAULT 'watcher', PRIMARY KEY(event_id,device_id)"},
 		{"Quota", prefix + "quotas", "id " + identity + ", units INTEGER NOT NULL DEFAULT 7, doubled INTEGER GENERATED ALWAYS AS (units * 2) STORED"},
 		{"Device", prefix + "devices", "slug VARCHAR(64) PRIMARY KEY NOT NULL, label VARCHAR(64) NOT NULL UNIQUE, removed " + stamp + " NULL DEFAULT '2000-01-01 00:00:00'"},
 		{"Event", prefix + "events", "event_key " + uuid + " PRIMARY KEY NOT NULL, device_id VARCHAR(64) NOT NULL REFERENCES " + prefix + "devices(slug)"},

@@ -110,7 +110,7 @@ func scalarType(col gorm.ColumnType) (string, error) {
 	default:
 		return "", fmt.Errorf("unsupported type %s for column %s", col.DatabaseTypeName(), col.Name())
 	}
-	if col.Name() != "id" {
+	if primary, _ := col.PrimaryKey(); !primary {
 		if nullable, ok := col.Nullable(); ok && nullable {
 			typ = "*" + typ
 		}
