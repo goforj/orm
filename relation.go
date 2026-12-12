@@ -229,7 +229,7 @@ func readReferences[T any, K Key](ctx context.Context, db *gorm.DB, keys []any, 
 // matches fetches each distinct key once and stays below driver parameter limits.
 func matches[S, T any, SK, TK Key](ctx context.Context, db *gorm.DB, rows []S, from Column[S, SK], to Column[T, TK], nested childPlan[T], filters ...Predicate[T]) (map[TK][]T, error) {
 	keys := relationKeys(rows, from.ref)
-	if len(nested.children) == 0 && len(keys) > keyBatchSize {
+	if len(nested.children) == 0 && len(keys) > 1 {
 		return groupBatches(ctx, db, keys, to, nested.scope, filters)
 	}
 	related, err := loadMatches(ctx, db, keys, to, nested, filters...)
@@ -252,15 +252,18 @@ func groupBatches[T any, K Key](ctx context.Context, db *gorm.DB, keys []any, to
 	ps := append(filters, scopePredicates(db, to.table, scope)...)
 	var scratch []T
 	err := forKeyBatches(ctx, db, to, keys, ps, scope, func(query *gorm.DB, owners int) error {
+		attach := func(rows []T) {
+			if grouped == nil {
+				grouped = make(map[K][]T, min(len(rows), owners))
+			}
+			groupRows(grouped, rows, to, owners)
+		}
 		var err error
-		scratch, err = to.table.scanInto(query, scratch[:0])
+		scratch, err = to.table.scanGroups(query, scratch[:0], attach)
 		if err != nil {
 			return err
 		}
-		if grouped == nil {
-			grouped = make(map[K][]T, min(len(scratch), owners))
-		}
-		groupRows(grouped, scratch, to, owners)
+		attach(scratch)
 		return nil
 	})
 	if err != nil {

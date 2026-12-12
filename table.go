@@ -582,8 +582,13 @@ func pageCapacity[M any](query *gorm.DB) (int, int) {
 
 // scanInto applies the same model codecs to plain and ranked reads.
 func (t *layout[M]) scanInto(query *gorm.DB, out []M) ([]M, error) {
+	return t.scanGroups(query, out, nil)
+}
+
+// scanGroups allows terminal relationships to copy complete blocks before reusing their storage.
+func (t *layout[M]) scanGroups(query *gorm.DB, out []M, flush func([]M)) ([]M, error) {
 	dest := make([]any, len(t.cols))
-	return scanRows(query, out, func(rows *sql.Rows, row *M) error {
+	return scanBlocks(query, out, flush, func(rows *sql.Rows, row *M) error {
 		return t.scanRow(rows, row, dest)
 	})
 }
@@ -619,6 +624,12 @@ func (t *layout[M]) scanEach(query *gorm.DB, visit func(*M) error) error {
 
 // scanRows keeps cursor cleanup, error handling and bounded page growth consistent across result types.
 func scanRows[M any](query *gorm.DB, out []M, scan func(*sql.Rows, *M) error) ([]M, error) {
+	return scanBlocks(query, out, nil, scan)
+}
+
+// scanBlocks lets a consumer take ownership of copies while the cursor is open.
+// Callers that need one contiguous result defer concatenation until the last row.
+func scanBlocks[M any](query *gorm.DB, out []M, flush func([]M), scan func(*sql.Rows, *M) error) ([]M, error) {
 	rows, err := query.Rows()
 	if err != nil {
 		return nil, err
@@ -634,6 +645,9 @@ func scanRows[M any](query *gorm.DB, out []M, scan func(*sql.Rows, *M) error) ([
 	for rows.Next() {
 		if len(out) == cap(out) {
 			switch {
+			case flush != nil && len(out) >= minRows:
+				flush(out)
+				out = out[:0]
 			case fresh && (blockSize != 0 || len(out) >= max(minRows, limit)):
 				// Large unbounded reads copy each full block just once at the end.
 				if blockSize == 0 {
