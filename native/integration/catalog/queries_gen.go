@@ -55,7 +55,7 @@ func (q AccountQuery) WithProfile(paths ...native.Load[Profile]) AccountQuery {
 
 // WithTags selects the related rows and their descendants.
 func (Account) WithTags(paths ...native.Load[Tag]) native.Path[Account, Tag] {
-	return native.Through(&ormMappingMembership, &ormMappingTag, "account_id", "id", func(p *Account) int64 { return p.ID }, func(j *Membership) int64 { return j.AccountID }, func(j *Membership) string { return j.TagID }, func(c *Tag) string { return c.ID }, func(p *Account, v []Tag) { p.Tags = v }, paths...)
+	return native.Through(&ormMappingMembership, &ormMappingTag, "account_id", "tag_id", "id", func(p *Account) int64 { return p.ID }, func(j *Membership) int64 { return j.AccountID }, func(j *Membership) string { return j.TagID }, func(c *Tag) string { return c.ID }, func(p *Account, v []Tag) { p.Tags = v }, paths...)
 }
 
 // WithTags adds the path to a reusable query.
@@ -130,7 +130,7 @@ func (Profile) WithAccount(paths ...native.Load[Account]) native.Path[Profile, A
 		if len(v) > 0 {
 			p.Account = &v[0]
 		}
-	}, paths...)
+	}, paths...).OnOwner("account_id", "", "")
 }
 
 // WithAccount adds the path to a reusable query.

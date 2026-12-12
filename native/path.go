@@ -9,13 +9,16 @@ import (
 // Load allows paths with different child types on a single parent query.
 type Load[P any] interface {
 	attach(context.Context, DB, []P) error
+	filter(Query[P]) Query[P]
 }
 
 // Path keeps child predicates and per-parent limits independent of the root.
 type Path[P, C any] struct {
-	child Query[C]
-	link  func(context.Context, DB, []P, Query[C], int) error
-	limit int
+	child            Query[C]
+	match            func(Query[P], Query[C]) Query[P]
+	parentKind, kind string
+	link             func(context.Context, DB, []P, Query[C], int) error
+	limit            int
 }
 
 // Where constrains children without filtering the selected parents.
@@ -42,12 +45,12 @@ func (p Path[P, C]) attach(ctx context.Context, d DB, parents []P) error {
 	return p.link(ctx, d, parents, p.child, p.limit)
 }
 
-// Load attaches paths to an already authorized page, without rerunning the root query.
+// Load checks scoped parent IDs before attaching paths to a projected page.
 func (q Query[T]) Load(ctx context.Context, rows []T) error {
 	if q.err != nil {
 		return q.err
 	}
-	if q.limit >= 0 || q.lock || q.order != "" || len(q.filters) > 0 {
+	if q.offset != 0 || q.limit >= 0 || q.lock || q.order != "" || len(q.filters) > 0 {
 		return errors.New("Load requires a plain root")
 	}
 	if len(rows) == 0 {
@@ -55,6 +58,9 @@ func (q Query[T]) Load(ctx context.Context, rows []T) error {
 	}
 	d, err := q.db.pin(ctx, q.model.Name, false)
 	if err != nil {
+		return err
+	}
+	if err := q.authorizePage(ctx, d, rows); err != nil {
 		return err
 	}
 	for _, load := range q.loads {
@@ -68,6 +74,7 @@ func (q Query[T]) Load(ctx context.Context, rows []T) error {
 // Related attaches has-one, has-many and inverse relationships with nullable keys.
 func Related[P, C any, K comparable](target *Model[C], column string, local func(*P) *K, remote func(*C) *K, set func(*P, []C), children ...Load[C]) Path[P, C] {
 	path := Path[P, C]{child: target.Query(DB{}).With(children...), limit: -1}
+	path.match = func(q Query[P], c Query[C]) Query[P] { return membership(q, q.model.keys()[0], c, column) }
 	path.link = func(ctx context.Context, d DB, parents []P, q Query[C], limit int) error {
 		for group := range slices.Chunk(parents, 500) {
 			ids := make([]any, 0, len(group))
@@ -79,6 +86,10 @@ func Related[P, C any, K comparable](target *Model[C], column string, local func
 			var rows []C
 			if len(ids) > 0 && limit != 0 {
 				q.hint = len(group) * 2
+				if limit > 0 {
+					q.partition = column
+					q.perParent = limit
+				}
 				var err error
 				rows, err = q.Where(column+" IN ?", ids...).All(ctx)
 				if err != nil {
@@ -119,8 +130,12 @@ func Related[P, C any, K comparable](target *Model[C], column string, local func
 }
 
 // Through reads association keys once per group before loading shared targets.
-func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], left, right string, parent func(*P) A, source func(*J) A, dest func(*J) B, key func(*C) B, set func(*P, []C), children ...Load[C]) Path[P, C] {
+func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], left, joinRight, right string, parent func(*P) A, source func(*J) A, dest func(*J) B, key func(*C) B, set func(*P, []C), children ...Load[C]) Path[P, C] {
 	p := Path[P, C]{child: target.Query(DB{}).With(children...), limit: -1}
+	p.match = func(q Query[P], c Query[C]) Query[P] {
+		links := membership(join.Query(q.db), joinRight, c, right)
+		return membership(q, q.model.keys()[0], links, left)
+	}
 	p.link = func(ctx context.Context, d DB, parents []P, q Query[C], limit int) error {
 		for group := range slices.Chunk(parents, 500) {
 			ids := make([]any, len(group))

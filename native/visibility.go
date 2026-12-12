@@ -101,3 +101,39 @@ func (q Query[T]) Restore(ctx context.Context) (int64, error) {
 	q.deletedOnly = true
 	return q.modify(ctx, "restore", []string{q.model.Deleted}, []any{nil})
 }
+
+// authorizePage verifies supplied identities before attaching children under a mandatory scope.
+// Compound keys cannot be relation endpoints in this generator.
+func (q Query[T]) authorizePage(ctx context.Context, d DB, rows []T) error {
+	if len(q.loads) == 0 || d.cfg.Policy == nil && q.model.Deleted == "" {
+		return nil
+	}
+	if len(q.model.keys()) != 1 {
+		return ErrScope
+	}
+	col := q.model.keys()[0]
+	dest := make([]any, len(q.model.Columns))
+	for group := range slices.Chunk(rows, 500) {
+		ids := make([]any, 0, len(group))
+		seen := make(map[any]bool, len(group))
+		for i := range group {
+			q.model.Bind(&group[i], dest)
+			key, err := driver.DefaultParameterConverter.ConvertValue(dest[0])
+			if err != nil || key == nil || !reflect.TypeOf(key).Comparable() {
+				return ErrScope
+			}
+			if !seen[key] {
+				seen[key] = true
+				ids = append(ids, key)
+			}
+		}
+		n, err := q.model.Query(d).Where(col+" IN ?", ids...).Count(ctx)
+		if err != nil {
+			return err
+		}
+		if n != int64(len(ids)) {
+			return ErrScope
+		}
+	}
+	return nil
+}

@@ -4,13 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
+
 	"slices"
 	"strconv"
 	"strings"
 )
 
-// Model describes generated accessors for one table with an int64 primary key.
+// Model describes scalar bindings and key metadata for a mapped table.
 type Model[T any] struct {
 	Name                string
 	Columns             []string
@@ -21,11 +21,6 @@ type Model[T any] struct {
 	Values              func(*T, []any)
 }
 
-type predicate struct {
-	column, op string
-	args       []any
-}
-
 // Query stores a reusable value description without a mutable statement.
 type Query[T any] struct {
 	db          DB
@@ -33,6 +28,9 @@ type Query[T any] struct {
 	filters     []predicate
 	loads       []Load[T]
 	order       string
+	offset      int
+	partition   string
+	perParent   int
 	hint        int
 	limit       int
 	lock        bool
@@ -44,28 +42,6 @@ type Query[T any] struct {
 // Query binds a model to a session without acquiring a connection.
 func (m *Model[T]) Query(d DB) Query[T] { return Query[T]{model: m, db: d, limit: -1} }
 
-// Where supports a deliberate subset of parameterized comparisons.
-func (q Query[T]) Where(expr string, args ...any) Query[T] {
-	col, op, _ := strings.Cut(expr, " ")
-	valid := false
-	switch op {
-	case "IS NULL", "IS NOT NULL":
-		valid = len(args) == 0
-	case "= ?", "<> ?", "< ?", "> ?", "<= ?", ">= ?":
-		valid = len(args) == 1
-	case "BETWEEN ? AND ?":
-		valid = len(args) == 2
-	case "IN ?":
-		valid = len(args) > 0
-	}
-	if !valid || !slices.Contains(q.model.Columns, col) {
-		q.err = fmt.Errorf("unsupported predicate %q", expr)
-		return q
-	}
-	q.filters = append(slices.Clip(q.filters), predicate{col, op, slices.Clone(args)})
-	return q
-}
-
 // Limit bounds root rows before loading related records.
 func (q Query[T]) Limit(n int) Query[T] {
 	if n < 0 {
@@ -75,13 +51,43 @@ func (q Query[T]) Limit(n int) Query[T] {
 	return q
 }
 
-// OrderByDesc selects a mapped sort key.
-func (q Query[T]) OrderByDesc(col string) Query[T] {
-	if !slices.Contains(q.model.Columns, col) {
+// OrderByDesc appends a descending key, preserving previous tie breakers.
+func (q Query[T]) OrderByDesc(col string) Query[T] { return q.sort(col, true) }
+
+// OrderBy appends an ascending mapped column.
+func (q Query[T]) OrderBy(col string) Query[T] { return q.sort(col, false) }
+
+// sort quotes a mapped sort key before keeping it in the immutable order clause.
+func (q Query[T]) sort(col string, desc bool) Query[T] {
+	if !slices.Contains(q.model.Columns, col) || !identifier.MatchString(col) {
 		q.err = errors.New("unknown sort key")
+		return q
 	}
-	q.order = col
+	if q.order != "" {
+		q.order += ","
+	}
+	q.order += col
+	if desc {
+		q.order += " DESC"
+	}
 	return q
+}
+
+// orderSQL uses the active session dialect for paths assembled before routing.
+func (q Query[T]) orderSQL(d DB) string {
+	var b strings.Builder
+	for i, item := range strings.Split(q.order, ",") {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		name, _, desc := strings.Cut(item, " ")
+		s, _ := d.quote(name)
+		b.WriteString(s)
+		if desc {
+			b.WriteString(" DESC")
+		}
+	}
+	return b.String()
 }
 
 // ForUpdate requires a writer transaction so locks survive the read.
@@ -91,50 +97,6 @@ func (q Query[T]) ForUpdate() Query[T] { q.lock = true; return q }
 func (q Query[T]) With(paths ...Load[T]) Query[T] {
 	q.loads = append(slices.Clip(q.loads), paths...)
 	return q
-}
-
-// filtersSQL compiles parameters in statement order, including preceding assignments.
-func (q Query[T]) filtersSQL(b *strings.Builder, args []any) ([]any, error) {
-	if len(q.filters) > 0 {
-		n := 0
-		for _, p := range q.filters {
-			n += len(p.args)
-		}
-		args = slices.Grow(args, n)
-	}
-	for i, p := range q.filters {
-		if i == 0 {
-			b.WriteString(" WHERE ")
-		} else {
-			b.WriteString(" AND ")
-		}
-		col, err := q.db.quote(p.column)
-		if err != nil {
-			return nil, err
-		}
-		b.WriteString(col)
-		b.WriteByte(' ')
-		op, _, _ := strings.Cut(p.op, "?")
-		b.WriteString(op)
-		if p.op == "IN ?" {
-			b.WriteByte('(')
-		}
-		for j, v := range p.args {
-			if j > 0 {
-				if p.op == "IN ?" {
-					b.WriteByte(',')
-				} else {
-					b.WriteString(" AND ")
-				}
-			}
-			args = append(args, v)
-			b.WriteString(q.db.param(len(args)))
-		}
-		if p.op == "IN ?" {
-			b.WriteByte(')')
-		}
-	}
-	return args, nil
 }
 
 // columns quotes each field from the static model mapping.
@@ -154,31 +116,57 @@ func (d DB) columns(names []string) (string, error) {
 }
 
 // selectSQL keeps row windows separate from scalar aggregates.
-func (q Query[T]) selectSQL(d DB, projection string, aggregate bool) (string, []any, error) {
+func (q Query[T]) selectSQL(ctx context.Context, d DB, projection string, aggregate bool) (string, []any, error) {
 	table, err := d.table(q.model.Name)
 	if err != nil {
 		return "", nil, err
 	}
 	var b strings.Builder
 	b.Grow(80 + len(projection))
+	if q.partition != "" {
+		b.WriteString("SELECT " + projection + " FROM (")
+	}
 	b.WriteString("SELECT ")
 	b.WriteString(projection)
+	if q.partition != "" {
+		col, err := d.quote(q.partition)
+		if err != nil {
+			return "", nil, err
+		}
+		if q.order == "" {
+			for _, k := range q.model.keys() {
+				q = q.OrderBy(k)
+			}
+		}
+		b.WriteString(",ROW_NUMBER() OVER (PARTITION BY " + col + " ORDER BY " + q.orderSQL(d) + ") AS __orm_position")
+	}
 	b.WriteString(" FROM ")
 	b.WriteString(table)
-	args, err := q.filtersSQL(&b, nil)
+	args, err := q.filtersSQL(ctx, &b, nil)
 	if err != nil {
 		return "", nil, err
 	}
+	if q.partition != "" {
+		b.WriteString(") AS __orm_page WHERE __orm_position <= " + strconv.Itoa(q.perParent) + " ORDER BY __orm_position")
+		return b.String(), args, nil
+	}
 	if !aggregate {
 		if q.order != "" {
-			s, err := d.quote(q.order)
-			if err != nil {
-				return "", nil, err
-			}
-			b.WriteString(" ORDER BY " + s + " DESC")
+			b.WriteString(" ORDER BY " + q.orderSQL(d))
 		}
 		if q.limit >= 0 {
 			b.WriteString(" LIMIT " + strconv.Itoa(q.limit))
+		}
+		if q.offset > 0 {
+			if q.limit < 0 {
+				switch d.cfg.Dialect {
+				case SQLite:
+					b.WriteString(" LIMIT -1")
+				case MySQL:
+					b.WriteString(" LIMIT 18446744073709551615")
+				}
+			}
+			b.WriteString(" OFFSET " + strconv.Itoa(q.offset))
 		}
 		if q.lock {
 			if d.tx == nil || d.cfg.Dialect == SQLite {
@@ -227,7 +215,7 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 		if err != nil {
 			return err
 		}
-		query, args, err := q.selectSQL(d, fields, false)
+		query, args, err := q.selectSQL(ctx, d, fields, false)
 		if err != nil {
 			return err
 		}
@@ -305,7 +293,7 @@ func (q Query[T]) scalar(ctx context.Context, exists bool) (int64, error) {
 	if q.err != nil {
 		return 0, q.err
 	}
-	if q.lock || q.limit >= 0 || q.order != "" || len(q.loads) > 0 {
+	if q.lock || q.offset != 0 || q.limit >= 0 || q.order != "" || len(q.loads) > 0 {
 		return 0, errors.New("aggregate requires a filtered query without a page")
 	}
 	var n int64
@@ -318,7 +306,7 @@ func (q Query[T]) scalar(ctx context.Context, exists bool) (int64, error) {
 		if exists {
 			projection = "1"
 		}
-		query, args, err := q.selectSQL(d, projection, true)
+		query, args, err := q.selectSQL(ctx, d, projection, true)
 		if err != nil {
 			return err
 		}

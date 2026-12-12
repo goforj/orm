@@ -34,7 +34,7 @@ func (Check) WithMonitor(paths ...native.Load[Monitor]) native.Path[Check, Monit
 		if len(v) > 0 {
 			p.Monitor = &v[0]
 		}
-	}, paths...)
+	}, paths...).OnOwner("monitor_id", "", "")
 }
 
 // WithMonitor adds the path to a reusable query.
@@ -169,7 +169,7 @@ func (Note) WithCheck(paths ...native.Load[Check]) native.Path[Note, Check] {
 		if len(v) > 0 {
 			p.Check = &v[0]
 		}
-	}, paths...)
+	}, paths...).OnOwner("owner_id", "owner_kind", "check")
 }
 
 // WithCheck adds the path to a reusable query.
@@ -189,7 +189,7 @@ func (Note) WithMonitor(paths ...native.Load[Monitor]) native.Path[Note, Monitor
 		if len(v) > 0 {
 			p.Monitor = &v[0]
 		}
-	}, paths...)
+	}, paths...).OnOwner("owner_id", "owner_kind", "monitor")
 }
 
 // WithMonitor adds the path to a reusable query.

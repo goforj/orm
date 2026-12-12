@@ -27,7 +27,7 @@ func (q Query[T]) writable(filtered bool) error {
 	if q.err != nil {
 		return q.err
 	}
-	if (len(q.filters) > 0) != filtered || q.limit >= 0 || q.order != "" || q.lock || len(q.loads) > 0 {
+	if (len(q.filters) > 0) != filtered || q.offset != 0 || q.limit >= 0 || q.order != "" || q.lock || len(q.loads) > 0 {
 		return errors.New("unsafe write scope")
 	}
 	return nil
@@ -84,7 +84,7 @@ func (q Query[T]) modify(ctx context.Context, op string, cols []string, values [
 				b.WriteString(id + "=" + d.param(i+1))
 			}
 		}
-		args, err := q.filtersSQL(&b, slices.Clip(values))
+		args, err := q.filtersSQL(ctx, &b, slices.Clip(values))
 		if err != nil {
 			return err
 		}

@@ -122,7 +122,7 @@ func emitNativePath(b *bytes.Buffer, m model, l queryLink) {
 	}
 	fmt.Fprintf(b, "// With%s selects the related rows and their descendants.\nfunc(%s)With%s(paths ...native.Load[%s])native.Path[%s,%s]{\n", name, m.Name, name, target, m.Name, target)
 	if l.Pivot != "" {
-		fmt.Fprintf(b, "return native.Through(&ormMapping%s,&ormMapping%s,%q,%q,func(p *%s)%s{return p.ID},func(j *%s)%s{return j.%s},func(j *%s)%s{return j.%s},func(c *%s)%s{return c.ID},", l.Pivot, target, l.From.SQL, l.TargetKeySQL, m.Name, l.ParentKey, l.Pivot, l.ParentKey, l.From.Name, l.Pivot, l.ChildKey, l.To.Name, target, l.ChildKey)
+		fmt.Fprintf(b, "return native.Through(&ormMapping%s,&ormMapping%s,%q,%q,%q,func(p *%s)%s{return p.ID},func(j *%s)%s{return j.%s},func(j *%s)%s{return j.%s},func(c *%s)%s{return c.ID},", l.Pivot, target, l.From.SQL, l.To.SQL, l.TargetKeySQL, m.Name, l.ParentKey, l.Pivot, l.ParentKey, l.From.Name, l.Pivot, l.ChildKey, l.To.Name, target, l.ChildKey)
 	} else {
 		col := fmt.Sprintf("%q", l.Column)
 		local, remote := "&p.ID", "&c."+l.Foreign
@@ -146,6 +146,9 @@ func emitNativePath(b *bytes.Buffer, m model, l queryLink) {
 		fmt.Fprintf(b, "p.%s=v", name)
 	}
 	b.WriteString("},paths...)")
+	if l.Inverse {
+		fmt.Fprintf(b, ".OnOwner(%q,%q,%q)", l.Column, l.KindColumn, l.KindValue)
+	}
 	if !l.Inverse && l.KindField != "" {
 		fmt.Fprintf(b, ".Where(%q,%q)", l.KindColumn+" = ?", l.KindValue)
 	}
