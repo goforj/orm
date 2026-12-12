@@ -48,7 +48,7 @@ func readLimited[M any, K comparable](ctx context.Context, db *gorm.DB, owner Co
 
 // limitedLinks ranks pivot rows by their matching targets before loading the selected records.
 // Filtering targets in a separate subquery keeps unqualified scope columns unambiguous.
-func limitedLinks[A, B, J any, AK, BK Key](ctx context.Context, db *gorm.DB, parents []A, out *Many[A, B, AK], from Column[J, AK], to Column[J, BK], target Column[B, BK], scope loadScope) (map[AK][]J, error) {
+func limitedLinks[A, B, J any, AK, BK Key](ctx context.Context, db *gorm.DB, parents []A, out *Many[A, B, AK], from Column[J, AK], to Column[J, BK], target Column[B, BK], scope loadScope) (map[AK][]BK, error) {
 	alias := "orm_links"
 	var order clause.OrderBy
 	if len(scope.order) == 0 {
@@ -81,18 +81,16 @@ func limitedLinks[A, B, J any, AK, BK Key](ctx context.Context, db *gorm.DB, par
 		// Retain dangling links for the ordinary missing-target check.
 		join = "LEFT " + join
 	}
-	groups := make(map[AK][]J)
+	groups := make(map[AK][]BK)
 	keys := relationKeys(parents, out.key.ref)
 	for batch := range slices.Chunk(keys, keyBatchSize) {
 		links := from.table.active(db.WithContext(ctx).Table(from.table.name)).Where(from.in(batch).expr)
 		source := db.WithContext(ctx).Table("(?) AS orm_links", links).
 			Joins(join, targets, clause.Column{Table: "orm_targets", Name: target.name}, clause.Column{Table: "orm_links", Name: to.name})
 		query := from.table.ranked(db.WithContext(ctx), source, clause.Column{Table: "orm_links", Name: from.name}, order, *scope.limit)
-		rows, err := from.table.scanInto(query, nil)
-		if err != nil {
+		if err := scanLinks(query, groups, from, to, min(linkCapacity, *scope.limit)); err != nil {
 			return nil, err
 		}
-		groupRows(groups, rows, from, len(batch))
 	}
 	return groups, nil
 }

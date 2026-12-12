@@ -394,3 +394,84 @@ func BenchmarkOwnerReport(b *testing.B) {
 		}
 	}
 }
+
+// TestMembershipScopes checks independent slices for ordered and ranked loads across owner batches.
+func TestMembershipScopes(t *testing.T) {
+	for _, d := range databaseDialects() {
+		t.Run(d.Name(), func(t *testing.T) {
+			db, c := membershipFixture(t, d, false, false)
+			for _, tc := range []struct {
+				name  string
+				path  orm.Load[owner, int64]
+				want  []int64
+				reads int
+			}{
+				{"ordered", withTags().OrderByDesc("name"), []int64{5, 4, 3, 2, 1}, 4},
+				{"filtered", withTags().Where("id < ?", 4).OrderByDesc("name"), []int64{3, 2, 1}, 4},
+				{"limited", withTags().OrderByDesc("name").Limit(2), []int64{5, 4}, 3},
+				{"empty", withTags().Where("id < ?", 0).OrderBy("name"), nil, 4},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					rows := make([]owner, ownerCount+1)
+					for i := range rows {
+						rows[i].ID = int64(i%ownerCount + 1)
+					}
+					c.reads = 0
+					if err := openOwners(db).With(tc.path).Load(t.Context(), rows); err != nil {
+						t.Fatal(err)
+					}
+					if c.reads != tc.reads {
+						t.Fatal(c.reads, tc.reads)
+					}
+					for i, row := range rows {
+						if row.Tags == nil || len(row.Tags) != len(tc.want) {
+							t.Fatal(i, row)
+						}
+						for j, id := range tc.want {
+							if row.Tags[j].ID != id {
+								t.Fatal(i, row)
+							}
+						}
+					}
+					if len(tc.want) > 0 {
+						rows[0].Tags[0].Name = "changed"
+						if rows[ownerCount].Tags[0].Name == "changed" {
+							t.Fatal("shared tags")
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+// BenchmarkMembershipScopes includes sorting and ranking costs in the end-to-end attachment comparison.
+func BenchmarkMembershipScopes(b *testing.B) {
+	for _, d := range databaseDialects() {
+		b.Run(d.Name(), func(b *testing.B) {
+			db, c := membershipFixture(b, d, false, false)
+			for _, tc := range []struct {
+				name  string
+				path  orm.Load[owner, int64]
+				reads int
+			}{
+				{"ordered", withTags().OrderByDesc("name"), 5},
+				{"limited", withTags().OrderByDesc("name").Limit(2), 4},
+			} {
+				b.Run(tc.name, func(b *testing.B) {
+					c.reads = 0
+					b.ReportAllocs()
+					for b.Loop() {
+						rows, err := openOwners(db).With(tc.path).All(b.Context())
+						if err != nil || len(rows) != ownerCount {
+							b.Fatal(len(rows), err)
+						}
+					}
+					if c.reads != tc.reads*b.N {
+						b.Fatal(c.reads, b.N)
+					}
+				})
+			}
+		})
+	}
+}
