@@ -228,6 +228,24 @@ rows, err := orm.ProjectWith[Summary](ctx, page,
 
 The last argument of each calculation names an exported Go result field. Sync does not generate these fields. The ORM checks the names before executing SQL. Each calculation adds a correlated subquery. `Count` and `Exists` return zero and false for empty groups. For `Sum`, `Avg`, `Min` and `Max`, pass the mapped child column first, as in `failed.Max("id", "LatestID")`, and use a nullable field such as `LatestID *int64`. MySQL cannot read the same temporary table twice in one statement.
 
+If the page also needs the most recent check for each monitor, load it by the IDs from the authorized page. The following code continues the example above. It assumes higher check IDs correspond to newer checks.
+
+```go
+if err != nil {
+	return err
+}
+monitors := make([]Monitor, len(rows))
+for i, row := range rows {
+	monitors[i].ID = row.ID
+}
+latest := monitor.WithChecks().OrderByDesc("id").Limit(1)
+if err := monitor.Query(db).With(latest).Load(ctx, monitors); err != nil {
+	return err
+}
+```
+
+`monitors[i].Checks` belongs to `rows[i]` and can be empty. `Load` reads the checks without repeating the monitor query or its access filters. Keep the partial models read-only. To show the latest failure instead, start the ordering chain with `failed`. To find out whether the latest check failed, inspect its status after loading it.
+
 When only a lookup by monitor ID is needed, return counts directly.
 
 ```go

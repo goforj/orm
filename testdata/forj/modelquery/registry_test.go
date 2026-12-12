@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -67,7 +68,36 @@ func TestScopedHistory(t *testing.T) {
 	if err != nil || len(rows) != 0 {
 		t.Fatalf("revisions after rollback: %+v, %v", rows, err)
 	}
+	checkTagImport(t, db)
 	checkEntryEdits(t, db)
+}
+
+// checkTagImport verifies that a failed final chunk leaves existing display names intact.
+func checkTagImport(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	ctx := t.Context()
+	tags := make([]Tag, 500)
+	for i := range tags {
+		tags[i] = Tag{ID: int64(i + 1), Name: fmt.Sprintf("tag-%d", i)}
+	}
+	tags[0].Name, tags[1].Name, tags[2].Name = "prod", "urgent", "ops"
+	q := Tag{}.Query(db)
+	on := orm.Conflict{Columns: []string{"id"}, Update: []string{"name"}}
+	if err := q.UpsertMany(ctx, tags, on); err != nil {
+		t.Fatal(err)
+	}
+	tags[0].Name = "changed"
+	tags[len(tags)-1].Name = "urgent"
+	if err := q.UpsertMany(ctx, tags, on); err == nil {
+		t.Fatal("accepted duplicate tag name")
+	}
+	first, err := q.ByID(ctx, 1)
+	if err != nil || first.Name != "prod" {
+		t.Fatal(first, err)
+	}
+	if count, err := q.Count(ctx); err != nil || count != 500 {
+		t.Fatal(count, err)
+	}
 }
 
 // checkEntryEdits verifies that rejected membership changes roll back both the edit and its revision.
@@ -75,7 +105,6 @@ func checkEntryEdits(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	ctx := t.Context()
 	for _, sql := range []string{
-		"INSERT INTO tags VALUES (1,'prod'),(2,'urgent'),(3,'ops')",
 		"INSERT INTO entry_tags VALUES (1,1),(1,2),(1,3),(2,1)",
 		"INSERT INTO revisions (entry_id,reviewed_at) VALUES (1,'2026-01-01'),(1,'2026-01-01'),(1,NULL)",
 	} {
@@ -94,6 +123,7 @@ func checkEntryEdits(t *testing.T, db *gorm.DB) {
 	if err != nil || last[1] == nil || *last[1] != 3 {
 		t.Fatal(last, err)
 	}
+	checkTagPage(t, db)
 	reviewed := entry.WithRevisions().Where("reviewed_at IS NOT NULL").OrderByDesc("reviewed_at").OrderByDesc("id").Limit(1)
 	row, err := scope.With(reviewed).ByID(ctx, 1)
 	if err != nil || len(row.Revisions) != 1 || row.Revisions[0].ID != 2 {
@@ -120,5 +150,32 @@ func checkEntryEdits(t *testing.T, db *gorm.DB) {
 		if err != nil || row.Title != "edited" || len(row.Tags) != tc.want || len(row.Revisions) != 4+i || !row.CreatedAt.Equal(page[0].CreatedAt) {
 			t.Fatal(row, err)
 		}
+	}
+}
+
+// checkTagPage keeps aggregate values next to the selected entries without repeating the root query.
+func checkTagPage(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	ctx := t.Context()
+	type summary struct {
+		ID     int64
+		Latest *int64
+	}
+	root := Entry{}
+	matched := root.WithTags().Where("name IN ?", []string{"prod", "urgent"})
+	page := root.Query(db).WhereHas(matched).OrderByDesc("id").Limit(2)
+	rows, err := orm.ProjectWith[summary](ctx, page, root.WithRevisions().Max("id", "Latest"))
+	if err != nil || len(rows) != 2 || rows[0].ID != 2 || rows[0].Latest != nil || rows[1].ID != 1 || rows[1].Latest == nil || *rows[1].Latest != 3 {
+		t.Fatal(rows, err)
+	}
+	entries := make([]Entry, len(rows))
+	for i, r := range rows {
+		entries[i].ID = r.ID
+	}
+	if err := root.Query(db).WithTags().Load(ctx, entries); err != nil {
+		t.Fatal(err)
+	}
+	if len(entries[0].Tags) != 1 || entries[0].Tags[0].Name != "prod" || len(entries[1].Tags) != 3 {
+		t.Fatal(entries)
 	}
 }
