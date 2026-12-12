@@ -20,6 +20,22 @@ A single insert supplies four values and reads back the generated ID. Updates al
 
 The insert loop executes 32 inserts in the open transaction. The SQL and native GORM bulk cases use one multi-row INSERT. The GoForj bulk case calls InsertMany and includes the cost of protecting the batch inside the open transaction. The timing columns below are per complete operation.
 
+## Query setup, concurrent reads and committed writes
+
+`BenchmarkWorkload` compares three clients on a two-column table with assigned string keys. Each run creates and drops a randomly named table so all four connections can see the same rows. Use a disposable database with permission to create tables. SQLite uses a private file.
+
+```sh
+go test -run TestWorkload -bench BenchmarkWorkload -benchmem -benchtime=200x -count=3 -cpu=4 ./benchmarks
+./scripts/test-postgres -run TestWorkload -bench 'BenchmarkWorkload/db=postgres' -benchmem -benchtime=200x -count=3 -cpu=4 ./benchmarks
+./scripts/test-mysql -run TestWorkload -bench 'BenchmarkWorkload/db=mysql' -benchmem -benchtime=200x -count=3 -cpu=4 ./benchmarks
+```
+
+- `setup` builds a key filter without executing SQL. The SQL client reuses fixed text and retains the key. Both ORMs start from warmed metadata.
+- `lookup` reads one row. `parallel` runs the same lookup with four workers at `-cpu=4`. Parallel ns/op measures elapsed time divided by total operations across workers.
+- `commit` increments a counter in one transaction. `import` builds and inserts 32 rows in one transaction. Divide allocations per import by 32 for allocations per row.
+
+Each read and write checks for one driver statement. The benchmarks count commits separately and verify the final row count and sum after timing stops. The database scripts use temporary storage, so commit timings depend on the local fixture.
+
 ## Scan cost by page size
 
 `BenchmarkScan` reads 10, 100, 1,000 and 10,000 rows in primary key order. The narrow projection reads an ID, nullable text and nullable binary data. The wide projection adds 30 integer columns. Each reader checks every field before timing starts and measures one driver query per page.
