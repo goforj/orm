@@ -10,6 +10,7 @@ import (
 	"math"
 	"slices"
 
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -36,7 +37,7 @@ func (q Query[M, K, Q]) Batches(ctx context.Context, size int) iter.Seq2[[]M, er
 			if remaining > 0 {
 				take = min(take, remaining)
 			}
-			rows, err := page.Limit(take).All(ctx)
+			rows, _, err := page.Limit(take).readPage(ctx, 0, cursorRead)
 			if err != nil {
 				yield(nil, err)
 				return
@@ -70,11 +71,11 @@ func (q Query[M, K, Q]) AllWithCount(ctx context.Context) ([]M, int64, error) {
 	if _, ok := q.layout.db.Statement.Clauses["LIMIT"]; ok {
 		return nil, 0, errors.New("orm: apply pagination to the model query for AllWithCount")
 	}
-	total, err := q.Count(ctx)
+	total, err := q.count(ctx, countedRead)
 	if err != nil {
 		return nil, 0, err
 	}
-	rows, err := q.All(ctx)
+	rows, _, err := q.Reader.readPage(ctx, 0, countedRead)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -92,7 +93,7 @@ func (q Query[M, K, Q]) PageAfter(ctx context.Context, last *M) ([]M, bool, erro
 	if err != nil {
 		return nil, false, err
 	}
-	return page.Limit(*q.limit+1).readPage(ctx, *q.limit)
+	return page.Limit(*q.limit+1).readPage(ctx, *q.limit, cursorRead)
 }
 
 // AllAfter returns the ordered records following last, respecting Limit and selected relationships.
@@ -102,7 +103,8 @@ func (q Query[M, K, Q]) AllAfter(ctx context.Context, last M) ([]M, error) {
 	if err != nil {
 		return nil, err
 	}
-	return page.All(ctx)
+	rows, _, err := page.readPage(ctx, 0, cursorRead)
+	return rows, err
 }
 
 // cursorPage keeps the first and subsequent requests on the same keyset ordering.
@@ -121,6 +123,64 @@ func (q Query[M, K, Q]) cursorPage(last *M, method string) (Reader[M, K], error)
 		return q.Reader, err
 	}
 	return q.Reader.Where(next), nil
+}
+
+// pageMode identifies reads whose correctness depends on the final SQL window.
+type pageMode uint8
+
+const (
+	plainRead pageMode = iota
+	countedRead
+	cursorRead
+)
+
+// guardWindow checks the statement during SQL construction, after even nested GORM
+// scopes have run. FROM is present on both the count and the row query.
+func (mode pageMode) guardWindow(db *gorm.DB) {
+	if mode == plainRead {
+		return
+	}
+	stmt := db.Statement
+	window := statementWindow(stmt)
+	order, _ := stmt.Clauses["ORDER BY"].Expression.(clause.OrderBy)
+	order.Columns = slices.Clone(order.Columns)
+	stmt.AddClauseIfNotExists(clause.From{})
+	from := stmt.Clauses["FROM"]
+	original := from.Builder
+	from.Builder = func(c clause.Clause, b clause.Builder) {
+		current, ok := b.(*gorm.Statement)
+		if !ok || statementWindow(current) != window {
+			b.AddError(errors.New("orm: apply pagination to the model query instead of a GORM scope"))
+			return
+		}
+		if mode == cursorRead {
+			actual, ok := current.Clauses["ORDER BY"].Expression.(clause.OrderBy)
+			if !ok || actual.Expression != nil || !slices.Equal(actual.Columns, order.Columns) {
+				b.AddError(errors.New("orm: apply cursor ordering to the model query instead of a GORM scope"))
+				return
+			}
+		}
+		c.Builder = original
+		c.Build(b)
+	}
+	stmt.Clauses["FROM"] = from
+}
+
+// sqlWindow snapshots limit values because a deferred scope can mutate the original pointer.
+type sqlWindow struct {
+	limit, offset   int
+	bounded, custom bool
+}
+
+// statementWindow distinguishes an explicit zero limit from an unbounded read.
+func statementWindow(stmt *gorm.Statement) sqlWindow {
+	c, exists := stmt.Clauses["LIMIT"]
+	limit, ok := c.Expression.(clause.Limit)
+	w := sqlWindow{offset: limit.Offset, custom: exists && !ok}
+	if limit.Limit != nil {
+		w.limit, w.bounded = *limit.Limit, true
+	}
+	return w
 }
 
 // cursorScope ensures the cursor can account for every sort and pagination term.
