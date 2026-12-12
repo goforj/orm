@@ -9,6 +9,7 @@ import (
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // TestPageCapacity bounds speculative memory independently of the caller's limit.
@@ -360,6 +361,12 @@ func TestReadStatementIsolation(t *testing.T) {
 	type part struct{ ID, ItemID int64 }
 	parent := db.Session(&gorm.Session{SkipHooks: true}).Unscoped().Where("id > ?", 1).Set("tenant", "a")
 	items := Model(parent, "items", "id", func(r *item) *int64 { return &r.ID })
+	// GORM treats a single OR term as a connector unless the predicate is grouped.
+	excluded := items.Primary().Eq(1)
+	excluded.expr = clause.Or(excluded.expr)
+	if n, err := items.Where(excluded).Count(t.Context()); err != nil || n != 0 {
+		t.Fatal("OR widened the inherited filter", n, err)
+	}
 	parts := Model(db, "parts", "id", func(r *part) *int64 { return &r.ID })
 	key := Field(parts, "item_id", func(r *part) *int64 { return &r.ItemID })
 	children := Collection(items, func(r *item, rows []part) { r.Parts = len(rows) })
