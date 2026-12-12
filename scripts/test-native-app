@@ -1,0 +1,70 @@
+#!/bin/sh
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+export GOWORK=off
+tmp=$(mktemp -d /tmp/orm-app.XXXXXX)
+trap 'rm -rf "$tmp"' EXIT
+go -C "$root" build -o "$tmp/ormgen" ./cmd/ormgen
+cd "$tmp"
+mkdir app
+cd app
+go mod init example.com/app
+go mod edit -go=1.25.0 -require=github.com/goforj/orm/native@v0.0.0 -replace="github.com/goforj/orm/native=$root/native"
+go mod edit -require="github.com/glebarez/go-sqlite@$(awk '$1=="github.com/glebarez/go-sqlite"{print $2}' "$root/native/integration/go.mod")"
+export ORM_DATABASE="$tmp/app.sqlite"
+sqlite3 "$ORM_DATABASE" < "$root/native/integration/catalog/schema.sql"
+grep -Ev "^CREATE TABLE (tags|monitor_tags) " "$root/examples/dashboard/schema.sql" >"$tmp/dashboard.sql"
+sqlite3 "$ORM_DATABASE" <"$tmp/dashboard.sql"
+sqlite3 "$ORM_DATABASE" 'CREATE TABLE events(id INTEGER PRIMARY KEY,account_id INTEGER NOT NULL REFERENCES accounts(id),title TEXT NOT NULL);'
+mkdir -p internal/catalog internal/monitoring/dashboard
+for dir in "$root/native/integration/catalog" "$root/native/dashboard"; do
+    target=internal/catalog
+    if [ "$dir" = "$root/native/dashboard" ]; then target=internal/monitoring/dashboard; fi
+    for file in "$dir"/*.go; do
+        case "$file" in */queries_gen.go) continue ;; esac
+        cp "$file" "$target/"
+    done
+done
+"$tmp/ormgen" make:model -dir internal/audit -table events
+printf '\n// Custom keeps the app-owned method through sync.\nfunc (Event) Custom() bool { return true }\n' >>internal/audit/event.go
+"$tmp/ormgen" sync -native -diff >"$tmp/preview"
+test -s "$tmp/preview" && test ! -e internal/audit/queries_gen.go || exit 1
+"$tmp/ormgen" sync -native
+cp -R internal "$tmp/snapshot"
+"$tmp/ormgen" sync
+"$tmp/ormgen" sync -check
+diff -ru "$tmp/snapshot" internal
+cat > app_test.go <<'GO'
+package app_test
+
+import (
+    "database/sql"
+    "os"
+    "testing"
+
+    "example.com/app/internal/audit"
+    "example.com/app/internal/catalog"
+    _ "github.com/glebarez/go-sqlite"
+    "github.com/goforj/orm/native"
+)
+
+// TestDomains checks a cross-package foreign key without an import cycle.
+func TestDomains(t *testing.T) {
+    pool, err := sql.Open("sqlite", os.Getenv("ORM_DATABASE"))
+    if err != nil { t.Fatal(err) }
+    defer pool.Close()
+    db := native.Open(pool,native.Config{Dialect:native.SQLite})
+    ctx := t.Context()
+    a := catalog.Account{Name:"demo",TenantID:1}
+    if err := a.Query(db).Insert(ctx,&a); err != nil { t.Fatal(err) }
+    e := audit.Event{AccountID:a.ID,Title:"created"}
+    if err := e.Query(db).Insert(ctx,&e); err != nil { t.Fatal(err) }
+    pairs, err := native.Join(ctx,a.Query(db),"id",e.Query(db),"account_id")
+    if err != nil || len(pairs)!=1 || !pairs[0].Right.Custom() || pairs[0].Left.ID != a.ID { t.Fatal(pairs,err) }
+}
+GO
+go mod tidy
+go list -deps -test ./... >"$tmp/deps"
+if grep '^gorm.io/' "$tmp/deps"; then exit 1; fi
+go vet ./...
+go test -race ./...

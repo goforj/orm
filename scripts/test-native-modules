@@ -2,23 +2,29 @@
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 export GOWORK=off
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+tmp=$(mktemp -d /tmp/orm-pins.XXXXXX)
+trap 'chmod -R u+w "$tmp"; rm -rf "$tmp"' EXIT
+python3 "$root/scripts/module-proxy.py" "$tmp/proxy"
+export GOMODCACHE="$tmp/cache"
+export GOPROXY="file://$tmp/proxy,$(go env GOPROXY)"
+export GONOSUMDB="github.com/goforj/orm/native"
 base=github.com/goforj/orm/native
 for component in native plugins/otel plugins/prometheus; do
     dir="$tmp/${component##*/}"
     mkdir "$dir"
     cd "$dir"
     go mod init example.com/consumer
-    go mod edit -go=1.25.0 -require="$base@v0.0.0" -replace="$base=$root/native"
+    go mod edit -go=1.25.0
     target=$base
     if [ "$component" != native ]; then
         target=$base/$component
-        go mod edit -require="$target@v0.0.0" -replace="$target=$root/native/$component"
     fi
+    go mod edit -require="$target@v0.0.0"
     printf 'package consumer\nimport _ "%s"\n' "$target" > consumer.go
     go mod tidy
     go build ./...
+    test "$(go list -m -f '{{.Version}}:{{if .Replace}}local{{end}}' "$base")" = "v0.0.0:"
+    test "$(go list -m -f '{{.Version}}:{{if .Replace}}local{{end}}' "$target")" = "v0.0.0:"
     go list -m -f '{{.Path}}' all >modules
     if grep -E '^(gorm.io/|github.com/goforj/orm$|github.com/go-sql-driver/|github.com/jackc/pgx|modernc.org/sqlite)' modules; then
         echo 'unexpected database dependency' >&2

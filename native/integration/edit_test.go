@@ -216,3 +216,30 @@ func TestTypedHooks(t *testing.T) {
 		t.Fatal(n, err)
 	}
 }
+
+// TestExplicitDefaults keeps omitted columns distinct from supplied zero values.
+func TestExplicitDefaults(t *testing.T) {
+	_, db := catalogDB(t)
+	ctx := t.Context()
+	a := catalog.Account{TenantID: 1, Name: "default"}
+	q := a.Query(db)
+	for _, bad := range []string{"name", "id", "tenant_id", "missing"} {
+		if err := q.InsertWithDefaults(ctx, &a, bad); err == nil {
+			t.Fatal(bad)
+		}
+	}
+	if err := q.InsertWithDefaults(ctx, &a, "version"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := q.ByID(ctx, a.ID); err != nil || got.Version != 1 {
+		t.Fatal(got, err)
+	}
+	a.ID = 0
+	a.Name = "explicit"
+	if err := q.Insert(ctx, &a); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := q.ByID(ctx, a.ID); err != nil || got.Version != 0 {
+		t.Fatal(got, err)
+	}
+}

@@ -330,3 +330,34 @@ func (q Query[T]) executeChange(ctx context.Context, d DB, e *Event, op string, 
 	e.Rows, err = result.RowsAffected()
 	return err
 }
+
+// InsertWithDefaults omits explicitly named defaulted columns without treating zero as missing.
+// Read the row again to observe computed fields and database defaults.
+func (q Query[T]) InsertWithDefaults(ctx context.Context, row *T, first string, more ...string) error {
+	omit := append([]string{first}, more...)
+	m := *q.model
+	for i, k := range omit {
+		if !m.writable(k) || !slices.Contains(m.Defaults, k) || slices.Contains(omit[:i], k) {
+			return errors.New("invalid default column")
+		}
+	}
+	all := m.insertColumns()
+	keep := make([]int, 0, len(all))
+	m.InsertColumns = make([]string, 0, len(all))
+	for i, k := range all {
+		if !slices.Contains(omit, k) {
+			keep = append(keep, i)
+			m.InsertColumns = append(m.InsertColumns, k)
+		}
+	}
+	bind := m.Values
+	m.Values = func(r *T, args []any) {
+		raw := make([]any, len(all))
+		bind(r, raw)
+		for i, k := range keep {
+			args[i] = raw[k]
+		}
+	}
+	q.model = &m
+	return q.Insert(ctx, row)
+}

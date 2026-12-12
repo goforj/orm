@@ -12,13 +12,13 @@ import (
 
 // Model describes scalar bindings and key metadata for a mapped table.
 type Model[T any] struct {
-	Name                string
-	Columns             []string
-	Keys, InsertColumns []string
-	Deleted             string
-	ID                  func(*T) *int64
-	Bind                func(*T, []any)
-	Values              func(*T, []any)
+	Name                          string
+	Columns                       []string
+	Keys, InsertColumns, Defaults []string
+	Deleted                       string
+	ID                            func(*T) *int64
+	Bind                          func(*T, []any)
+	Values                        func(*T, []any)
 }
 
 // Query stores a reusable value description without a mutable statement.

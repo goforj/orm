@@ -236,14 +236,15 @@ type modelSite struct {
 
 // packageSource keeps original bytes so sync can preserve every handwritten declaration.
 type packageSource struct {
-	name         string
-	file         *ast.File
-	fset         *token.FileSet
-	names, cols  optionList
-	sites        map[string]modelSite
-	declarations []modelDeclaration
-	inlineFiles  map[string]bool
-	input        map[string][]byte
+	nativeDeclarations bool
+	name               string
+	file               *ast.File
+	fset               *token.FileSet
+	names, cols        optionList
+	sites              map[string]modelSite
+	declarations       []modelDeclaration
+	inlineFiles        map[string]bool
+	input              map[string][]byte
 }
 
 // tableMethod recognizes GORM's ordinary literal TableName method without executing application code.
@@ -315,6 +316,13 @@ func readPackage(dir string) (*packageSource, error) {
 		decls, err := modelDeclarations(fset, f)
 		if err != nil {
 			return nil, err
+		}
+		if len(decls) > 0 {
+			for _, spec := range f.Imports {
+				if spec.Path.Value == strconv.Quote(nativeImport) {
+					p.nativeDeclarations = true
+				}
+			}
 		}
 		p.declarations = append(p.declarations, decls...)
 		hasMarker := false
@@ -475,7 +483,7 @@ func planPackage(db *gorm.DB, dir string, p *packageSource, known map[string]str
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	native = native || bytes.Contains(oldQueries, []byte(strconv.Quote(nativeImport)))
+	native = native || len(oldQueries) == 0 && p.nativeDeclarations || bytes.HasPrefix(oldQueries, []byte(syncHeader)) && bytes.Contains(oldQueries, []byte(strconv.Quote(nativeImport)))
 	queries = native || queries || len(p.declarations) > 0 || len(p.inlineFiles) > 0 || bytes.HasPrefix(oldQueries, []byte(syncHeader))
 	if !queries && slices.ContainsFunc(models, func(m model) bool { return len(m.KeyParts) > 0 }) {
 		if _, err := os.Stat(storePath); err == nil {

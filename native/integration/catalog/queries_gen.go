@@ -11,7 +11,7 @@ type AccountQuery struct {
 
 var ormMappingAccount = native.Model[Account]{Name: "accounts",
 	Columns:       []string{"id", "tenant_id", "name", "version", "deleted_at"},
-	InsertColumns: []string{"tenant_id", "name", "version", "deleted_at"}, ID: func(m *Account) *int64 { return (*int64)(&m.ID) },
+	InsertColumns: []string{"tenant_id", "name", "version", "deleted_at"}, Defaults: []string{"version"}, ID: func(m *Account) *int64 { return (*int64)(&m.ID) },
 	Deleted: "deleted_at", Bind: func(m *Account, d []any) {
 		d[0] = &m.ID
 		d[1] = &m.TenantID

@@ -37,7 +37,7 @@ func renderNative(pkg string, models []model) ([]byte, error) {
 		}
 		fmt.Fprintf(&b, "}},func(q native.Bound[%s,%s,%sQuery])%sQuery{return %sQuery{q}})}\n", n, m.Key, n, n, n)
 		for _, u := range m.Updates {
-			fmt.Fprintf(&b, "// Assignments preserves explicit zero values and optional groups.\nfunc(v %s)Assignments(_ *%s)(cols []string,values []any){\n", u.Name,n)
+			fmt.Fprintf(&b, "// Assignments preserves explicit zero values and optional groups.\nfunc(v %s)Assignments(_ *%s)(cols []string,values []any){\n", u.Name, n)
 			emitAssignments(&b, u)
 			fmt.Fprintln(&b, "return\n}")
 		}
@@ -76,6 +76,15 @@ func emitNativeModel(b *bytes.Buffer, m model) {
 		fmt.Fprintf(b, "%q,", f.SQL)
 	}
 	b.WriteString("},")
+	var defaults []string
+	for _, f := range writes {
+		if f.Mapper == "DefaultField" {
+			defaults = append(defaults, fmt.Sprintf("%q", f.SQL))
+		}
+	}
+	if len(defaults) > 0 {
+		fmt.Fprintf(b, "Defaults:[]string{%s},", strings.Join(defaults, ","))
+	}
 	if generated {
 		fmt.Fprintf(b, "ID:func(m *%s)*int64{return (*int64)(&m.ID)},\n", m.Name)
 	}

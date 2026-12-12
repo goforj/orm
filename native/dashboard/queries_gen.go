@@ -59,7 +59,7 @@ type MonitorQuery struct {
 
 var ormMappingMonitor = native.Model[Monitor]{Name: "monitors",
 	Columns:       []string{"id", "name", "enabled", "last_status", "owner_id"},
-	InsertColumns: []string{"name", "enabled", "last_status", "owner_id"}, ID: func(m *Monitor) *int64 { return (*int64)(&m.ID) },
+	InsertColumns: []string{"name", "enabled", "last_status", "owner_id"}, Defaults: []string{"enabled", "last_status"}, ID: func(m *Monitor) *int64 { return (*int64)(&m.ID) },
 	Bind: func(m *Monitor, d []any) {
 		d[0] = &m.ID
 		d[1] = &m.Name

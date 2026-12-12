@@ -16,5 +16,6 @@ jobs:
           cache-dependency-path: "**/go.sum"
       - run: make vet test-race
       - run: ./scripts/test-native-modules
+      - run: ./scripts/test-native-app
       - if: matrix.go == 'stable'
         run: make check-generated test-postgres test-mysql
