@@ -154,6 +154,9 @@ func (q Query[M, K, Q]) importValues(row *M, columns []clause.Column) (map[strin
 		if v == nil || (isBytes && data == nil) {
 			return nil, fmt.Errorf("orm: NULL conflict column %q", col.Name)
 		}
+		if isBytes {
+			v = slices.Clone(data)
+		}
 		values[col.Name] = v
 	}
 	return values, nil
@@ -211,11 +214,17 @@ func (q Query[M, K, Q]) importRow(table *gorm.DB, row *M, on clause.OnConflict, 
 		return err
 	}
 	mysqlWrite := isMySQL(table)
-	var match map[string]any
+	var match conflictMatch
 	if mysqlWrite || saved != nil {
-		match = make(map[string]any, len(on.Columns))
-		for _, col := range on.Columns {
-			match[col.Name] = values[col.Name]
+		// GORM expands a byte slice in a map condition into IN, but a binary key is one value.
+		match = make(conflictMatch, len(on.Columns))
+		for i, col := range on.Columns {
+			col.Table = table.Statement.Table
+			v := values[col.Name]
+			if data, ok := v.([]byte); ok {
+				v = slices.Clone(data)
+			}
+			match[i] = clause.Eq{Column: col, Value: v}
 		}
 	}
 	if mysqlWrite {
@@ -226,7 +235,7 @@ func (q Query[M, K, Q]) importRow(table *gorm.DB, row *M, on clause.OnConflict, 
 		return err
 	}
 	if saved != nil {
-		source := table.Where(match)
+		source := match.scope(table)
 		if mysqlWrite {
 			source = source.Clauses(clause.Locking{Strength: "UPDATE"})
 		}
@@ -239,8 +248,23 @@ func (q Query[M, K, Q]) importRow(table *gorm.DB, row *M, on clause.OnConflict, 
 	return nil
 }
 
+// conflictMatch keeps the original target separate from callback-owned statements.
+type conflictMatch []clause.Eq
+
+// scope gives each update, lock and winner lookup its own mutable conditions.
+func (match conflictMatch) scope(table *gorm.DB) *gorm.DB {
+	exprs := make([]clause.Expression, len(match))
+	for i, eq := range match {
+		if data, ok := eq.Value.([]byte); ok {
+			eq.Value = slices.Clone(data)
+		}
+		exprs[i] = eq
+	}
+	return table.Clauses(clause.Where{Exprs: exprs})
+}
+
 // importMySQL reconciles a duplicate against the requested key because MySQL cannot target an index.
-func (q Query[M, K, Q]) importMySQL(table *gorm.DB, values, match map[string]any, columns clause.Set) error {
+func (q Query[M, K, Q]) importMySQL(table *gorm.DB, values map[string]any, match conflictMatch, columns clause.Set) error {
 	err := table.Create(&values).Error
 	if err == nil {
 		return nil
@@ -255,13 +279,13 @@ func (q Query[M, K, Q]) importMySQL(table *gorm.DB, values, match map[string]any
 			name := assignment.Column.Name
 			updates[name] = values[name]
 		}
-		result := q.layout.active(table.Where(match)).Updates(updates)
+		result := q.layout.active(match.scope(table)).Updates(updates)
 		if result.Error != nil || result.RowsAffected > 0 {
 			return result.Error
 		}
 	}
 	// Zero affected rows can mean an unchanged or hidden match, or an unrelated unique violation.
-	lookupErr := lockExisting(table.Where(match))
+	lookupErr := lockExisting(match.scope(table))
 	if errors.Is(lookupErr, gorm.ErrRecordNotFound) {
 		return err
 	}
