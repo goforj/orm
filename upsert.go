@@ -5,7 +5,9 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"slices"
+	"time"
 
 	"github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
@@ -109,9 +111,21 @@ func (q Query[M, K, Q]) importRows(ctx context.Context, rows []M, conflict Confl
 			return err
 		}
 		// InnoDB discarded the entire transaction. Only the owner may replay its work.
-		if err := ctx.Err(); err != nil {
+		if err := waitForImportRetry(ctx, attempt); err != nil {
 			return err
 		}
+	}
+}
+
+// waitForImportRetry spreads competing writers across a short window after rollback.
+// With two retries the combined requested delay is at most 36 ms.
+func waitForImportRetry(ctx context.Context, attempt int) error {
+	delay := time.Duration(1+rand.IntN(12*attempt)) * time.Millisecond
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(delay):
+		return nil
 	}
 }
 
