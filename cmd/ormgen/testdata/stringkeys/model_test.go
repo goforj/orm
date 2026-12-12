@@ -60,6 +60,15 @@ func TestCatalogKeys(t *testing.T) {
 	if err := q.Save(ctx, &Device{ID: "missing", Label: "Missing"}); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatal("save missing", err)
 	}
+	edits := map[DeviceID]DeviceLabelUpdate{"edge-west": {Label: "West ?"}, "edge-east": {Label: "East's"}}
+	if n, err := orm.UpdateEach(ctx, q, edits); err != nil || n != 2 {
+		t.Fatal(n, err)
+	}
+	for id, edit := range edits {
+		if got, err := q.ByID(ctx, id); err != nil || got.Label != edit.Label {
+			t.Fatal(got, err)
+		}
+	}
 	devices[0].Label = "West 2"
 	if err := q.Save(ctx, &devices[0]); err != nil {
 		t.Fatal(err)

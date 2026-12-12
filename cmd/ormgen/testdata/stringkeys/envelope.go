@@ -37,3 +37,6 @@ type SnapshotContentUpdate struct {
 
 // MembershipRoleUpdate restricts each membership edit to the role on its composite key.
 type MembershipRoleUpdate struct{ Role string }
+
+// DeviceLabelUpdate exercises per-record edits keyed by the mapped slug column.
+type DeviceLabelUpdate struct{ Label string }

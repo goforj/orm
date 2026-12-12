@@ -37,10 +37,22 @@ func UpdateEach[M any, K comparable, T Changes[M]](ctx context.Context, source m
 			if err != nil {
 				return err
 			}
-			keys = append(keys, id)
-			match := t.key.Eq(id).expr
+			// A scalar CASE compares one column. Composite keys need a full condition per arm.
+			match := any(id)
+			keys = append(keys, match)
+			if t.layout.compound != nil {
+				match = t.key.Eq(id).expr
+			}
 			for name, value := range values {
-				cases[name] = append(cases[name], match, value)
+				args := cases[name]
+				if args == nil {
+					// Optional update groups can leave most keys out of this column.
+					args = make([]any, 0, min(size, 32)*2+2)
+					if t.key.name != "" {
+						args = append(args, clause.Column{Name: t.key.name})
+					}
+				}
+				cases[name] = append(args, match, value)
 			}
 			remaining--
 			if len(keys) < size && remaining > 0 {
@@ -50,7 +62,7 @@ func UpdateEach[M any, K comparable, T Changes[M]](ctx context.Context, source m
 			if err != nil {
 				return err
 			}
-			result := stmt.Where(t.key.in(keys).expr).Updates(caseAssignments(cases))
+			result := stmt.Where(t.key.in(keys).expr).Updates(caseAssignments(cases, t.key.name))
 			if result.Error != nil {
 				return result.Error
 			}
@@ -67,11 +79,16 @@ func UpdateEach[M any, K comparable, T Changes[M]](ctx context.Context, source m
 }
 
 // caseAssignments retains the column's SQL type even when every new value is NULL.
-func caseAssignments(cases map[string][]any) map[string]any {
+func caseAssignments(cases map[string][]any, key string) map[string]any {
 	assignments := make(map[string]any, len(cases))
+	prefix := "CASE "
+	if key != "" {
+		prefix = "CASE ? "
+	}
 	for name, args := range cases {
+		// The optional leading column does not count toward the key/value pairs.
 		assignments[name] = clause.Expr{
-			SQL:  "CASE " + strings.Repeat("WHEN ? THEN ? ", len(args)/2) + "ELSE ? END",
+			SQL:  prefix + strings.Repeat("WHEN ? THEN ? ", len(args)/2) + "ELSE ? END",
 			Vars: append(args, clause.Column{Name: name}),
 		}
 	}

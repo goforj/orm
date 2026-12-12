@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/goforj/orm"
@@ -27,6 +28,12 @@ func checkUpdateEach(t *testing.T, db *gorm.DB) {
 		3:   {},
 		404: {},
 	}
+	var statement string
+	if err := db.Callback().Update().After("gorm:update").Register("each:sql", func(tx *gorm.DB) {
+		statement = tx.Statement.SQL.String()
+	}); err != nil {
+		t.Fatal(err)
+	}
 	writes, failAt := 0, 0
 	rejected := errors.New("reject update chunk")
 	if err := db.Callback().Update().Before("gorm:update").Register("each:count", func(tx *gorm.DB) {
@@ -40,6 +47,9 @@ func checkUpdateEach(t *testing.T, db *gorm.DB) {
 	n, err := orm.UpdateEach(ctx, q.Where("owner_id = ?", 1), changes)
 	if err != nil || n != 2 || writes != 1 {
 		t.Fatal(n, err, writes)
+	}
+	if strings.Count(statement, "CASE ") != 3 || strings.Contains(statement, "CASE WHEN") || strings.Contains(statement, "retry") {
+		t.Fatal(statement)
 	}
 	rows, err := q.All(ctx)
 	if err != nil || len(rows) != 3 {
