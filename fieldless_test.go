@@ -20,7 +20,7 @@ func checkFieldless(t *testing.T, db *gorm.DB, reads *int) {
 		t.Fatalf("plain monitors: count=%d reads=%d err=%v", len(monitors), *reads, err)
 	}
 	all, err := s.Monitors.ChecksByMonitor(ctx, monitors)
-	if err != nil || len(all) != 300 || *reads != 3 {
+	if err != nil || len(all) != 300 || *reads != collectionReads(db, 1) {
 		t.Fatalf("batched checks: groups=%d reads=%d err=%v", len(all), *reads, err)
 	}
 	first, second := monitors[0], monitors[1]
@@ -28,20 +28,21 @@ func checkFieldless(t *testing.T, db *gorm.DB, reads *int) {
 	if len(history) != 1 || history[0].MonitorID != first.ID || all[second.ID] == nil || len(all[second.ID]) != 0 {
 		t.Fatal("unexpected histories", history, all[second.ID])
 	}
+	*reads = 0
 	checks, err := s.Monitors.Checks(ctx, first.ID)
-	if err != nil || len(checks) != 1 || checks[0].ID != history[0].ID || *reads != 4 {
+	if err != nil || len(checks) != 1 || checks[0].ID != history[0].ID || *reads != 1 {
 		t.Fatal("single monitor", checks, err, *reads)
 	}
 	owner, err := s.Monitors.ByID(ctx, checks[0].MonitorID)
-	if err != nil || owner != first || *reads != 5 {
+	if err != nil || owner != first || *reads != 2 {
 		t.Fatal("inverse monitor", owner, err, *reads)
 	}
 	empty, err := s.Monitors.ChecksByMonitor(ctx, nil)
-	if err != nil || len(empty) != 0 || *reads != 5 {
+	if err != nil || len(empty) != 0 || *reads != 2 {
 		t.Fatal("empty batch", empty, err, *reads)
 	}
 	absent, err := s.Monitors.Checks(ctx, 100000)
-	if err != nil || absent == nil || len(absent) != 0 || *reads != 6 {
+	if err != nil || absent == nil || len(absent) != 0 || *reads != 3 {
 		t.Fatal("unknown owner ID", absent, err, *reads)
 	}
 	canceled, cancel := context.WithCancel(ctx)

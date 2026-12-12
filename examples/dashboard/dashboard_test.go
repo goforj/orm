@@ -158,7 +158,7 @@ func checkDashboard(t *testing.T, dialect gorm.Dialector) {
 		t.Fatal("inverse model query", history)
 	}
 
-	// Add 300 distinct owners to cross both loaders' 256-key batching boundary.
+	// Add 300 distinct owners to cross the SQLite key batch boundary.
 	for _, q := range []string{
 		"INSERT INTO users WITH RECURSIVE n(id) AS (SELECT 5 UNION ALL SELECT id+1 FROM n WHERE id < 304) SELECT id,'Owner' FROM n",
 		"INSERT INTO monitors (id,name,owner_id) SELECT id,'Service',id FROM users WHERE id >= 5",
@@ -168,7 +168,11 @@ func checkDashboard(t *testing.T, dialect gorm.Dialector) {
 	selects = 0
 	rows, err = dashboard.Monitors(ctx, db, -1)
 	must(err)
-	if len(rows) != 304 || rows[303].Owner == nil || rows[303].Owner.ID != 304 || selects != 5 {
+	wantReads := 3
+	if db.Name() == "sqlite" {
+		wantReads = 5
+	}
+	if len(rows) != 304 || rows[303].Owner == nil || rows[303].Owner.ID != 304 || selects != wantReads {
 		t.Fatal("multiple batches", len(rows), selects, err)
 	}
 	t.Logf("%d monitors with checks and owners: %d SELECTs", len(rows), selects)

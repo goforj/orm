@@ -85,7 +85,12 @@ func checkOwnerReport(t *testing.T, db *gorm.DB) {
 	}
 	reads = 0
 	groups, err = dashboard.FailuresByOwner(ctx, db, 9)
-	if err != nil || len(groups) != 300 || reads != 5 {
+	// The ranked checks use two batches. The owner lookup needs a second batch only on SQLite.
+	wantReads := 4
+	if db.Name() == "sqlite" {
+		wantReads = 5
+	}
+	if err != nil || len(groups) != 300 || reads != wantReads {
 		t.Fatal("chunked report", len(groups), reads, err)
 	}
 	for i, g := range groups {

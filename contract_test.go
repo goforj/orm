@@ -29,6 +29,14 @@ func TestContract(t *testing.T) {
 	})
 }
 
+// collectionReads includes the root and each 300-owner relationship in the contract fixture.
+func collectionReads(db *gorm.DB, depth int) int {
+	if db.Name() == "sqlite" {
+		return 1 + 2*depth
+	}
+	return 1 + depth
+}
+
 // contract checks the application result, the number of reads, and persisted side effects.
 func contract(t *testing.T, dialect gorm.Dialector) {
 	db, err := gorm.Open(dialect, &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
@@ -127,7 +135,7 @@ func contract(t *testing.T, dialect gorm.Dialector) {
 	reads = 0
 	parents, err = root.All(ctx)
 	must(err)
-	if len(parents) != 300 || reads != 3 {
+	if len(parents) != 300 || reads != collectionReads(db, 1) {
 		t.Fatal(len(parents), reads)
 	}
 	t.Logf("300 parents, one collection: %d SELECTs", reads)

@@ -64,7 +64,7 @@ go test -run TestTree -bench BenchmarkTree -benchmem -benchtime=50x -count=4 -cp
 ./scripts/test-mysql -run TestTree -bench 'BenchmarkTree/db=mysql' -benchmem -benchtime=50x -count=4 -cpu=1 ./benchmarks
 ```
 
-Each implementation checks every node, its parent and sibling order before timing. At five hops, all three return 1,071 nodes. GoForj splits the last 272 parent IDs into batches of 256 and 16, so it issues seven reads. GORM and the SQL reader use six. Divide `allocs/op` by `nodes/op` to compare allocations per node.
+Each implementation checks every node, its parent and sibling order before timing. At five hops, all three return 1,071 nodes. All three issue six reads on PostgreSQL and MySQL. On SQLite, GoForj splits the last 272 parent IDs into batches of 256 and 16 for seven reads. GORM and the SQL reader use six. Divide `allocs/op` by `nodes/op` to compare allocations per node.
 
 ## Many-to-many reads
 
@@ -76,7 +76,7 @@ go test -run Membership -bench BenchmarkMemberships -benchmem -benchtime=40x -co
 ./scripts/test-mysql -run Membership -bench 'BenchmarkMemberships/db=mysql' -benchmem -benchtime=40x -count=5 -cpu=1 ./benchmarks
 ```
 
-Each sample uses connection-local temporary tables. The SQL reader uses one left join and reconstructs the collections. GORM uses three reads. GoForj splits key lists into batches of 256, so it uses four reads for shared and filtered tags and nine for unique tags. The fixture gives tags and links the same relative order. A separate GoForj test reverses the pivot order for one owner and checks that the other owners keep their order.
+Each sample uses connection-local temporary tables. The SQL reader uses one left join and reconstructs the collections. GORM uses three reads. GoForj uses three reads on PostgreSQL and MySQL. SQLite splits key lists into batches of 256, so GoForj uses four reads for shared and filtered tags and nine for unique tags. The fixture gives tags and links the same relative order. A separate GoForj test reverses the pivot order for one owner and checks that the other owners keep their order.
 
 ## Comparing query engines
 

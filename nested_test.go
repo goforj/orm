@@ -28,7 +28,7 @@ func checkNestedLoads(t *testing.T, db *gorm.DB, reads *int) {
 		if err != nil {
 			return err
 		}
-		if len(rows) != 300 || *reads != 5 {
+		if len(rows) != 300 || *reads != collectionReads(db, 2) {
 			t.Fatalf("nested load: %d rows, %d queries", len(rows), *reads)
 		}
 		notes := 0
@@ -48,7 +48,7 @@ func checkNestedLoads(t *testing.T, db *gorm.DB, reads *int) {
 				}
 			}
 		}
-		if notes != 301 || *reads != 5 {
+		if notes != 301 || *reads != collectionReads(db, 2) {
 			t.Fatalf("walked %d notes after %d queries", notes, *reads)
 		}
 		t.Logf("300 monitors, 301 checks, 301 notes: %d SELECTs including traversal", *reads)
