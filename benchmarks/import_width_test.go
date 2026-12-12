@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/goforj/orm"
+	"gorm.io/gorm"
 )
 
 // importRow holds the widest fixture without changing the model between runs.
@@ -65,5 +66,42 @@ func BenchmarkImportWidth(b *testing.B) {
 				}
 			})
 		}
+	}
+}
+
+// TestWideBatch checks that the initial column count never limits callback-added bindings.
+func TestWideBatch(t *testing.T) {
+	for _, d := range databaseDialects() {
+		t.Run(d.Name(), func(t *testing.T) {
+			tx := writeFixture(t, d)
+			if d.Name() == "mysql" {
+				t.Cleanup(func() { tx.Exec("DROP TEMPORARY TABLE readings") })
+			}
+			cols := []string{"extra BIGINT NOT NULL"}
+			q := orm.Model(tx, "readings", "id", func(r *importRow) *int64 { return &r.ID })
+			for i := range 8 {
+				name := fmt.Sprint("v", i)
+				orm.Field(q, name, func(r *importRow) *int64 { return &r.Values[i] })
+				cols = append(cols, name+" BIGINT NOT NULL")
+			}
+			if err := tx.Exec("CREATE TEMPORARY TABLE readings (" + strings.Join(cols, ",") + ")").Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Callback().Create().Before("gorm:create").Register("test:extra", func(db *gorm.DB) {
+				values := *db.Statement.Dest.(*[]map[string]any)
+				for i, row := range values {
+					row["extra"] = i + 1
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := q.InsertManyWithoutIDs(t.Context(), make([]importRow, 129)); err != nil {
+				t.Fatal(err)
+			}
+			var total int64
+			if err := tx.Raw("SELECT SUM(extra) FROM readings").Row().Scan(&total); err != nil || total != 128*129/2+1 {
+				t.Fatal(total, err)
+			}
+		})
 	}
 }

@@ -55,8 +55,14 @@ func (in ingestion) record(db *gorm.DB, api string) error {
 		switch api {
 		case "sql":
 			return in.recordSQL(tx)
-		case "gorm":
-			if err := tx.Omit("Notes").CreateInBatches(&in.native, 128).Error; err != nil {
+		case "gorm_maps", "gorm":
+			var err error
+			if api == "gorm_maps" {
+				err = tx.Transaction(in.insertMaps)
+			} else {
+				err = tx.Omit("Notes").CreateInBatches(&in.native, 128).Error
+			}
+			if err != nil {
 				return err
 			}
 			return tx.Model(&monitor{}).Where("id IN ?", in.ids).Update("last_status", "up").Error
@@ -78,6 +84,24 @@ func (in ingestion) record(db *gorm.DB, api string) error {
 		_, err := uptime.Monitor{}.Query(tx).WhereIDs(in.ids).Update(ctx, uptime.MonitorStatusUpdate{LastStatus: "up"})
 		return err
 	})
+}
+
+// insertMaps matches the callback destination and chunk size without requesting generated IDs.
+func (in ingestion) insertMaps(write *gorm.DB) error {
+	for batch := range slices.Chunk(in.rows, 128) {
+		values := make([]map[string]any, len(batch))
+		for i, row := range batch {
+			values[i] = map[string]any{"monitor_id": row.MonitorID, "status": row.Status}
+		}
+		result := write.Table("checks").Create(&values)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != int64(len(batch)) {
+			return errors.New("incomplete map insert")
+		}
+	}
+	return nil
 }
 
 // recordSQL matches the callback and native GORM insert width without requesting generated IDs.
@@ -108,7 +132,7 @@ func (in ingestion) recordSQL(tx *gorm.DB) error {
 }
 
 // ingestionClients separates callback policy and ID retrieval from the direct import.
-var ingestionClients = []string{"sql", "gorm", "callbacks", "direct", "exact"}
+var ingestionClients = []string{"sql", "gorm", "gorm_maps", "callbacks", "direct", "exact"}
 
 // check validates ownership before the caller rolls back both writes.
 func (in ingestion) check(t *testing.T, tx *gorm.DB, api string) {
@@ -229,6 +253,9 @@ func TestRetainedBatch(t *testing.T) {
 				values, ok := tx.Statement.Dest.(*[]map[string]any)
 				if !ok {
 					t.Fatalf("unexpected callback input %T", tx.Statement.Dest)
+				}
+				if tx.Statement.Model != tx.Statement.Dest {
+					t.Fatal("callback model and destination no longer share the same batch")
 				}
 				if tx.Statement.Context.Value(ctxKey{}) != "ingest" {
 					t.Fatal("lost context")
