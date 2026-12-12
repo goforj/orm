@@ -734,7 +734,8 @@ func (t Table[M, K]) InsertMany(ctx context.Context, rows []M) error {
 
 // InsertManyWithoutIDs atomically inserts rows without copying generated keys back to the input.
 // Use it for imports that can skip per-row key retrieval on SQLite and MySQL.
-// Caller-assigned keys are still required.
+// Caller-assigned keys are still required. Registered create callbacks receive mapped values.
+// GORM model methods such as BeforeSave do not run.
 func (t Table[M, K]) InsertManyWithoutIDs(ctx context.Context, rows []M) error {
 	return t.insertMany(ctx, rows, false)
 }

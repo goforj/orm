@@ -13,7 +13,8 @@ import (
 
 // InsertDirect imports mapped scalar values atomically through the SQL driver.
 // It skips GORM callbacks, scopes and generated ID retrieval. Use InsertManyWithoutIDs
-// when application policy depends on GORM. Use an unfiltered database or transaction.
+// for registered create callbacks. Neither path invokes model hooks.
+// Use an unfiltered database or transaction.
 func (t Table[M, K]) InsertDirect(ctx context.Context, rows []M) error {
 	db, err := t.batchSource(ctx, rows)
 	if err != nil || len(rows) == 0 {
