@@ -99,6 +99,29 @@ func TestDistinctKeys(t *testing.T) {
 	}
 }
 
+// TestRelationKeys exercises an order change after a full parameter batch and nullable named keys.
+func TestRelationKeys(t *testing.T) {
+	type code string
+	a, b, c, empty := code("a"), code("b"), code("c"), code("")
+	ref := func(k **code) *code { return *k }
+	if got := relationKeys([]*code{nil, nil}, ref); got != nil {
+		t.Fatal(got)
+	}
+	rows := []*code{nil, &a, &a, nil, &b, &c, &a, &empty, &empty, &b, nil}
+	if got := relationKeys(rows, ref); !slices.Equal(got, []any{a, b, c, empty}) {
+		t.Fatal(got)
+	}
+	ids := make([]int64, keyBatchSize+1)
+	for i := range ids {
+		ids[i] = int64(i)
+	}
+	ids = append(ids, -1, 0, -1, 1, 2)
+	key := func(i *int64) *int64 { return i }
+	if got, want := relationKeys(ids, key), distinctKeys(ids, key); !slices.Equal(got, want) {
+		t.Fatal(got)
+	}
+}
+
 // TestGroupRows compares sparse and dense distributions with an append-only reference.
 func TestGroupRows(t *testing.T) {
 	type row struct{ Owner, Position int }
@@ -162,6 +185,19 @@ func FuzzKeyGrouping(f *testing.F) {
 		})
 		if !slices.Equal(keys, wantKeys) {
 			t.Fatalf("got keys %v, want %v", keys, wantKeys)
+		}
+		scalar := make([]int64, len(ids))
+		for i, id := range ids {
+			scalar[i] = int64(id)
+		}
+		ref := func(id *int64) *int64 {
+			if *id == 0 {
+				return nil
+			}
+			return id
+		}
+		if got, want := relationKeys(scalar, ref), distinctKeys(scalar, ref); !slices.Equal(got, want) {
+			t.Fatalf("relation keys %v, want %v", got, want)
 		}
 		got := make(map[byte][]row)
 		groupRows(got, rows, Column[row, byte]{ref: func(r *row) *byte { return &r.Owner }}, len(keys))
