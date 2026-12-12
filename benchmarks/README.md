@@ -48,6 +48,20 @@ go test -run TestWorkload -bench BenchmarkWorkload -benchmem -benchtime=200x -co
 
 Each read and write checks for one driver statement. The benchmarks count commits separately and verify the final row count and sum after timing stops. The database scripts use temporary storage, so commit timings depend on the local fixture.
 
+## Concurrent monitor traffic
+
+`BenchmarkMixed` measures eight workers reading and incrementing a single counter. `BenchmarkMonitorTraffic` spreads requests across 32 monitors. Half the reads and half the writes target two busy monitors. Each writer updates a failure total and one of four history buckets in the same transaction. Each reader checks that the buckets add up to the total in one ordered query.
+
+Run fixed operation counts to compare one worker on one connection, eight workers on four connections, and eight workers on eight connections.
+
+```sh
+go test -run TestMonitorTraffic -bench BenchmarkMonitorTraffic -benchmem -benchtime=1024x -count=6 -cpu=8 ./benchmarks
+./scripts/test-postgres -run TestMonitorTraffic -bench 'BenchmarkMonitorTraffic/postgres' -benchmem -benchtime=1024x -count=6 -cpu=8 ./benchmarks
+./scripts/test-mysql -run TestMonitorTraffic -bench 'BenchmarkMonitorTraffic/mysql' -benchmem -benchtime=1024x -count=6 -cpu=8 ./benchmarks
+```
+
+One request in eight writes. All clients use the same transaction wrapper, including the SQL control. Pool warmup and final verification run outside the timer. Compare throughput with p50 and p95 request latency, pool waits and allocations. Latency includes time spent waiting for a connection.
+
 ## Scan cost by page size
 
 `BenchmarkScan` reads 10, 100, 1,000 and 10,000 rows in primary key order. The narrow projection reads an ID, nullable text and nullable binary data. The wide projection adds 30 integer columns. Each reader checks every field before timing starts and measures one driver query per page.

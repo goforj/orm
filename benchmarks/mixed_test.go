@@ -1,6 +1,7 @@
 package benchmarks
 
 import (
+	"database/sql"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -62,6 +63,12 @@ func measureMixed(b *testing.B, d gorm.Dialector, api string) {
 	b.StopTimer()
 	after := pool.Stats()
 	checkWorkload(b, pool, name, n, writes, 1, 2+writes)
+	reportTraffic(b, samples, before, after)
+}
+
+// reportTraffic keeps latency, pool waits and throughput comparable across mixed workloads.
+func reportTraffic(b *testing.B, samples []time.Duration, before, after sql.DBStats) {
+	n := b.N
 	slices.Sort(samples)
 	b.ReportMetric(float64(samples[(len(samples)-1)/2].Nanoseconds()), "p50-ns")
 	b.ReportMetric(float64(samples[(95*len(samples)-1)/100].Nanoseconds()), "p95-ns")
