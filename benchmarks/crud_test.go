@@ -200,8 +200,8 @@ func seedMySQL(b testing.TB, tx *gorm.DB) {
 	if err := tx.Exec("INSERT INTO monitors(id,name,enabled,last_status,owner_id) VALUES "+values, args...).Error; err != nil {
 		b.Fatal(err)
 	}
-	for range checksPerMonitor {
-		if err := tx.Exec("INSERT INTO checks(monitor_id,status) SELECT id,'ok' FROM monitors ORDER BY id").Error; err != nil {
+	for i := range checksPerMonitor {
+		if err := tx.Exec("INSERT INTO checks(id,monitor_id,status) SELECT id+?,id,'ok' FROM monitors ORDER BY id", i*seedRows).Error; err != nil {
 			b.Fatal(err)
 		}
 	}

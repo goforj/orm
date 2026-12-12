@@ -202,7 +202,7 @@ func checkGraph(t *testing.T, rows []monitor, nested bool) {
 			t.Fatalf("monitor at %d: id=%d enabled=%t checks=%d", i, m.ID, m.Enabled, len(m.Checks))
 		}
 		for j, c := range m.Checks {
-			if c.MonitorID != m.ID || (j > 0 && c.ID <= m.Checks[j-1].ID) {
+			if c.MonitorID != m.ID || c.ID != m.ID+int64(j*seedRows) {
 				t.Fatalf("misplaced check %d at monitor %d position %d", c.ID, m.ID, j)
 			}
 			if len(c.Notes) != 2 || c.Notes[0].Body != "first" || c.Notes[1].Body != "second" {
