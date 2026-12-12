@@ -273,18 +273,6 @@ func TestFilteredByIDs(t *testing.T) {
 			if got, err := scoped.ByIDs(ctx, nil); err != nil || len(got) != 0 {
 				t.Fatal(got, err)
 			}
-			if d.Name() == "sqlite" {
-				values := make([]int64, 32766-32)
-				values[0] = 2
-				matched, err := counters(db, name).WhereIn("attempts", values).ByIDs(ctx, ids[:64])
-				if err != nil || len(matched) != 1 || matched[rows[1].ID] == nil {
-					t.Fatal(matched, err)
-				}
-				excluded, err := counters(db, name).WhereNotIn("attempts", values).ByIDs(ctx, ids[:64])
-				if err != nil || len(excluded) != 1 || excluded[rows[0].ID] == nil {
-					t.Fatal(excluded, err)
-				}
-			}
 			if err := scoped.Delete(ctx, rows[1].ID); err == nil {
 				t.Fatal("filtered key write")
 			}

@@ -387,6 +387,23 @@ func readKeys[M any, K comparable](ctx context.Context, db *gorm.DB, column Colu
 	return rows, nil
 }
 
+// filterKeyCapacity reserves known set bindings without evaluating custom SQL expressions.
+func filterKeyCapacity[M any](budget, width int, filters []Predicate[M]) int {
+	for _, filter := range filters {
+		expr := filter.expr
+		if negated, ok := expr.(clause.NotConditions); ok && len(negated.Exprs) == 1 {
+			expr = negated.Exprs[0]
+		}
+		if set, ok := expr.(clause.IN); ok {
+			budget -= len(set.Values)
+		} else {
+			budget--
+		}
+	}
+
+	return max(1, budget/width)
+}
+
 // forKeyBatches keeps parameter limits, filters and ordering common to all key lookups.
 func forKeyBatches[M any, K comparable](ctx context.Context, db *gorm.DB, column Column[M, K], keys []any, filters []Predicate[M], scope loadScope, read func(*gorm.DB, int) error) error {
 	if len(keys) == 0 {
@@ -405,18 +422,7 @@ func forKeyBatches[M any, K comparable](ctx context.Context, db *gorm.DB, column
 		if isPostgres(db) || isMySQL(db) {
 			budget = 65535
 		}
-		for _, filter := range filters {
-			expr := filter.expr
-			if negated, ok := expr.(clause.NotConditions); ok && len(negated.Exprs) == 1 {
-				expr = negated.Exprs[0]
-			}
-			if set, ok := expr.(clause.IN); ok {
-				budget -= len(set.Values)
-			} else {
-				budget--
-			}
-		}
-		size = min(size, max(1, budget/len(column.table.tieBreakers(column.name))))
+		size = min(size, filterKeyCapacity(budget, len(column.table.tieBreakers(column.name)), filters))
 	}
 	for batch := range slices.Chunk(keys, size) {
 		ps[0] = column.in(batch)

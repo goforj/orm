@@ -426,3 +426,20 @@ func TestFilterArgs(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// TestFilterKeyCapacity checks large include and exclude sets without executing a 32K-variable SQLite query.
+func TestFilterKeyCapacity(t *testing.T) {
+	set := clause.IN{Values: make([]any, 32766-33)}
+	for _, expr := range []clause.Expression{set, clause.Not(set)} {
+		filters := []Predicate[int]{{expr: expr}, {expr: clause.Eq{Value: 1}}}
+		if n := filterKeyCapacity(32766, 1, filters); n != 32 {
+			t.Fatal(n)
+		}
+		if n := filterKeyCapacity(32766, 2, filters); n != 16 {
+			t.Fatal(n)
+		}
+		if n := filterKeyCapacity(32766, 1, append(filters, filters...)); n != 1 {
+			t.Fatal(n)
+		}
+	}
+}
