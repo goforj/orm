@@ -188,7 +188,7 @@ func TestNestedUpdateGroups(t *testing.T) {
 	if err := syncMappings(db, dir, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := runSync(db, dir, true, syncOutput{check: true}); err != nil {
+	if err := runSync(testCatalogDB(db), dir, true, syncOutput{check: true}); err != nil {
 		t.Fatal(err)
 	}
 	runGeneratedApp(t, dir, "sqlite")

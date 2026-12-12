@@ -45,7 +45,7 @@ func TestHookWarnings(t *testing.T) {
 		}
 	}
 	var patch, warnings bytes.Buffer
-	if err := runSync(db, dir, true, syncOutput{patch: &patch, warnings: &warnings}); err != nil {
+	if err := runSync(testCatalogDB(db), dir, true, syncOutput{patch: &patch, warnings: &warnings}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(warnings.String(), "inventory.Device declares or embeds GORM hooks (AfterFind, BeforeSave)") || strings.Contains(patch.String(), "GORM hooks") || patch.Len() == 0 {

@@ -2,11 +2,26 @@
 <h1 align="center">GoForj ORM</h1>
 <p align="center"><img src="docs/assets/logo.png" alt="GoForj ORM" width="250"></p>
 
-Declare relationships on Go models and batch-load the paths a query needs. The shared runtime uses the application's GORM connection or transaction.
+Declare relationships on Go models and batch-load the paths a query needs. For a new model package, `ormgen sync` generates [native queries](native/README.md) that share a `database/sql` pool or transaction with SQL and sqlc. Neither the generator binary nor a native application needs GORM.
 
-The optional [native backend](native/README.md) generates model queries for `database/sql`. It shares caller-owned transactions with SQL and sqlc. See [measurements and tradeoffs](native/RESULTS.md) before choosing a backend.
+Existing packages keep their generated backend. The root module still provides the GORM API. Choose `sync -model-queries` for new GORM model methods or `sync -store` for the original store API. See [measurements and tradeoffs](native/RESULTS.md).
 
 ## Quick start
+
+[Generate your models](native/README.md#generate-a-model-package) and pass your SQLite pool to `native.Open`. This query loads active monitors, their checks and the notes attached to both.
+
+```go
+db := native.Open(pool, native.Config{Dialect: native.SQLite})
+monitors := dashboard.Monitor{}.Query(db)
+active := monitors.Where("enabled = ?", true)
+page, total, err := active.OrderByDesc("id").Limit(32).
+    WithChecks(dashboard.Check{}.WithNotes()).
+    WithNotes().AllWithCount(ctx)
+```
+
+Each result has ordinary Go fields. Iterate over `page[i].Checks` and `page[i].Checks[j].Notes` without issuing more queries. See the [dashboard models](native/dashboard) and [query examples](native/README.md#read-a-graph).
+
+## GORM quick start
 
 From the repository root, run `go run ./examples/quickstart`. The program creates a monitor and a check in SQLite and runs this query:
 
@@ -494,7 +509,7 @@ affected, err := counters.WhereID(id).Add(ctx, "attempts", 1)
 | Category | Functions |
 | --- | --- |
 | Model declarations | [BelongsTo](#belongsto), [HasMany and MorphMany](#hasmany-and-morphmany) |
-| Model queries | [Query, Where, OrderBy, WithChecks and All](#quick-start) |
+| Model queries | [Query, Where, OrderBy, WithChecks and All](#gorm-quick-start) |
 
 ### Database defaults and generated columns
 

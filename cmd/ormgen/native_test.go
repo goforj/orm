@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
@@ -55,7 +56,7 @@ func (User) TableName() string {return "users"}
 	if bytes.Contains(before, []byte("InsertColumns:")) || bytes.Contains(before, []byte("func(k int64)")) {
 		t.Fatal("redundant bindings for generated scalar keys", string(before))
 	}
-	if err := runSync(db, dir, false, syncOutput{check: true}); err != nil {
+	if err := runSync(testCatalogDB(db), dir, false, syncOutput{check: true}); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ decl, conflict string }{
@@ -76,5 +77,77 @@ func (User) TableName() string {return "users"}
 				t.Fatal(file, err)
 			}
 		}
+	}
+}
+
+// TestSyncBackendSelection covers a mixed application where only new packages should use native queries.
+func TestSyncBackendSelection(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "app.db")
+	t.Setenv("ORM_DATABASE", path)
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, flag := range []string{"-native", "-model-queries"} {
+		if err := schemaCommand("sync", []string{"-store", flag}); err == nil || !strings.Contains(err.Error(), "-store cannot") {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ table, flag, file, marker string }{
+		{"events", "", "queries_gen.go", nativeImport},
+		{"orders", "-model-queries", "queries_gen.go", gormImport},
+		{"items", "-store", "store_gen.go", ormImport},
+		{"devices", "", "store_gen.go", ormImport},
+	} {
+		dir := filepath.Join(root, tc.table)
+		if _, err := db.Exec("CREATE TABLE " + tc.table + "(id INTEGER PRIMARY KEY,title VARCHAR(50), code TEXT GENERATED ALWAYS AS (lower(title)) STORED)"); err != nil {
+			t.Fatal(err)
+		}
+		if err := schemaCommand("make:model", []string{"-dir", dir, "-table", tc.table}); err != nil {
+			t.Fatal(err)
+		}
+		if tc.table == "events" {
+			path := filepath.Join(dir, "queries_gen.go")
+			if err := os.WriteFile(path, []byte("package events\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := schemaCommand("sync", []string{"-dir", dir}); err == nil || !strings.Contains(err.Error(), "does not own") {
+				t.Fatal(err)
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if tc.table == "devices" {
+			if err := os.WriteFile(filepath.Join(dir, "hooks.go"), []byte("package devices\nimport \"gorm.io/gorm\"\nfunc (Device) AfterFind(*gorm.DB)error{return nil}\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		args := []string{"-dir", dir}
+		if tc.flag != "" {
+			args = append(args, tc.flag)
+		}
+		if err := schemaCommand("sync", args); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join(dir, tc.file))
+		if err != nil || !bytes.Contains(data, []byte(tc.marker)) {
+			t.Fatalf("%s: %v %.200s", tc.table, err, data)
+		}
+	}
+	if err := schemaCommand("sync", []string{"-dir", root, "-check"}); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "items")
+	if err := schemaCommand("sync", []string{"-dir", dir, "-native"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "store_gen.go")); !os.IsNotExist(err) {
+		t.Fatal("stale store", err)
+	}
+	if err := schemaCommand("sync", []string{"-dir", root, "-check"}); err != nil {
+		t.Fatal(err)
 	}
 }

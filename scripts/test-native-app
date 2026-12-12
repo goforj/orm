@@ -5,6 +5,8 @@ export GOWORK=off
 tmp=$(mktemp -d /tmp/orm-app.XXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 go -C "$root" build -o "$tmp/ormgen" ./cmd/ormgen
+go version -m "$tmp/ormgen" >"$tmp/modules"
+if grep "gorm.io/" "$tmp/modules"; then exit 1; fi
 cd "$tmp"
 mkdir app
 cd app
@@ -27,9 +29,9 @@ for dir in "$root/native/integration/catalog" "$root/native/dashboard"; do
 done
 "$tmp/ormgen" make:model -dir internal/audit -table events
 printf '\n// Custom keeps the app-owned method through sync.\nfunc (Event) Custom() bool { return true }\n' >>internal/audit/event.go
-"$tmp/ormgen" sync -native -diff >"$tmp/preview"
+"$tmp/ormgen" sync -diff >"$tmp/preview"
 test -s "$tmp/preview" && test ! -e internal/audit/queries_gen.go || exit 1
-"$tmp/ormgen" sync -native
+"$tmp/ormgen" sync
 cp -R internal "$tmp/snapshot"
 "$tmp/ormgen" sync
 "$tmp/ormgen" sync -check

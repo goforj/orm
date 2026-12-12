@@ -78,7 +78,7 @@ func TestLabelPaths(t *testing.T) {
 					t.Error(err)
 				}
 			})
-			if err := scaffold(db, dir, table, spec.name); err != nil {
+			if err := scaffold(testCatalogDB(db), dir, table, spec.name); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -127,7 +127,7 @@ func TestBelongsTo(t *testing.T) {
 					t.Error(err)
 				}
 			})
-			if err := scaffold(db, dir, table, spec.name); err != nil {
+			if err := scaffold(testCatalogDB(db), dir, table, spec.name); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -152,7 +152,7 @@ func TestBelongsTo(t *testing.T) {
 		if err := syncModels(db, dir); err != nil {
 			t.Fatal(err)
 		}
-		if err := runSync(db, dir, true, syncOutput{check: true}); err != nil {
+		if err := runSync(testCatalogDB(db), dir, true, syncOutput{check: true}); err != nil {
 			t.Fatal(err)
 		}
 		if user != read("user.go") || strings.Contains(read("queries_gen.go"), "WithDevice") {
@@ -181,7 +181,7 @@ func TestOwnerMigration(t *testing.T) {
 		if err := db.Exec("CREATE TABLE " + table.sql + " (" + table.ddl + ")").Error; err != nil {
 			t.Fatal(err)
 		}
-		if err := scaffold(db, dir, table.sql, table.name); err != nil {
+		if err := scaffold(testCatalogDB(db), dir, table.sql, table.name); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"fmt"
 	"os"
 	"os/exec"
@@ -65,9 +66,9 @@ func schemaWorkflow(t *testing.T, dialect gorm.Dialector) {
 	sql("CREATE TABLE settings (id INTEGER PRIMARY KEY, monitor_id INTEGER)")
 	sql("CREATE TABLE audits (id INTEGER PRIMARY KEY, monitor_id INTEGER NOT NULL, check_id INTEGER NOT NULL)")
 	for _, table := range []string{"monitors", "checks", "settings", "audits"} {
-		must(scaffold(db, dir, table, ""))
+		must(scaffold(testCatalogDB(db), dir, table, ""))
 	}
-	if err := scaffold(db, dir, "monitors", ""); err == nil {
+	if err := scaffold(testCatalogDB(db), dir, "monitors", ""); err == nil {
 		t.Fatal("overwrote existing model")
 	}
 	manual := "\n// Label is the name shown on the status page.\nfunc (m Monitor) Label() string { return m.Name }\n"
@@ -169,7 +170,7 @@ func TestDiscoveryErrors(t *testing.T) {
 	for _, table := range []string{"users", "tickets"} {
 		must(schemaCommand("make:model", []string{"-dir", dir, "-table", table}))
 	}
-	must(schemaCommand("sync", []string{"-dir", root}))
+	must(schemaCommand("sync", []string{"-store", "-dir", root}))
 	// A new column can introduce the key and both navigations in one migration.
 	must(db.Exec("ALTER TABLE tickets ADD COLUMN author_id INTEGER REFERENCES users(id)").Error)
 	must(schemaCommand("sync", []string{"-dir", root}))
@@ -191,7 +192,7 @@ func TestDiscoveryErrors(t *testing.T) {
 		t.Fatal("partial write after ambiguous migration")
 	}
 	must(db.Exec("CREATE TABLE pairs(x INTEGER,y INTEGER,PRIMARY KEY(x,y))").Error)
-	if err := scaffold(db, dir, "pairs", "Pair"); err == nil || !strings.Contains(err.Error(), "NOT NULL") {
+	if err := scaffold(testCatalogDB(db), dir, "pairs", "Pair"); err == nil || !strings.Contains(err.Error(), "NOT NULL") {
 		t.Fatal("ambiguous nullable composite key", err)
 	}
 }
@@ -322,7 +323,7 @@ func TestMissingDeclaredKeys(t *testing.T) {
 	} {
 		t.Run(tc.message, func(t *testing.T) {
 			m := model{Name: "Check", SQL: "checks", Fields: tc.fields, ExplicitKeys: map[string]string{tc.name: tc.typ}}
-			if err := resolveDeclaredKeys(db, &m); err == nil || !strings.Contains(err.Error(), tc.message) {
+			if err := resolveDeclaredKeys(testCatalogDB(db), &m); err == nil || !strings.Contains(err.Error(), tc.message) {
 				t.Fatalf("expected %s: %v", tc.message, err)
 			}
 		})
@@ -346,7 +347,7 @@ func TestExternalKeyAfterMigration(t *testing.T) {
 		if err := db.Exec("CREATE TABLE " + spec.table + " (id INTEGER PRIMARY KEY)").Error; err != nil {
 			t.Fatal(err)
 		}
-		if err := scaffold(db, filepath.Join(root, spec.pkg), spec.table, ""); err != nil {
+		if err := scaffold(testCatalogDB(db), filepath.Join(root, spec.pkg), spec.table, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -382,7 +383,7 @@ func TestModelQuerySync(t *testing.T) {
 	must(db.Exec("CREATE TABLE users(id INTEGER PRIMARY KEY)").Error)
 	must(db.Exec("CREATE TABLE profiles(id INTEGER PRIMARY KEY, user_id INTEGER UNIQUE REFERENCES users(id))").Error)
 	for _, table := range []string{"users", "profiles"} {
-		must(scaffold(db, dir, table, ""))
+		must(scaffold(testCatalogDB(db), dir, table, ""))
 	}
 	must(syncModels(db, dir))
 	query := filepath.Join(dir, "queries_gen.go")
@@ -454,7 +455,7 @@ func checkModelCollection(t *testing.T, db *gorm.DB, constrained bool) {
 		}
 	}
 	for _, name := range []string{"monitors", "checks"} {
-		must(scaffold(db, dir, name, ""))
+		must(scaffold(testCatalogDB(db), dir, name, ""))
 	}
 	read := func(name string) string {
 		t.Helper()
@@ -517,7 +518,7 @@ func TestCollectionCatalog(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			child := &model{Name: "Check", SQL: "checks", Fields: []field{{Name: "MonitorID", SQL: tc.column, Kind: "scalar", Type: "*int64"}}}
-			rows, err := declaredKeys(db, child, tc.decls, tc.rows)
+			rows, err := declaredKeys(testCatalogDB(db), child, tc.decls, tc.rows)
 			if tc.want != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.want) {
 					t.Fatal(rows, err)
@@ -531,7 +532,7 @@ func TestCollectionCatalog(t *testing.T) {
 	}
 	child := &model{Name: "Check", SQL: "checks", Fields: []field{{Name: "Reference", SQL: "probe_ref", Kind: "scalar", Type: "*int64"}}}
 	decl.key = "ProbeRef"
-	if _, err := declaredKeys(db, child, []declaredLink{decl}, nil); err == nil || !strings.Contains(err.Error(), "use Check.Reference") {
+	if _, err := declaredKeys(testCatalogDB(db), child, []declaredLink{decl}, nil); err == nil || !strings.Contains(err.Error(), "use Check.Reference") {
 		t.Fatal(err)
 	}
 
@@ -556,7 +557,7 @@ func checkRoleDeclarations(t *testing.T, db *gorm.DB) {
 		must(db.Exec(sql).Error)
 	}
 	for _, table := range []string{"users", "tickets", "profiles", "follows"} {
-		must(scaffold(db, dir, table, ""))
+		must(scaffold(testCatalogDB(db), dir, table, ""))
 	}
 	path := filepath.Join(dir, "user.go")
 	src, err := os.ReadFile(path)
@@ -608,7 +609,7 @@ func TestMorphColumns(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			child := &model{Name: "Note", SQL: "notes", Fields: []field{key, {Name: "OwnerKind", SQL: tc.sql, Kind: "scalar", Type: tc.typ}}}
-			if _, err := declaredKeys(db, child, []declaredLink{link}, tc.rows); err == nil || !strings.Contains(err.Error(), tc.want) {
+			if _, err := declaredKeys(testCatalogDB(db), child, []declaredLink{link}, tc.rows); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatal(err)
 			}
 		})
@@ -669,4 +670,20 @@ type Native int
 			t.Fatalf("sync changed files for %s", key)
 		}
 	}
+}
+
+// testCatalogDB shares the fixture connection so in-memory SQLite schemas remain visible.
+func testCatalogDB(db *gorm.DB) *catalog {
+	conn := db.Statement.ConnPool.(interface {
+		Query(string, ...any) (*sql.Rows, error)
+	})
+	return &catalog{query: conn.Query, dialect: db.Dialector.Name()}
+}
+
+// syncModels exercises compatibility with packages created by the original store generator.
+func syncModels(db *gorm.DB, root string) error { return syncMappings(db, root, false) }
+
+// syncMappings chooses a legacy output for fixtures that compile against the root runtime.
+func syncMappings(db *gorm.DB, root string, queries bool) error {
+	return runSync(testCatalogDB(db), root, queries, syncOutput{store: !queries})
 }

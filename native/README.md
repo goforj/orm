@@ -1,12 +1,12 @@
 # Model queries with database/sql
 
-Use this optional backend when your app already owns a `*sql.DB` and wants typed relationship loading. The runtime imports only the Go standard library. Your application supplies a driver. The [root module](../README.md) keeps its existing GORM API and generator defaults.
+New model packages use `database/sql` by default. The runtime imports only the Go standard library. Your application supplies a driver and owns the pool. The [root module](../README.md) continues to support GORM.
 
 Start with a read path. [Benchmarks](RESULTS.md) show lower allocations across the common cases and mixed server latency. Keep the GORM path for GORM plugins, unrestricted clause expressions, or a workload where it performs better.
 
 ## Generate a model package
 
-Build the generator from this checkout. It uses GORM to inspect the database at development time. The generated program imports only the native runtime. Until the modules are tagged, use an absolute checkout path in an application module.
+Build the generator from this checkout. Both the generator and native applications use SQL drivers directly. Until the modules are tagged, use an absolute checkout path in an application module.
 
 ```sh
 repo=/path/to/orm
@@ -16,13 +16,23 @@ go mod edit -require=github.com/goforj/orm/native@v0.0.0 \
 export ORM_DATABASE=/path/to/app.sqlite
 "$repo/ormgen" make:model -dir internal/uptime -table monitors
 "$repo/ormgen" make:model -dir internal/uptime -table checks
-"$repo/ormgen" sync -native -diff -dir internal/uptime
-"$repo/ormgen" sync -native -dir internal/uptime
+"$repo/ormgen" sync -diff -dir internal/uptime
+"$repo/ormgen" sync -dir internal/uptime
 go mod tidy
 "$repo/ormgen" sync -check -dir internal/uptime
 ```
 
-Use `-driver postgres` or `-driver mysql` on each command with a matching DSN. Skip scaffolding for existing models. Sync discovers literal `TableName` methods and uses the live schema. It writes marked navigation fields and one `queries_gen.go` per package. Keep your own methods outside generated regions. A subsequent sync remembers the native target. Scope the first sync to a package you intend to migrate. Generating into an existing GORM model package replaces its generated query API.
+Use `-driver postgres` or `-driver mysql` on each command with a matching DSN. Skip scaffolding for existing models. Sync discovers literal `TableName` methods and uses the live schema. It writes marked navigation fields and one `queries_gen.go` per package. Keep your own methods outside generated regions.
+
+### Existing applications
+
+Plain `sync` preserves generated stores and query backends. For a new package that needs GORM, use `sync -model-queries` for model methods or `sync -store` for the older store API. Packages with existing GORM imports or relationship declarations retain their previous behavior. If your build discards generated files, pin the desired mode in the generation command.
+
+To migrate one package, change its relationship declarations to use `native.Relationships`. Preview with `ormgen sync -native -diff -dir internal/uptime`, then repeat without `-diff`. Update callers and hooks together. Pass a native session to `Query` and check for `sql.ErrNoRows`. Run `go mod tidy` after removing unused GORM imports. Restore the package and its callers together to roll back. Sync changes Go files only.
+
+Outside a transaction, you can reuse the pool returned by `gormDB.DB()`. Opening a session on that pool does not enlist queries in a GORM transaction.
+
+### Relationships
 
 [Monitor](dashboard/monitor.go), [Check](dashboard/check.go) and [Note](dashboard/note.go) live in separate files. Declare a relationship when the database lacks a foreign key or when a discriminator chooses the owner.
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"flag"
 	"fmt"
 	"go/ast"
@@ -19,12 +20,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/glebarez/sqlite"
+	_ "github.com/glebarez/go-sqlite"
+	_ "github.com/go-sql-driver/mysql"
+	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/jinzhu/inflection"
-	"gorm.io/driver/mysql"
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 // schemaCommand sends requested patches to standard output for piping or review.
@@ -45,7 +44,8 @@ func schemaCommandTo(command string, args []string, out io.Writer) error {
 		set.BoolVar(&diff, "diff", false, "preview changes with Git without writing them")
 		set.BoolVar(&output.check, "check", false, "report generated files that would change without writing them")
 		set.BoolVar(&output.native, "native", false, "generate database/sql model queries without GORM imports")
-		set.BoolVar(&queries, "model-queries", false, "generate model query methods for schema-inferred relationships")
+		set.BoolVar(&queries, "model-queries", false, "generate GORM model queries for new packages")
+		set.BoolVar(&output.store, "store", false, "use legacy store generation for new packages")
 	}
 	if err := set.Parse(args); err != nil {
 		return err
@@ -53,13 +53,17 @@ func schemaCommandTo(command string, args []string, out io.Writer) error {
 	if set.NArg() != 0 {
 		return fmt.Errorf("unexpected arguments: %s", strings.Join(set.Args(), " "))
 	}
+	if output.store && (queries || output.native) {
+		return fmt.Errorf("-store cannot be combined with -native or -model-queries")
+	}
 	dsn := os.Getenv("ORM_DATABASE")
 	if dsn == "" {
 		return fmt.Errorf("set ORM_DATABASE to the SQLite file, PostgreSQL DSN, or MySQL DSN")
 	}
-	var driver gorm.Dialector
+	var driver string
 	switch *dialect {
 	case "sqlite":
+		driver = "sqlite"
 		info, err := os.Stat(dsn)
 		if err != nil {
 			return err
@@ -67,23 +71,22 @@ func schemaCommandTo(command string, args []string, out io.Writer) error {
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("expected a SQLite file")
 		}
-		driver = sqlite.Open(dsn)
 	case "mysql":
-		driver = mysql.Open(dsn)
+		driver = "mysql"
 	case "postgres":
-		driver = postgres.Open(dsn)
+		driver = "pgx"
 	default:
 		return fmt.Errorf("unknown driver %q", *dialect)
 	}
-	db, err := gorm.Open(driver, &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-	if err != nil {
-		return err
-	}
-	pool, err := db.DB()
+	pool, err := sql.Open(driver, dsn)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
+	if err := pool.Ping(); err != nil {
+		return err
+	}
+	db := &catalog{query: pool.Query, dialect: *dialect}
 	if command == "make:model" {
 		return scaffold(db, *root, *table, *name)
 	}
@@ -94,8 +97,8 @@ func schemaCommandTo(command string, args []string, out io.Writer) error {
 }
 
 // textKeyColumn restricts string identities to columns with text or UUID equality semantics.
-func textKeyColumn(col gorm.ColumnType) bool {
-	switch strings.ToUpper(strings.Split(col.DatabaseTypeName(), "(")[0]) {
+func textKeyColumn(col catalogColumn) bool {
+	switch col.baseType() {
 	case "UUID", "TEXT", "VARCHAR", "CHAR", "CHARACTER VARYING":
 		return true
 	}
@@ -103,9 +106,9 @@ func textKeyColumn(col gorm.ColumnType) bool {
 }
 
 // scalarType gives scaffolding and newly declared relationship columns the same Go representation.
-func scalarType(col gorm.ColumnType) (string, error) {
+func scalarType(col catalogColumn) (string, error) {
 	typ := ""
-	switch strings.ToUpper(strings.Split(col.DatabaseTypeName(), "(")[0]) {
+	switch col.baseType() {
 	case "TINYINT", "MEDIUMINT", "SMALLINT", "INT", "INTEGER", "BIGINT", "INT2", "INT4", "INT8":
 		typ = "int64"
 	case "DECIMAL", "NUMERIC", "JSON", "JSONB", "UUID", "TEXT", "VARCHAR", "CHAR", "CHARACTER VARYING":
@@ -120,18 +123,16 @@ func scalarType(col gorm.ColumnType) (string, error) {
 	case "FLOAT4", "FLOAT8", "REAL", "DOUBLE PRECISION":
 		typ = "float64"
 	default:
-		return "", fmt.Errorf("unsupported type %s for column %s", col.DatabaseTypeName(), col.Name())
+		return "", fmt.Errorf("unsupported type %s for column %s", col.typ, col.name)
 	}
-	if primary, _ := col.PrimaryKey(); !primary {
-		if nullable, ok := col.Nullable(); ok && nullable {
-			typ = "*" + typ
-		}
+	if col.nullable {
+		typ = "*" + typ
 	}
 	return typ, nil
 }
 
 // scaffold writes a model once. TableName lets later runs discover it after a move.
-func scaffold(db *gorm.DB, dir, table, name string) error {
+func scaffold(db *catalog, dir, table, name string) error {
 	if !identifier.MatchString(table) {
 		return fmt.Errorf("invalid table name %q", table)
 	}
@@ -141,7 +142,7 @@ func scaffold(db *gorm.DB, dir, table, name string) error {
 	if !token.IsIdentifier(name) || !ast.IsExported(name) {
 		return fmt.Errorf("invalid model name %q", name)
 	}
-	cols, err := db.Migrator().ColumnTypes(table)
+	cols, err := db.columns(table)
 	if err != nil {
 		return err
 	}
@@ -162,11 +163,11 @@ func scaffold(db *gorm.DB, dir, table, name string) error {
 		if strings.TrimPrefix(typ, "*") == "time.Time" {
 			importTime = "import \"time\"\n\n"
 		}
-		fieldName := goName(col.Name())
+		fieldName := goName(col.name)
 		if !ast.IsExported(fieldName) || !token.IsIdentifier(fieldName) {
-			return fmt.Errorf("unsupported Go field name for %s.%s", table, col.Name())
+			return fmt.Errorf("unsupported Go field name for %s.%s", table, col.name)
 		}
-		if slices.Contains(keys, col.Name()) {
+		if slices.Contains(keys, col.name) {
 			if len(keys) == 1 {
 				fieldName = "ID"
 			}
@@ -178,11 +179,11 @@ func scaffold(db *gorm.DB, dir, table, name string) error {
 			return fmt.Errorf("%s.id conflicts with the model ID for %s", table, keys[0])
 		}
 		fmt.Fprintf(&body, "%s %s", fieldName, typ)
-		if strings.ToLower(wordBoundary.ReplaceAllString(fieldName, "${1}_${2}")) != col.Name() {
-			if !identifier.MatchString(col.Name()) {
-				return fmt.Errorf("unsupported column %s.%s", table, col.Name())
+		if strings.ToLower(wordBoundary.ReplaceAllString(fieldName, "${1}_${2}")) != col.name {
+			if !identifier.MatchString(col.name) {
+				return fmt.Errorf("unsupported column %s.%s", table, col.name)
 			}
-			fmt.Fprintf(&body, " //orm:column %s", col.Name())
+			fmt.Fprintf(&body, " //orm:column %s", col.name)
 		}
 		body.WriteByte('\n')
 	}
@@ -237,6 +238,7 @@ type modelSite struct {
 // packageSource keeps original bytes so sync can preserve every handwritten declaration.
 type packageSource struct {
 	nativeDeclarations bool
+	legacyImports      bool
 	name               string
 	file               *ast.File
 	fset               *token.FileSet
@@ -317,11 +319,13 @@ func readPackage(dir string) (*packageSource, error) {
 		if err != nil {
 			return nil, err
 		}
-		if len(decls) > 0 {
-			for _, spec := range f.Imports {
-				if spec.Path.Value == strconv.Quote(nativeImport) {
-					p.nativeDeclarations = true
-				}
+		for _, spec := range f.Imports {
+			path, _ := strconv.Unquote(spec.Path.Value)
+			switch path {
+			case nativeImport:
+				p.nativeDeclarations = p.nativeDeclarations || len(decls) > 0
+			case ormImport, gormImport:
+				p.legacyImports = true
 			}
 		}
 		p.declarations = append(p.declarations, decls...)
@@ -454,7 +458,7 @@ type change struct {
 }
 
 // planPackage produces all model edits before any changes are written.
-func planPackage(db *gorm.DB, dir string, p *packageSource, known map[string]string, queries, native bool) ([]change, error) {
+func planPackage(db *catalog, dir string, p *packageSource, known map[string]string, queries bool, options syncOutput) ([]change, error) {
 	primary := map[string][]string{}
 	for _, mapping := range p.names {
 		_, table, _ := strings.Cut(mapping, "=")
@@ -483,8 +487,23 @@ func planPackage(db *gorm.DB, dir string, p *packageSource, known map[string]str
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	native = native || len(oldQueries) == 0 && p.nativeDeclarations || bytes.HasPrefix(oldQueries, []byte(syncHeader)) && bytes.Contains(oldQueries, []byte(strconv.Quote(nativeImport)))
-	queries = native || queries || len(p.declarations) > 0 || len(p.inlineFiles) > 0 || bytes.HasPrefix(oldQueries, []byte(syncHeader))
+	hasQueries := bytes.HasPrefix(oldQueries, []byte(syncHeader))
+	queries = queries || hasQueries || len(p.declarations) > 0 || len(p.inlineFiles) > 0
+	native := options.native
+	switch {
+	case hasQueries:
+		native = native || bytes.Contains(oldQueries, []byte(strconv.Quote(nativeImport)))
+	case p.nativeDeclarations:
+		native = true
+	case !queries && !options.store && !p.legacyImports:
+		// A store may be the only evidence that a plain model already has GORM callers.
+		_, err := os.Stat(storePath)
+		if err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
+		native = native || os.IsNotExist(err)
+	}
+	queries = queries || native
 	if !queries && slices.ContainsFunc(models, func(m model) bool { return len(m.KeyParts) > 0 }) {
 		if _, err := os.Stat(storePath); err == nil {
 			return nil, fmt.Errorf("composite models require model queries; run sync -model-queries to migrate %s", dir)
@@ -606,18 +625,9 @@ func planPackage(db *gorm.DB, dir string, p *packageSource, known map[string]str
 	return append([]change{{path, old, output, exists}}, changes...), nil
 }
 
-// syncModels discovers packages inside one module and validates every edit before replacing files.
-func syncModels(db *gorm.DB, root string) error {
-	return syncMappings(db, root, false)
-}
-
-// syncMappings plans model and binding changes for the whole module before applying them.
-func syncMappings(db *gorm.DB, root string, queries bool) error {
-	return runSync(db, root, queries, syncOutput{})
-}
-
 // syncOutput keeps both read-only modes independent so CI can request a patch on drift.
 type syncOutput struct {
+	store    bool
 	native   bool
 	check    bool
 	patch    io.Writer
@@ -625,7 +635,7 @@ type syncOutput struct {
 }
 
 // runSync shares discovery and validation between CI checks and ordinary synchronization.
-func runSync(db *gorm.DB, root string, queries bool, output syncOutput) error {
+func runSync(db *catalog, root string, queries bool, output syncOutput) error {
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return err
@@ -684,7 +694,7 @@ func runSync(db *gorm.DB, root string, queries bool, output syncOutput) error {
 		if output.warnings != nil {
 			warnModelHooks(output.warnings, packages[dir])
 		}
-		changes, err := planPackage(db, dir, packages[dir], known, queries, output.native)
+		changes, err := planPackage(db, dir, packages[dir], known, queries, output)
 		if err != nil {
 			return err
 		}

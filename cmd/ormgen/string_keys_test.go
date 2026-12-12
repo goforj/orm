@@ -52,7 +52,7 @@ func checkStringKeys(t *testing.T, db *gorm.DB) {
 				t.Error(err)
 			}
 		})
-		if err := scaffold(db, dir, spec.table, spec.name); err != nil {
+		if err := scaffold(testCatalogDB(db), dir, spec.table, spec.name); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -177,7 +177,7 @@ func TestKeyDiagnostics(t *testing.T) {
 		if err := db.Exec("CREATE TABLE " + tc.table + " (" + tc.ddl + ")").Error; err != nil {
 			t.Fatal(err)
 		}
-		if err := scaffold(db, t.TempDir(), tc.table, "Probe"); err == nil || !strings.Contains(err.Error(), tc.want) {
+		if err := scaffold(testCatalogDB(db), t.TempDir(), tc.table, "Probe"); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Fatal(tc.table, err)
 		}
 	}
@@ -185,11 +185,11 @@ func TestKeyDiagnostics(t *testing.T) {
 		t.Fatal(err)
 	}
 	child := &model{Name: "Event", SQL: "events", ExplicitKeys: map[string]string{"DeviceID": "string"}}
-	if err := resolveDeclaredKeys(db, child); err == nil || !strings.Contains(err.Error(), "must be text") {
+	if err := resolveDeclaredKeys(testCatalogDB(db), child); err == nil || !strings.Contains(err.Error(), "must be text") {
 		t.Fatal(err)
 	}
 	parent := &model{Name: "Device", SQL: "devices", Key: "string"}
-	if _, err := declaredKeys(db, child, []declaredLink{{parent: parent, key: "DeviceID", name: "Events"}}, nil); err == nil || !strings.Contains(err.Error(), "must be text") {
+	if _, err := declaredKeys(testCatalogDB(db), child, []declaredLink{{parent: parent, key: "DeviceID", name: "Events"}}, nil); err == nil || !strings.Contains(err.Error(), "must be text") {
 		t.Fatal(err)
 	}
 }
@@ -258,7 +258,7 @@ func TestLifecycleColumn(t *testing.T) {
 			t.Fatal(err)
 		}
 		m := model{Name: "Item", SQL: "items", Fields: []field{{Name: "Retired", SQL: "retired", Kind: "scalar", Mapper: "SoftDeleteField"}}}
-		err := mapColumnBehavior(db, &m)
+		err := mapColumnBehavior(testCatalogDB(db), &m)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Fatal(tc, err)
 		}

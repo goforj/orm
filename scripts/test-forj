@@ -43,6 +43,11 @@ for table in entries revisions tags entry_tags; do
     "$scratch/ormgen" make:model -dir internal/history -table "$table"
 done
 "$scratch/ormgen" sync -model-queries -dir internal/history
+go mod edit -require=github.com/goforj/orm/native@v0.0.0 -replace="github.com/goforj/orm/native=$poc/native"
+sqlite3 "$ORM_DATABASE" 'CREATE TABLE events(id INTEGER PRIMARY KEY,title TEXT NOT NULL);'
+"$scratch/ormgen" make:model -dir internal/audit -table events
+"$scratch/ormgen" sync -dir internal/audit
+cp "$poc/testdata/forj/native_test.go" internal/ormcontract/
 cp -R internal/history "$scratch/history-before"
 cp internal/probes/store_gen.go "$scratch/before.go"
 "$cli" render
@@ -50,6 +55,7 @@ GOFLAGS=-mod=mod go generate ./internal/probes
 cmp "$scratch/before.go" internal/probes/store_gen.go
 for pass in 1 2; do
     "$scratch/ormgen" sync -dir internal/history
+    "$scratch/ormgen" sync -check -dir internal/audit
     diff -ru "$scratch/history-before" internal/history
 done
 test ! -e .db-relationships.yaml && test ! -e .db-relationships.yml || exit 1
