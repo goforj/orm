@@ -14,8 +14,24 @@ import (
 
 // updateShape associates an app-owned struct with writable columns on one model.
 type updateShape struct {
-	Name   string
-	Fields []field
+	Name     string
+	Fields   []updateField
+	Optional []updateShape
+}
+
+// updateField keeps the full selector so a promoted field cannot be shadowed by a group name.
+type updateField struct {
+	field
+	Selector string
+}
+
+// updateParser checks a single update across its embedded declarations.
+type updateParser struct {
+	fset         *token.FileSet
+	file         *ast.File
+	structs      map[string]*ast.TypeSpec
+	owner        *model
+	active, seen map[string]bool
 }
 
 // discoverUpdates binds ModelPurposeUpdate structs after sync has resolved all model column overrides.
@@ -63,14 +79,15 @@ func discoverUpdates(fset *token.FileSet, file *ast.File, models []model) error 
 		if existing[name] {
 			return fmt.Errorf("%s.ORMColumns already exists", name)
 		}
-		fields, err := updateFields(fset, file, structs, owner, name, map[string]bool{})
-		if err != nil {
+		shape := updateShape{Name: name}
+		parser := updateParser{fset: fset, file: file, structs: structs, owner: owner, active: map[string]bool{}, seen: map[string]bool{}}
+		if err := parser.collect(&shape, name, ""); err != nil {
 			return fmt.Errorf("%s: %s: %w", fset.Position(structs[name].Pos()), name, err)
 		}
-		if len(fields) == 0 {
+		if len(shape.Fields) == 0 && len(shape.Optional) == 0 {
 			return fmt.Errorf("%s has no writable fields", name)
 		}
-		owner.Updates = append(owner.Updates, updateShape{name, fields})
+		owner.Updates = append(owner.Updates, shape)
 	}
 	return nil
 }
@@ -98,64 +115,80 @@ func (m *model) writableField(col field) bool {
 	return !slices.ContainsFunc(m.KeyParts, func(part field) bool { return part.SQL == col.SQL })
 }
 
-// updateFields flattens value embeddings and verifies their leaves against the mapped model.
-func updateFields(fset *token.FileSet, file *ast.File, structs map[string]*ast.TypeSpec, m *model, name string, active map[string]bool) ([]field, error) {
-	ts := structs[name]
+// collect flattens value embeddings and keeps each pointer group conditional.
+func (p *updateParser) collect(out *updateShape, name, prefix string) error {
+	ts := p.structs[name]
 	if ts == nil || ts.Assign.IsValid() || ts.TypeParams != nil {
-		return nil, fmt.Errorf("%s must be a local, non-generic struct definition", name)
+		return fmt.Errorf("%s must be a local, non-generic struct definition", name)
 	}
-	if active[name] {
-		return nil, fmt.Errorf("recursive update embedding %s", name)
+	if p.active[name] {
+		return fmt.Errorf("recursive update embedding %s", name)
 	}
-	active[name] = true
-	defer delete(active, name)
-	var out []field
-	seen := map[string]bool{}
+	p.active[name] = true
+	defer delete(p.active, name)
 	for _, f := range ts.Type.(*ast.StructType).Fields.List {
-		var fields []field
 		if len(f.Names) == 0 {
-			id, ok := f.Type.(*ast.Ident)
-			if !ok {
-				return nil, fmt.Errorf("%s must embed local structs by value", name)
+			if err := p.embed(out, f.Type, name, prefix); err != nil {
+				return err
 			}
-			var err error
-			fields, err = updateFields(fset, file, structs, m, id.Name, active)
-			if err != nil {
-				return nil, err
-			}
-		} else {
-			var typ bytes.Buffer
-			if err := format.Node(&typ, fset, f.Type); err != nil {
-				return nil, err
-			}
-			spelling := timestampField(fset, file, f.Type)
-			if spelling == "" {
-				spelling = typ.String()
-				if strings.TrimPrefix(spelling, "*") == "time.Time" {
-					return nil, fmt.Errorf("%s must use the standard time package", name)
-				}
-			}
-			for _, id := range f.Names {
-				if id.Name == "ORMColumns" {
-					return nil, fmt.Errorf("%s conflicts with generated method ORMColumns", name)
-				}
-				col, ok := m.fieldNamed(id.Name)
-				if !ok || !m.writableField(col) {
-					return nil, fmt.Errorf("%s is not a writable field of %s", id.Name, m.Name)
-				}
-				if spelling != col.Type {
-					return nil, fmt.Errorf("%s.%s requires %s, got %s", m.Name, id.Name, col.Type, spelling)
-				}
-				fields = append(fields, col)
+			continue
+		}
+		var typ bytes.Buffer
+		if err := format.Node(&typ, p.fset, f.Type); err != nil {
+			return err
+		}
+		spelling := timestampField(p.fset, p.file, f.Type)
+		if spelling == "" {
+			spelling = typ.String()
+			if strings.TrimPrefix(spelling, "*") == "time.Time" {
+				return fmt.Errorf("%s must use the standard time package", name)
 			}
 		}
-		for _, col := range fields {
-			if seen[col.Name] {
-				return nil, fmt.Errorf("ambiguous update field %s", col.Name)
+		for _, id := range f.Names {
+			if id.Name == "ORMColumns" {
+				return fmt.Errorf("%s conflicts with generated method ORMColumns", name)
 			}
-			seen[col.Name] = true
-			out = append(out, col)
+			col, ok := p.owner.fieldNamed(id.Name)
+			if !ok || !p.owner.writableField(col) {
+				return fmt.Errorf("%s is not a writable field of %s", id.Name, p.owner.Name)
+			}
+			if spelling != col.Type {
+				return fmt.Errorf("%s.%s requires %s, got %s", p.owner.Name, id.Name, col.Type, spelling)
+			}
+			if p.seen[col.Name] {
+				return fmt.Errorf("ambiguous update field %s", col.Name)
+			}
+			p.seen[col.Name] = true
+			out.Fields = append(out.Fields, updateField{field: col, Selector: prefix + col.Name})
 		}
 	}
-	return out, nil
+	return nil
+}
+
+// embed keeps a selector relative to its nearest guarded parent so nested nil pointers are never read.
+func (p *updateParser) embed(out *updateShape, typ ast.Expr, name, prefix string) error {
+	ptr, optional := typ.(*ast.StarExpr)
+	if optional {
+		typ = ptr.X
+	}
+	id, ok := typ.(*ast.Ident)
+	if !ok {
+		return fmt.Errorf("%s must embed a local struct or pointer to one", name)
+	}
+	if id.Name == "ORMColumns" {
+		return fmt.Errorf("%s conflicts with generated method ORMColumns", name)
+	}
+	selector := prefix + id.Name
+	if !optional {
+		return p.collect(out, id.Name, selector+".")
+	}
+	group := updateShape{Name: selector}
+	if err := p.collect(&group, id.Name, ""); err != nil {
+		return err
+	}
+	if len(group.Fields) == 0 && len(group.Optional) == 0 {
+		return fmt.Errorf("%s has no writable fields", id.Name)
+	}
+	out.Optional = append(out.Optional, group)
+	return nil
 }
