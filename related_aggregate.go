@@ -48,6 +48,19 @@ func relatedAggregate[T, M any, K comparable](ctx context.Context, q Reader[M, K
 	if err != nil {
 		return nil, err
 	}
+	scalar, err := relatedScalar(q, path, function, column)
+	if err != nil {
+		return nil, err
+	}
+	db, err = ordered(q.page(db), q.layout, q.key.name, q.order)
+	if err != nil {
+		return nil, err
+	}
+	return readKeyed[T](db, q, scalar)
+}
+
+// relatedScalar shares relationship filters and target visibility between maps and projected rows.
+func relatedScalar[M any, K comparable](q Reader[M, K], path Load[M, K], function, column string) (clause.Expression, error) {
 	if path == nil {
 		return nil, errors.New("orm: expected a relationship on this model")
 	}
@@ -55,10 +68,6 @@ func relatedAggregate[T, M any, K comparable](ctx context.Context, q Reader[M, K
 		return nil, errors.New("orm: expected a related aggregate column")
 	}
 	related, err := matchingRows(q.layout.db, q.layout, path(Table[M, K]{Reader: q}), column)
-	if err != nil {
-		return nil, err
-	}
-	db, err = ordered(q.page(db), q.layout, q.key.name, q.order)
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +82,7 @@ func relatedAggregate[T, M any, K comparable](ctx context.Context, q Reader[M, K
 		related = related.Select(function+"(?)", clause.Column{Name: "orm_value"})
 	}
 	scalar.Vars = []any{related}
-	return readKeyed[T](db, q, scalar)
+	return scalar, nil
 }
 
 // readKeyed reuses a single model for the key codecs, including composite and renamed keys.

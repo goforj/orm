@@ -100,6 +100,11 @@ func TestRoleQueries(t *testing.T) {
 	}
 	networkRoot := u.Query(tx)
 	following := u.WithFollowing(u.WithCreatedTickets().Where("id = ?", 11))
+	type networkSummary struct{ ID, Following, Total int64 }
+	summaries, err := orm.ProjectWith[networkSummary](ctx, networkRoot, u.WithFollowing().Count("Following"), u.WithFollowing().Sum("id", "Total"))
+	if err != nil || len(summaries) != 2 || summaries[0] != (networkSummary{1, 2, 3}) || summaries[1] != (networkSummary{2, 1, 2}) {
+		t.Fatal("pivot projection", summaries, err)
+	}
 	if totals, err := orm.RelatedSum[int64](ctx, networkRoot, u.WithFollowing(), "id"); err != nil || totals[1] != 3 || totals[2] != 2 {
 		t.Fatal("pivot sum", totals, err)
 	}

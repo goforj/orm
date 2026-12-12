@@ -1,6 +1,9 @@
 package catalog
 
-import "testing"
+import (
+	"github.com/goforj/orm"
+	"testing"
+)
 
 // TestRoles verifies that each selector uses its own column for filtering and loading.
 func TestRoles(t *testing.T) {
@@ -23,5 +26,24 @@ func TestRoles(t *testing.T) {
 	rows, err = q.WhereMissing(d.WithReviewer()).All(ctx)
 	if err != nil || len(rows) != 1 || rows[0].Creator == nil || rows[0].Creator.ID != 2 || rows[0].Reviewer != nil {
 		t.Fatal(rows, err)
+	}
+
+	type roles struct {
+		Reviewers          int64
+		ID                 int64
+		HasCreator         bool
+		First, Last, Total *int64
+		Mean               *float64
+	}
+	reviewer := d.WithReviewer()
+	result, err := orm.ProjectWith[roles](ctx, d.Query(db).OrderBy("id"),
+		d.WithCreator().Exists("HasCreator"), reviewer.Count("Reviewers"), reviewer.Sum("id", "Total"),
+		reviewer.Min("id", "First"), reviewer.Max("id", "Last"), reviewer.Avg("id", "Mean"))
+	if err != nil || len(result) != 2 || result[1] != (roles{ID: 4, HasCreator: true}) {
+		t.Fatal(result, err)
+	}
+	full := result[0]
+	if full.ID != 3 || full.Reviewers != 1 || !full.HasCreator || full.First == nil || *full.First != 2 || full.Last == nil || *full.Last != 2 || full.Total == nil || *full.Total != 2 || full.Mean == nil || *full.Mean != 2 {
+		t.Fatal(result)
 	}
 }
