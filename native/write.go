@@ -43,15 +43,15 @@ func (q Query[T]) Update(ctx context.Context, change Change[T]) (int64, error) {
 	return q.modify(ctx, "update", cols, args)
 }
 
-// missingChange catches typed nil pointers before invoking a generated value receiver.
-func missingChange[T any](change Change[T]) bool {
-	v := reflect.ValueOf(change)
-	return change == nil || v.Kind() == reflect.Pointer && v.IsNil()
+// missingInput catches typed nil pointers before invoking a generated value receiver.
+func missingInput(input any) bool {
+	v := reflect.ValueOf(input)
+	return input == nil || v.Kind() == reflect.Pointer && v.IsNil()
 }
 
 // assignments validates the shape before a malformed update can reach a hook.
 func assignments[T any](change Change[T]) ([]string, []any, error) {
-	if missingChange(change) {
+	if missingInput(change) {
 		return nil, nil, errors.New("missing change")
 	}
 	cols, args := change.Assignments(nil)
@@ -392,6 +392,11 @@ func (q Query[T]) executeChange(ctx context.Context, d DB, e *Event, op string, 
 	if err != nil {
 		return err
 	}
+	return q.changeTable(ctx, d, e, name, op, cols, values)
+}
+
+// changeTable keeps a conflict update on the physical table whose key was locked.
+func (q Query[T]) changeTable(ctx context.Context, d DB, e *Event, name, op string, cols []string, values []any) error {
 	var b strings.Builder
 	if op == "delete" && len(cols) == 0 {
 		b.WriteString("DELETE FROM " + name)

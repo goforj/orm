@@ -101,6 +101,12 @@ func (q Query[T]) ForUpdate() Query[T] {
 
 // With appends typed child loaders without mutating a shared base query.
 func (q Query[T]) With(paths ...Load[T]) Query[T] {
+	for _, path := range paths {
+		if missingInput(path) {
+			q.err = errors.New("missing relationship path")
+			return q
+		}
+	}
 	q.loads = append(slices.Clip(q.loads), paths...)
 	return q
 }

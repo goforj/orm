@@ -9,13 +9,13 @@ import (
 // Load allows paths with different child types on a single parent query.
 type Load[P any] interface {
 	attach(context.Context, DB, []P) error
-	filter(Query[P]) Query[P]
+	filter(Query[P], int) Query[P]
 }
 
 // Path keeps child predicates and per-parent limits independent of the root.
 type Path[P, C any] struct {
 	child            Query[C]
-	match            func(Query[P], Query[C]) Query[P]
+	match            func(Query[P], Query[C], int) Query[P]
 	parentKind, kind string
 	local, remote    string
 	through          func(context.Context, DB, string, []any) (string, []any, error)
@@ -177,9 +177,9 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 		}
 		return correlated(ctx, d, join.Query(d), col, left, "="+owner, args)
 	}
-	p.match = func(q Query[P], c Query[C]) Query[P] {
+	p.match = func(q Query[P], c Query[C], minimum int) Query[P] {
 		links := membership(join.Query(q.db), joinRight, c, right)
-		return membership(q, q.model.keys()[0], links, left)
+		return matchCount(q, q.model.keys()[0], links, left, minimum, joinRight)
 	}
 	// A unique link pair lets the membership subquery preserve multiplicity.
 	// Keep the two reads when callbacks can inspect or modify individual rows.

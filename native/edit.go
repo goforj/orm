@@ -64,7 +64,7 @@ func (b Bound[T, K, Q]) UpdateEach(ctx context.Context, edits ...Edit[K, T]) (in
 	}
 	seen := make(map[K]bool, len(edits))
 	for _, e := range edits {
-		if seen[e.ID] || missingChange(e.Change) {
+		if seen[e.ID] || missingInput(e.Change) {
 			return 0, errors.New("duplicate key or missing edit")
 		}
 		seen[e.ID] = true

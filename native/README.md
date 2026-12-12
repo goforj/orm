@@ -66,6 +66,16 @@ rows, err := active.WhereHas(down).
 
 `WhereHas` filters parents. `With` controls which children appear. A limited direct path uses a partitioned window with key tie breakers. `WithChecks()` loads only checks. Add nested paths as arguments. Reuse a base query by value. For models already in memory, call `monitors.WithChecks().Load(ctx, rows)` on an unfiltered root. Under a policy or soft deletion, Load checks the supplied identities. It cannot authenticate arbitrary scalar values supplied by the caller.
 
+To find monitors with at least two failed checks that each have a note, put the note path inside the check path. Two notes on one check still count as one check.
+
+```go
+monitor := dashboard.Monitor{}
+annotated := monitor.WithChecks(dashboard.Check{}.WithNotes()).Where("status = ?", "down")
+flagged, err := active.WhereHasAtLeast(annotated, 2).All(ctx)
+```
+
+Use `active.WhereMissing(annotated)` to find monitors with no such check. A missing or null reference also qualifies. Every nested path must match the same immediate child. Many-to-many filters count distinct visible targets. Keep ordering and limits on the separate load path.
+
 A limit on a many-to-many path applies to each parent. The loader adds the target key to break ties. When the two link columns form the primary key and no record or operation hooks need the full results, the loader can stop scanning once every linked parent has a full page. Shared targets load their descendants once per group. A limit of zero clears the relationship without reading the links in this case.
 
 ### Count failures on a page
@@ -196,6 +206,17 @@ err = accounts.Upsert(ctx, incoming, native.Conflict{
 Choose one import path per batch. Exact inserts publish keys after the operation succeeds. PostgreSQL returns the input position with each key. MySQL reads each insert result. No path infers contiguous IDs. Caller-assigned string keys must be nonempty. Compound IDs use a generated key struct. No-ID imports chunk by width and reject create hooks.
 
 SQLite starts with `RETURNING`. For at least 32 rows without record hooks, the runtime checks the physical table inside the writer transaction after the first insert. If the mapped key aliases SQLite's rowid, each remaining insert supplies its own ID. Other cases keep `RETURNING`, including when the driver cannot inspect the schema. [SQLite tests](integration/sqlite_keys_test.go) cover trigger gaps, ignored inserts and alternate key definitions.
+
+Use `FindOrCreate` when the existing row should win. Here the database has a unique index on `(tenant_id, name)`. An existing account keeps its current version.
+
+```go
+accounts := catalog.Account{}.Query(db)
+saved, err := accounts.FindOrCreate(ctx, catalog.Account{
+    TenantID: 1, Name: "edge", Version: 1,
+}, "tenant_id", "name")
+```
+
+Pass an unfiltered query, non-null key values and an unset generated ID. The writer transaction checks both read and write policies and returns the stored row after `AfterFind`. A hidden or soft-deleted winner causes an error. Models with create or save hooks require an explicit insert. On MySQL, competing inserts can return a duplicate-key or deadlock error.
 
 Upserts apply input order without publishing IDs. PostgreSQL and SQLite guard the conflict update. MySQL validates a full unique index, reads the selected key under lock and updates or inserts. Concurrent collisions and deadlocks can return driver errors. The runtime never replays a transaction callback.
 

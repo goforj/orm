@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/goforj/orm/native"
 	"github.com/goforj/orm/native/integration/catalog"
 )
@@ -36,6 +37,7 @@ func TestCompetingWriters(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer pool.Close()
+			checkCompetingCreates(t, ctx, pool, dialect)
 			table := "writers_" + strings.ToLower(rand.Text())
 			if _, err := pool.Exec("CREATE TABLE " + table + " (id BIGINT PRIMARY KEY,tenant_id BIGINT NOT NULL,name VARCHAR(80) NOT NULL,version BIGINT NOT NULL,deleted_at TIMESTAMP NULL)"); err != nil {
 				t.Fatal(err)
@@ -163,5 +165,54 @@ func checkWriteHooks(t *testing.T, pool *sql.DB, dialect native.Dialect, table s
 	var n int
 	if err := pool.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table+" WHERE deleted_at IS NULL").Scan(&n); err != nil || n != 1 {
 		t.Fatal(n, err)
+	}
+}
+
+// checkCompetingCreates requires every successful caller to see the same persisted value.
+func checkCompetingCreates(t *testing.T, ctx context.Context, pool *sql.DB, dialect native.Dialect) {
+	t.Helper()
+	table := "tags_" + strings.ToLower(rand.Text())
+	if _, err := pool.ExecContext(ctx, "CREATE TABLE "+table+" (id VARCHAR(40) PRIMARY KEY,tenant_id BIGINT NOT NULL,label VARCHAR(40) NOT NULL)"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := pool.Exec("DROP TABLE " + table); err != nil {
+			t.Error(err)
+		}
+	}()
+	db := native.Open(pool, native.Config{Dialect: dialect, Table: func(string, string) (string, error) { return table, nil }, Policy: tenantPolicy}).Shard("1")
+	q := catalog.Tag{}.Query(db)
+	start := make(chan struct{})
+	var group sync.WaitGroup
+	winners := make([]catalog.Tag, 6)
+	failures := make([]error, len(winners))
+	for i := range winners {
+		group.Go(func() {
+			<-start
+			winners[i], failures[i] = q.FindOrCreate(ctx, catalog.Tag{ID: "shared", TenantID: 1, Label: rand.Text()}, "id")
+		})
+	}
+	close(start)
+	group.Wait()
+	saved, err := q.ByID(ctx, "shared")
+	if err != nil || saved.Label == "" {
+		t.Fatal(saved, err)
+	}
+	successes := 0
+	for i, got := range winners {
+		if failures[i] != nil {
+			var collision *mysql.MySQLError
+			if dialect == native.MySQL && errors.As(failures[i], &collision) && (collision.Number == 1213 || collision.Number == 1062) {
+				continue
+			}
+			t.Fatal(failures[i])
+		}
+		if got != saved {
+			t.Fatal(got, saved)
+		}
+		successes++
+	}
+	if successes == 0 {
+		t.Fatal(failures)
 	}
 }

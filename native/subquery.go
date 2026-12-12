@@ -7,22 +7,59 @@ import (
 	"strings"
 )
 
-// WhereHas restricts the parent set without duplicating a parent for each matching child.
-func (b Bound[T, K, Q]) WhereHas(path Load[T]) Q { return b.next(path.filter(b.Query)) }
+// WhereHas requires a child that satisfies every nested path without loading any rows.
+func (b Bound[T, K, Q]) WhereHas(path Load[T]) Q { return b.WhereHasAtLeast(path, 1) }
 
-// filter compiles related membership on the same routed database as the root.
-func (p Path[P, C]) filter(q Query[P]) Query[P] {
-	if p.limit >= 0 || p.child.order != "" || len(p.child.loads) != 0 {
-		q.err = errors.New("membership filter cannot discard a child window or eager load")
+// WhereMissing includes parents with null references or no visible matching child.
+func (b Bound[T, K, Q]) WhereMissing(path Load[T]) Q { return b.next(b.related(path, 0)) }
+
+// WhereHasAtLeast counts matching immediate children, regardless of their descendant counts.
+func (b Bound[T, K, Q]) WhereHasAtLeast(path Load[T], minimum int) Q {
+	if minimum < 1 {
+		b.Query.err = errors.New("relationship minimum must be positive")
+		return b.next(b.Query)
+	}
+	return b.next(b.related(path, minimum))
+}
+
+// related keeps an invalid relationship from authorizing an unfiltered write.
+func (q Query[T]) related(path Load[T], minimum int) Query[T] {
+	if missingInput(path) {
+		q.err = errors.New("missing relationship path")
 		return q
 	}
-	if p.parentKind != "" {
-		q = q.Where(p.parentKind+" = ?", p.kind)
+	return path.filter(q, minimum)
+}
+
+// filter applies nested selectors to the same child and keeps the original path reusable.
+func (p Path[P, C]) filter(q Query[P], minimum int) Query[P] {
+	if p.limit >= 0 || p.child.order != "" || p.child.model == nil {
+		q.err = errors.New("membership requires a relationship without ordering or limits")
+		return q
+	}
+	nested := p.child.loads
+	p.child.loads = nil
+	for _, path := range nested {
+		p.child = p.child.related(path, 1)
 	}
 	if p.match != nil {
-		return p.match(q, p.child)
+		return p.match(q, p.child, minimum)
 	}
-	return membership(q, p.ownerColumn(q.model), p.child, p.remote)
+	local := p.ownerColumn(q.model)
+	if p.parentKind == "" {
+		return matchCount(q, local, p.child, p.remote, minimum, "")
+	}
+	if minimum > 0 {
+		return matchCount(q.Where(p.parentKind+" = ?", p.kind), local, p.child, p.remote, minimum, "")
+	}
+	// A different discriminator is missing even if the ID belongs to both tables.
+	other := q.model.Query(q.db).Where(p.parentKind+" IS NULL OR "+p.parentKind+" <> ?", p.kind)
+	absent := matchCount(q.model.Query(q.db), local, p.child, p.remote, 0, "")
+	if other.err != nil || absent.err != nil {
+		q.err = errors.Join(other.err, absent.err)
+		return q
+	}
+	return q.add(disjunction([][]predicate{other.filters, absent.filters}))
 }
 
 // ownerColumn follows a local foreign key for inverses and the owner identity otherwise.
@@ -53,6 +90,15 @@ func WhereSubquery[P, C any](parent querySource[P], local string, child querySou
 
 // membership threads the outer placeholder offset through all inner predicates.
 func membership[P, C any](q Query[P], local string, c Query[C], column string) Query[P] {
+	return matchCount(q, local, c, column, 1, "")
+}
+
+// matchCount groups only for thresholds above one. A pivot counts distinct target keys.
+func matchCount[P, C any](q Query[P], local string, c Query[C], column string, minimum int, distinct string) Query[P] {
+	if minimum == 0 {
+		// A single null in a NOT IN subquery would hide every unmatched parent.
+		c = c.Where(column + " IS NOT NULL")
+	}
 	if c.err != nil {
 		q.err = c.err
 		return q
@@ -61,7 +107,7 @@ func membership[P, C any](q Query[P], local string, c Query[C], column string) Q
 		q.err = errors.New("invalid membership subquery")
 		return q
 	}
-	return q.add(predicate{compile: func(ctx context.Context, d DB, b *strings.Builder, args []any) ([]any, error) {
+	test := predicate{compile: func(ctx context.Context, d DB, b *strings.Builder, args []any) ([]any, error) {
 		inner, err := c.secure(ctx, d, false)
 		if err != nil {
 			return nil, err
@@ -77,11 +123,34 @@ func membership[P, C any](q Query[P], local string, c Query[C], column string) Q
 		if err := d.writeIdentifier(b, local); err != nil {
 			return nil, err
 		}
+		if minimum == 0 {
+			b.WriteString(" NOT")
+		}
 		b.WriteString(" IN (SELECT " + col + " FROM " + table)
 		args, err = inner.filtersSQL(ctx, b, args)
+		if err != nil {
+			return nil, err
+		}
+		if minimum > 1 {
+			count := "*"
+			if distinct != "" {
+				name, err := d.quote(distinct)
+				if err != nil {
+					return nil, err
+				}
+				count = "DISTINCT " + name
+			}
+			b.WriteString(" GROUP BY " + col + " HAVING COUNT(" + count + ") >= ")
+			d.writeParam(b, len(args)+1)
+			args = append(args, minimum)
+		}
 		b.WriteByte(')')
-		return args, err
-	}})
+		return args, nil
+	}}
+	if minimum == 0 {
+		test = disjunction([][]predicate{{{column: local, op: "IS NULL"}}, {test}})
+	}
+	return q.add(test)
 }
 
 // Joined contains the two complete model projections for a matching pair.
