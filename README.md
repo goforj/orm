@@ -377,7 +377,7 @@ affected, err := counters.WhereID(id).Add(ctx, "attempts", 1)
 
 | Category | Functions |
 | --- | --- |
-| Model declarations | [HasMany and MorphMany](#hasmany-and-morphmany) |
+| Model declarations | [BelongsTo](#belongsto), [HasMany and MorphMany](#hasmany-and-morphmany) |
 | Model queries | [Query, Where, OrderBy, WithChecks and All](#quick-start) |
 
 ### Database defaults and generated columns
@@ -419,6 +419,25 @@ membership, err := Membership{}.Query(db).ByID(ctx, key)
 ```
 
 All components participate in lookups, updates, deletes and the ordering of keyset pages. Composite join models can carry pivot data and connect scalar-key owners and targets. Each component must be non-null. Relationships pointing to a multi-column target need a separate query with its complete key.
+
+### BelongsTo
+
+When a device stores two user keys, give each role its own name on the device. The [device example](cmd/ormgen/testdata/owners/owners.go) uses the existing `created_by` column and a nullable `reviewer_id`.
+
+```go
+func (d Device) Relationships(r orm.Relations) {
+    r.BelongsTo(User{}, d.CreatedBy, d.Creator)
+    r.BelongsTo(User{}, d.ReviewerID)
+}
+```
+
+Run `ormgen sync -model-queries` after adding the declaration. Sync generates `Creator *User` and `Reviewer *User` on `Device` and leaves `User` alone. The optional third argument names the field. By default, sync drops the trailing `ID` from the key name or uses the target type when the key has no such suffix.
+
+```go
+rows, err := Device{}.Query(db).WithCreator().WithReviewer().All(ctx)
+```
+
+A NULL reviewer key leaves `Reviewer` nil. Both models must live in the same package. A database foreign key is optional. Use `HasMany` or `HasOne` on the parent when you need both directions. Declare each key once. Switching to `BelongsTo` removes the generated reverse navigation on the next sync, so check its callers first. Existing `orm.Relationships` declarations still work. Use `orm.Relations` to mix them with `BelongsTo` in one method.
 
 ### HasMany and MorphMany
 
