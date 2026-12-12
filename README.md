@@ -573,13 +573,19 @@ For PostgreSQL or MySQL, set `ORM_DATABASE` to the DSN and pass `-driver postgre
 
 ### Check generated bindings in CI
 
-After applying migrations, run the same sync command with `-check`:
+Preview the edits after applying migrations. This command uses Git to compare temporary copies of the changed files. It leaves your project untouched and works outside a Git repository.
+
+```sh
+ORM_DATABASE=/path/to/app.db go run ./cmd/ormgen sync -model-queries -diff -dir /path/to/app
+```
+
+Run without `-diff` to apply the edits. For CI, use `-check` to list paths without printing source code. Combine `-diff -check` to print the patch and fail on drift.
 
 ```sh
 ORM_DATABASE=/path/to/app.db go run ./cmd/ormgen sync -model-queries -check -dir /path/to/app
 ```
 
-The command exits successfully when the bindings match. On drift it lists the relative paths that a normal sync would create, rewrite or remove and exits with an error. Run sync without `-check` to apply those changes. When moving a model, check from a directory containing both its old and new locations so sync can remove the obsolete generated file.
+The command exits successfully when the bindings match. On drift it lists the relative paths that a normal sync would create, rewrite or remove and exits with an error. When moving a model, check from a directory containing both its old and new locations so sync can remove the obsolete generated file.
 
 ### Migrate a repository from GORM tags or relationship YAML
 
