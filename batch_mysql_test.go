@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -115,4 +117,27 @@ func TestBatchParameterBudget(t *testing.T) {
 			t.Errorf("width %d: got %d rows, want %d", width, got, want)
 		}
 	}
+}
+
+// TestImportBackoff checks elapsed retry bounds and cancellation using a virtual clock.
+func TestImportBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, attempt := range []int{1, 2} {
+			start := time.Now()
+			if err := waitForImportRetry(t.Context(), attempt); err != nil {
+				t.Fatal(err)
+			}
+			if elapsed := time.Since(start); elapsed < time.Millisecond || elapsed > time.Duration(attempt)*12*time.Millisecond {
+				t.Fatal(attempt, elapsed)
+			}
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		result := make(chan error, 1)
+		go func() { result <- waitForImportRetry(ctx, 1) }()
+		synctest.Wait()
+		cancel()
+		if err := <-result; !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	})
 }

@@ -158,6 +158,7 @@ func checkImports(t *testing.T, d gorm.Dialector) {
 	}
 	checkImportChunks(t, db, table, conflict)
 	if d.Name() == "mysql" {
+		checkEarlierCollision(t, db, table)
 		checkImportRetries(t, db, table)
 	}
 }
