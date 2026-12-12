@@ -280,7 +280,7 @@ func (q Reader[M, K]) page(db *gorm.DB) *gorm.DB {
 
 // All returns the ordered root records with their requested associations, using the primary key to resolve ties.
 func (q Reader[M, K]) All(ctx context.Context) ([]M, error) {
-	rows, _, err := q.readPage(ctx, 0)
+	rows, _, err := q.readPage(ctx, 0, plainRead)
 	return rows, err
 }
 
@@ -318,11 +318,12 @@ func (q Reader[M, K]) rootSelect(ctx context.Context) (source, query *gorm.DB, e
 }
 
 // readPage removes the extra cursor row before loading any relationships.
-func (q Reader[M, K]) readPage(ctx context.Context, visible int) ([]M, bool, error) {
+func (q Reader[M, K]) readPage(ctx context.Context, visible int, mode pageMode) ([]M, bool, error) {
 	db, query, err := q.rootSelect(ctx)
 	if err != nil {
 		return nil, false, err
 	}
+	mode.guardWindow(query)
 	rows, err := q.layout.scanInto(query, []M{})
 	if err != nil {
 		return nil, false, err
@@ -389,10 +390,16 @@ func firstRow[M any](rows []M, err error) (M, error) {
 
 // Count returns the number of matching root records before ordering, pagination and eager loading.
 func (q Reader[M, K]) Count(ctx context.Context) (int64, error) {
+	return q.count(ctx, plainRead)
+}
+
+// count protects the unpaged total when paired with a windowed query.
+func (q Reader[M, K]) count(ctx context.Context, mode pageMode) (int64, error) {
 	db, err := q.rootFilter(ctx)
 	if err != nil {
 		return 0, err
 	}
+	mode.guardWindow(db)
 	var count int64
 	err = db.Count(&count).Error
 	return count, err

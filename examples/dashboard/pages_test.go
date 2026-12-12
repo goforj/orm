@@ -10,6 +10,7 @@ import (
 
 	"github.com/goforj/orm/examples/dashboard/uptime"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // checkPages compares both pagination styles against the database's own sort and NULL placement.
@@ -25,6 +26,7 @@ func checkPages(t *testing.T, db *gorm.DB) {
 			t.Fatal(err)
 		}
 	}
+	checkDeferredPages(t, db)
 	var reads, counts, children int
 	observe := func(tx *gorm.DB) {
 		reads++
@@ -137,5 +139,66 @@ func checkPageFailures(t *testing.T, db *gorm.DB, root uptime.MonitorQuery, read
 	}
 	if rows, more, err := root.WithChecks().Limit(1).PageAfter(ctx, nil); err == nil || rows != nil || more {
 		t.Fatal("partial preload", rows, more, err)
+	}
+}
+
+// checkDeferredPages protects keyset reads from scopes applied after query construction.
+func checkDeferredPages(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	ctx := t.Context()
+	m := uptime.Monitor{}
+	last := uptime.Monitor{ID: 2}
+	for name, scope := range map[string]func(*gorm.DB) *gorm.DB{
+		"offset": func(tx *gorm.DB) *gorm.DB { return tx.Offset(1) },
+		"limit":  func(tx *gorm.DB) *gorm.DB { return tx.Scopes(func(inner *gorm.DB) *gorm.DB { return inner.Limit(1) }) },
+		"order": func(tx *gorm.DB) *gorm.DB {
+			return tx.Order(clause.OrderBy{Columns: []clause.OrderByColumn{{Column: clause.Column{Name: "id"}, Desc: true, Reorder: true}}})
+		},
+	} {
+		q := m.Query(db.Scopes(scope)).Limit(2)
+		for _, cursor := range []*uptime.Monitor{nil, &last} {
+			if rows, more, err := q.PageAfter(ctx, cursor); err == nil || rows != nil || more {
+				t.Fatalf("%s cursor returned %v %v %v", name, rows, more, err)
+			}
+		}
+		if rows, err := q.AllAfter(ctx, last); err == nil || rows != nil {
+			t.Fatalf("%s AllAfter returned %v %v", name, rows, err)
+		}
+		failed := false
+		for rows, err := range q.Batches(ctx, 2) {
+			if rows != nil || err == nil || failed {
+				t.Fatalf("%s batches returned %v %v", name, rows, err)
+			}
+			failed = true
+		}
+		if !failed {
+			t.Fatalf("%s missing batch error", name)
+		}
+		if name != "order" {
+			if rows, n, err := q.AllWithCount(ctx); err == nil || rows != nil || n != 0 {
+				t.Fatalf("%s counted %v %d %v", name, rows, n, err)
+			}
+		}
+	}
+	calls := 0
+	changed := m.Query(db.Scopes(func(tx *gorm.DB) *gorm.DB {
+		calls++
+		if calls == 2 {
+			return tx.Offset(1)
+		}
+		return tx
+	})).Limit(2)
+	if rows, n, err := changed.AllWithCount(ctx); err == nil || rows != nil || n != 0 || calls != 2 {
+		t.Fatalf("changed page %v %d %d %v", rows, n, calls, err)
+	}
+	calls = 0
+	q := m.Query(db.Scopes(func(tx *gorm.DB) *gorm.DB { calls++; return tx.Where("owner_id = ?", 1) })).Limit(2)
+	rows, n, err := q.AllWithCount(ctx)
+	if err != nil || n != 4 || len(rows) != 2 || rows[0].ID != 2 || rows[1].ID != 3 || calls != 2 {
+		t.Fatalf("filtered page %v %d %d %v", rows, n, calls, err)
+	}
+	rows, more, err := q.PageAfter(ctx, &rows[1])
+	if err != nil || more || len(rows) != 2 || rows[0].ID != 6 || rows[1].ID != 7 || calls != 3 {
+		t.Fatalf("filtered cursor %v %v %d %v", rows, more, calls, err)
 	}
 }
