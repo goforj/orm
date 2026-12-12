@@ -34,6 +34,40 @@ func checkProjection(t *testing.T, db *gorm.DB) {
 	if err != nil || !reflect.DeepEqual(items, []Summary{{3, "A"}}) || strings.Contains(statement, "owner_id") || strings.Contains(statement, "*") {
 		t.Fatal(items, err, statement)
 	}
+	// A direct field wins over its embedded namesake. The ID still needs the embedded pointer.
+	type Identity struct {
+		ID   int64
+		Name string
+	}
+	type card struct {
+		*Identity
+		Name    string
+		OwnerID *int64
+		Ignored string `gorm:"-"`
+	}
+	cards, err := orm.Project[card](ctx, q.OrderBy("id").Limit(3))
+	if err != nil || len(cards) != 3 {
+		t.Fatal(cards, err)
+	}
+	if cards[0].Identity == nil || cards[0].ID != 1 || cards[0].Name != "B" || cards[0].Identity.Name != "" {
+		t.Fatal("embedded projection", cards[0])
+	}
+	if cards[0].OwnerID != nil || cards[1].OwnerID == nil || *cards[1].OwnerID != 0 {
+		t.Fatal("nullable owner", cards)
+	}
+	if empty, err := orm.Project[Summary](ctx, q.Where("id < ?", 0).Limit(200)); err != nil || empty == nil || cap(empty) != 0 {
+		t.Fatal("empty projection", empty, err)
+	}
+	if empty, err := orm.Values[string](ctx, q.Limit(0), "name"); err != nil || empty == nil || cap(empty) != 0 {
+		t.Fatal("empty values", empty, err)
+	}
+	type requiredOwner struct{ OwnerID int64 }
+	if partial, err := orm.Project[requiredOwner](ctx, q.OrderByDesc("id")); err == nil || partial != nil {
+		t.Fatal("partial projection on null", partial, err)
+	}
+	if partial, err := orm.Values[int64](ctx, q.OrderByDesc("id"), "owner_id"); err == nil || partial != nil {
+		t.Fatal("partial values on null", partial, err)
+	}
 	null, err := orm.Value[*int64](ctx, q, "owner_id")
 	if err != nil || null != nil {
 		t.Fatal(null, err)

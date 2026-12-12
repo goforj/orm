@@ -2,12 +2,14 @@ package orm
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"reflect"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"gorm.io/gorm/schema"
 )
 
 // projectionSource accepts generated queries and their shared reader.
@@ -33,12 +35,13 @@ func Project[T, M any, K comparable](ctx context.Context, source projectionSourc
 	if len(stmt.Schema.Relationships.Relations) > 0 {
 		return nil, errors.New("orm: projection result must contain only scalar columns")
 	}
-	names := stmt.Schema.DBNames
-	columns := make([]clause.Column, len(names))
+	fields := projectionFields(stmt.Schema)
+	columns := make([]clause.Column, len(fields))
 	if len(columns) == 0 {
 		return nil, errors.New("orm: projection has no columns")
 	}
-	for i, name := range names {
+	for i, field := range fields {
+		name := field.DBName
 		columns[i] = clause.Column{Name: name}
 		if !q.layout.hasColumn(name) {
 			return nil, fmt.Errorf("orm: unknown projection column %q", name)
@@ -48,28 +51,28 @@ func Project[T, M any, K comparable](ctx context.Context, source projectionSourc
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.Clauses(clause.Select{Columns: columns}).Rows()
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	result := []T{}
-	dest := make([]any, len(names))
-	for rows.Next() {
-		var zero T
-		result = append(result, zero)
-		value := reflect.ValueOf(&result[len(result)-1]).Elem()
-		for i, name := range names {
-			dest[i] = scanDestination(stmt.Schema.FieldsByDBName[name].ReflectValueOf(ctx, value).Addr().Interface())
+	query := db.Clauses(clause.Select{Columns: columns})
+	dest := make([]any, len(fields))
+	return scanRows(query, []T{}, func(rows *sql.Rows, row *T) error {
+		value := reflect.ValueOf(row).Elem()
+		for i, field := range fields {
+			dest[i] = scanDestination(field.ReflectValueOf(ctx, value).Addr().Interface())
 		}
-		if err := rows.Scan(dest...); err != nil {
-			return nil, err
-		}
+		return rows.Scan(dest...)
+	})
+}
+
+// projectionFields reuses GORM's field order when every field maps to a distinct column.
+// Ignored or shadowed fields require resolving the winning field for each database name.
+func projectionFields(s *schema.Schema) []*schema.Field {
+	if len(s.Fields) == len(s.DBNames) {
+		return s.Fields
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+	fields := make([]*schema.Field, len(s.DBNames))
+	for i, name := range s.DBNames {
+		fields[i] = s.FieldsByDBName[name]
 	}
-	return result, nil
+	return fields
 }
 
 // Values reads a single mapped column in the requested page order.
@@ -121,23 +124,10 @@ func scalarPage[T, M any, K comparable](ctx context.Context, q Reader[M, K], col
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.Clauses(clause.Select{Distinct: distinct, Columns: []clause.Column{{Name: column}}}).Rows()
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	result := []T{}
-	for rows.Next() {
-		var zero T
-		result = append(result, zero)
-		if err := rows.Scan(scanDestination(&result[len(result)-1])); err != nil {
-			return nil, err
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return result, nil
+	query := db.Clauses(clause.Select{Distinct: distinct, Columns: []clause.Column{{Name: column}}})
+	return scanRows(query, []T{}, func(rows *sql.Rows, row *T) error {
+		return rows.Scan(scanDestination(row))
+	})
 }
 
 // Sum reads the sum of a mapped column over matching roots before pagination.

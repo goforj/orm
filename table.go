@@ -3,6 +3,7 @@ package orm
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"math"
@@ -502,14 +503,24 @@ func pageCapacity[M any](query *gorm.DB) (int, int) {
 	return n, limit
 }
 
-// scanInto shares the cursor lifetime and model codecs across plain and ranked reads.
+// scanInto applies the same model codecs to plain and ranked reads.
 func (t *layout[M]) scanInto(query *gorm.DB, out []M) ([]M, error) {
+	dest := make([]any, len(t.cols))
+	return scanRows(query, out, func(rows *sql.Rows, row *M) error {
+		for i, c := range t.cols {
+			dest[i] = c.dest(row)
+		}
+		return rows.Scan(dest...)
+	})
+}
+
+// scanRows keeps cursor cleanup, error handling and bounded page growth consistent across result types.
+func scanRows[M any](query *gorm.DB, out []M, scan func(*sql.Rows, *M) error) ([]M, error) {
 	rows, err := query.Rows()
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	dest := make([]any, len(t.cols))
 	capacity, limit := pageCapacity[M](query)
 	for rows.Next() {
 		if len(out) == cap(out) && len(out) < capacity {
@@ -521,14 +532,14 @@ func (t *layout[M]) scanInto(query *gorm.DB, out []M) ([]M, error) {
 		var zero M
 		out = append(out, zero)
 		row := &out[len(out)-1]
-		for i, c := range t.cols {
-			dest[i] = c.dest(row)
-		}
-		if err := rows.Scan(dest...); err != nil {
+		if err := scan(rows, row); err != nil {
 			return nil, err
 		}
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // Insert writes a new row, preserving its assigned string key or returning its generated integer key.
