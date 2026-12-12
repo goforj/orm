@@ -23,13 +23,15 @@ func (t Table[M, K]) insertPostgresBatch(tx *gorm.DB, rows []M, ids []K) error {
 	if size == 0 {
 		return fmt.Errorf("orm: too many insert columns on %s", t.layout.name)
 	}
+	// Only the temporary expression arguments are shared. Each callback sees its own bound values.
+	args := make([]any, 0, min(size, len(rows))*(2+2*len(columns)))
 	var statement string
 	for start := 0; start < len(rows); start += size {
 		stop := min(start+size, len(rows))
 		if start == 0 || stop-start != size {
 			statement = postgresInsertSQL(stop-start, len(columns))
 		}
-		if err := t.insertPostgresChunk(tx, rows[start:stop], ids[start:stop], columns, statement); err != nil {
+		if err := t.insertPostgresChunk(tx, rows[start:stop], ids[start:stop], columns, args[:0], statement); err != nil {
 			return err
 		}
 	}
@@ -88,10 +90,9 @@ func postgresInsertSQL(size, width int) string {
 }
 
 // insertPostgresChunk pairs each key with its source without assuming RETURNING row order.
-func (t Table[M, K]) insertPostgresChunk(tx *gorm.DB, rows []M, ids []K, columns []any, statement string) error {
+func (t Table[M, K]) insertPostgresChunk(tx *gorm.DB, rows []M, ids []K, columns, args []any, statement string) error {
 	var table any = clause.Table{Name: t.layout.name}
 	var key any = clause.Column{Name: t.key.name}
-	args := make([]any, 0, len(rows)*(2+2*len(columns)))
 	for i := range rows {
 		args = append(args, table)
 		args = append(args, columns...)

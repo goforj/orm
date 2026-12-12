@@ -168,7 +168,9 @@ func (q Query[M, K, Q]) importBatches(tx *gorm.DB, rows []M, on clause.OnConflic
 // importChunk isolates PostgreSQL's rejection of repeated updates to one target.
 // Only the database can compare keys with the index's collation and trigger transformations.
 func importChunk(tx *gorm.DB, table string, values []map[string]any, on clause.OnConflict) error {
-	insert := func(db *gorm.DB) error { return db.Table(table).Clauses(on).Create(&values).Error }
+	insert := func(db *gorm.DB) error {
+		return batchStatement(db.Table(table).Clauses(on), values).Create(&values).Error
+	}
 	if !isPostgres(tx) || on.DoNothing || len(values) == 1 {
 		return insert(tx)
 	}
