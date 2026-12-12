@@ -20,7 +20,9 @@ Run both write comparisons on the same indexed fixtures. Each operation starts i
 go test -run 'TestAtomicIngestion|TestMonitorEdits' -bench 'BenchmarkAtomicIngestion|BenchmarkMonitorEdits' -benchmem -benchtime=10x -cpu=1 ./benchmarks
 ```
 
-`BenchmarkAtomicIngestion` inserts 2,048 checks and updates 128 monitors. SQL, GORM, and GoForj's `callbacks` path use 128 checks per insert. GORM also fills IDs. The `exact` path uses GoForj's generated ID mapping. The `direct` path skips create callbacks and ID retrieval. It uses 1,024 rows per insert on PostgreSQL and MySQL and 128 on SQLite. GoForj's bulk methods also protect their own writes with a nested savepoint.
+`BenchmarkAtomicIngestion` inserts 2,048 checks and updates 128 monitors. Compare `callbacks` with `gorm_maps` to measure the cost of mapping rows for GORM create callbacks. Both build maps inside the timed operation, insert 128 checks per statement, and protect the inserts with a savepoint. Neither copies generated IDs into the input records.
+
+The `sql` and `gorm` cases also insert 128 checks per statement. The `gorm` case uses structs and fills in their IDs. GoForj's `exact` case returns generated IDs. Its `direct` case skips create callbacks and ID retrieval, with 1,024 rows per insert on PostgreSQL and MySQL and 128 on SQLite.
 
 `BenchmarkMonitorEdits` changes status, assignment, or both for 1, 32, or 128 monitors. Compare `UpdateEach` with the same handwritten CASE logic through GORM Exec and database/sql. Every variant alternates values so MySQL counts each target as changed. The tests check explicit NULL and false values as well as omitted fields.
 

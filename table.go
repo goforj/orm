@@ -848,11 +848,23 @@ func (t Table[M, K]) insertBatch(tx *gorm.DB, rows []M, requireAll bool) error {
 // batchStatement reserves statement storage from the mapped values before callbacks run.
 // Callbacks can still change the columns, so the estimate never limits the actual bindings.
 func batchStatement(stmt *gorm.DB, values []map[string]any) *gorm.DB {
-	// MySQL measured slower with a preallocated argument slice on medium-width inserts.
-	if len(values) > 1 && !isMySQL(stmt) {
-		n := len(values) * len(values[0])
-		stmt.Statement.Vars = slices.Grow(stmt.Statement.Vars, n)
+	if len(values) < 2 {
+		return stmt
 	}
+	n := len(values) * len(values[0])
+	if n >= 1024 {
+		// Wide inserts repeatedly grow both buffers. Allow for separators and
+		// numbered PostgreSQL placeholders. GORM still builds the complete SQL.
+		bytesPerValue := 3
+		if isPostgres(stmt) {
+			bytesPerValue = 7
+		}
+		stmt.Statement.SQL.Grow(n * bytesPerValue)
+	} else if isMySQL(stmt) {
+		// Reserving Vars alone slowed narrow MySQL batches.
+		return stmt
+	}
+	stmt.Statement.Vars = slices.Grow(stmt.Statement.Vars, n)
 	return stmt
 }
 
