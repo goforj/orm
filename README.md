@@ -162,6 +162,38 @@ page, err := tagged.OrderBy("name").Limit(20).All(ctx)
 
 `TaggedMonitors` joins tags inside an `EXISTS` condition. Each monitor occupies one place in the outer query. For reports with one result per group, use the same GORM connection or transaction. The dashboard's `TagCounts` report uses a left join to include untagged monitors and a bound `HAVING` condition to select a minimum tag count. [Query and report implementation](examples/dashboard/tags.go)
 
+### Query through another model
+
+Start with the model you want back. For example, a ticket belongs to a project with an optional policy. To fetch only the policy, follow the path back to the ticket in `WhereHas`.
+
+```go
+policy := Policy{}
+through := policy.WithProject(Project{}.WithTickets().Where("id = ?", ticketID))
+row, err := policy.Query(db).WhereHas(through).First(ctx)
+```
+
+This takes one query. A missing policy returns `gorm.ErrRecordNotFound`. If you need the ticket and project too, use `Ticket{}.Query(db).WithProject(Project{}.WithPolicy()).ByID(ctx, ticketID)`. The loaded project has a nil `Policy` when no policy exists.
+
+### Keep attributes on a join model
+
+A label can belong to a project or ticket with the same numeric ID. The [label example](cmd/ormgen/testdata/labels/relationships.go) declares `MorphMany` on both owners and `HasMany` on the label. The assignment stores the owner kind, owner ID, label ID and priority.
+
+```go
+ticket := Ticket{}
+byPriority := ticket.WithAssignments(Assignment{}.WithLabel()).OrderByDesc("priority")
+tickets, err := ticket.Query(db).With(byPriority).All(ctx)
+```
+
+Each assignment exposes its own `Priority` and its related `Label`. To get each label used on a project's tickets just once, query from the label side.
+
+```go
+label := Label{}
+viaTickets := label.WithAssignments(Assignment{}.WithTicket().Where("project_id = ?", projectID))
+labels, err := label.Query(db).WhereHas(viaTickets).All(ctx)
+```
+
+The [generated app test](cmd/ormgen/testdata/labels/labels_test.go) also updates one assignment by its three-part key and uses `ByIDs` to resolve audit entries in a batch.
+
 ### Combine models from separate packages
 
 The [dashboard](examples/dashboard/dashboard.go) imports both `uptime` and `accounts`. A monitor stores an optional owner ID, so neither model package imports the other. Both views use the same `monitorRows` function to collect owner IDs and attach users.
