@@ -36,16 +36,21 @@ func counters(db *gorm.DB, name string) counterQuery {
 	return orm.Start(t, func(q orm.Query[counter, int64, counterQuery]) counterQuery { return counterQuery{q} })
 }
 
-// TestModelWrites checks generated keys, zero values, missing IDs, scope guards and concurrent increments.
-func TestModelWrites(t *testing.T) {
-	drivers := []gorm.Dialector{sqlite.Open(filepath.Join(t.TempDir(), "counter.db") + "?_pragma=busy_timeout(10000)")}
+// writeDialects gives each multi-connection test its own SQLite locking mode.
+func writeDialects(file string) []gorm.Dialector {
+	drivers := []gorm.Dialector{sqlite.Open(file)}
 	if dsn := os.Getenv("ORM_POSTGRES_DSN"); dsn != "" {
 		drivers = append(drivers, postgres.Open(dsn))
 	}
 	if dsn := os.Getenv("ORM_MYSQL_DSN"); dsn != "" {
 		drivers = append(drivers, mysql.Open(dsn))
 	}
-	for _, d := range drivers {
+	return drivers
+}
+
+// TestModelWrites checks generated keys, zero values, missing IDs, scope guards and concurrent increments.
+func TestModelWrites(t *testing.T) {
+	for _, d := range writeDialects(filepath.Join(t.TempDir(), "counter.db") + "?_pragma=busy_timeout(10000)") {
 		t.Run(d.Name(), func(t *testing.T) {
 			db, table := openCounterTable(t, d)
 			t.Run("returning", func(t *testing.T) { checkReturning(t, d) })
