@@ -147,18 +147,19 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 				return err
 			}
 			owners := map[B][]A{}
-			targets := make([]any, 0, len(links))
 			for i := range links {
-				j := &links[i]
-				k := dest(j)
-				if _, ok := owners[k]; !ok {
-					targets = append(targets, k)
-				}
-				owners[k] = append(owners[k], source(j))
+				k := dest(&links[i])
+				owners[k] = append(owners[k], source(&links[i]))
 			}
 			matches := map[A][]C{}
-			for batch := range slices.Chunk(targets, 500) {
-				rows, err := q.Where(right+" IN ?", batch...).All(ctx)
+			if len(links) > 0 && limit != 0 {
+				// Keep ordering global even when one owner has more targets than the bind budget.
+				linked := join.Query(d).Where(left+" IN ?", ids...)
+				targetQuery := q
+				if limit > 0 {
+					targetQuery = q.OrderBy(right)
+				}
+				rows, err := membership(targetQuery, right, linked, joinRight).All(ctx)
 				if err != nil {
 					return err
 				}

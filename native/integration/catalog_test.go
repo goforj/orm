@@ -174,3 +174,46 @@ func TestBatchedPaths(t *testing.T) {
 		t.Fatal(rows2, err)
 	}
 }
+
+// TestFanout checks global pivot ordering and grouped visibility beyond a single bind window.
+func TestFanout(t *testing.T) {
+	ctx := t.Context()
+	pool, db := catalogDB(t)
+	a := catalog.Account{TenantID: 1, Name: "large"}
+	q := a.Query(db)
+	if err := q.Insert(ctx, &a); err != nil {
+		t.Fatal(err)
+	}
+	tags := make([]catalog.Tag, 1050)
+	links := make([]catalog.Membership, len(tags))
+	for i := range tags {
+		id := fmt.Sprintf("t%04d", i)
+		tags[i] = catalog.Tag{ID: id, TenantID: 1, Label: id}
+		links[i] = catalog.Membership{TagID: id, AccountID: a.ID}
+	}
+	if err := tags[0].Query(db).InsertMany(ctx, tags); err != nil {
+		t.Fatal(err)
+	}
+	if err := links[0].Query(db).InsertMany(ctx, links); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec("UPDATE tags SET tenant_id=2 WHERE id='t1049'"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := q.With(a.WithTags().OrderByDesc("label").Limit(2)).First(ctx)
+	if err != nil || len(got.Tags) != 2 || got.Tags[0].ID != "t1048" || got.Tags[1].ID != "t1047" {
+		t.Fatal(err, got)
+	}
+	visible := native.WhereSubquery(links[0].Query(db), "tag_id", tags[0].Query(db), "id")
+	totals, err := native.RelatedAggregate[int64, int64](ctx, q, "id", visible, "account_id", "count", "tag_id")
+	if err != nil || totals[a.ID] == nil || *totals[a.ID] != 1049 {
+		t.Fatal(totals, err)
+	}
+	if _, err := q.WhereID(a.ID).Delete(ctx); err != nil {
+		t.Fatal(err)
+	}
+	totals, err = native.RelatedAggregate[int64, int64](ctx, q, "id", visible, "account_id", "count", "tag_id")
+	if err != nil || len(totals) != 0 {
+		t.Fatal(totals, err)
+	}
+}

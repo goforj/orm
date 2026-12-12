@@ -160,3 +160,60 @@ func derived[T any](ctx context.Context, d DB, b *strings.Builder, q Query[T], a
 	b.WriteString("SELECT " + columns + " FROM " + table)
 	return q.filtersSQL(ctx, b, args)
 }
+
+// RelatedAggregate groups a filtered child query by its foreign key, restricting it to visible parents.
+// Missing groups have no map entry. A nil value denotes an all-null group.
+func RelatedAggregate[V any, K comparable, P, C any](ctx context.Context, parent querySource[P], local string, child querySource[C], foreign, function, column string) (map[K]*V, error) {
+	p, c := parent.queryHandle(), child.queryHandle()
+	if p.db != c.db || !slices.Contains(c.model.Columns, column) || c.offset != 0 || c.limit >= 0 || c.order != "" || c.lock || len(c.loads) > 0 {
+		return nil, errors.New("invalid aggregate source")
+	}
+	function = strings.ToUpper(function)
+	switch function {
+	case "COUNT", "MIN", "MAX", "SUM", "AVG":
+	default:
+		return nil, errors.New("unknown aggregate function")
+	}
+	c = membership(c, foreign, p, local)
+	if c.err != nil {
+		return nil, c.err
+	}
+	out := make(map[K]*V)
+	err := p.db.run(ctx, p.model.Name, "related", false, false, func(ctx context.Context, d DB, e *Event) error {
+		c, err := c.secure(ctx, d, false)
+		if err != nil {
+			return err
+		}
+		key, err := d.quote(foreign)
+		if err != nil {
+			return err
+		}
+		field, err := d.quote(column)
+		if err != nil {
+			return err
+		}
+		text, args, err := c.selectSQL(ctx, d, key+","+function+"("+field+")", true)
+		if err != nil {
+			return err
+		}
+		rows, err := d.conn().QueryContext(ctx, text+" GROUP BY "+key, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id K
+			var value *V
+			if err := rows.Scan(&id, &value); err != nil {
+				return err
+			}
+			out[id] = value
+			e.Rows++
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}

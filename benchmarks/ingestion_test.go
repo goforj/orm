@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/goforj/orm/examples/dashboard/uptime"
+	"github.com/goforj/orm/native/dashboard"
 	"gorm.io/gorm"
 )
 
@@ -29,20 +30,22 @@ func writeFixture(t testing.TB, d gorm.Dialector) *gorm.DB {
 
 // ingestion keeps input construction and ID resets outside the timed operation.
 type ingestion struct {
-	rows   []uptime.Check
-	native []check
-	ids    []int64
+	rows      []uptime.Check
+	native    []check
+	generated []dashboard.Check
+	ids       []int64
 }
 
 // newIngestion gives every monitor the same number of new observations.
 func newIngestion() ingestion {
-	in := ingestion{rows: make([]uptime.Check, 2048), native: make([]check, 2048), ids: make([]int64, seedRows)}
+	in := ingestion{generated: make([]dashboard.Check, 2048), rows: make([]uptime.Check, 2048), native: make([]check, 2048), ids: make([]int64, seedRows)}
 	for i := range in.ids {
 		in.ids[i] = int64(i + 1)
 	}
 	for i := range in.rows {
 		id := in.ids[i%seedRows]
 		in.rows[i] = uptime.Check{MonitorID: id, Status: "up"}
+		in.generated[i] = dashboard.Check{MonitorID: id, Status: "up"}
 		in.native[i] = check{MonitorID: id, Status: "up"}
 	}
 	return in
@@ -53,6 +56,18 @@ func (in ingestion) record(db *gorm.DB, api string) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		ctx := tx.Statement.Context
 		switch api {
+		case "native", "native_exact":
+			db := nativeSession(tx)
+			q := dashboard.Check{}.Query(db)
+			insert := q.InsertManyWithoutIDs
+			if api == "native_exact" {
+				insert = q.InsertMany
+			}
+			if err := insert(ctx, in.generated); err != nil {
+				return err
+			}
+			_, err := dashboard.Monitor{}.Query(db).WhereIDs(in.ids).Update(ctx, dashboard.Status{LastStatus: "up"})
+			return err
 		case "sql":
 			return in.recordSQL(tx)
 		case "gorm_maps", "gorm":
@@ -132,7 +147,7 @@ func (in ingestion) recordSQL(tx *gorm.DB) error {
 }
 
 // ingestionClients separates callback policy and ID retrieval from the direct import.
-var ingestionClients = []string{"sql", "gorm", "gorm_maps", "callbacks", "direct", "exact"}
+var ingestionClients = []string{"sql", "gorm", "gorm_maps", "callbacks", "direct", "exact", "native", "native_exact"}
 
 // check validates ownership before the caller rolls back both writes.
 func (in ingestion) check(t *testing.T, tx *gorm.DB, api string) {
@@ -157,6 +172,12 @@ func (in ingestion) check(t *testing.T, tx *gorm.DB, api string) {
 	}
 	for i, r := range in.rows {
 		switch api {
+		case "native_exact":
+			id := in.generated[i].ID
+			if owners[id] != r.MonitorID {
+				t.Fatal(api, i, id)
+			}
+			delete(owners, id)
 		case "exact":
 			if owners[r.ID] != r.MonitorID {
 				t.Fatal(api, i, r.ID)
@@ -168,7 +189,7 @@ func (in ingestion) check(t *testing.T, tx *gorm.DB, api string) {
 			}
 			delete(owners, in.native[i].ID)
 		default:
-			if r.ID != 0 {
+			if r.ID != 0 || in.generated[i].ID != 0 {
 				t.Fatal(api, i, r.ID)
 			}
 		}
@@ -230,6 +251,7 @@ func BenchmarkAtomicIngestion(b *testing.B) {
 					for i := range in.rows {
 						in.rows[i].ID = 0
 						in.native[i].ID = 0
+						in.generated[i].ID = 0
 					}
 					b.StartTimer()
 				}
