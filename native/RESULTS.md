@@ -135,6 +135,24 @@ The [ingestion fixture](../benchmarks/ingestion_test.go) writes 2,048 checks and
 | PostgreSQL | 4.58 | 6.52 | 3.83 | 6.56 | 18.22 | 23.98 |
 | MySQL | 11.79 | 9.43 | 7.11 | 8.96 | 249.21 | 270.90 |
 
+### MySQL exact IDs on a dedicated writer
+
+[BenchmarkMySQLKeys](../benchmarks/mysql_test.go) compares the same native calls on three pools. The ordinary pool prepares one insert and executes it per row. The second pool enables `multiStatements` and `interpolateParams` alone. The third adds [MySQLBatchConnector](mysql.go), which sends up to 128 statements per command and reads every result. All three return exact keys.
+
+| Workload | Ordinary | Flags only | Connector | Allocations/op, ordinary to connector | Bytes/op, ordinary to connector |
+|---|---:|---:|---:|---:|---:|
+| 32 monitors | 2.846 ms | 2.812 ms | 0.455 ms | 319 to 116 | 20,092 to 26,620 |
+| 2,048 checks and 128 status updates | 164.11 ms | 164.99 ms | 15.64 ms | 14,545 to 2,671 | 582,348 to 681,934 |
+
+The connector reduced the insert commands from 2,048 to 16 for the larger workflow. It still asks MySQL to execute 2,048 inserts. Larger SQL and argument buffers cost more bytes per operation. If callers discard keys, use `InsertManyWithoutIDs` to send multi-row inserts instead.
+
+These are separate measurements from the table above. On an Apple M4 Max with Go 1.27.5, four CPUs and MySQL 8.4.13 in Docker, each workload ran six samples per pool. Pool order alternated forward and backward on the same server. Each sample used 160 iterations for 32 monitors and five iterations for ingestion. The table reports medians. To run one sample per pool, use the following commands.
+
+```sh
+./scripts/test-mysql -run '^$' -bench '^BenchmarkMySQLKeys$/insert32/' -benchmem -cpu=4 -benchtime=160x ./benchmarks
+./scripts/test-mysql -run '^$' -bench '^BenchmarkMySQLKeys$/ingest2048/' -benchmem -cpu=4 -benchtime=5x ./benchmarks
+```
+
 ## Failure counts on a monitor page
 
 [BenchmarkFailureReport](../benchmarks/report_test.go) compares the two generated backends on the same page of 32 monitors. The fixture contains 128 monitors with three checks each and an index on the monitor ID. The first monitor has no failures. Each cell shows median microseconds per page and allocations per page across three samples of 200 iterations.

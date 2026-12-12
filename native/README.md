@@ -181,4 +181,30 @@ link, err := catalog.Membership{}.Query(db).ByID(ctx, key)
 
 These are separate operations. Clearing the visible links makes a later lookup of one of those links return `sql.ErrNoRows`. Pivot edits check both endpoints and preserve hidden targets. Direct use of the pivot model needs its own table policy. [Visibility tests](integration/catalog_test.go)
 
+### MySQL batches with generated IDs
+
+By default, MySQL executes a prepared insert for each row in a batch. If you need every ID and network latency dominates, give `InsertMany` a dedicated writer pool. This example uses `github.com/go-sql-driver/mysql` v1.10.2. Open the pool once at startup and close it when the writer stops.
+
+```go
+cfg, err := mysql.ParseDSN(dsn)
+if err != nil {
+    return err
+}
+cfg.MultiStatements = true
+cfg.InterpolateParams = true
+connector, err := mysql.NewConnector(cfg)
+if err != nil {
+    return err
+}
+writer := sql.OpenDB(native.MySQLBatchConnector(connector))
+defer writer.Close()
+
+db := native.Open(writer, native.Config{Dialect: native.MySQL})
+return dashboard.Monitor{}.Query(db).InsertMany(ctx, batch)
+```
+
+Both driver settings apply to every command on this pool. Keep arbitrary SQL off it and pass values as arguments. The driver escapes parameters and permits multiple statements per command. Use transactions from this pool when calling `BindTx`. Code that inspects `Conn.Raw` or `DB.Driver` sees the wrapper.
+
+For models with generated integer IDs and no create hooks, the connector groups up to 128 individual inserts in one command. It checks each statement's affected count and ID. A failed command or missing result rolls back the operation without publishing keys or retrying. Large values can exceed the driver's packet limit. Use smaller batches or the ordinary pool for those rows. Models with create hooks keep their per-row execution order. [MySQL tests](integration/mysql_test.go) cover sparse IDs, trigger-assigned keys and failures after the first group.
+
 See [transactions, routing, hooks, telemetry and sqlc](SESSIONS.md) for application wiring and [module management](MODULES.md) for packaging.

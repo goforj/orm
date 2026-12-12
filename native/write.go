@@ -168,6 +168,13 @@ func (q Query[T]) InsertMany(ctx context.Context, rows []T) error {
 		if err != nil {
 			return err
 		}
+		if len(pending) > 1 && !hooks && d.mysqlBatches() {
+			if err := q.mysqlKeys(ctx, d, query, pending); err != nil {
+				return err
+			}
+			e.Rows = int64(len(pending))
+			return nil
+		}
 		args := make([]any, len(q.model.insertColumns()))
 		exec := d.conn().ExecContext
 		if d.cfg.Dialect == MySQL && len(rows) > 1 {
