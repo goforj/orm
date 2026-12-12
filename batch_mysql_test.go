@@ -81,6 +81,19 @@ func TestBatchStatement(t *testing.T) {
 	if _, err := b.ExecContext(ctx, "UPDATE entries SET value=? WHERE id=?", 99, 3); err != nil {
 		t.Fatal(err)
 	}
+	b.lookup = new(mysqlStatement)
+	const read = "SELECT 1 FROM entries WHERE id=?"
+	rows, err := b.QueryContext(ctx, read, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows.Close()
+	if b.lookup.query != "" {
+		t.Fatal("ordinary read occupied the locking lookup")
+	}
+	if _, err := b.QueryContext(canceled, read+" FOR UPDATE", 1); !errors.Is(err, context.Canceled) {
+		t.Fatal("lost lookup cancellation", err)
+	}
 	b.close()
 	if _, err := b.update.stmt.ExecContext(ctx, 1, 1); err == nil {
 		t.Fatal("update statement still open")

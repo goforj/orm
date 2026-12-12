@@ -494,6 +494,16 @@ func TestMySQLImportPreparation(t *testing.T) {
 	if prepared < 2 || prepared > 3 || closed != prepared || updates != len(rows) {
 		t.Fatalf("prepared=%d closed=%d callbacks=%d", prepared, closed, updates)
 	}
+	// Ignored duplicates always need a locking lookup, even with clientFoundRows enabled.
+	prepared, closed = mysqlCommands(t, tx, "Com_stmt_prepare"), mysqlCommands(t, tx, "Com_stmt_close")
+	if err := q.UpsertMany(t.Context(), rows, orm.Conflict{Columns: conflict.Columns}); err != nil {
+		t.Fatal(err)
+	}
+	prepared = mysqlCommands(t, tx, "Com_stmt_prepare") - prepared
+	closed = mysqlCommands(t, tx, "Com_stmt_close") - closed
+	if prepared < 2 || prepared > 3 || closed != prepared || updates != len(rows) {
+		t.Fatalf("ignored duplicates prepared=%d closed=%d callbacks=%d", prepared, closed, updates)
+	}
 	// A different unique index rejects the second input after the first update succeeded.
 	rows[0].Revision = 2
 	rows[1].Name = "unrelated"

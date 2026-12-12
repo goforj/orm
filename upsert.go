@@ -83,6 +83,7 @@ func (q Query[M, K, Q]) importRows(ctx context.Context, rows []M, conflict Confl
 				if batch := prepareMySQLBatch(tx); batch != nil {
 					defer batch.close()
 					batch.update = new(mysqlStatement)
+					batch.lookup = new(mysqlStatement)
 					// Isolate the connection wrapper from later writes on the caller's transaction.
 					tx = tx.WithContext(ctx)
 					tx.Statement.ConnPool = batch
@@ -91,8 +92,10 @@ func (q Query[M, K, Q]) importRows(ctx context.Context, rows []M, conflict Confl
 		} else if len(rows) > 1 {
 			return q.importBatches(tx, rows, on)
 		}
+		// Reuse the table while GORM clones a fresh statement for each operation.
+		table := tx.Table(q.layout.name).Session(&gorm.Session{})
 		for i := range rows {
-			if err := q.importRow(tx, &rows[i], on, saved); err != nil {
+			if err := q.importRow(table, &rows[i], on, saved); err != nil {
 				return fmt.Errorf("orm: import row %d: %w", i, err)
 			}
 		}
@@ -186,12 +189,12 @@ func importChunk(tx *gorm.DB, table string, values []map[string]any, on clause.O
 }
 
 // importRow reconciles MySQL conflicts or reads the stored result for FindOrCreate.
-func (q Query[M, K, Q]) importRow(tx *gorm.DB, row *M, on clause.OnConflict, saved *M) error {
+func (q Query[M, K, Q]) importRow(table *gorm.DB, row *M, on clause.OnConflict, saved *M) error {
 	values, err := q.importValues(row, on.Columns)
 	if err != nil {
 		return err
 	}
-	mysqlWrite := isMySQL(tx)
+	mysqlWrite := isMySQL(table)
 	var match map[string]any
 	if mysqlWrite || saved != nil {
 		match = make(map[string]any, len(on.Columns))
@@ -199,7 +202,6 @@ func (q Query[M, K, Q]) importRow(tx *gorm.DB, row *M, on clause.OnConflict, sav
 			match[col.Name] = values[col.Name]
 		}
 	}
-	table := tx.Table(q.layout.name)
 	if mysqlWrite {
 		if err := q.importMySQL(table, values, match, on.DoUpdates); err != nil {
 			return err
@@ -208,11 +210,11 @@ func (q Query[M, K, Q]) importRow(tx *gorm.DB, row *M, on clause.OnConflict, sav
 		return err
 	}
 	if saved != nil {
-		source := tx.Table(q.layout.name).Where(match)
+		source := table.Where(match)
 		if mysqlWrite {
 			source = source.Clauses(clause.Locking{Strength: "UPDATE"})
 		}
-		record, err := firstRow(readInto(tx.Statement.Context, source, q.layout, q.key.name, nil, []M{}))
+		record, err := firstRow(readInto(table.Statement.Context, source, q.layout, q.key.name, nil, []M{}))
 		if err != nil {
 			return err
 		}
@@ -223,7 +225,7 @@ func (q Query[M, K, Q]) importRow(tx *gorm.DB, row *M, on clause.OnConflict, sav
 
 // importMySQL reconciles a duplicate against the requested key because MySQL cannot target an index.
 func (q Query[M, K, Q]) importMySQL(table *gorm.DB, values, match map[string]any, columns clause.Set) error {
-	err := table.Session(&gorm.Session{}).Create(&values).Error
+	err := table.Create(&values).Error
 	if err == nil {
 		return nil
 	}
@@ -237,7 +239,7 @@ func (q Query[M, K, Q]) importMySQL(table *gorm.DB, values, match map[string]any
 			name := assignment.Column.Name
 			updates[name] = values[name]
 		}
-		result := q.layout.active(table.Session(&gorm.Session{}).Where(match)).Updates(updates)
+		result := q.layout.active(table.Where(match)).Updates(updates)
 		if result.Error != nil || result.RowsAffected > 0 {
 			return result.Error
 		}
