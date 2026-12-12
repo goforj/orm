@@ -113,3 +113,48 @@ func TestPostgresIdentityChunks(t *testing.T) {
 		}
 	}
 }
+
+// TestPostgresTriggerIDs checks that missing keys abort the batch and trigger-assigned keys keep their input positions.
+func TestPostgresTriggerIDs(t *testing.T) {
+	db := identityDatabase(t)
+	if err := db.Exec(`CREATE FUNCTION pg_temp.choose_id() RETURNS trigger LANGUAGE plpgsql AS $$
+	BEGIN
+		IF NEW.value = 0 THEN RETURN NULL; END IF;
+		NEW.id := 1000 - NEW.value;
+		RETURN NEW;
+	END $$`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("CREATE TRIGGER choose_id BEFORE INSERT ON entries FOR EACH ROW EXECUTE FUNCTION pg_temp.choose_id()").Error; err != nil {
+		t.Fatal(err)
+	}
+	type entry struct{ ID, Value int64 }
+	q := orm.Model(db, "entries", "id", func(r *entry) *int64 { return &r.ID })
+	orm.Field(q, "value", func(r *entry) *int64 { return &r.Value })
+	rows := make([]entry, 128)
+	for i := range rows {
+		rows[i].Value = int64(i + 1)
+	}
+	rows[64].Value = 0
+	ctx := t.Context()
+	if err := q.InsertMany(ctx, rows); err == nil || err.Error() != "orm: insert returned 127 of 128 keys" {
+		t.Fatal(err)
+	}
+	if n, err := q.Count(ctx); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	for _, row := range rows {
+		if row.ID != 0 {
+			t.Fatal("published a rolled back ID", row)
+		}
+	}
+	rows[64].Value = 500
+	if err := q.InsertMany(ctx, rows); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row.ID != 1000-row.Value {
+			t.Fatal("wrong trigger ID", row)
+		}
+	}
+}
