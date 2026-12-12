@@ -271,3 +271,35 @@ func TestScanRowsCursorError(t *testing.T) {
 		t.Fatal("cursor retained its connection")
 	}
 }
+
+// TestScanRowsBlocks checks late failures and appending another cursor to a populated result.
+func TestScanRowsBlocks(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	const sequence = "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<4097) SELECT i FROM seq"
+	scan := func(rows *sql.Rows, v *int64) error { return rows.Scan(v) }
+	prefix := make([]int64, 2048)
+	prefix[0] = -1
+	joined, err := scanRows(db.Raw(sequence), prefix, scan)
+	if err != nil || len(joined) != len(prefix)+4097 || joined[0] != -1 || joined[len(prefix)] != 1 || joined[len(joined)-1] != 4097 {
+		t.Fatal(len(joined), err)
+	}
+	var last int64
+	result, err := scanRows(db.Raw(sequence+" UNION ALL SELECT 'invalid'"), []int64{}, func(rows *sql.Rows, v *int64) error {
+		if err := scan(rows, v); err != nil {
+			return err
+		}
+		last = *v
+		return nil
+	})
+	if err == nil || last != 4097 || result != nil || pool.Stats().InUse != 0 {
+		t.Fatal(last, len(result), err)
+	}
+}

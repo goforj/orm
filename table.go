@@ -539,7 +539,7 @@ func (t *layout[M]) columns() []clause.Column {
 }
 
 // pageCapacity returns the first reservation and the ceiling for explicit growth.
-// Beyond the ceiling, append uses the runtime's normal growth policy.
+// Beyond the ceiling, actual row counts drive further allocation.
 func pageCapacity[M any](query *gorm.DB) (int, int) {
 	window, _ := query.Statement.Clauses["LIMIT"].Expression.(clause.Limit)
 	if window.Limit == nil || *window.Limit <= 0 {
@@ -581,12 +581,29 @@ func scanRows[M any](query *gorm.DB, out []M, scan func(*sql.Rows, *M) error) ([
 	}
 	defer rows.Close()
 	capacity, limit := pageCapacity[M](query)
+	// Successive key batches must not repeatedly copy their accumulated prefix.
+	fresh := len(out) == 0
+	const minRows = 1024
+	const blockBytes = 64 << 10
+	var blocks [][]M
+	blockSize := 0
 	for rows.Next() {
-		if len(out) == cap(out) && len(out) < capacity {
-			next := make([]M, len(out), capacity)
-			copy(next, out)
-			out = next
-			capacity += min(capacity, limit-capacity)
+		if len(out) == cap(out) {
+			switch {
+			case fresh && (blockSize != 0 || len(out) >= max(minRows, limit)):
+				// Large unbounded reads copy each full block just once at the end.
+				if blockSize == 0 {
+					width := max(1, int(reflect.TypeFor[M]().Size()))
+					blockSize = min(256, max(1, blockBytes/width))
+				}
+				blocks = append(blocks, out)
+				out = make([]M, 0, blockSize)
+			case len(out) < capacity:
+				next := make([]M, len(out), capacity)
+				copy(next, out)
+				out = next
+				capacity += min(capacity, limit-capacity)
+			}
 		}
 		var zero M
 		out = append(out, zero)
@@ -597,6 +614,9 @@ func scanRows[M any](query *gorm.DB, out []M, scan func(*sql.Rows, *M) error) ([
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	if len(blocks) > 0 {
+		return slices.Concat(append(blocks, out)...), nil
 	}
 	return out, nil
 }
