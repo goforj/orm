@@ -34,3 +34,15 @@ type MonitorMaintenanceUpdate struct {
 	Enabled bool
 	OwnerID *int64
 }
+
+// Assignment changes who owns a monitor and whether it is enabled.
+type Assignment struct {
+	OwnerID *int64
+	Enabled bool
+}
+
+// MonitorEditUpdate lets callers edit status, assignment or both in one statement.
+type MonitorEditUpdate struct {
+	*MonitorStatusUpdate
+	*Assignment
+}

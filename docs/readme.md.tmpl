@@ -325,7 +325,7 @@ type MonitorStatusUpdate struct {
 }
 ```
 
-Run `ormgen sync` in model-query mode after changing the declaration. The generator checks the fields against the model and uses its existing column mappings. A struct can embed another local struct by value.
+Run `ormgen sync` in model-query mode after changing the declaration. The generator checks the fields against the model and uses its existing column mappings. Embed a local struct by value to always include its columns.
 
 ```go
 changes := uptime.MonitorStatusUpdate{LastStatus: ""}
@@ -335,7 +335,33 @@ affected, err := uptime.Monitor{}.Query(db).
 	Update(ctx, changes)
 ```
 
-This clears the status of the matching monitors in one SQL statement. Every declared field is written, including zero, false, and nil. Fields absent from the struct keep their stored values. An empty ID slice affects zero rows. Chain `Where` calls to narrow the selection. An unfiltered update or a query with a limit, offset, ordering, or preloads returns an error.
+This clears the status of the matching monitors in one SQL statement. Each included field is written, including zero, false, and nil. Fields absent from the struct keep their stored values. An empty ID slice affects zero rows. Chain `Where` calls to narrow the selection. An unfiltered update or a query with a limit, offset, ordering, or preloads returns an error.
+
+To change a group of columns conditionally, embed a pointer to a local struct. A nil group leaves those columns untouched. A non-nil group writes every field in it. In this [monitor edit](examples/dashboard/uptime/monitor.go), the caller can change the status, the assignment or both.
+
+```go
+type Assignment struct {
+    OwnerID *int64
+    Enabled bool
+}
+
+type MonitorEditUpdate struct {
+    *MonitorStatusUpdate
+    *Assignment
+}
+```
+
+```go
+edit := uptime.MonitorEditUpdate{
+    MonitorStatusUpdate: &uptime.MonitorStatusUpdate{LastStatus: status},
+}
+if retire {
+    edit.Assignment = &uptime.Assignment{}
+}
+n, err := uptime.Monitor{}.Query(db).WhereID(id).Update(ctx, edit)
+```
+
+With `retire` set, this clears the owner to SQL NULL and disables the monitor. Otherwise both columns keep their stored values. A named pointer field such as `OwnerID` still writes NULL when nil. Only an embedded pointer controls omission. An edit with no selected columns returns an error. `UpdateEach` accepts different groups for each key.
 
 Use `q.WhereID(id).Update(ctx, changes)` for a single key or `q.WhereIDs(ids).DeleteWhere(ctx)` to remove a set. Both selectors accept the model’s key type, including composite keys. They keep existing filters and use one statement, so the database parameter limit applies. `UpdateByID(ctx, id, values)` still accepts a map of column names to values and returns `gorm.ErrRecordNotFound` for a missing key.
 

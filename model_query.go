@@ -170,7 +170,7 @@ func (q Query[M, K, Q]) Offset(n int) Q {
 
 // Changes identifies a generated update projection for M.
 type Changes[M any] interface {
-	// ORMColumns supplies all declared fields, including zero and NULL values.
+	// ORMColumns includes zero and NULL values and skips absent embedded pointer groups.
 	ORMColumns(*M) map[string]any
 }
 

@@ -24,7 +24,13 @@ func TestUpdateShapes(t *testing.T) {
 		{"type DeviceStatusUpdate struct{}", "no writable fields"},
 		{"type DeviceStatusUpdate struct{ DeviceStatusUpdate }", "recursive"},
 		{"type DeviceStatusUpdate struct{ Other }", "local, non-generic"},
-		{"type DeviceStatusUpdate struct{ *Other }", "by value"},
+		{"type DeviceStatusUpdate struct{ *Other }", "local, non-generic"},
+		{"type DeviceStatusUpdate struct{ *ext.Other }", "embed a local struct"},
+		{"type DeviceStatusUpdate struct{ *DeviceStatusUpdate }", "recursive"},
+		{"type Empty struct{};type DeviceStatusUpdate struct{ *Empty }", "no writable fields"},
+		{"type Base struct{ ID int64 };type DeviceStatusUpdate struct{ *Base }", "not a writable field"},
+		{"type Base struct{ Name string };type DeviceStatusUpdate struct{ *Base; Name string }", "ambiguous"},
+		{"type ORMColumns struct{ Name string };type DeviceStatusUpdate struct{ *ORMColumns }", "conflicts with generated method"},
 		{"type DeviceStatusUpdate[T any] struct{ Name T }", "non-generic"},
 		{"type DeviceStatusUpdate = struct{ Name string }", "struct definition"},
 		{"type Base struct{ Name string }; type DeviceStatusUpdate struct{ Base; Name string }", "ambiguous"},
@@ -129,4 +135,41 @@ func (Link) TableName() string { return "links" }
 			}
 		})
 	}
+}
+
+// TestNestedUpdateGroups compiles mixed embeddings, including a group name that shadows a promoted column.
+func TestNestedUpdateGroups(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "catalog")
+	db, err := gorm.Open(sqlite.Open(":memory:"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	pool.SetMaxOpenConns(1)
+	if err := db.Exec("CREATE TABLE devices (id INTEGER PRIMARY KEY, display_name TEXT NOT NULL, active INTEGER NOT NULL, owner_id INTEGER)").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{"device.go", "device_test.go"} {
+		body, err := os.ReadFile(filepath.Join("testdata", "groups", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, file), body, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := syncMappings(db, dir, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := runSync(db, dir, true, true); err != nil {
+		t.Fatal(err)
+	}
+	runGeneratedApp(t, dir, "sqlite")
 }

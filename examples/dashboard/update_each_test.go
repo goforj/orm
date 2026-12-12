@@ -117,3 +117,51 @@ func checkUpdateEach(t *testing.T, db *gorm.DB) {
 		}
 	}
 }
+
+// checkConditionalUpdate preserves omitted groups while writing zero and NULL in present groups.
+func checkConditionalUpdate(t *testing.T, db *gorm.DB) {
+	ctx := t.Context()
+	for _, stmt := range []string{
+		"INSERT INTO users (id,name) VALUES (1,'Ada')",
+		"INSERT INTO monitors (id,name,last_status,owner_id) VALUES (1,'API','up',1),(2,'DNS','down',1),(3,'Web','up',1)",
+	} {
+		if err := db.Exec(stmt).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	writes := 0
+	if err := db.Callback().Update().After("gorm:update").Register("conditional:writes", func(*gorm.DB) { writes++ }); err != nil {
+		t.Fatal(err)
+	}
+	q := uptime.Monitor{}.Query(db)
+	empty := uptime.MonitorEditUpdate{}
+	if n, err := q.WhereID(1).Update(ctx, empty); err == nil || n != 0 || writes != 0 {
+		t.Fatal(n, err, writes)
+	}
+	if n, err := orm.UpdateEach(ctx, q, map[int64]uptime.MonitorEditUpdate{1: empty}); err == nil || n != 0 || writes != 0 {
+		t.Fatal(n, err, writes)
+	}
+	status := uptime.MonitorEditUpdate{MonitorStatusUpdate: &uptime.MonitorStatusUpdate{LastStatus: ""}}
+	release := uptime.MonitorEditUpdate{Assignment: &uptime.Assignment{}}
+	n, err := orm.UpdateEach(ctx, q, map[int64]uptime.MonitorEditUpdate{1: status, 2: release})
+	if err != nil || n != 2 || writes != 1 {
+		t.Fatal(n, err, writes)
+	}
+	rows, err := q.OrderBy("id").All(ctx)
+	if err != nil || len(rows) != 3 {
+		t.Fatal(rows, err)
+	}
+	if a := rows[0]; a.LastStatus != "" || a.OwnerID == nil || *a.OwnerID != 1 || !a.Enabled {
+		t.Fatal("status only", a)
+	}
+	if b := rows[1]; b.LastStatus != "down" || b.OwnerID != nil || b.Enabled {
+		t.Fatal("assignment only", b)
+	}
+	status.Assignment = &uptime.Assignment{}
+	if n, err := q.WhereID(3).Update(ctx, status); err != nil || n != 1 || writes != 2 {
+		t.Fatal(n, err, writes)
+	}
+	if row, err := q.ByID(ctx, 3); err != nil || row.OwnerID != nil || row.Enabled || row.LastStatus != "" {
+		t.Fatal(row, err)
+	}
+}
