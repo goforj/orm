@@ -24,7 +24,7 @@ func (t Table[M, K]) InsertReturning(ctx context.Context, row M, defaults ...str
 		return zero, err
 	}
 	var saved M
-	err = writeSession(ctx, db).Transaction(func(tx *gorm.DB) error {
+	err = atomicWrite(ctx, db, func(tx *gorm.DB) error {
 		var err error
 		saved, err = t.returningRow(ctx, tx, &row, defaults)
 		return err

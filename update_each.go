@@ -25,7 +25,7 @@ func UpdateEach[M any, K comparable, T Changes[M]](ctx context.Context, source m
 		return 0, err
 	}
 	var total int64
-	err = writeSession(ctx, db).Transaction(func(tx *gorm.DB) error {
+	err = atomicWrite(ctx, db, func(tx *gorm.DB) error {
 		// Each assignment binds a full key and a value. WHERE repeats the key.
 		width := len(t.layout.tieBreakers(t.key.name))
 		size := min(len(changes), batchSize(width+(width+1)*len(t.layout.cols)))

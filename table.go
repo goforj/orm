@@ -46,11 +46,28 @@ func Bind(db *gorm.DB) (Source, Transaction) {
 	return resolve, within
 }
 
-// writeSession preserves the caller's earlier work if a multi-step write fails and the caller commits.
-func writeSession(ctx context.Context, db *gorm.DB) *gorm.DB {
-	session := db.WithContext(ctx)
+// atomicWrite keeps savepoint rollback usable when a statement cancels inside a caller transaction.
+func atomicWrite(ctx context.Context, db *gorm.DB, work func(*gorm.DB) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, nested := db.Statement.ConnPool.(gorm.TxCommitter)
+	control := ctx
+	if nested {
+		// The caller owns the transaction lifetime. A canceled operation must still undo its writes.
+		control = context.WithoutCancel(ctx)
+	}
+	session := db.WithContext(control)
 	session.Config.DisableNestedTransaction = false
-	return session
+	if !nested {
+		return session.Transaction(work)
+	}
+	return session.Transaction(func(tx *gorm.DB) error {
+		if err := work(tx.WithContext(ctx)); err != nil {
+			return err
+		}
+		return ctx.Err()
+	})
 }
 
 // columnMap supplies scanning and write values without inspecting the domain struct.
@@ -610,12 +627,11 @@ func (t Table[M, K]) insertMany(ctx context.Context, rows []M, returnIDs bool) e
 			return fmt.Errorf("orm: insert row %d: %w", i, err)
 		}
 	}
-	txDB := writeSession(ctx, db)
 	if t.layout.compound != nil || assignedKey[K]() || !returnIDs {
-		return txDB.Transaction(func(tx *gorm.DB) error { return t.insertBatch(tx, rows, !returnIDs) })
+		return atomicWrite(ctx, db, func(tx *gorm.DB) error { return t.insertBatch(tx, rows, !returnIDs) })
 	}
 	ids := make([]K, len(rows))
-	err = txDB.Transaction(func(tx *gorm.DB) error {
+	err = atomicWrite(ctx, db, func(tx *gorm.DB) error {
 		if tx.Dialector.Name() == "postgres" && len(rows) > 1 {
 			return t.insertPostgresBatch(tx, rows, ids)
 		}
