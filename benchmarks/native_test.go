@@ -111,55 +111,82 @@ func TestNativeGraph(t *testing.T) {
 // BenchmarkConcurrentLookup compares eight readers competing for four pooled connections.
 func BenchmarkConcurrentLookup(b *testing.B) {
 	for _, d := range databaseDialects() {
-		for _, api := range []string{"sql", "gorm", "goforj", "native"} {
+		for _, api := range []string{"sql", "sql_prepared", "gorm", "goforj", "native", "native_prepared"} {
 			b.Run(d.Name()+"/"+api, func(b *testing.B) {
 				db, pool, name := workloadFixture(b, d)
 				warmPool(b, pool, d.Name() == "sqlite")
 				ctx := b.Context()
-				lookup := newWorkloadClient(ctx, db, pool, name, api).lookup
-				if api == "native" {
+				switch api {
+				case "sql_prepared":
+					stmt, err := pool.DB.PrepareContext(ctx, bindSQL("SELECT id,hits FROM "+name+" WHERE id=? LIMIT 1", db.Name() == "postgres"))
+					if err != nil {
+						b.Fatal(err)
+					}
+					defer stmt.Close()
+					measureLookups(b, pool, func() (counterRow, error) {
+						var row counterRow
+						err := stmt.QueryRowContext(ctx, "seed").Scan(&row.ID, &row.Hits)
+						return row, err
+					})
+				case "native", "native_prepared":
 					session := native.Open(pool.DB, native.Config{Dialect: native.Dialect(d.Name())})
 					model := native.Model[counterRow]{Name: name, Columns: []string{"id", "hits"}, Bind: func(r *counterRow, d []any) { d[0], d[1] = &r.ID, &r.Hits }}
-					lookup = func() (counterRow, error) { return model.Query(session).Where("id = ?", "seed").First(ctx) }
-				}
-				if row, err := lookup(); err != nil || row.Hits != 1 {
-					b.Fatal(row, err)
-				}
-				samples := make([]time.Duration, min(b.N, 65536))
-				var next atomic.Int64
-				var group sync.WaitGroup
-				before := pool.Stats()
-				b.ReportAllocs()
-				b.ResetTimer()
-				for range 8 {
-					group.Go(func() {
-						for {
-							i := int(next.Add(1)) - 1
-							if i >= b.N {
-								return
-							}
-							start := time.Now()
-							r, err := lookup()
-							if err != nil || r.ID != "seed" || r.Hits != 1 {
-								b.Error(r, err)
-								return
-							}
-							if i < len(samples) {
-								samples[i] = time.Since(start)
-							}
+					run := func(db native.DB) error {
+						measureLookups(b, pool, func() (counterRow, error) { return model.Query(db).Where("id = ?", "seed").First(ctx) })
+						return nil
+					}
+					if api == "native_prepared" {
+						if err := session.Prepared(1, run); err != nil {
+							b.Fatal(err)
 						}
-					})
+					} else {
+						run(session)
+					}
+				default:
+					measureLookups(b, pool, newWorkloadClient(ctx, db, pool, name, api).lookup)
 				}
-				group.Wait()
-				b.StopTimer()
-				after := pool.Stats()
-				if after.InUse != 0 {
-					b.Fatal(after)
-				}
-				reportTraffic(b, samples, before, after)
 			})
 		}
 	}
+}
+
+// measureLookups keeps the same warmup and pool contention for every lookup strategy.
+func measureLookups(b *testing.B, pool *workloadPool, lookup func() (counterRow, error)) {
+	if row, err := lookup(); err != nil || row.Hits != 1 {
+		b.Fatal(row, err)
+	}
+	samples := make([]time.Duration, min(b.N, 65536))
+	var next atomic.Int64
+	var group sync.WaitGroup
+	before := pool.Stats()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range 8 {
+		group.Go(func() {
+			for {
+				i := int(next.Add(1)) - 1
+				if i >= b.N {
+					return
+				}
+				start := time.Now()
+				r, err := lookup()
+				if err != nil || r.ID != "seed" || r.Hits != 1 {
+					b.Error(r, err)
+					return
+				}
+				if i < len(samples) {
+					samples[i] = time.Since(start)
+				}
+			}
+		})
+	}
+	group.Wait()
+	b.StopTimer()
+	after := pool.Stats()
+	if after.InUse != 0 {
+		b.Fatal(after)
+	}
+	reportTraffic(b, samples, before, after)
 }
 
 // BenchmarkNativeSession isolates callback and preparation costs on a reused caller transaction.

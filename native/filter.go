@@ -174,16 +174,15 @@ func writeFilters(ctx context.Context, d DB, b *strings.Builder, filters []predi
 			b.WriteByte(')')
 			continue
 		}
-		col, err := d.quote(p.column)
-		if err != nil {
+		if err := d.writeIdentifier(b, p.column); err != nil {
 			return nil, err
 		}
-		b.WriteString(col)
 		b.WriteByte(' ')
 		op, _, _ := strings.Cut(p.op, "?")
 		b.WriteString(op)
 		if p.selectKeys != nil {
 			b.WriteByte('(')
+			var err error
 			args, err = p.selectKeys(ctx, d, b, args)
 			if err != nil {
 				return nil, err

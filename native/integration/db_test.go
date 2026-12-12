@@ -297,19 +297,21 @@ func TestPostgresKeys(t *testing.T) {
 	for i := range rows {
 		rows[i].Name = fmt.Sprint(i)
 	}
-	rows[128].Name = "skip"
-	if err := q.InsertMany(t.Context(), rows); err == nil {
-		t.Fatal("missing key accepted")
-	}
-	for _, m := range rows {
-		if m.ID != 0 {
-			t.Fatal(m)
+	for _, skip := range []int{0, 64, 127, 128} {
+		rows[skip].Name = "skip"
+		if err := q.InsertMany(t.Context(), rows); err == nil {
+			t.Fatal("missing key accepted")
 		}
+		for _, m := range rows {
+			if m.ID != 0 {
+				t.Fatal(m)
+			}
+		}
+		if n, err := q.Count(t.Context()); n != 0 || err != nil {
+			t.Fatal(n, err)
+		}
+		rows[skip].Name = fmt.Sprint(skip)
 	}
-	if n, err := q.Count(t.Context()); n != 0 || err != nil {
-		t.Fatal(n, err)
-	}
-	rows[128].Name = "128"
 	if err := q.InsertMany(t.Context(), rows); err != nil {
 		t.Fatal(err)
 	}

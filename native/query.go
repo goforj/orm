@@ -58,7 +58,7 @@ func (q Query[T]) OrderBy(col string) Query[T] { return q.sort(col, false) }
 
 // sort quotes a mapped sort key before keeping it in the immutable order clause.
 func (q Query[T]) sort(col string, desc bool) Query[T] {
-	if !slices.Contains(q.model.Columns, col) || !identifier.MatchString(col) {
+	if !slices.Contains(q.model.Columns, col) || !validIdentifier(col) {
 		q.err = errors.New("unknown sort key")
 		return q
 	}
@@ -108,15 +108,18 @@ func (q Query[T]) With(paths ...Load[T]) Query[T] {
 // columns quotes each field from the static model mapping.
 func (d DB) columns(names []string) (string, error) {
 	var b strings.Builder
+	size := 3 * len(names)
+	for _, n := range names {
+		size += len(n)
+	}
+	b.Grow(size)
 	for i, n := range names {
-		col, err := d.quote(n)
-		if err != nil {
-			return "", err
-		}
 		if i != 0 {
 			b.WriteByte(',')
 		}
-		b.WriteString(col)
+		if err := d.writeIdentifier(&b, n); err != nil {
+			return "", err
+		}
 	}
 	return b.String(), nil
 }

@@ -51,7 +51,21 @@ return db.TransactionWith(ctx, &sql.TxOptions{
 })
 ```
 
-`Transaction` uses driver defaults. A nested call creates a savepoint. Nested options are rejected. On failure or panic the runtime rolls back the savepoint and attempts release with a bounded cleanup context. The outer transaction still decides durability. Discard any in-memory IDs after outer rollback. Treat cleanup failures as transaction failures. Prepared scopes reuse up to the requested number of distinct statements, execute overflow directly and invalidate captured sessions at callback exit. The caller retains ownership of pools and borrowed transactions. [Lifetime tests](integration/session_test.go)
+`Transaction` uses driver defaults. A nested call creates a savepoint. Nested options are rejected. On failure or panic the runtime rolls back the savepoint and attempts release with a bounded cleanup context. The outer transaction still decides durability. Discard any in-memory IDs after outer rollback. Treat cleanup failures as transaction failures. The caller retains ownership of pools and borrowed transactions.
+
+### Reuse statements across requests
+
+For repeated lookups, call `Prepared` once around the lifetime of the workers. Pass the callback session to the workers and wait for them to stop before returning. Here `serveRequests` runs the application until shutdown.
+
+```go
+return db.Prepared(16, func(session native.DB) error {
+    return serveRequests(ctx, session)
+})
+```
+
+The cache holds up to 16 distinct pairs of SQL text and resolved pool in this example. Each pool may prepare a statement on multiple connections. Identical SQL on a replica and a writer uses separate statements. Overflow and requests racing the first prepare execute directly. The callback closes its statements on exit. Captured sessions then return `sql.ErrTxDone`.
+
+Transactions started inside a pool scope bypass its cache to keep every operation on the transaction connection. To reuse statements within one transaction, start with a regular session and call `tx.Prepared` as in the lock example. Nested prepared scopes return an error. [Lifetime tests](integration/session_test.go) cover routing, rollback, connection waits and cleanup.
 
 ## Route before querying
 

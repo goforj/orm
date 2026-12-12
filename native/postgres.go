@@ -36,26 +36,25 @@ func (q Query[T]) postgresKeys(ctx context.Context, d DB, rows []T) error {
 			var b strings.Builder
 			b.Grow(len(group) * (115 + len(table) + len(fields) + width*6))
 			b.WriteString("WITH ")
+			prefix := " AS (INSERT INTO " + table + " (" + fields + ") VALUES ("
+			var digits [20]byte
 			for i := range group {
 				if i > 0 {
 					b.WriteByte(',')
 				}
-				b.WriteString("r" + strconv.Itoa(i) + " AS (INSERT INTO " + table + " (" + fields + ") VALUES (")
+				b.WriteByte('r')
+				b.Write(strconv.AppendInt(digits[:0], int64(i), 10))
+				b.WriteString(prefix)
 				for j := range cols {
 					if j > 0 {
 						b.WriteByte(',')
 					}
-					b.WriteString(d.param(i*width + j + 1))
+					b.WriteByte('$')
+					b.Write(strconv.AppendInt(digits[:0], int64(i*width+j+1), 10))
 				}
 				b.WriteString(") RETURNING " + key + ")")
 			}
-			for i := range group {
-				if i > 0 {
-					b.WriteString(" UNION ALL ")
-				}
-				n := strconv.Itoa(i)
-				b.WriteString(" SELECT " + n + ", * FROM r" + n)
-			}
+			writeKeyResults(&b, len(group))
 			query = b.String()
 		}
 		for i := range group {
@@ -100,4 +99,27 @@ func (q Query[T]) readKeys(ctx context.Context, d DB, query string, args []any, 
 		return errors.New("missing generated key")
 	}
 	return nil
+}
+
+// writeKeyResults uses short unions for small batches and avoids planning a long union for larger ones.
+func writeKeyResults(b *strings.Builder, size int) {
+	if size <= 32 {
+		for i := range size {
+			if i > 0 {
+				b.WriteString(" UNION ALL ")
+			}
+			n := strconv.Itoa(i)
+			b.WriteString(" SELECT " + n + ", * FROM r" + n)
+		}
+		return
+	}
+	// A suppressed insert stays NULL in its original slot and fails the int64 scan.
+	b.WriteString(" SELECT n-1,id FROM unnest(ARRAY[")
+	for i := range size {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString("(TABLE r" + strconv.Itoa(i) + ")")
+	}
+	b.WriteString("]) WITH ORDINALITY AS k(id,n)")
 }

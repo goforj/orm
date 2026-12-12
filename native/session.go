@@ -22,13 +22,14 @@ func Replicas(primary *sql.DB, readers ...*sql.DB) Resolver {
 	}
 }
 
-// Prepared reuses up to capacity statements on the current transaction for the duration of fn.
+// Prepared reuses up to capacity statements across resolved pools or on the current transaction.
+// Transactions opened within a pool scope bypass the pool cache.
 // Additional shapes execute directly. A captured session cannot be used after fn returns.
 func (d DB) Prepared(capacity int, fn func(DB) error) (err error) {
-	if d.invalid || d.tx == nil || d.prepared != nil || capacity <= 0 {
-		return errors.New("native: prepared scope needs a transaction and positive capacity")
+	if d.invalid || fn == nil || d.prepared != nil || capacity <= 0 {
+		return errors.New("native: prepared scope needs a callback and positive capacity")
 	}
-	cache := &statements{tx: d.tx, capacity: capacity, items: make(map[string]*sql.Stmt)}
+	cache := &statements{tx: d.tx, capacity: capacity, items: make(map[statementKey]*sql.Stmt)}
 	d.prepared = cache
 	defer func() { err = errors.Join(err, cache.close()) }()
 	return fn(d)
@@ -38,70 +39,96 @@ type statements struct {
 	tx       *sql.Tx
 	mu       sync.Mutex
 	capacity int
-	items    map[string]*sql.Stmt
+	items    map[statementKey]*sql.Stmt
 }
 
 // close invalidates the scope before returning control to the transaction owner.
 func (s *statements) close() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	var err error
-	for _, stmt := range s.items {
-		err = errors.Join(err, stmt.Close())
-	}
+	items := s.items
 	s.items = nil
+	s.mu.Unlock()
+	var err error
+	for _, stmt := range items {
+		if stmt != nil {
+			err = errors.Join(err, stmt.Close())
+		}
+	}
 	return err
 }
 
-// lookup never evicts a statement while a cursor could still depend on it.
-func (s *statements) lookup(ctx context.Context, text string) (*sql.Stmt, error) {
+type statementKey struct {
+	owner executor
+	text  string
+}
+
+type preparedConn struct {
+	executor
+	cache *statements
+}
+
+// lookup separates identical SQL on different pools and never holds the lock while waiting for a connection.
+func (c preparedConn) lookup(ctx context.Context, text string) (*sql.Stmt, error) {
+	s := c.cache
+	key := statementKey{c.executor, text}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.items == nil {
+		s.mu.Unlock()
 		return nil, sql.ErrTxDone
 	}
-	if stmt := s.items[text]; stmt != nil {
+	if stmt, exists := s.items[key]; exists || len(s.items) >= s.capacity {
+		s.mu.Unlock()
 		return stmt, nil
 	}
-	if len(s.items) >= s.capacity {
-		return nil, nil
-	}
-	stmt, err := s.tx.PrepareContext(ctx, text)
+	// Reserve a slot. Concurrent callers use their own connection directly
+	// while the first prepare waits for a free connection.
+	s.items[key] = nil
+	s.mu.Unlock()
+	stmt, err := c.PrepareContext(ctx, text)
+	s.mu.Lock()
 	if err != nil {
+		delete(s.items, key)
+		s.mu.Unlock()
 		return nil, err
 	}
-	s.items[text] = stmt
+	if s.items == nil {
+		s.mu.Unlock()
+		stmt.Close()
+		return nil, sql.ErrTxDone
+	}
+	s.items[key] = stmt
+	s.mu.Unlock()
 	return stmt, nil
 }
 
 // ExecContext binds a reusable write when the statement budget permits it.
-func (s *statements) ExecContext(ctx context.Context, text string, args ...any) (sql.Result, error) {
+func (s preparedConn) ExecContext(ctx context.Context, text string, args ...any) (sql.Result, error) {
 	stmt, err := s.lookup(ctx, text)
 	if err != nil {
 		return nil, err
 	}
 	if stmt == nil {
-		return s.tx.ExecContext(ctx, text, args...)
+		return s.executor.ExecContext(ctx, text, args...)
 	}
 	return stmt.ExecContext(ctx, args...)
 }
 
 // QueryContext returns a cursor owned by the operation that requested it.
-func (s *statements) QueryContext(ctx context.Context, text string, args ...any) (*sql.Rows, error) {
+func (s preparedConn) QueryContext(ctx context.Context, text string, args ...any) (*sql.Rows, error) {
 	stmt, err := s.lookup(ctx, text)
 	if err != nil {
 		return nil, err
 	}
 	if stmt == nil {
-		return s.tx.QueryContext(ctx, text, args...)
+		return s.executor.QueryContext(ctx, text, args...)
 	}
 	return stmt.QueryContext(ctx, args...)
 }
 
 // scanRow preserves preparation failures before a single-row scan.
 func (d DB) scanRow(ctx context.Context, dest any, text string, args ...any) error {
-	if d.prepared != nil {
-		stmt, err := d.prepared.lookup(ctx, text)
+	if c, ok := d.conn().(preparedConn); ok {
+		stmt, err := c.lookup(ctx, text)
 		if err != nil {
 			return err
 		}

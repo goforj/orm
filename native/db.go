@@ -6,8 +6,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"regexp"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -145,19 +145,21 @@ func (d DB) pin(ctx context.Context, table string, write bool) (DB, error) {
 }
 
 type executor interface {
+	PrepareContext(context.Context, string) (*sql.Stmt, error)
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
 // conn preserves the transaction boundary across all execution paths.
 func (d DB) conn() executor {
-	if d.prepared != nil {
-		return d.prepared
-	}
+	var owner executor = d.pool
 	if d.tx != nil {
-		return d.tx
+		owner = d.tx
 	}
-	return d.pool
+	if d.prepared != nil && d.prepared.tx == d.tx {
+		return preparedConn{owner, d.prepared}
+	}
+	return owner
 }
 
 var sequence atomic.Uint64
@@ -284,17 +286,39 @@ func (d DB) run(ctx context.Context, table, op string, write, atomic bool, fn fu
 	return work(d)
 }
 
-var identifier = regexp.MustCompile("^[A-Za-z_][A-Za-z0-9_]*$")
+// validIdentifier accepts the same portable ASCII names across all three engines.
+func validIdentifier(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || i > 0 && c >= '0' && c <= '9' {
+			continue
+		}
+		return false
+	}
+	return len(s) > 0
+}
+
+// writeIdentifier appends validated names directly to avoid allocating each quoted column.
+func (d DB) writeIdentifier(b *strings.Builder, name string) error {
+	if !validIdentifier(name) {
+		return fmt.Errorf("invalid identifier %q", name)
+	}
+	delim := byte('"')
+	if d.cfg.Dialect == MySQL {
+		delim = '`'
+	}
+	b.WriteByte(delim)
+	b.WriteString(name)
+	b.WriteByte(delim)
+	return nil
+}
 
 // quote rejects expressions where the compiler expects a single identifier.
 func (d DB) quote(s string) (string, error) {
-	if !identifier.MatchString(s) {
-		return "", fmt.Errorf("invalid identifier %q", s)
-	}
-	if d.cfg.Dialect == MySQL {
-		return "\x60" + s + "\x60", nil
-	}
-	return "\"" + s + "\"", nil
+	var b strings.Builder
+	b.Grow(len(s) + 2)
+	err := d.writeIdentifier(&b, s)
+	return b.String(), err
 }
 
 // table resolves physical names for every operation, including child loads.

@@ -54,6 +54,21 @@ Six alternating pairs per server used 160 operations per sample. Separate diagno
 
 After the main comparison, the generator stopped emitting a key adapter for scalar IDs. A follow-up SQLite run compared two native binaries against the same benchmark fixture, using commit `0908b50` as the baseline. Eight samples per binary alternated in ABBA order with Go 1.27.5, four CPUs and 400 ms per case. The median `select1` allocation count fell from 51 to 49 per lookup. Counts held at 28 for `update1`, 47 for `insert1`, 971 for `insert32_bulk` and 2,133 for `nested32`. The original table retains its measured values. The update case measures a filtered set update. MySQL's additional locking read for `UpdateOne` is outside this comparison.
 
+### Compiler and batch follow-up
+
+The next pass used `c1d6d97` as the baseline. The same machine ran the two native benchmark binaries in alternating order. The SQLite results use four 350 ms samples per binary. PostgreSQL used eight samples per binary with 1,024 iterations for 32 rows and 24 iterations for ingestion. Times are medians. The main comparison above retains the original measurements.
+
+| Workload | Previous time | New time | Allocations before / after |
+|---|---:|---:|---:|
+| SQLite lookup | 12.91 µs | 9.65 µs | 49 / 40 |
+| SQLite page of 32 | 30.63 µs | 28.29 µs | 262 / 254 |
+| SQLite nested page | 405.8 µs | 388.8 µs | 2,133 / 2,109 |
+| SQLite exact insert of 32 | 181.0 µs | 172.6 µs | 970 / 963 |
+| PostgreSQL exact insert of 32 | 559.7 µs | 556.6 µs | 230 / 163 |
+| PostgreSQL ingestion with exact IDs | 18.06 ms | 14.89 ms | 5,796 / 5,478 |
+
+PostgreSQL batches of up to 32 rows still use a short union. Larger chunks collect the generated keys in an array with one position per input and read them with ordinality. A suppressed insert leaves a null slot and fails the operation. The ingestion workload writes 2,048 checks and updates 128 monitors. The small timing difference for 32 rows is inconclusive. SQLite still reads each generated ID individually. Preparing that insert once per batch increased allocation counts with the tested driver, so the runtime keeps individual calls.
+
 ## Concurrent requests
 
 Eight workers shared four connections. Lookups used five samples of 4,096 operations. Mixed traffic used three samples of 1,024 operations, with one transaction updating two counters per eight requests and five-row snapshots for the rest. Each cell shows operations/s and p95 in microseconds. The mixed native harness counts logical single-statement operations through an observer, while the other paths count calls through the benchmark pool. All verify final bucket totals and pool release.
@@ -66,6 +81,25 @@ Eight workers shared four connections. Lookups used five samples of 4,096 operat
 | PostgreSQL | Mixed | 15,952 / 1,082 | 14,392 / 1,284 | 12,827 / 1,379 | 13,538 / 1,370 |
 | MySQL | Lookup | 13,543 / 1,119 | 13,247 / 1,146 | 11,874 / 1,286 | 9,747 / 1,639 |
 | MySQL | Mixed | 7,656 / 2,157 | 6,476 / 2,720 | 7,806 / 2,163 | 8,164 / 2,007 |
+
+### Repeated MySQL lookups with prepared statements
+
+The [pool scope](SESSIONS.md) lets workers reuse a statement after the first lookup. These medians use six samples of 8,192 operations per client, reversing client order between samples. Eight workers shared four connections. Each client warmed up with one lookup. Hand-written SQL used `pool.PrepareContext` for the prepared control. The plain GORM and GoForj controls used their default settings.
+
+| MySQL client | Operations/s | p95 | Allocations/op |
+|---|---:|---:|---:|
+| SQL | 13,559 | 1.095 ms | 31 |
+| GORM | 11,564 | 1.402 ms | 77 |
+| GoForj on GORM | 13,025 | 1.177 ms | 78 |
+| Native | 11,365 | 1.685 ms | 40 |
+| SQL prepared | 29,600 | 0.498 ms | 28 |
+| Native prepared | 28,885 | 0.504 ms | 38 |
+
+Reuse accounted for most of the improvement. Plain native remained slower than the other plain clients here. Prepared native reached 97.6% of prepared SQL throughput. Measure with the intended driver and pool settings before choosing a cache budget. Opening a new scope per lookup discards the benefit.
+
+```sh
+./scripts/test-mysql -run '^$' -bench '^BenchmarkConcurrentLookup$/mysql/' -benchmem -cpu=4 -count=6 -benchtime=8192x ./benchmarks
+```
 
 ## Monitor ingestion
 

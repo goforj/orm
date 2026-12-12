@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -170,5 +171,141 @@ func TestLockOwnership(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestPoolPrepared keeps identical SQL on the resolved endpoint even during concurrent use.
+func TestPoolPrepared(t *testing.T) {
+	for _, dialect := range []native.Dialect{native.SQLite, native.Postgres, native.MySQL} {
+		t.Run(string(dialect), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			writer, reader := poolFor(t, dialect), poolFor(t, dialect)
+			for pool, name := range map[*sql.DB]string{writer: "live", reader: "stale"} {
+				row := dashboard.Monitor{Name: name}
+				if err := row.Query(native.Open(pool, native.Config{Dialect: dialect})).Insert(ctx, &row); err != nil {
+					t.Fatal(err)
+				}
+			}
+			db := native.Open(nil, native.Config{Dialect: dialect, Resolve: native.Replicas(writer, reader)})
+			var saved native.DB
+			err := db.Prepared(4, func(session native.DB) error {
+				saved = session
+				m := dashboard.Monitor{}
+				var wg sync.WaitGroup
+				for i := range 8 {
+					wg.Go(func() {
+						d, want := session, "stale"
+						if i%2 == 0 {
+							d, want = d.Primary(), "live"
+						}
+						for range 10 {
+							row, err := m.Query(d).ByID(ctx, 1)
+							if err != nil || row.Name != want {
+								t.Error(want, row, err)
+								return
+							}
+						}
+					})
+				}
+				wg.Wait()
+				q := m.Query(session)
+				if err := q.UpdateOne(ctx, 1, dashboard.Status{LastStatus: "committed"}); err != nil {
+					return err
+				}
+				rollback := errors.New("rollback")
+				err := session.Transaction(ctx, func(tx native.DB) error {
+					if err := m.Query(tx).UpdateOne(ctx, 1, dashboard.Status{LastStatus: "discard"}); err != nil {
+						return err
+					}
+					row, err := m.Query(tx).ByID(ctx, 1)
+					if err != nil || row.LastStatus != "discard" {
+						t.Fatal(row, err)
+					}
+					return rollback
+				})
+				if !errors.Is(err, rollback) {
+					t.Fatal(err)
+				}
+				row, err := m.Query(session.Primary()).ByID(ctx, 1)
+				if err != nil || row.LastStatus != "committed" {
+					t.Fatal(row, err)
+				}
+				if n, err := q.Count(ctx); err != nil || n != 1 {
+					t.Fatal(n, err)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := (dashboard.Monitor{}).Query(saved).ByID(ctx, 1); !errors.Is(err, sql.ErrTxDone) {
+				t.Fatal(err)
+			}
+			if reader.Stats().InUse != 0 || writer.Stats().InUse != 0 {
+				t.Fatal("connection leaked")
+			}
+		})
+	}
+}
+
+// TestPreparedWait releases the cache lock while a new statement waits on an occupied pool.
+func TestPreparedWait(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	busy, free := poolFor(t, native.SQLite), poolFor(t, native.SQLite)
+	db := native.Open(nil, native.Config{Dialect: native.SQLite, Resolve: native.Replicas(free, busy)})
+	conn, err := busy.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	done := make(chan error, 1)
+	err = db.Prepared(2, func(session native.DB) error {
+		go func() { _, err := (dashboard.Monitor{}).Query(session).Count(ctx); done <- err }()
+		for busy.Stats().WaitCount == 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			time.Sleep(time.Millisecond)
+		}
+		_, err := (dashboard.Monitor{}).Query(session.Primary()).Count(ctx)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, sql.ErrTxDone) {
+		t.Fatal(err)
+	}
+}
+
+// TestPrepareFailure returns the reservation to the cache when the pool wait times out.
+func TestPrepareFailure(t *testing.T) {
+	pool := poolFor(t, native.SQLite)
+	db := native.Open(pool, native.Config{Dialect: native.SQLite})
+	ctx := t.Context()
+	if err := db.Prepared(1, func(session native.DB) error {
+		conn, err := pool.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		q := dashboard.Monitor{}.Query(session)
+		wait, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+		defer cancel()
+		_, err = q.Count(wait)
+		if e := conn.Close(); e != nil {
+			return e
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal(err)
+		}
+		_, err = q.Count(ctx)
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
