@@ -12,38 +12,17 @@ import (
 	"time"
 
 	"github.com/glebarez/sqlite"
-	"gorm.io/driver/mysql"
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
 
 // TestStringKeys compiles a consumer against the same real tables used for key discovery.
 func TestStringKeys(t *testing.T) {
-	sqlitePath := filepath.Join(t.TempDir(), "keys.db")
-	t.Setenv("ORM_KEY_SQLITE", sqlitePath)
-	drivers := []gorm.Dialector{sqlite.Open(sqlitePath)}
-	if dsn := os.Getenv("ORM_POSTGRES_DSN"); dsn != "" {
-		drivers = append(drivers, postgres.Open(dsn))
-	}
-	if dsn := os.Getenv("ORM_MYSQL_DSN"); dsn != "" {
-		drivers = append(drivers, mysql.Open(dsn))
-	}
-	for _, d := range drivers {
-		t.Run(d.Name(), func(t *testing.T) { checkStringKeys(t, d) })
-	}
+	testCatalog(t, checkStringKeys)
 }
 
 // checkStringKeys exercises both a natural key and a UUID key mapped to an ordinary Go string.
-func checkStringKeys(t *testing.T, d gorm.Dialector) {
-	db, err := gorm.Open(d)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pool, err := db.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { pool.Close() })
+func checkStringKeys(t *testing.T, db *gorm.DB) {
+	d := db.Dialector
 	dir := filepath.Join(t.TempDir(), "catalog")
 	prefix := fmt.Sprintf("orm_keys_%d_", time.Now().UnixNano())
 	uuid := "VARCHAR(36)"
@@ -142,7 +121,7 @@ func checkStringKeys(t *testing.T, d gorm.Dialector) {
 	if err := os.WriteFile(filepath.Join(dir, "model_test.go"), fixture, 0644); err != nil {
 		t.Fatal(err)
 	}
-	runGeneratedApp(t, dir, d.Name())
+	runCatalog(t, dir, d.Name())
 }
 
 // checkSnapshotMigration verifies that sync picks up an app-owned scalar field after an additive migration.
