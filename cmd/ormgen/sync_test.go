@@ -125,7 +125,7 @@ func TestGenerated(t *testing.T) {
 	runGeneratedApp(t, root, dialect.Name())
 	// Explicit names replace the inferred pair without editing any repo methods.
 	custom := "\n// Relationships names the monitor's check history.\nfunc (Monitor) Relationships(s *Store) { orm.HasMany(s.Monitors.History, s.Checks.MonitorID, s.Checks.Owner) }\n"
-	text := strings.Replace(first, "package uptime", "package uptime\n\nimport \"github.com/goforj/orm\"", 1)
+	text := strings.Replace(first, "package uptime", "package uptime\n\nimport \"github.com/goforj/orm/gorm\"", 1)
 	write(model("endpoints"), text+custom)
 	must(syncModels(db, root))
 	if body := read(model("endpoints")); !hasField(body, "History", "[]Check") || hasField(body, "Checks", "[]Check") || !strings.Contains(body, manual+repo) {
@@ -215,7 +215,7 @@ func runGeneratedApp(t *testing.T, root, driver string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mod := fmt.Sprintf("module example.com/app\n\ngo 1.25.0\n\nrequire github.com/goforj/orm v0.0.0\nreplace github.com/goforj/orm => %s\n", filepath.ToSlash(filepath.Join(wd, "../..")))
+	mod := fmt.Sprintf("module example.com/app\n\ngo 1.25.0\n\nrequire github.com/goforj/orm/gorm v0.0.0\nreplace github.com/goforj/orm/gorm => %s\n", filepath.ToSlash(filepath.Join(wd, "../../gorm")))
 	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte(mod), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +244,7 @@ func checkLogicalWorkflow(t *testing.T, db *gorm.DB, root, dir string) {
 	}
 	write := func(name, src string) { t.Helper(); must(os.WriteFile(filepath.Join(dir, name), []byte(src), 0644)) }
 	original := read("monitor.go")
-	src := strings.Replace(original, "package uptime", "package uptime\n\nimport \"github.com/goforj/orm\"", 1)
+	src := strings.Replace(original, "package uptime", "package uptime\n\nimport \"github.com/goforj/orm/gorm\"", 1)
 	write("monitor.go", src+`
 	// Relationships describes links that the database does not enforce.
 	func (Monitor) Relationships(s *Store) {
@@ -415,7 +415,7 @@ func TestModelQuerySync(t *testing.T) {
 	}
 	// Simulate a checkout with inline bindings and a helper the app added afterwards.
 	must(os.Remove(query))
-	first = bytes.Replace(first, []byte("package accounts\n"), []byte("package accounts\n\nimport \""+ormImport+"\"\n"), 1)
+	first = bytes.Replace(first, []byte("package accounts\n"), []byte("package accounts\n\nimport \""+compatImport+"\"\n"), 1)
 	helper := "\n// WithDetails loads the profile used on an account page.\nfunc (u User) WithDetails() orm.Load[User,int64] { return u.WithProfile() }\n"
 	inline := "\n" + queryBegin + "\nfunc (User) Query() {}\n" + queryEnd + "\n"
 	must(os.WriteFile(userFile, append(bytes.Clone(first), []byte(inline+helper)...), 0644))
@@ -465,7 +465,7 @@ func checkModelCollection(t *testing.T, db *gorm.DB, constrained bool) {
 	}
 	write := func(name, src string) { t.Helper(); must(os.WriteFile(filepath.Join(dir, name), []byte(src), 0644)) }
 	original := read("monitor.go")
-	declared := strings.Replace(original, "package uptime", "package uptime\nimport \""+ormImport+"\"", 1) + "\nfunc (Monitor) Relationships(r orm.Relationships) { r.HasMany(Check{}.MonitorID, \"History\") }\n"
+	declared := strings.Replace(original, "package uptime", "package uptime\nimport \""+compatImport+"\"", 1) + "\nfunc (Monitor) Relationships(r orm.Relationships) { r.HasMany(Check{}.MonitorID, \"History\") }\n"
 	write("monitor.go", declared)
 	must(syncMappings(db, dir, true))
 	query := read("queries_gen.go")
@@ -562,7 +562,7 @@ func checkRoleDeclarations(t *testing.T, db *gorm.DB) {
 	path := filepath.Join(dir, "user.go")
 	src, err := os.ReadFile(path)
 	must(err)
-	user := strings.Replace(string(src), "package accounts", "package accounts\nimport \""+ormImport+"\"", 1)
+	user := strings.Replace(string(src), "package accounts", "package accounts\nimport \""+compatImport+"\"", 1)
 	user += `
 // Relationships separates tickets a user created from tickets assigned to them.
 func (u User) Relationships(r orm.Relationships) {

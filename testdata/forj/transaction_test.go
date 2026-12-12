@@ -5,9 +5,9 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/goforj/orm/internal/testapp/models"
-	"github.com/goforj/orm/internal/testapp/monitoring"
 	"example.com/ormdemo/internal/resources/database"
+	"github.com/goforj/orm/gorm/internal/testapp/models"
+	"github.com/goforj/orm/gorm/internal/testapp/monitoring"
 	"gorm.io/gorm"
 )
 

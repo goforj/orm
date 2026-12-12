@@ -1,13 +1,13 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-go generate ./...
+go -C gorm generate ./...
 db=$(mktemp)
 trap 'rm -f "$db"' EXIT
-sqlite3 "$db" < examples/dashboard/schema.sql
-ORM_DATABASE="$db" go run ./cmd/ormgen sync -model-queries -dir examples/dashboard
-ORM_DATABASE="$db" go run ./cmd/ormgen sync -native -dir native/dashboard
+sqlite3 "$db" < gorm/examples/dashboard/schema.sql
+ORM_DATABASE="$db" go -C cmd/ormgen run . sync -model-queries -dir ../../gorm/examples/dashboard
+ORM_DATABASE="$db" go -C cmd/ormgen run . sync -native -dir ../../dashboard
 : > "$db"
-sqlite3 "$db" < native/integration/catalog/schema.sql
-ORM_DATABASE="$db" go run ./cmd/ormgen sync -native -dir native/integration/catalog
+sqlite3 "$db" < integration/catalog/schema.sql
+ORM_DATABASE="$db" go -C cmd/ormgen run . sync -native -dir ../../integration/catalog
 python3 scripts/generate-readme.py

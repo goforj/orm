@@ -8,19 +8,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/orm/native"
-	"github.com/goforj/orm/native/dashboard"
+	"github.com/goforj/orm"
+	"github.com/goforj/orm/dashboard"
 	"gorm.io/gorm"
 )
 
 // nativeSession borrows the same transaction as the controls, including its temporary tables.
-func nativeSession(tx *gorm.DB) native.DB {
+func nativeSession(tx *gorm.DB) orm.DB {
 	raw := tx.Statement.ConnPool.(*sql.Tx)
 	pool, err := tx.DB()
 	if err != nil {
 		panic(err)
 	}
-	return native.Open(pool, native.Config{Dialect: native.Dialect(tx.Name())}).BindTx(raw)
+	return orm.Open(pool, orm.Config{Dialect: orm.Dialect(tx.Name())}).BindTx(raw)
 }
 
 // nativeClient includes model binding in every measured operation.
@@ -129,9 +129,9 @@ func BenchmarkConcurrentLookup(b *testing.B) {
 						return row, err
 					})
 				case "native", "native_prepared":
-					session := native.Open(pool.DB, native.Config{Dialect: native.Dialect(d.Name())})
-					model := native.Model[counterRow]{Name: name, Columns: []string{"id", "hits"}, Bind: func(r *counterRow, d []any) { d[0], d[1] = &r.ID, &r.Hits }}
-					run := func(db native.DB) error {
+					session := orm.Open(pool.DB, orm.Config{Dialect: orm.Dialect(d.Name())})
+					model := orm.Model[counterRow]{Name: name, Columns: []string{"id", "hits"}, Bind: func(r *counterRow, d []any) { d[0], d[1] = &r.ID, &r.Hits }}
+					run := func(db orm.DB) error {
 						measureLookups(b, pool, func() (counterRow, error) { return model.Query(db).Where("id = ?", "seed").First(ctx) })
 						return nil
 					}
@@ -201,9 +201,9 @@ func BenchmarkNativeSession(b *testing.B) {
 					if err != nil {
 						b.Fatal(err)
 					}
-					db = native.Open(pool, native.Config{Dialect: native.Dialect(d.Name()), Hooks: native.Hooks{Before: func(ctx context.Context, _ native.DB, _ native.Event) error { return ctx.Err() }}}).BindTx(tx.Statement.ConnPool.(*sql.Tx))
+					db = orm.Open(pool, orm.Config{Dialect: orm.Dialect(d.Name()), Hooks: orm.Hooks{Before: func(ctx context.Context, _ orm.DB, _ orm.Event) error { return ctx.Err() }}}).BindTx(tx.Statement.ConnPool.(*sql.Tx))
 				}
-				run := func(session native.DB) error {
+				run := func(session orm.DB) error {
 					b.ReportAllocs()
 					for b.Loop() {
 						m, err := dashboard.Monitor{}.Query(session).ByID(b.Context(), 1)

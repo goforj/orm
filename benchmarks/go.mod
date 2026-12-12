@@ -17,7 +17,7 @@ require (
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/glebarez/go-sqlite v1.21.2 // indirect
 	github.com/goforj/orm v0.0.0
-	github.com/goforj/orm/native v0.0.0
+	github.com/goforj/orm/gorm v0.0.0
 	github.com/google/uuid v1.3.0 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
@@ -35,6 +35,6 @@ require (
 	modernc.org/sqlite v1.23.1 // indirect
 )
 
-replace github.com/goforj/orm => ..
+replace github.com/goforj/orm/gorm => ../gorm
 
-replace github.com/goforj/orm/native => ../native
+replace github.com/goforj/orm => ..

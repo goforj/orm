@@ -4,24 +4,24 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 export GOWORK=off
 tmp=$(mktemp -d /tmp/orm-app.XXXXXX)
 trap 'rm -rf "$tmp"' EXIT
-go -C "$root" build -o "$tmp/ormgen" ./cmd/ormgen
+go -C "$root/cmd/ormgen" build -o "$tmp/ormgen" .
 go version -m "$tmp/ormgen" >"$tmp/modules"
 if grep "gorm.io/" "$tmp/modules"; then exit 1; fi
 cd "$tmp"
 mkdir app
 cd app
 go mod init example.com/app
-go mod edit -go=1.25.0 -require=github.com/goforj/orm/native@v0.0.0 -replace="github.com/goforj/orm/native=$root/native"
-go mod edit -require="github.com/glebarez/go-sqlite@$(awk '$1=="github.com/glebarez/go-sqlite"{print $2}' "$root/native/integration/go.mod")"
+go mod edit -go=1.25.0 -require=github.com/goforj/orm@v0.0.0 -replace="github.com/goforj/orm=$root"
+go mod edit -require="github.com/glebarez/go-sqlite@$(awk '$1=="github.com/glebarez/go-sqlite"{print $2}' "$root/integration/go.mod")"
 export ORM_DATABASE="$tmp/app.sqlite"
-sqlite3 "$ORM_DATABASE" < "$root/native/integration/catalog/schema.sql"
-grep -Ev "^CREATE TABLE (tags|monitor_tags) " "$root/examples/dashboard/schema.sql" >"$tmp/dashboard.sql"
+sqlite3 "$ORM_DATABASE" < "$root/integration/catalog/schema.sql"
+grep -Ev "^CREATE TABLE (tags|monitor_tags) " "$root/gorm/examples/dashboard/schema.sql" >"$tmp/dashboard.sql"
 sqlite3 "$ORM_DATABASE" <"$tmp/dashboard.sql"
 sqlite3 "$ORM_DATABASE" 'CREATE TABLE events(id INTEGER PRIMARY KEY,account_id INTEGER NOT NULL REFERENCES accounts(id),title TEXT NOT NULL);'
 mkdir -p internal/catalog internal/monitoring/dashboard
-for dir in "$root/native/integration/catalog" "$root/native/dashboard"; do
+for dir in "$root/integration/catalog" "$root/dashboard"; do
     target=internal/catalog
-    if [ "$dir" = "$root/native/dashboard" ]; then target=internal/monitoring/dashboard; fi
+    if [ "$dir" = "$root/dashboard" ]; then target=internal/monitoring/dashboard; fi
     for file in "$dir"/*.go; do
         case "$file" in */queries_gen.go) continue ;; esac
         cp "$file" "$target/"
@@ -47,7 +47,7 @@ import (
     "example.com/app/internal/audit"
     "example.com/app/internal/catalog"
     _ "github.com/glebarez/go-sqlite"
-    "github.com/goforj/orm/native"
+    "github.com/goforj/orm"
 )
 
 // TestDomains checks a cross-package foreign key without an import cycle.
@@ -55,7 +55,7 @@ func TestDomains(t *testing.T) {
     pool, err := sql.Open("sqlite", os.Getenv("ORM_DATABASE"))
     if err != nil { t.Fatal(err) }
     defer pool.Close()
-    db := native.Open(pool,native.Config{Dialect:native.SQLite})
+    db := orm.Open(pool,orm.Config{Dialect:orm.SQLite})
     ctx := t.Context()
     a := catalog.Account{Name:"demo",TenantID:1}
     if err := a.Query(db).Insert(ctx,&a); err != nil { t.Fatal(err) }
@@ -64,7 +64,7 @@ func TestDomains(t *testing.T) {
     if n,err := accounts.UpdateEach(ctx,accounts.Edit(a.ID,catalog.AccountNameUpdate{Name:"renamed"})); err != nil || n != 1 { t.Fatal(n,err) }
     e := audit.Event{AccountID:a.ID,Title:"created"}
     if err := e.Query(db).Insert(ctx,&e); err != nil { t.Fatal(err) }
-    pairs, err := native.Join(ctx,a.Query(db),"id",e.Query(db),"account_id")
+    pairs, err := orm.Join(ctx,a.Query(db),"id",e.Query(db),"account_id")
     if err != nil || len(pairs)!=1 || !pairs[0].Right.Custom() || pairs[0].Left.ID != a.ID || pairs[0].Left.Name != "renamed" { t.Fatal(pairs,err) }
 }
 GO

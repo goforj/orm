@@ -55,8 +55,19 @@ func queryRegion(file *ast.File, loc *token.File, src []byte) (modelSite, bool, 
 	return site, found, nil
 }
 
-const ormImport = "github.com/goforj/orm"
+const compatImport = "github.com/goforj/orm/gorm"
 const gormImport = "gorm.io/gorm"
+
+// importName resolves the two runtimes that share the package name orm.
+func importName(spec *ast.ImportSpec, pkg string) string {
+	if spec.Name != nil {
+		return spec.Name.Name
+	}
+	if pkg == compatImport {
+		return "orm"
+	}
+	return path.Base(pkg)
+}
 
 // removeInlineQueries migrates only the declarations owned by the previous model-file generator.
 func removeInlineQueries(filename string, src []byte) ([]byte, error) {
@@ -101,11 +112,8 @@ func removeInlineQueries(filename string, src []byte) ([]byte, error) {
 		for _, spec := range d.Specs {
 			imp := spec.(*ast.ImportSpec)
 			p, _ := strconv.Unquote(imp.Path.Value)
-			name := path.Base(p)
-			if imp.Name != nil {
-				name = imp.Name.Name
-			}
-			if (p == ormImport || p == gormImport) && name != "_" && name != "." && !used[name] {
+			name := importName(imp, p)
+			if (p == compatImport || p == ormImport || p == gormImport) && name != "_" && name != "." && !used[name] {
 				continue
 			}
 			kept = append(kept, spec)

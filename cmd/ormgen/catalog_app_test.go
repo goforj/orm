@@ -188,7 +188,7 @@ func TestOwnerMigration(t *testing.T) {
 	path := filepath.Join(dir, "roles.go")
 	write := func(body string) {
 		t.Helper()
-		src := "package catalog\nimport \"github.com/goforj/orm\"\nfunc (d Device) Relationships(r orm.Relations){" + body + "}\n"
+		src := "package catalog\nimport \"github.com/goforj/orm/gorm\"\nfunc (d Device) Relationships(r orm.Relations){" + body + "}\n"
 		if err := os.WriteFile(path, []byte(src), 0644); err != nil {
 			t.Fatal(err)
 		}

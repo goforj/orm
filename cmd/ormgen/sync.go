@@ -314,6 +314,7 @@ func readPackage(dir string) (*packageSource, error) {
 		pkg = p
 	}
 	p := &packageSource{fset: fset, name: pkg.Name, sites: map[string]modelSite{}, input: map[string][]byte{}, inlineFiles: map[string]bool{}}
+	var previewImport bool
 	for path, f := range pkg.Files {
 		decls, err := modelDeclarations(fset, f)
 		if err != nil {
@@ -322,11 +323,14 @@ func readPackage(dir string) (*packageSource, error) {
 		for _, spec := range f.Imports {
 			path, _ := strconv.Unquote(spec.Path.Value)
 			switch path {
-			case nativeImport:
-				p.nativeDeclarations = p.nativeDeclarations || len(decls) > 0
-			case ormImport, gormImport:
+			case ormImport + "/native":
+				previewImport = true
+			case compatImport, gormImport:
 				p.legacyImports = true
 			}
+		}
+		for _, decl := range decls {
+			p.nativeDeclarations = p.nativeDeclarations || decl.native
 		}
 		p.declarations = append(p.declarations, decls...)
 		hasMarker := false
@@ -381,6 +385,9 @@ func readPackage(dir string) (*packageSource, error) {
 	}
 	if len(tables) == 0 && len(p.inlineFiles) == 0 {
 		return nil, nil
+	}
+	if previewImport {
+		return nil, fmt.Errorf("%s: replace %s/native with %s and update native. references to orm. before sync", dir, ormImport, ormImport)
 	}
 	for _, d := range p.file.Decls {
 		gd, ok := d.(*ast.GenDecl)
@@ -489,26 +496,22 @@ func planPackage(db *catalog, dir string, p *packageSource, known map[string]str
 	}
 	hasQueries := bytes.HasPrefix(oldQueries, []byte(syncHeader))
 	queries = queries || hasQueries || len(p.declarations) > 0 || len(p.inlineFiles) > 0
-	native := options.native
-	switch {
-	case hasQueries:
-		native = native || bytes.Contains(oldQueries, []byte(strconv.Quote(nativeImport)))
-	case p.nativeDeclarations:
-		native = true
-	case !queries && !options.store && !p.legacyImports:
-		// A store may be the only evidence that a plain model already has GORM callers.
-		_, err := os.Stat(storePath)
-		if err != nil && !os.IsNotExist(err) {
-			return nil, err
-		}
-		native = native || os.IsNotExist(err)
+	// Older GORM bindings imported the root package too. Only their driver import distinguishes them.
+	gormQueries := hasQueries && bytes.Contains(oldQueries, []byte(strconv.Quote(gormImport)))
+	_, storeErr := os.Stat(storePath)
+	if storeErr != nil && !os.IsNotExist(storeErr) {
+		return nil, storeErr
 	}
+	hasStore := storeErr == nil
+	if !options.native && p.nativeDeclarations && (gormQueries || hasStore || len(p.inlineFiles) > 0) {
+		return nil, fmt.Errorf("%s: existing GORM bindings use %s for relationships. Change the model import or use -native to migrate", dir, compatImport)
+	}
+	fresh := !queries && !hasStore && !options.store && !p.legacyImports
+	native := options.native || (hasQueries && !gormQueries) || p.nativeDeclarations || fresh
 	queries = queries || native
 	if !queries && slices.ContainsFunc(models, func(m model) bool { return len(m.KeyParts) > 0 }) {
-		if _, err := os.Stat(storePath); err == nil {
+		if hasStore {
 			return nil, fmt.Errorf("composite models require model queries; run sync -model-queries to migrate %s", dir)
-		} else if !os.IsNotExist(err) {
-			return nil, err
 		}
 		queries = true
 	}

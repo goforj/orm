@@ -12,13 +12,13 @@ if ! printf '%s\n' "$version" | grep -Eq '^v(0|1)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9
 fi
 case "$module" in
     .) tag=$version ;;
-    native) tag=native/$version ;;
-    native/plugins/dberrors|native/plugins/otel|native/plugins/prometheus)
+    gorm|cmd/ormgen) tag=$module/$version ;;
+    plugins/dberrors|plugins/otel|plugins/prometheus)
         tag=$module/$version
-        base=github.com/goforj/orm/native
+        base=github.com/goforj/orm
         required=$(go -C "$module" list -m -f '{{.Version}}' "$base")
         if [ "$required" = v0.0.0 ]; then
-            echo "Pin a published native version in $module/go.mod before tagging" >&2
+            echo "Pin a published root version in $module/go.mod before tagging" >&2
             exit 1
         fi
         tmp=$(mktemp -d)

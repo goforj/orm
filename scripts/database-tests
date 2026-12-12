@@ -3,14 +3,14 @@ set -eu
 cd "$(dirname "$0")/.."
 export GOWORK=off
 if [ "$#" -eq 0 ]; then
-    for module in . native native/integration benchmarks; do
+    for module in . cmd/ormgen gorm integration benchmarks; do
         go -C "$module" test -count=1 -race -v ./...
     done
     exit 0
 fi
 for arg in "$@"; do
     case "$arg" in
-        ./benchmarks|./native/integration|./native)
+        ./benchmarks|./integration|./gorm|./cmd/ormgen)
             module=${arg#./}
             for token in "$@"; do
                 shift

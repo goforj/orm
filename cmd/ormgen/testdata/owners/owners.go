@@ -1,6 +1,6 @@
 package catalog
 
-import "github.com/goforj/orm"
+import "github.com/goforj/orm/gorm"
 
 // Relationships keeps device roles local to the model that stores the user keys.
 func (d Device) Relationships(r orm.Relations) {

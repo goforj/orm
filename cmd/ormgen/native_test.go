@@ -30,18 +30,26 @@ func TestNativeDiscovery(t *testing.T) {
 	}
 	path := filepath.Join(dir, "team.go")
 	src := []byte(`package domain
-import "github.com/goforj/orm/native"
+import "github.com/goforj/orm"
 type Team struct {
  ID int64
 }
 func (Team) TableName() string {return "teams"}
-func (Team) Relationships(r native.Relationships) {r.HasMany(User{}.TeamID)}
+func (Team) Relationships(r orm.Relationships) {r.HasMany(User{}.TeamID)}
 type User struct {
  ID int64
  TeamID int64
 }
 func (User) TableName() string {return "users"}
 `)
+	preview := bytes.ReplaceAll(src, []byte(ormImport), []byte(ormImport+"/native"))
+	preview = bytes.ReplaceAll(preview, []byte("orm.Relationships"), []byte("native.Relationships"))
+	if err := os.WriteFile(path, preview, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncModels(db, dir); err == nil || !strings.Contains(err.Error(), ormImport+"/native") {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(path, src, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -50,8 +58,22 @@ func (User) TableName() string {return "users"}
 	}
 	generated := filepath.Join(dir, "queries_gen.go")
 	before, err := os.ReadFile(generated)
-	if err != nil || !bytes.Contains(before, []byte("native.Bound[Team")) || bytes.Contains(before, []byte("gorm.io/")) {
+	if err != nil || !bytes.Contains(before, []byte("orm.Bound[Team")) || bytes.Contains(before, []byte("gorm.io/")) {
 		t.Fatal(err, string(before))
+	}
+	// A pre-split GORM file references the same root import as today's SQL runtime.
+	legacy := []byte(syncHeader + "package domain\nimport (\n\"github.com/goforj/orm\"\n\"gorm.io/gorm\"\n)\n")
+	if err := os.WriteFile(generated, legacy, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runSync(testCatalogDB(db), dir, false, syncOutput{}); err == nil || !strings.Contains(err.Error(), compatImport) {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(generated); err != nil || !bytes.Equal(data, legacy) {
+		t.Fatal("changed legacy bindings", err)
+	}
+	if err := runSync(testCatalogDB(db), dir, false, syncOutput{native: true}); err != nil {
+		t.Fatal(err)
 	}
 	if bytes.Contains(before, []byte("InsertColumns:")) || bytes.Contains(before, []byte("func(k int64)")) {
 		t.Fatal("redundant bindings for generated scalar keys", string(before))
@@ -96,10 +118,10 @@ func TestSyncBackendSelection(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct{ table, flag, file, marker string }{
-		{"events", "", "queries_gen.go", nativeImport},
+		{"events", "", "queries_gen.go", ormImport},
 		{"orders", "-model-queries", "queries_gen.go", gormImport},
-		{"items", "-store", "store_gen.go", ormImport},
-		{"devices", "", "store_gen.go", ormImport},
+		{"items", "-store", "store_gen.go", compatImport},
+		{"devices", "", "store_gen.go", compatImport},
 	} {
 		dir := filepath.Join(root, tc.table)
 		if _, err := db.Exec("CREATE TABLE " + tc.table + "(id INTEGER PRIMARY KEY,title VARCHAR(50), code TEXT GENERATED ALWAYS AS (lower(title)) STORED)"); err != nil {
@@ -132,9 +154,22 @@ func TestSyncBackendSelection(t *testing.T) {
 		if err := schemaCommand("sync", args); err != nil {
 			t.Fatal(err)
 		}
-		data, err := os.ReadFile(filepath.Join(dir, tc.file))
+		target := filepath.Join(dir, tc.file)
+		data, err := os.ReadFile(target)
 		if err != nil || !bytes.Contains(data, []byte(tc.marker)) {
 			t.Fatalf("%s: %v %.200s", tc.table, err, data)
+		}
+		if tc.table == "orders" {
+			old := bytes.ReplaceAll(data, []byte(compatImport), []byte(ormImport))
+			if err := os.WriteFile(target, old, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := schemaCommand("sync", []string{"-dir", dir}); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(target); err != nil || !bytes.Equal(got, data) {
+				t.Fatal("GORM bindings changed backend", err)
+			}
 		}
 	}
 	if err := schemaCommand("sync", []string{"-dir", root, "-check"}); err != nil {

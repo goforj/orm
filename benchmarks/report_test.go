@@ -4,9 +4,9 @@ import (
 	"testing"
 
 	"github.com/goforj/orm"
-	"github.com/goforj/orm/examples/dashboard/uptime"
-	"github.com/goforj/orm/native"
-	"github.com/goforj/orm/native/dashboard"
+	"github.com/goforj/orm/dashboard"
+	legacy "github.com/goforj/orm/gorm"
+	"github.com/goforj/orm/gorm/examples/dashboard/uptime"
 )
 
 // BenchmarkFailureReport compares a page with filtered counts through the two generated APIs.
@@ -30,12 +30,12 @@ func BenchmarkFailureReport(b *testing.B) {
 						m := dashboard.Monitor{}
 						page := m.Query(db).Where("enabled = ?", true).OrderBy("id").Limit(32)
 						failed := m.WithChecks().Where("status = ?", "down")
-						return native.ProjectWith[summary](ctx, page, failed.Count("Failures"))
+						return orm.ProjectWith[summary](ctx, page, failed.Count("Failures"))
 					}
 					m := uptime.Monitor{}
 					page := m.Query(tx).Where("enabled = ?", true).OrderBy("id").Limit(32)
 					failed := m.WithChecks().Where("status = ?", "down")
-					return orm.ProjectWith[summary](ctx, page, failed.Count("Failures"))
+					return legacy.ProjectWith[summary](ctx, page, failed.Count("Failures"))
 				}
 				rows, err := read()
 				if err != nil || len(rows) != 32 || rows[0].ID != 1 || rows[0].Failures != 0 || rows[31].ID != 32 || rows[31].Failures != checksPerMonitor {

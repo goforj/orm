@@ -6,9 +6,9 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 root = Path(__file__).resolve().parents[1]
 proxy = Path(sys.argv[1])
-for suffix in ("native", "native/plugins/dberrors", "native/plugins/otel", "native/plugins/prometheus"):
+for suffix in ("", "cmd/ormgen", "gorm", "plugins/dberrors", "plugins/otel", "plugins/prometheus"):
     directory = root / suffix
-    module = "github.com/goforj/orm/" + suffix
+    module = "github.com/goforj/orm" + ("/" + suffix if suffix else "")
     manifest = (directory / "go.mod").read_text()
     if not manifest.startswith("module " + module + "\n"):
         raise SystemExit("unexpected module path in " + suffix)
@@ -22,7 +22,7 @@ for suffix in ("native", "native/plugins/dberrors", "native/plugins/otel", "nati
     (dest / (version + ".mod")).write_text(manifest)
     with ZipFile(dest / (version + ".zip"), "w", ZIP_DEFLATED) as archive:
         for file in sorted(directory.rglob("*")):
-            if not file.is_file() or file.is_symlink():
+            if ".git" in file.parts or not file.is_file() or file.is_symlink():
                 continue
             relative = file.relative_to(directory)
             if any((directory / parent / "go.mod").exists()

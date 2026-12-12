@@ -1,24 +1,12 @@
 <!-- Generated from docs/readme.md.tmpl and executable example source by make generate. -->
 <h1 align="center">GoForj ORM</h1>
-<p align="center"><img src="docs/assets/logo.png" alt="GoForj ORM" width="250"></p>
+<p align="center"><img src="../docs/assets/logo.png" alt="GoForj ORM" width="250"></p>
 
-Declare relationships on Go models and batch-load the paths a query needs. For a new model package, `ormgen sync` generates [native queries](native/README.md) that share a `database/sql` pool or transaction with SQL and sqlc. Neither the generator binary nor a native application needs GORM.
-
-Existing packages keep their generated backend. The root module still provides the GORM API. Choose `sync -model-queries` for new GORM model methods or `sync -store` for the original store API. See [measurements and tradeoffs](native/RESULTS.md).
-
-## Quick start
-
-[Generate your models](native/README.md#generate-a-model-package) and pass your SQLite pool to `native.Open`. This query loads active monitors, their checks and the notes attached to both.
-
-```go
-{{native_query}}
-```
-
-Each result has ordinary Go fields. Iterate over `page[i].Checks` and `page[i].Checks[j].Notes` without issuing more queries. See the [dashboard models](native/dashboard) and [query examples](native/README.md#read-a-graph).
+Use `github.com/goforj/orm/gorm` for model queries on a GORM connection or transaction. The package name remains `orm`. For new applications using `database/sql`, see the [root package](../README.md).
 
 ## GORM quick start
 
-From the repository root, run `go run ./examples/quickstart`. The program creates a monitor and a check in SQLite and runs this query:
+From the `gorm` directory, run `go run ./examples/quickstart`. The program creates a monitor and a check in SQLite and runs this query:
 
 ```go
 {{query}}
@@ -175,7 +163,7 @@ This takes one query. A missing policy returns `gorm.ErrRecordNotFound`. If you 
 
 ### Keep attributes on a join model
 
-A label can belong to a project or ticket with the same numeric ID. The [label example](cmd/ormgen/testdata/labels/relationships.go) declares `MorphMany` on both owners and `HasMany` on the label. The assignment stores the owner kind, owner ID, label ID and priority.
+A label can belong to a project or ticket with the same numeric ID. The [label example](../cmd/ormgen/testdata/labels/relationships.go) declares `MorphMany` on both owners and `HasMany` on the label. The assignment stores the owner kind, owner ID, label ID and priority.
 
 ```go
 ticket := Ticket{}
@@ -191,7 +179,7 @@ viaTickets := label.WithAssignments(Assignment{}.WithTicket().Where("project_id 
 labels, err := label.Query(db).WhereHas(viaTickets).All(ctx)
 ```
 
-The [generated app test](cmd/ormgen/testdata/labels/labels_test.go) also updates one assignment by its three-part key and uses `ByIDs` to resolve audit entries in a batch.
+The [generated app test](../cmd/ormgen/testdata/labels/labels_test.go) also updates one assignment by its three-part key and uses `ByIDs` to resolve audit entries in a batch.
 
 ### Combine models from separate packages
 
@@ -303,7 +291,7 @@ Schema discovery maps PostgreSQL and MySQL exact decimals to Go strings so reads
 
 JSON columns also scaffold as strings. Decode them with `encoding/json` when you need their contents. A binary column scaffolds as `[]byte`: SQL NULL reads as nil, and a zero-length BLOB reads as an empty slice.
 
-For an existing wire format, give the model field an application-defined type that implements `sql.Scanner` on its pointer receiver and `driver.Valuer` on its value receiver. Model reads and typed updates use those methods. [Length-prefixed binary example](cmd/ormgen/testdata/stringkeys/envelope.go)
+For an existing wire format, give the model field an application-defined type that implements `sql.Scanner` on its pointer receiver and `driver.Valuer` on its value receiver. Model reads and typed updates use those methods. [Length-prefixed binary example](../cmd/ormgen/testdata/stringkeys/envelope.go)
 
 ### Soft deletion and recovery
 
@@ -535,7 +523,7 @@ All components participate in lookups, updates, deletes and the ordering of keys
 
 ### BelongsTo
 
-When a device stores two user keys, give each role its own name on the device. The [device example](cmd/ormgen/testdata/owners/owners.go) uses the existing `created_by` column and a nullable `reviewer_id`.
+When a device stores two user keys, give each role its own name on the device. The [device example](../cmd/ormgen/testdata/owners/owners.go) uses the existing `created_by` column and a nullable `reviewer_id`.
 
 ```go
 func (d Device) Relationships(r orm.Relations) {
@@ -629,23 +617,23 @@ Use `Attach` to add IDs, `Detach` to remove specific IDs, or `Clear` to remove a
 Run the generator from the checkout against an app's migrated SQLite database:
 
 ```sh
-ORM_DATABASE=/path/to/app.db go run ./cmd/ormgen sync -model-queries -dir /path/to/app
+ORM_DATABASE=/path/to/app.db go -C ../cmd/ormgen run . sync -model-queries -dir /path/to/app
 ```
 
-For PostgreSQL or MySQL, set `ORM_DATABASE` to the DSN and pass `-driver postgres` or `-driver mysql` to both generator commands. Use `parseTime=true` in the MySQL DSN for timestamp fields. Each model package gets one `queries_gen.go`. Shared query execution lives in `github.com/goforj/orm`.
+For PostgreSQL or MySQL, set `ORM_DATABASE` to the DSN and pass `-driver postgres` or `-driver mysql` to both generator commands. Use `parseTime=true` in the MySQL DSN for timestamp fields. Each model package gets one `queries_gen.go`. Shared query execution lives in `github.com/goforj/orm/gorm`.
 
 ### Check generated bindings in CI
 
 Preview the edits after applying migrations. This command uses Git to compare temporary copies of the changed files. It leaves your project untouched and works outside a Git repository.
 
 ```sh
-ORM_DATABASE=/path/to/app.db go run ./cmd/ormgen sync -model-queries -diff -dir /path/to/app
+ORM_DATABASE=/path/to/app.db go -C ../cmd/ormgen run . sync -model-queries -diff -dir /path/to/app
 ```
 
 Run without `-diff` to apply the edits. For CI, use `-check` to list paths without printing source code. Combine `-diff -check` to print the patch and fail on drift.
 
 ```sh
-ORM_DATABASE=/path/to/app.db go run ./cmd/ormgen sync -model-queries -check -dir /path/to/app
+ORM_DATABASE=/path/to/app.db go -C ../cmd/ormgen run . sync -model-queries -check -dir /path/to/app
 ```
 
 The command exits successfully when the bindings match. On drift it lists the relative paths that a normal sync would create, rewrite or remove and exits with an error. When moving a model, check from a directory containing both its old and new locations so sync can remove the obsolete generated file.
@@ -710,10 +698,10 @@ Use `errors.Is(err, gorm.ErrRecordNotFound)` for missing records. Open GORM with
 
 ## Compatibility
 
-GoForj ORM is a development preview for Go 1.25 and later. CI exercises Go 1.25.x and the current stable Go release. Run the generator from your application module to use the version selected in its go.mod.
+GoForj ORM is a development preview for Go 1.25 and later. CI exercises Go 1.25.x and the current stable Go release. Use the generator built from the [matching checkout](../README.md#generate-a-model-package). Run this command from your application module.
 
 ```sh
-go run -mod=mod github.com/goforj/orm/cmd/ormgen sync -model-queries -dir ./internal
+"$repo/ormgen" sync -model-queries -dir ./internal
 ```
 
 | Engine tested | Go driver | Local contract |
@@ -722,7 +710,7 @@ go run -mod=mod github.com/goforj/orm/cmd/ormgen sync -model-queries -dir ./inte
 | PostgreSQL 16.16 | `gorm.io/driver/postgres` v1.6.3 | `make test-postgres` |
 | MySQL 8.4.13 | `gorm.io/driver/mysql` v1.6.0 | `make test-mysql` |
 
-The module uses GORM v1.31.2. Existing generated queries can pick up shared runtime methods when the module is upgraded. Run sync after changing the model, its relationships or its schema and use `-check` in CI. A full GoForj demo app generated at framework commit `699f3e8` built with the downloaded ORM module. Its registry transaction test passed after a rerender. A separate pinned fixture also checks the experimental renderer change that omits the starter relationship YAML. [Framework integration fixture](scripts/test-forj) · [Benchmark comparisons](benchmarks/README.md)
+The module uses GORM v1.31.2. Existing generated queries can pick up shared runtime methods when the module is upgraded. Run sync after changing the model, its relationships or its schema and use `-check` in CI. A full GoForj demo app generated at framework commit `699f3e8` built with the downloaded ORM module. Its registry transaction test passed after a rerender. A separate pinned fixture also checks the experimental renderer change that omits the starter relationship YAML. [Framework integration fixture](../scripts/test-forj) · [Benchmark comparisons](../benchmarks/README.md)
 
 ## Examples and development
 

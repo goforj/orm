@@ -25,14 +25,15 @@ fi
 cd app
 test ! -e .db-relationships.yaml && test ! -e .db-relationships.yml || exit 1
 mkdir -p internal/ormcontract internal/probes internal/monitoringpoc
-for src in "$poc"/internal/testapp/models/*.go; do
+for src in "$poc"/gorm/internal/testapp/models/*.go; do
     name=$(basename "$src")
     [ "$name" != store_gen.go ] || continue
-    sed 's|go run ../../../cmd/ormgen|go run github.com/goforj/orm/cmd/ormgen|' "$src" > "internal/probes/$name"
+    sed 's|go run -C ../../../../cmd/ormgen . -dir $PWD|go run github.com/goforj/orm/cmd/ormgen|' "$src" > "internal/probes/$name"
 done
-sed 's|github.com/goforj/orm/internal/testapp/models|example.com/ormdemo/internal/probes|' "$poc/internal/testapp/monitoring/repository.go" > internal/monitoringpoc/repository.go
-sed -e 's|github.com/goforj/orm/internal/testapp/models|example.com/ormdemo/internal/probes|' -e 's|github.com/goforj/orm/internal/testapp/monitoring|example.com/ormdemo/internal/monitoringpoc|' "$poc/testdata/forj/transaction_test.go" > internal/ormcontract/transaction_test.go
-go mod edit -require=github.com/goforj/orm@v0.0.0 -replace="github.com/goforj/orm=$poc"
+sed 's|github.com/goforj/orm/gorm/internal/testapp/models|example.com/ormdemo/internal/probes|' "$poc/gorm/internal/testapp/monitoring/repository.go" > internal/monitoringpoc/repository.go
+sed -e 's|github.com/goforj/orm/gorm/internal/testapp/models|example.com/ormdemo/internal/probes|' -e 's|github.com/goforj/orm/gorm/internal/testapp/monitoring|example.com/ormdemo/internal/monitoringpoc|' "$poc/testdata/forj/transaction_test.go" > internal/ormcontract/transaction_test.go
+go mod edit -require=github.com/goforj/orm/gorm@v0.0.0 -replace="github.com/goforj/orm/gorm=$poc/gorm"
+go mod edit -require=github.com/goforj/orm/cmd/ormgen@v0.0.0 -replace="github.com/goforj/orm/cmd/ormgen=$poc/cmd/ormgen"
 GOFLAGS=-mod=mod go generate ./internal/probes
 GOFLAGS=-mod=mod go build -o "$scratch/ormgen" github.com/goforj/orm/cmd/ormgen
 mkdir -p internal/history
@@ -43,7 +44,7 @@ for table in entries revisions tags entry_tags; do
     "$scratch/ormgen" make:model -dir internal/history -table "$table"
 done
 "$scratch/ormgen" sync -model-queries -dir internal/history
-go mod edit -require=github.com/goforj/orm/native@v0.0.0 -replace="github.com/goforj/orm/native=$poc/native"
+go mod edit -require=github.com/goforj/orm@v0.0.0 -replace="github.com/goforj/orm=$poc"
 sqlite3 "$ORM_DATABASE" 'CREATE TABLE events(id INTEGER PRIMARY KEY,title TEXT NOT NULL);'
 "$scratch/ormgen" make:model -dir internal/audit -table events
 "$scratch/ormgen" sync -dir internal/audit

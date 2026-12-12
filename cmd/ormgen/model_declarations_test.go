@@ -41,7 +41,7 @@ func TestDeclarationSyntax(t *testing.T) {
 	} {
 		t.Run(tc.body, func(t *testing.T) {
 			fset := token.NewFileSet()
-			file, err := parser.ParseFile(fset, "monitor.go", "package uptime\nimport model \""+ormImport+"\"\nfunc (m Monitor) Relationships(r model.Relationships){"+tc.body+"}", 0)
+			file, err := parser.ParseFile(fset, "monitor.go", "package uptime\nimport model \""+compatImport+"\"\nfunc (m Monitor) Relationships(r model.Relationships){"+tc.body+"}", 0)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -97,6 +97,28 @@ func TestPivotMethodCollision(t *testing.T) {
 		m.QueryLinks = []queryLink{{Collection: "Peers", Pivot: "Edge"}}
 		if _, err := renderQueries("app", []model{m}); err == nil || !strings.Contains(err.Error(), "User.EditPeers") {
 			t.Fatal(err)
+		}
+	}
+}
+
+// TestRelationshipImports checks that an unrelated runtime import cannot change the selected backend.
+func TestRelationshipImports(t *testing.T) {
+	for _, tc := range []struct {
+		imports, parameter string
+		native             bool
+	}{
+		{`legacy "github.com/goforj/orm/gorm";"github.com/goforj/orm"`, "legacy.Relationships", false},
+		{`core "github.com/goforj/orm";"github.com/goforj/orm/gorm"`, "core.Relationships", true},
+		{`. "github.com/goforj/orm"`, "Relationships", true},
+	} {
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, "monitor.go", "package uptime\nimport ("+tc.imports+")\nfunc (Monitor) Relationships(r "+tc.parameter+"){r.HasMany(Check{}.MonitorID)}", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decls, err := modelDeclarations(fset, file)
+		if err != nil || len(decls) != 1 || decls[0].native != tc.native {
+			t.Fatal(decls, err)
 		}
 	}
 }

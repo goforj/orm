@@ -15,28 +15,12 @@ type modelDeclaration struct {
 	parent, child, key, name    string
 	kindField, kindValue        string
 	pivot, sourceKey, targetKey string
-	one, belongsTo              bool
+	one, belongsTo, native      bool
 	pos                         token.Position
 }
 
 // modelDeclarations reads the model hook in its own file so import aliases resolve correctly.
 func modelDeclarations(fset *token.FileSet, file *ast.File) ([]modelDeclaration, error) {
-	pkg := ""
-	for _, spec := range file.Imports {
-		path, _ := strconv.Unquote(spec.Path.Value)
-		if path == ormImport || path == nativeImport {
-			pkg = "orm"
-			if path == nativeImport {
-				pkg = "native"
-			}
-			if spec.Name != nil {
-				pkg = spec.Name.Name
-			}
-		}
-	}
-	if pkg == "" {
-		return nil, nil
-	}
 	var out []modelDeclaration
 	for _, node := range file.Decls {
 		fn, ok := node.(*ast.FuncDecl)
@@ -44,7 +28,7 @@ func modelDeclarations(fset *token.FileSet, file *ast.File) ([]modelDeclaration,
 			continue
 		}
 		param := fn.Type.Params.List[0]
-		paramType := relationshipParam(param.Type, pkg)
+		paramType, native := relationshipParam(param.Type, file.Imports)
 		if paramType != "Relationships" && paramType != "Relations" {
 			continue
 		}
@@ -66,6 +50,7 @@ func modelDeclarations(fset *token.FileSet, file *ast.File) ([]modelDeclaration,
 				return nil, fmt.Errorf("%s: %w", fset.Position(stmt.Pos()), err)
 			}
 			decl.pos = fset.Position(stmt.Pos())
+			decl.native = native
 			if decl.belongsTo && paramType != "Relations" {
 				return nil, fmt.Errorf("%s: BelongsTo requires orm.Relations as the Relationships parameter", decl.pos)
 			}
@@ -76,16 +61,23 @@ func modelDeclarations(fset *token.FileSet, file *ast.File) ([]modelDeclaration,
 }
 
 // relationshipParam identifies the ORM declaration interface independently of its local import name.
-func relationshipParam(expr ast.Expr, pkg string) string {
-	if id, ok := expr.(*ast.Ident); ok && pkg == "." {
-		return id.Name
-	}
-	if sel, ok := expr.(*ast.SelectorExpr); ok {
-		if id, ok := sel.X.(*ast.Ident); ok && id.Name == pkg {
-			return sel.Sel.Name
+func relationshipParam(expr ast.Expr, imports []*ast.ImportSpec) (string, bool) {
+	pkg, name := ".", ""
+	switch typ := expr.(type) {
+	case *ast.Ident:
+		name = typ.Name
+	case *ast.SelectorExpr:
+		if id, ok := typ.X.(*ast.Ident); ok {
+			pkg, name = id.Name, typ.Sel.Name
 		}
 	}
-	return ""
+	for _, spec := range imports {
+		path, _ := strconv.Unquote(spec.Path.Value)
+		if (path == ormImport || path == compatImport) && importName(spec, path) == pkg {
+			return name, path == ormImport
+		}
+	}
+	return "", false
 }
 
 // parseModelRelation accepts direct field selectors so a rename remains visible to Go tooling.

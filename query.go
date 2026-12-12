@@ -1,0 +1,424 @@
+package orm
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// Model describes scalar bindings and key metadata for a mapped table.
+type Model[T any] struct {
+	Name                          string
+	Columns                       []string
+	Keys, InsertColumns, Defaults []string
+	Deleted                       string
+	ID                            func(*T) *int64
+	Bind                          func(*T, []any)
+	Values                        func(*T, []any)
+}
+
+// Query stores a reusable value description without a mutable statement.
+type Query[T any] struct {
+	db          DB
+	model       *Model[T]
+	filters     []predicate
+	loads       []Load[T]
+	order       string
+	offset      int
+	partition   string
+	perParent   int
+	hint        int
+	limit       int
+	lock        bool
+	err         error
+	rules       []Constraint
+	deletedOnly bool
+	distinct    bool
+	wait        lockWait
+}
+
+// Query binds a model to a session without acquiring a connection.
+func (m *Model[T]) Query(d DB) Query[T] { return Query[T]{model: m, db: d, limit: -1} }
+
+// Limit bounds root rows before loading related records.
+func (q Query[T]) Limit(n int) Query[T] {
+	if n < 0 {
+		q.err = errors.New("negative limit")
+	}
+	q.limit = n
+	return q
+}
+
+// OrderByDesc appends a descending key, preserving previous tie breakers.
+func (q Query[T]) OrderByDesc(col string) Query[T] { return q.sort(col, true) }
+
+// OrderBy appends an ascending mapped column.
+func (q Query[T]) OrderBy(col string) Query[T] { return q.sort(col, false) }
+
+// sort quotes a mapped sort key before keeping it in the immutable order clause.
+func (q Query[T]) sort(col string, desc bool) Query[T] {
+	if q.model == nil || !slices.Contains(q.model.Columns, col) || !validIdentifier(col) {
+		q.err = errors.New("unknown sort key")
+		return q
+	}
+	if q.order != "" {
+		q.order += ","
+	}
+	q.order += col
+	if desc {
+		q.order += " DESC"
+	}
+	return q
+}
+
+// writeOrder quotes previously validated sort keys after selecting the session dialect.
+func (q Query[T]) writeOrder(b *strings.Builder, d DB) {
+	order := q.order
+	for order != "" {
+		item, rest, _ := strings.Cut(order, ",")
+		name, _, desc := strings.Cut(item, " ")
+		_ = d.writeIdentifier(b, name)
+		if desc {
+			b.WriteString(" DESC")
+		}
+		if rest != "" {
+			b.WriteByte(',')
+		}
+		order = rest
+	}
+}
+
+// ForUpdate requires a writer transaction so locks survive the read.
+func (q Query[T]) ForUpdate() Query[T] {
+	if q.db.tx == nil || q.db.cfg.Dialect == SQLite {
+		q.err = errors.New("locking requires a server transaction")
+		return q
+	}
+	q.lock = true
+	return q
+}
+
+// With appends typed child loaders without mutating a shared base query.
+func (q Query[T]) With(paths ...Load[T]) Query[T] {
+	for _, path := range paths {
+		if missingInput(path) {
+			q.err = errors.New("missing relationship path")
+			return q
+		}
+		if err := path.loadError(); err != nil {
+			q.err = err
+			return q
+		}
+	}
+	q.loads = append(slices.Clip(q.loads), paths...)
+	return q
+}
+
+// columns quotes each field from the static model mapping.
+func (d DB) columns(names []string) (string, error) {
+	var b strings.Builder
+	b.Grow(columnWidth(names))
+	err := d.writeColumns(&b, names)
+	return b.String(), err
+}
+
+// columnWidth reserves space for delimiters and commas before building SQL.
+func columnWidth(names []string) int {
+	size := 3 * len(names)
+	for _, name := range names {
+		size += len(name)
+	}
+	return size
+}
+
+// writeColumns binds mapped projections without building a second SQL string.
+func (d DB) writeColumns(b *strings.Builder, names []string) error {
+	for i, n := range names {
+		if i != 0 {
+			b.WriteByte(',')
+		}
+		if err := d.writeIdentifier(b, n); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// selectSQL keeps row windows separate from scalar aggregates.
+func (q Query[T]) selectSQL(ctx context.Context, d DB, projection string, aggregate bool) (string, []any, error) {
+	return q.selectFields(ctx, d, projection, aggregate, nil, nil)
+}
+
+// selectFields binds related expressions before root filters so numbered parameters follow SQL order.
+func (q Query[T]) selectFields(ctx context.Context, d DB, projection string, aggregate bool, cols []string, calculations []Calculation[T]) (string, []any, error) {
+	table, err := d.table(q.model.Name)
+	if err != nil {
+		return "", nil, err
+	}
+	var b strings.Builder
+	b.Grow(80 + len(projection) + columnWidth(cols))
+	b.WriteString("SELECT ")
+	if q.distinct {
+		b.WriteString("DISTINCT ")
+	}
+	b.WriteString(projection)
+	if err := d.writeColumns(&b, cols); err != nil {
+		return "", nil, err
+	}
+	if q.partition != "" {
+		// Both levels need the same projection, excluding the window column.
+		header := b.String()
+		b.WriteString(" FROM (")
+		b.WriteString(header)
+	}
+	var args []any
+	for i, calc := range calculations {
+		if i > 0 || len(cols) > 0 || projection != "" {
+			b.WriteByte(',')
+		}
+		var expr string
+		expr, args, err = calc.compile(ctx, d, q.model, args)
+		if err != nil {
+			return "", nil, err
+		}
+		b.WriteString(expr)
+	}
+	if len(calculations) > 0 {
+		table += " AS __orm_parent"
+	}
+	if q.partition != "" {
+		col, err := d.quote(q.partition)
+		if err != nil {
+			return "", nil, err
+		}
+		q = q.stableOrder()
+		b.WriteString(",ROW_NUMBER() OVER (PARTITION BY " + col + " ORDER BY ")
+		q.writeOrder(&b, d)
+		b.WriteString(") AS __orm_position")
+	}
+	b.WriteString(" FROM ")
+	b.WriteString(table)
+	args, err = q.filtersSQL(ctx, &b, args)
+	if err != nil {
+		return "", nil, err
+	}
+	if q.partition != "" {
+		b.WriteString(") AS __orm_page WHERE __orm_position <= " + strconv.Itoa(q.perParent) + " ORDER BY __orm_position")
+		return b.String(), args, nil
+	}
+	if !aggregate {
+		if q.order != "" {
+			b.WriteString(" ORDER BY ")
+			q.writeOrder(&b, d)
+		}
+		if q.limit >= 0 {
+			b.WriteString(" LIMIT " + strconv.Itoa(q.limit))
+		}
+		if q.offset > 0 {
+			if q.limit < 0 {
+				switch d.cfg.Dialect {
+				case SQLite:
+					b.WriteString(" LIMIT -1")
+				case MySQL:
+					b.WriteString(" LIMIT 18446744073709551615")
+				}
+			}
+			b.WriteString(" OFFSET " + strconv.Itoa(q.offset))
+		}
+		if q.lock {
+			if d.tx == nil || d.cfg.Dialect == SQLite {
+				return "", nil, errors.New("locking requires a server transaction")
+			}
+			b.WriteString(" FOR UPDATE")
+			switch q.wait {
+			case skipLocked:
+				b.WriteString(" SKIP LOCKED")
+			case noWait:
+				b.WriteString(" NOWAIT")
+			}
+		}
+	}
+	return b.String(), args, nil
+}
+
+type querySource[T any] interface{ queryHandle() Query[T] }
+
+// queryHandle lets model wrappers participate in projections without unwrapping.
+func (q Query[T]) queryHandle() Query[T] { return q }
+
+// Project scans a narrow list before releasing the cursor to nested queries.
+func Project[R, T any](ctx context.Context, source querySource[T], cols []string, bind func(*R, []any)) ([]R, error) {
+	q := source.queryHandle()
+	if len(cols) == 0 {
+		return nil, errors.New("empty projection")
+	}
+	if len(q.loads) > 0 {
+		return nil, errors.New("projection cannot load relationships")
+	}
+	for _, col := range cols {
+		if !slices.Contains(q.model.Columns, col) {
+			return nil, errors.New("unknown projection")
+		}
+	}
+	return read(ctx, q, cols, bind, nil, nil, nil)
+}
+
+// read closes the cursor before invoking child loaders on a single connection.
+func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R, []any), loads []Load[R], calculations []Calculation[T], page *readWindow[R]) ([]R, error) {
+	if q.err != nil {
+		return nil, q.err
+	}
+	var result []R
+	err := q.db.run(ctx, q.model.Name, "select", q.lock, false, func(ctx context.Context, d DB, e *Event) error {
+		q, err := q.secure(ctx, d, false)
+		if err != nil {
+			return err
+		}
+		query, args, err := q.selectFields(ctx, d, "", false, cols, calculations)
+		if err != nil {
+			return err
+		}
+		rows, err := d.conn().QueryContext(ctx, query, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		result = make([]R, 0, max(q.hint, min(256, q.limit)))
+		dest := make([]any, len(cols)+len(calculations))
+		for rows.Next() {
+			if page != nil && page.detectMore && len(result) == q.limit-1 {
+				page.more = true
+				if err := rows.Close(); err != nil {
+					return err
+				}
+				break
+			}
+			var zero R
+			result = append(result, zero)
+			bind(&result[len(result)-1], dest)
+			if err := rows.Scan(dest...); err != nil {
+				return err
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if page != nil && page.advance != nil && len(result) > 0 && len(result) == q.limit {
+			if err := page.advance(&result[len(result)-1]); err != nil {
+				return err
+			}
+		}
+		e.Rows = int64(len(result))
+		if len(result) > 0 {
+			for _, load := range loads {
+				if err := load.attach(ctx, d, result); err != nil {
+					return err
+				}
+			}
+		}
+		if _, ok := any((*R)(nil)).(AfterFinder); ok {
+			for i := range result {
+				if err := any(&result[i]).(AfterFinder).AfterFind(ctx, d.callback(*e)); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// All returns a fully attached page or a single error.
+func (q Query[T]) All(ctx context.Context) ([]T, error) {
+	return read(ctx, q, q.model.Columns, q.model.Bind, q.loads, nil, nil)
+}
+
+// First preserves an explicit zero limit.
+func (q Query[T]) First(ctx context.Context) (T, error) {
+	if q.limit != 0 {
+		q.limit = 1
+	}
+	rows, err := q.All(ctx)
+	if len(rows) == 0 {
+		var zero T
+		if err == nil {
+			err = sql.ErrNoRows
+		}
+		return zero, err
+	}
+	return rows[0], err
+}
+
+// ByID keeps all caller predicates on a key lookup.
+func (q Query[T]) ByID(ctx context.Context, id int64) (T, error) {
+	return q.Where(q.model.Columns[0]+" = ?", id).First(ctx)
+}
+
+// Count counts the entire filtered set.
+func (q Query[T]) Count(ctx context.Context) (int64, error) { return q.scalar(ctx, false) }
+
+// Exists stops after the first matching row.
+func (q Query[T]) Exists(ctx context.Context) (bool, error) {
+	n, err := q.scalar(ctx, true)
+	return n != 0, err
+}
+
+// scalar rejects options that would silently change a count or a lock.
+func (q Query[T]) scalar(ctx context.Context, exists bool) (int64, error) {
+	if q.err != nil {
+		return 0, q.err
+	}
+	if q.lock || q.offset != 0 || q.limit >= 0 || q.order != "" || len(q.loads) > 0 {
+		return 0, errors.New("aggregate requires a filtered query without a page")
+	}
+	var n int64
+	err := q.db.run(ctx, q.model.Name, "aggregate", false, false, func(ctx context.Context, d DB, e *Event) error {
+		q, err := q.secure(ctx, d, false)
+		if err != nil {
+			return err
+		}
+		projection := "COUNT(*)"
+		if exists {
+			projection = "1"
+		}
+		query, args, err := q.selectSQL(ctx, d, projection, true)
+		if err != nil {
+			return err
+		}
+		if exists {
+			query += " LIMIT 1"
+		}
+		err = d.scanRow(ctx, &n, query, args...)
+		if exists && errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		e.Rows = n
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// Pluck binds a single projected column using the driver's normal conversions.
+func Pluck[R, T any](ctx context.Context, q querySource[T], column string) ([]R, error) {
+	return Project(ctx, q, []string{column}, func(v *R, dest []any) { dest[0] = v })
+}
+
+// stableOrder breaks ties across page boundaries without reversing explicit key directions.
+func (q Query[T]) stableOrder() Query[T] {
+	parts := strings.Split(q.order, ",")
+	for _, k := range q.model.keys() {
+		if !slices.Contains(parts, k) && !slices.Contains(parts, k+" DESC") {
+			q = q.OrderBy(k)
+		}
+	}
+	return q
+}

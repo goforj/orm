@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/go-sql-driver/mysql"
-	"github.com/goforj/orm/native"
+	"github.com/goforj/orm"
 	gormmysql "gorm.io/driver/mysql"
 )
 
@@ -30,7 +30,7 @@ func BenchmarkMySQLKeys(b *testing.B) {
 					b.Fatal(err)
 				}
 				if mode == "batch" {
-					c = native.MySQLBatchConnector(c)
+					c = orm.MySQLBatchConnector(c)
 				}
 				pool := sql.OpenDB(c)
 				db := writeFixture(b, gormmysql.New(gormmysql.Config{Conn: pool})).WithContext(b.Context())
