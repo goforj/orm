@@ -19,21 +19,25 @@ func (p Path[P, C]) filter(q Query[P]) Query[P] {
 	if p.parentKind != "" {
 		q = q.Where(p.parentKind+" = ?", p.kind)
 	}
-	return p.match(q, p.child)
+	if p.match != nil {
+		return p.match(q, p.child)
+	}
+	return membership(q, p.ownerColumn(q.model), p.child, p.remote)
+}
+
+// ownerColumn follows a local foreign key for inverses and the owner identity otherwise.
+func (p Path[P, C]) ownerColumn(m *Model[P]) string {
+	if p.local != "" {
+		return p.local
+	}
+	return m.keys()[0]
 }
 
 // OnOwner marks the source column and discriminator of an inverse path.
 func (p Path[P, C]) OnOwner(column, kindColumn, kind string) Path[P, C] {
+	p.local = column
 	p.parentKind = kindColumn
 	p.kind = kind
-	match := p.match
-	p.match = func(q Query[P], child Query[C]) Query[P] {
-		q = match(q, child)
-		if q.err == nil {
-			q.filters[len(q.filters)-1].column = column
-		}
-		return q
-	}
 	return p
 }
 

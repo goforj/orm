@@ -73,6 +73,24 @@ The [ingestion fixture](../benchmarks/ingestion_test.go) writes 2,048 checks and
 | PostgreSQL | 4.58 | 6.52 | 3.83 | 6.56 | 18.22 | 23.98 |
 | MySQL | 11.79 | 9.43 | 7.11 | 8.96 | 249.21 | 270.90 |
 
+## Failure counts on a monitor page
+
+[BenchmarkFailureReport](../benchmarks/report_test.go) compares the two generated backends on the same page of 32 monitors. The fixture contains 128 monitors with three checks each and an index on the monitor ID. The first monitor has no failures. Each cell shows median microseconds per page and allocations per page across three samples of 200 iterations.
+
+| Engine | GoForj on GORM | Native |
+|---|---:|---:|
+| SQLite | 61.2 µs, 266 allocations | 56.6 µs, 167 allocations |
+| PostgreSQL | 189.1 µs, 237 allocations | 164.2 µs, 136 allocations |
+| MySQL | 264.3 µs, 235 allocations | 244.7 µs, 132 allocations |
+
+Run the SQLite comparison from the repository root. The server scripts accept the same benchmark flags with `./benchmarks` as the final argument.
+
+```sh
+go -C benchmarks test -run '^$' -bench '^BenchmarkFailureReport$' -benchmem -cpu=4 -count=3 -benchtime=200x .
+```
+
+A separate local SQLite experiment used 4,096 checks and an index on monitor ID and status. It compared identical ordered results for 32 enabled monitors over seven samples of 800 iterations. Reading the page and then merging a second grouped query took 105.8 µs and 321 allocations per page. Native `ProjectWith` took 48.5 µs and 167 allocations. The equivalent correlated count took 46.1 µs with sqlc and 55.1 µs with plain GORM. The different index and data distribution make this a separate comparison. The repository benchmark above uses the smaller shared fixture.
+
 ## Session overhead
 
 This smoke comparison uses one lookup on an existing transaction, a before hook that checks cancellation, or a cache of four statements. Values are microseconds per operation over three samples of four iterations, including the first prepare. The short sample cannot establish steady-state savings.

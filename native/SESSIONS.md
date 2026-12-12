@@ -33,7 +33,7 @@ The [integration test](integration/sqlc_test.go) checks both directions, tenant 
 
 ## Own the transaction in GoForj
 
-Use the callback session for every operation that belongs to the transaction. On a server database this example locks a row, updates it, and releases prepared statements before commit.
+Use the callback session for every operation that belongs to the transaction. `ForUpdate` requires an existing PostgreSQL or MySQL transaction. A transaction created internally for a hook would release the lock before the caller could use it. The query rejects that case before running hooks. On a server database this example locks a row, updates it, and releases prepared statements before commit.
 
 ```go
 return db.TransactionWith(ctx, &sql.TxOptions{

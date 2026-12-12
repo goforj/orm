@@ -17,6 +17,8 @@ type Path[P, C any] struct {
 	child            Query[C]
 	match            func(Query[P], Query[C]) Query[P]
 	parentKind, kind string
+	local, remote    string
+	through          func(context.Context, DB, string, []any) (string, []any, error)
 	link             func(context.Context, DB, []P, Query[C], int) error
 	limit            int
 }
@@ -75,8 +77,8 @@ func (q Query[T]) Load(ctx context.Context, rows []T) error {
 
 // Related attaches has-one, has-many and inverse relationships with nullable keys.
 func Related[P, C any, K comparable](target *Model[C], column string, local func(*P) *K, remote func(*C) *K, set func(*P, []C), children ...Load[C]) Path[P, C] {
-	path := Path[P, C]{child: target.Query(DB{}).With(children...), limit: -1}
-	path.match = func(q Query[P], c Query[C]) Query[P] { return membership(q, q.model.keys()[0], c, column) }
+	path := Path[P, C]{remote: column, child: target.Query(DB{}).With(children...), limit: -1}
+
 	path.link = func(ctx context.Context, d DB, parents []P, q Query[C], limit int) error {
 		for group := range slices.Chunk(parents, 500) {
 			ids := make([]any, 0, len(group))
@@ -133,7 +135,17 @@ func Related[P, C any, K comparable](target *Model[C], column string, local func
 
 // Through reads association keys once per group before loading shared targets.
 func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], left, joinRight, right string, parent func(*P) A, source func(*J) A, dest func(*J) B, key func(*C) B, set func(*P, []C), children ...Load[C]) Path[P, C] {
-	p := Path[P, C]{child: target.Query(DB{}).With(children...), limit: -1}
+	p := Path[P, C]{remote: right, child: target.Query(DB{}).With(children...), limit: -1}
+	p.through = func(ctx context.Context, d DB, owner string, args []any) (string, []any, error) {
+		if !slices.Contains(join.Columns, joinRight) {
+			return "", nil, errors.New("unknown pivot key")
+		}
+		col, err := d.quote(joinRight)
+		if err != nil {
+			return "", nil, err
+		}
+		return correlated(ctx, d, join.Query(d), col, left, "="+owner, args)
+	}
 	p.match = func(q Query[P], c Query[C]) Query[P] {
 		links := membership(join.Query(q.db), joinRight, c, right)
 		return membership(q, q.model.keys()[0], links, left)

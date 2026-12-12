@@ -66,6 +66,33 @@ rows, err := active.WhereHas(down).
 
 `WhereHas` filters parents. `With` controls which children appear. A limited direct path uses a partitioned window with key tie breakers. `WithChecks()` loads only checks. Add nested paths as arguments. Reuse a base query by value. For models already in memory, call `monitors.WithChecks().Load(ctx, rows)` on an unfiltered root. Under a policy or soft deletion, Load checks the supplied identities. It cannot authenticate arbitrary scalar values supplied by the caller.
 
+### Count failures on a page
+
+Use `ProjectWith` when you need a summary for each monitor. Define the result in the caller. The following query reads the first 32 enabled monitors and counts their failed checks in one statement.
+
+```go
+type Summary struct {
+	ID       int64
+	Name     string
+	Failures int64
+}
+
+m := dashboard.Monitor{}
+page := m.Query(db).Where("enabled = ?", true).OrderBy("id").Limit(32)
+failed := m.WithChecks().Where("status = ?", "down")
+rows, err := native.ProjectWith[Summary](ctx, page, failed.Count("Failures"))
+```
+
+A monitor with no failures has a count of zero. The query reads no check models. The result struct owns `Failures`, so the stored model and generated bindings stay unchanged. An index on `checks(monitor_id, status)` supports this lookup.
+
+Root fields match mapped columns without regard to case or underscores. For example, `LastStatus` selects `last_status`. Each calculation names an exported destination field. Unknown fields, duplicate destinations and attempts to replace a root column return an error. You can omit calculations to select just the root fields.
+
+Use `Exists("HasFailures")` for a boolean. For `Sum`, `Avg`, `Min` and `Max`, pass the child column and destination field. For example, `failed.Max("id", "LastFailureID")` needs a nullable destination such as `*int64` when a monitor has no failures. Apply ordering and pagination to the root. A calculation accepts filtered relationships and rejects child ordering, limits and nested loads. The [report tests](integration/report_test.go) cover scoped pivots and polymorphic owners.
+
+### Join or group separate queries
+
+Use `RelatedAggregate` when you need a map keyed by a foreign key. Use `Join` or `WhereSubquery` when you compose queries across packages.
+
 ```go
 checks := dashboard.Check{}.Query(db).Where("status = ?", "down")
 pairs, err := native.Join(ctx, active, "id", checks, "monitor_id")

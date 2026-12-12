@@ -123,6 +123,11 @@ func (d DB) columns(names []string) (string, error) {
 
 // selectSQL keeps row windows separate from scalar aggregates.
 func (q Query[T]) selectSQL(ctx context.Context, d DB, projection string, aggregate bool) (string, []any, error) {
+	return q.selectFields(ctx, d, projection, aggregate, nil)
+}
+
+// selectFields binds related expressions before root filters so numbered parameters follow SQL order.
+func (q Query[T]) selectFields(ctx context.Context, d DB, projection string, aggregate bool, calculations []Calculation[T]) (string, []any, error) {
 	table, err := d.table(q.model.Name)
 	if err != nil {
 		return "", nil, err
@@ -134,6 +139,21 @@ func (q Query[T]) selectSQL(ctx context.Context, d DB, projection string, aggreg
 	}
 	b.WriteString("SELECT ")
 	b.WriteString(projection)
+	var args []any
+	for i, calc := range calculations {
+		if i > 0 || projection != "" {
+			b.WriteByte(',')
+		}
+		var expr string
+		expr, args, err = calc.compile(ctx, d, q.model, args)
+		if err != nil {
+			return "", nil, err
+		}
+		b.WriteString(expr)
+	}
+	if len(calculations) > 0 {
+		table += " AS __orm_parent"
+	}
 	if q.partition != "" {
 		col, err := d.quote(q.partition)
 		if err != nil {
@@ -144,7 +164,7 @@ func (q Query[T]) selectSQL(ctx context.Context, d DB, projection string, aggreg
 	}
 	b.WriteString(" FROM ")
 	b.WriteString(table)
-	args, err := q.filtersSQL(ctx, &b, nil)
+	args, err = q.filtersSQL(ctx, &b, args)
 	if err != nil {
 		return "", nil, err
 	}
@@ -199,11 +219,11 @@ func Project[R, T any](ctx context.Context, source querySource[T], cols []string
 			return nil, errors.New("unknown projection")
 		}
 	}
-	return read(ctx, q, cols, bind, nil)
+	return read(ctx, q, cols, bind, nil, nil)
 }
 
 // read closes the cursor before invoking child loaders on a single connection.
-func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R, []any), loads []Load[R]) ([]R, error) {
+func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R, []any), loads []Load[R], calculations []Calculation[T]) ([]R, error) {
 	if q.err != nil {
 		return nil, q.err
 	}
@@ -217,7 +237,7 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 		if err != nil {
 			return err
 		}
-		query, args, err := q.selectSQL(ctx, d, fields, false)
+		query, args, err := q.selectFields(ctx, d, fields, false, calculations)
 		if err != nil {
 			return err
 		}
@@ -227,7 +247,7 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 		}
 		defer rows.Close()
 		result = make([]R, 0, max(q.hint, min(256, q.limit)))
-		dest := make([]any, len(cols))
+		dest := make([]any, len(cols)+len(calculations))
 		for rows.Next() {
 			var zero R
 			result = append(result, zero)
@@ -264,7 +284,7 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 
 // All returns a fully attached page or a single error.
 func (q Query[T]) All(ctx context.Context) ([]T, error) {
-	return read(ctx, q, q.model.Columns, q.model.Bind, q.loads)
+	return read(ctx, q, q.model.Columns, q.model.Bind, q.loads, nil)
 }
 
 // First preserves an explicit zero limit.

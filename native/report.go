@@ -1,0 +1,193 @@
+package native
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+)
+
+// Calculation maps a typed relationship to an exported field on a report row.
+type Calculation[P any] struct {
+	field   string
+	compile func(context.Context, DB, *Model[P], []any) (string, []any, error)
+}
+
+// Count includes parents with zero visible matches.
+func (p Path[P, C]) Count(field string) Calculation[P] { return p.calculation("COUNT", "", field) }
+
+// Exists tests for a visible match without loading any children.
+func (p Path[P, C]) Exists(field string) Calculation[P] { return p.calculation("EXISTS", "", field) }
+
+// Sum adds non-null child values. Use a nullable destination for empty groups.
+func (p Path[P, C]) Sum(column, field string) Calculation[P] {
+	return p.calculation("SUM", column, field)
+}
+
+// Avg averages non-null child values. Use a nullable destination for empty groups.
+func (p Path[P, C]) Avg(column, field string) Calculation[P] {
+	return p.calculation("AVG", column, field)
+}
+
+// Min selects the smallest visible child value.
+func (p Path[P, C]) Min(column, field string) Calculation[P] {
+	return p.calculation("MIN", column, field)
+}
+
+// Max selects the largest visible child value.
+func (p Path[P, C]) Max(column, field string) Calculation[P] {
+	return p.calculation("MAX", column, field)
+}
+
+// calculation preserves relationship metadata without adding report fields to stored models.
+func (p Path[P, C]) calculation(fn, column, field string) Calculation[P] {
+	return Calculation[P]{field: field, compile: func(ctx context.Context, d DB, m *Model[P], args []any) (string, []any, error) {
+		c := p.child
+		if c.err != nil {
+			return "", nil, c.err
+		}
+		if c.model == nil || p.limit >= 0 || c.order != "" || len(c.loads) > 0 || len(m.keys()) != 1 {
+			return "", nil, errors.New("expected a filtered relationship without loads or windows")
+		}
+		local := p.ownerColumn(m)
+		if !slices.Contains(m.Columns, local) {
+			return "", nil, errors.New("unknown owner key")
+		}
+		key, err := d.quote(local)
+		if err != nil {
+			return "", nil, err
+		}
+		owner := "__orm_parent." + key
+		expr := "COUNT(*)"
+		if fn == "EXISTS" {
+			expr = "1"
+		} else if fn != "COUNT" {
+			if !slices.Contains(c.model.Columns, column) {
+				return "", nil, fmt.Errorf("unknown aggregate column %q", column)
+			}
+			col, err := d.quote(column)
+			if err != nil {
+				return "", nil, err
+			}
+			expr = fn + "(" + col + ")"
+		}
+		if p.through != nil {
+			var links string
+			links, args, err = p.through(ctx, d, owner, args)
+			if err != nil {
+				return "", nil, err
+			}
+			owner = " IN (" + links + ")"
+		} else {
+			owner = "=" + owner
+		}
+		text, args, err := correlated(ctx, d, c, expr, p.remote, owner, args)
+		if err != nil {
+			return "", nil, err
+		}
+		if p.parentKind != "" {
+			if !slices.Contains(m.Columns, p.parentKind) {
+				return "", nil, errors.New("unknown owner discriminator")
+			}
+			kind, err := d.quote(p.parentKind)
+			if err != nil {
+				return "", nil, err
+			}
+			args = append(args, p.kind)
+			text += " AND __orm_parent." + kind + "=" + d.param(len(args))
+		}
+		if len(args) > d.budget() {
+			return "", nil, errors.New("query exceeds dialect parameter budget")
+		}
+		if fn == "EXISTS" {
+			return "EXISTS (" + text + ")", args, nil
+		}
+		return "(" + text + ")", args, nil
+	}}
+}
+
+// correlated applies each table's policy in its own scope, including intermediate pivot rows.
+func correlated[T any](ctx context.Context, d DB, q Query[T], expr, remote, condition string, args []any) (string, []any, error) {
+	if !slices.Contains(q.model.Columns, remote) {
+		return "", nil, errors.New("unknown relationship key")
+	}
+	col, err := d.quote(remote)
+	if err != nil {
+		return "", nil, err
+	}
+	q, err = q.secure(ctx, d, false)
+	if err != nil {
+		return "", nil, err
+	}
+	table, err := d.table(q.model.Name)
+	if err != nil {
+		return "", nil, err
+	}
+	var b strings.Builder
+	b.WriteString("SELECT " + expr + " FROM " + table + " AS __orm_child WHERE " + col)
+	b.WriteString(condition)
+	if len(q.filters) > 0 {
+		b.WriteString(" AND ")
+		args, err = writeFilters(ctx, d, &b, q.filters, args)
+	}
+	return b.String(), args, err
+}
+
+// ProjectWith selects only the named scalar fields and related calculations in one statement.
+// Root fields match mapped columns ignoring case and underscores. Calculations name Go fields.
+func ProjectWith[R, T any](ctx context.Context, source querySource[T], calculations ...Calculation[T]) ([]R, error) {
+	q := source.queryHandle()
+	typ := reflect.TypeFor[R]()
+	if typ.Kind() != reflect.Struct || len(q.loads) > 0 {
+		return nil, errors.New("expected a report struct and a query without eager loads")
+	}
+	cols := make([]string, 0, typ.NumField())
+	indexes := make([]int, 0, typ.NumField())
+	targets := make([]int, len(calculations))
+	for i, c := range calculations {
+		f, ok := typ.FieldByName(c.field)
+		if !ok || !f.IsExported() || len(f.Index) != 1 || c.compile == nil || slices.Contains(targets[:i], f.Index[0]) {
+			return nil, fmt.Errorf("invalid calculation field %q", c.field)
+		}
+		targets[i] = f.Index[0]
+	}
+	for i := range typ.NumField() {
+		f := typ.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		name := strings.ReplaceAll(f.Name, "_", "")
+		var column string
+		for _, col := range q.model.Columns {
+			if strings.EqualFold(strings.ReplaceAll(col, "_", ""), name) {
+				if column != "" {
+					return nil, fmt.Errorf("ambiguous report field %q", f.Name)
+				}
+				column = col
+			}
+		}
+		if slices.Contains(targets, i) {
+			if column != "" {
+				return nil, fmt.Errorf("calculation would replace %q", column)
+			}
+			continue
+		}
+		if column == "" {
+			return nil, fmt.Errorf("unknown report field %q", f.Name)
+		}
+		cols = append(cols, column)
+		indexes = append(indexes, i)
+	}
+	indexes = append(indexes, targets...)
+	if len(indexes) == 0 {
+		return nil, errors.New("empty report")
+	}
+	return read(ctx, q, cols, func(r *R, dest []any) {
+		v := reflect.ValueOf(r).Elem()
+		for i, field := range indexes {
+			dest[i] = v.Field(field).Addr().Interface()
+		}
+	}, nil, calculations)
+}
