@@ -245,6 +245,13 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 				}
 			}
 		}
+		if _, ok := any((*R)(nil)).(AfterFinder); ok {
+			for i := range result {
+				if err := any(&result[i]).(AfterFinder).AfterFind(ctx, d.callback(*e)); err != nil {
+					return err
+				}
+			}
+		}
 		return nil
 	})
 	if err != nil {

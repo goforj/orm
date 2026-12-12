@@ -80,7 +80,7 @@ func (Monitor) Query(db native.DB) MonitorQuery {
 }
 
 // Assignments preserves explicit zero values and optional groups.
-func (v MonitorEditUpdate) Assignments() (cols []string, values []any) {
+func (v MonitorEditUpdate) Assignments(_ *Monitor) (cols []string, values []any) {
 	if v := v.MonitorStatusUpdate; v != nil {
 		cols = append(cols, "last_status")
 		values = append(values, v.LastStatus)
@@ -95,7 +95,7 @@ func (v MonitorEditUpdate) Assignments() (cols []string, values []any) {
 }
 
 // Assignments preserves explicit zero values and optional groups.
-func (v MonitorMaintenanceUpdate) Assignments() (cols []string, values []any) {
+func (v MonitorMaintenanceUpdate) Assignments(_ *Monitor) (cols []string, values []any) {
 	cols = append(cols, "last_status")
 	values = append(values, v.MonitorStatusUpdate.LastStatus)
 	cols = append(cols, "enabled")
@@ -106,7 +106,7 @@ func (v MonitorMaintenanceUpdate) Assignments() (cols []string, values []any) {
 }
 
 // Assignments preserves explicit zero values and optional groups.
-func (v MonitorStatusUpdate) Assignments() (cols []string, values []any) {
+func (v MonitorStatusUpdate) Assignments(_ *Monitor) (cols []string, values []any) {
 	cols = append(cols, "last_status")
 	values = append(values, v.LastStatus)
 	return

@@ -215,10 +215,10 @@ func TestNativeContracts(t *testing.T) {
 			}
 			rows[0].LastStatus = "up"
 			err = q.UpsertMany(ctx, rows[:1], "name", "last_status")
-			if (dialect == native.MySQL) != (err != nil) {
+			if err != nil {
 				t.Fatal(err)
 			}
-			if dialect != native.MySQL {
+			{
 				m, err := q.Where("name = ?", "0").First(ctx)
 				if err != nil || m.LastStatus != "up" {
 					t.Fatal(m, err)

@@ -32,7 +32,7 @@ func (Account) Query(db native.DB) AccountQuery {
 }
 
 // Assignments preserves explicit zero values and optional groups.
-func (v AccountNameUpdate) Assignments() (cols []string, values []any) {
+func (v AccountNameUpdate) Assignments(_ *Account) (cols []string, values []any) {
 	cols = append(cols, "name")
 	values = append(values, v.Name)
 	return

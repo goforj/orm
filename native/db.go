@@ -60,6 +60,8 @@ type Config struct {
 // DB is a copyable session. A pinned session never resolves another pool.
 type DB struct {
 	cfg                      *Config
+	frame                    *frame
+	readOnly                 bool
 	pool                     *sql.DB
 	tx                       *sql.Tx
 	shard                    string
@@ -112,7 +114,7 @@ func (d DB) pin(ctx context.Context, table string, write bool) (DB, error) {
 	if err := ctx.Err(); err != nil {
 		return d, err
 	}
-	if d.invalid || d.pinned && write && !d.primary {
+	if d.invalid || write && d.readOnly || d.pinned && write && !d.primary {
 		return d, errors.New("native: cannot reroute pinned session")
 	}
 	if d.pinned {
@@ -151,17 +153,26 @@ var sequence atomic.Uint64
 
 // Transaction isolates nested failures with savepoints and never retries caller code.
 func (d DB) Transaction(ctx context.Context, fn func(DB) error) error {
-	d, err := d.pin(ctx, "", true)
+	return d.TransactionWith(ctx, nil, fn)
+}
+
+// TransactionWith applies database/sql options only when opening a top-level transaction.
+func (d DB) TransactionWith(ctx context.Context, opts *sql.TxOptions, fn func(DB) error) error {
+	if d.tx != nil && opts != nil {
+		return errors.New("cannot change transaction options in a savepoint")
+	}
+	d, err := d.pin(ctx, "", !d.readOnly)
 	if err != nil {
 		return err
 	}
 	if d.tx == nil {
-		tx, err := d.pool.BeginTx(ctx, nil)
+		tx, err := d.pool.BeginTx(ctx, opts)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback()
 		d.tx = tx
+		d.readOnly = opts != nil && opts.ReadOnly
 		if err = fn(d); err != nil {
 			return err
 		}
@@ -202,6 +213,11 @@ func (d DB) nested(ctx context.Context, fn func(DB) error) (err error) {
 
 // run encloses mutating hooks in the same transaction as their operation.
 func (d DB) run(ctx context.Context, table, op string, write, atomic bool, fn func(context.Context, DB, *Event) error) (err error) {
+	for f := d.frame; f != nil; f = f.parent {
+		if f.table == table && f.op == op {
+			return ErrRecursion
+		}
+	}
 	h := d.cfg.Hooks
 	event := Event{Route: Route{table, d.shard, write}, Operation: op}
 	if len(d.cfg.Observers) > 0 {
@@ -216,13 +232,21 @@ func (d DB) run(ctx context.Context, table, op string, write, atomic bool, fn fu
 		start := time.Now()
 		defer func() { h.Observe(event, time.Since(start), err) }()
 	}
+	if len(d.cfg.Observers) > 0 || h.Observe != nil {
+		defer func() {
+			if v := recover(); v != nil {
+				err = errors.New("native: operation panicked")
+				panic(v)
+			}
+		}()
+	}
 	d, err = d.pin(ctx, table, write)
 	if err != nil {
 		return err
 	}
 	work := func(tx DB) error {
 		if h.Before != nil {
-			if e := h.Before(ctx, tx, event); e != nil {
+			if e := h.Before(ctx, tx.callback(event), event); e != nil {
 				return e
 			}
 		}
@@ -230,7 +254,7 @@ func (d DB) run(ctx context.Context, table, op string, write, atomic bool, fn fu
 			return e
 		}
 		if h.After != nil {
-			return h.After(ctx, tx, event)
+			return h.After(ctx, tx.callback(event), event)
 		}
 		return nil
 	}

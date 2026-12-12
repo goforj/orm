@@ -10,7 +10,7 @@ import (
 )
 
 // Change is implemented by generated update structs, including explicit zero values.
-type Change interface{ Assignments() ([]string, []any) }
+type Change[T any] interface{ Assignments(*T) ([]string, []any) }
 
 // BeforeCreator can normalize a record or reject an insert before binding.
 type BeforeCreator interface {
@@ -34,8 +34,8 @@ func (q Query[T]) writable(filtered bool) error {
 }
 
 // Update accepts only mapped non-key fields.
-func (q Query[T]) Update(ctx context.Context, change Change) (int64, error) {
-	cols, args := change.Assignments()
+func (q Query[T]) Update(ctx context.Context, change Change[T]) (int64, error) {
+	cols, args := change.Assignments(nil)
 	if len(cols) == 0 || len(args) != len(cols) {
 		return 0, errors.New("invalid change")
 	}
@@ -61,39 +61,8 @@ func (q Query[T]) modify(ctx context.Context, op string, cols []string, values [
 		if err != nil {
 			return err
 		}
-		name, err := d.table(q.model.Name)
-		if err != nil {
-			return err
-		}
-		var b strings.Builder
-		if op == "delete" && len(cols) == 0 {
-			b.WriteString("DELETE FROM " + name)
-		} else {
-			b.WriteString("UPDATE " + name + " SET ")
-			for i, col := range cols {
-				if q.protected(col) || op == "update" && !q.model.writable(col) || slices.Contains(cols[:i], col) {
-					return errors.New("invalid update column")
-				}
-				id, err := d.quote(col)
-				if err != nil {
-					return err
-				}
-				if i > 0 {
-					b.WriteByte(',')
-				}
-				b.WriteString(id + "=" + d.param(i+1))
-			}
-		}
-		args, err := q.filtersSQL(ctx, &b, slices.Clip(values))
-		if err != nil {
-			return err
-		}
-		result, err := d.conn().ExecContext(ctx, b.String(), args...)
-		if err != nil {
-			return err
-		}
-		n, err = result.RowsAffected()
-		e.Rows = n
+		err = q.executeChange(ctx, d, e, op, cols, values)
+		n = e.Rows
 		return err
 	})
 	if err != nil {
@@ -120,30 +89,29 @@ func (q Query[T]) InsertMany(ctx context.Context, rows []T) error {
 	if err := q.writable(false); err != nil || len(rows) == 0 {
 		return err
 	}
-	if q.model.ID == nil {
-		return q.batch(ctx, rows, "", "")
+	hooks := createHooks(&rows[0])
+	if q.model.ID == nil && !hooks {
+		return q.batch(ctx, rows)
 	}
 	pending := slices.Clone(rows)
 	for i := range pending {
-		if *q.model.ID(&pending[i]) != 0 {
+		if q.model.ID != nil && *q.model.ID(&pending[i]) != 0 {
 			return errors.New("expected unset key")
 		}
 	}
-	_, before := any(&pending[0]).(BeforeCreator)
-	_, after := any(&pending[0]).(AfterCreator)
-	err := q.db.run(ctx, q.model.Name, "create", true, len(rows) > 1 || before || after, func(ctx context.Context, d DB, e *Event) error {
+	err := q.db.run(ctx, q.model.Name, "create", true, len(rows) > 1 || hooks, func(ctx context.Context, d DB, e *Event) error {
 		q, err := q.secure(ctx, d, true)
 		if err != nil {
 			return err
 		}
-		if d.cfg.Dialect == Postgres && len(pending) > 1 && !before && !after {
+		if d.cfg.Dialect == Postgres && len(pending) > 1 && !hooks {
 			if err := q.postgresKeys(ctx, d, pending); err != nil {
 				return err
 			}
 			e.Rows = int64(len(pending))
 			return nil
 		}
-		query, err := q.insertSQL(d, 1, true, "")
+		query, err := q.insertSQL(d, 1, q.model.ID != nil, "")
 		if err != nil {
 			return err
 		}
@@ -159,20 +127,23 @@ func (q Query[T]) InsertMany(ctx context.Context, rows []T) error {
 		}
 		for i := range pending {
 			row := &pending[i]
-			if h, ok := any(row).(BeforeCreator); ok {
-				if err := h.BeforeCreate(ctx, d); err != nil {
+			if hooks {
+				if err := beforeWrite(ctx, d.callback(*e), row, "create"); err != nil {
 					return err
 				}
 			}
-			id := q.model.ID(row)
-			if *id != 0 {
-				return errors.New("hook changed generated key")
+			var id *int64
+			if q.model.ID != nil {
+				id = q.model.ID(row)
+				if *id != 0 {
+					return errors.New("hook changed generated key")
+				}
 			}
 			q.model.Values(row, args)
 			if err := q.validateValues(args); err != nil {
 				return err
 			}
-			if d.cfg.Dialect == MySQL {
+			if id == nil || d.cfg.Dialect == MySQL {
 				result, err := exec(ctx, query, args...)
 				if err != nil {
 					return err
@@ -184,19 +155,24 @@ func (q Query[T]) InsertMany(ctx context.Context, rows []T) error {
 				if n != 1 {
 					return errors.New("missing generated row")
 				}
-				*id, err = result.LastInsertId()
-				if err != nil {
-					return err
+				if id != nil {
+					*id, err = result.LastInsertId()
+					if err != nil {
+						return err
+					}
 				}
 			} else if err := d.conn().QueryRowContext(ctx, query, args...).Scan(id); err != nil {
 				return err
 			}
-			if h, ok := any(row).(AfterCreator); ok {
-				key := *id
-				if err := h.AfterCreate(ctx, d); err != nil {
+			if hooks {
+				var key int64
+				if id != nil {
+					key = *id
+				}
+				if err := afterWrite(ctx, d.callback(*e), row, "create"); err != nil {
 					return err
 				}
-				if *id != key {
+				if id != nil && *id != key {
 					return errors.New("hook changed assigned key")
 				}
 			}
@@ -253,25 +229,15 @@ func (q Query[T]) insertSQL(d DB, n int, exact bool, suffix string) (string, err
 
 // InsertManyWithoutIDs runs operation hooks but rejects models needing per-row callbacks.
 func (q Query[T]) InsertManyWithoutIDs(ctx context.Context, rows []T) error {
-	return q.batch(ctx, rows, "", "")
-}
-
-// UpsertMany targets one unique column on engines supporting explicit targets.
-func (q Query[T]) UpsertMany(ctx context.Context, rows []T, target, update string) error {
-	if q.db.cfg.Dialect == MySQL || target == update || !slices.Contains(q.model.insertColumns(), target) || !q.model.writable(update) {
-		return errors.New("unsupported conflict target")
-	}
-	return q.batch(ctx, rows, target, update)
+	return q.batch(ctx, rows)
 }
 
 // batch keeps all chunks on the selected writer and rolls back partial failures.
-func (q Query[T]) batch(ctx context.Context, rows []T, target, update string) error {
+func (q Query[T]) batch(ctx context.Context, rows []T) error {
 	if err := q.writable(false); err != nil || len(rows) == 0 {
 		return err
 	}
-	_, before := any(&rows[0]).(BeforeCreator)
-	_, after := any(&rows[0]).(AfterCreator)
-	if before || after {
+	if createHooks(&rows[0]) {
 		return errors.New("row hooks require InsertMany")
 	}
 	width := len(q.model.insertColumns())
@@ -283,29 +249,10 @@ func (q Query[T]) batch(ctx context.Context, rows []T, target, update string) er
 			return errors.New("batch requires unset keys")
 		}
 	}
-	op := "create"
-	if target != "" {
-		op = "upsert"
-	}
-	return q.db.run(ctx, q.model.Name, op, true, true, func(ctx context.Context, d DB, e *Event) error {
+	return q.db.run(ctx, q.model.Name, "create", true, true, func(ctx context.Context, d DB, e *Event) error {
 		q, err := q.secure(ctx, d, true)
 		if err != nil {
 			return err
-		}
-		if target != "" && (len(q.rules) > 0 || q.model.Deleted != "") {
-			return ErrScope
-		}
-		suffix := ""
-		if target != "" {
-			a, err := d.quote(target)
-			if err != nil {
-				return err
-			}
-			b, err := d.quote(update)
-			if err != nil {
-				return err
-			}
-			suffix = " ON CONFLICT (" + a + ") DO UPDATE SET " + b + "=excluded." + b
 		}
 		size := min(128, 900/width, len(rows))
 		args := make([]any, size*width)
@@ -313,7 +260,7 @@ func (q Query[T]) batch(ctx context.Context, rows []T, target, update string) er
 		for chunk := range slices.Chunk(rows, size) {
 			if query == "" || len(chunk) != size {
 				var err error
-				query, err = q.insertSQL(d, len(chunk), false, suffix)
+				query, err = q.insertSQL(d, len(chunk), false, "")
 				if err != nil {
 					return err
 				}
@@ -340,4 +287,46 @@ func (q Query[T]) batch(ctx context.Context, rows []T, target, update string) er
 		}
 		return nil
 	})
+}
+
+// executeChange compiles assignments only after all mandatory predicates have been applied.
+func (q Query[T]) executeChange(ctx context.Context, d DB, e *Event, op string, cols []string, values []any) error {
+	name, err := d.table(q.model.Name)
+	if err != nil {
+		return err
+	}
+	var b strings.Builder
+	if op == "delete" && len(cols) == 0 {
+		b.WriteString("DELETE FROM " + name)
+	} else {
+		b.WriteString("UPDATE " + name + " SET ")
+		for i, col := range cols {
+			if q.protected(col) || op == "update" && !q.model.writable(col) || slices.Contains(cols[:i], col) {
+				return errors.New("invalid update column")
+			}
+			id, err := d.quote(col)
+			if err != nil {
+				return err
+			}
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(id + "=")
+			if step, ok := values[i].(increment); ok {
+				b.WriteString(id + "+")
+				values[i] = int64(step)
+			}
+			b.WriteString(d.param(i + 1))
+		}
+	}
+	args, err := q.filtersSQL(ctx, &b, slices.Clip(values))
+	if err != nil {
+		return err
+	}
+	result, err := d.conn().ExecContext(ctx, b.String(), args...)
+	if err != nil {
+		return err
+	}
+	e.Rows, err = result.RowsAffected()
+	return err
 }

@@ -37,7 +37,7 @@ func renderNative(pkg string, models []model) ([]byte, error) {
 		}
 		fmt.Fprintf(&b, "}},func(q native.Bound[%s,%s,%sQuery])%sQuery{return %sQuery{q}})}\n", n, m.Key, n, n, n)
 		for _, u := range m.Updates {
-			fmt.Fprintf(&b, "// Assignments preserves explicit zero values and optional groups.\nfunc(v %s)Assignments()(cols []string,values []any){\n", u.Name)
+			fmt.Fprintf(&b, "// Assignments preserves explicit zero values and optional groups.\nfunc(v %s)Assignments(_ *%s)(cols []string,values []any){\n", u.Name,n)
 			emitAssignments(&b, u)
 			fmt.Fprintln(&b, "return\n}")
 		}
