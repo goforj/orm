@@ -166,13 +166,23 @@ func (q Query[T]) InsertMany(ctx context.Context, rows []T) error {
 			}
 			if hooks {
 				var key int64
+				var assigned []any
 				if id != nil {
 					key = *id
+				} else {
+					assigned, err = q.model.identity(row)
+					if err != nil {
+						return err
+					}
 				}
 				if err := afterWrite(ctx, d.callback(*e), row, "create"); err != nil {
 					return err
 				}
-				if id != nil && *id != key {
+				if id == nil {
+					if err := q.model.checkIdentity(row, assigned); err != nil {
+						return err
+					}
+				} else if *id != key {
 					return errors.New("hook changed assigned key")
 				}
 			}

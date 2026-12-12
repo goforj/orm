@@ -132,11 +132,7 @@ func (q Query[T]) selectSQL(ctx context.Context, d DB, projection string, aggreg
 		if err != nil {
 			return "", nil, err
 		}
-		if q.order == "" {
-			for _, k := range q.model.keys() {
-				q = q.OrderBy(k)
-			}
-		}
+		q = q.stableOrder()
 		b.WriteString(",ROW_NUMBER() OVER (PARTITION BY " + col + " ORDER BY " + q.orderSQL(d) + ") AS __orm_position")
 	}
 	b.WriteString(" FROM ")
@@ -335,4 +331,15 @@ func (q Query[T]) scalar(ctx context.Context, exists bool) (int64, error) {
 // Pluck binds a single projected column using the driver's normal conversions.
 func Pluck[R, T any](ctx context.Context, q querySource[T], column string) ([]R, error) {
 	return Project(ctx, q, []string{column}, func(v *R, dest []any) { dest[0] = v })
+}
+
+// stableOrder breaks ties across page boundaries without reversing explicit key directions.
+func (q Query[T]) stableOrder() Query[T] {
+	parts := strings.Split(q.order, ",")
+	for _, k := range q.model.keys() {
+		if !slices.Contains(parts, k) && !slices.Contains(parts, k+" DESC") {
+			q = q.OrderBy(k)
+		}
+	}
+	return q
 }

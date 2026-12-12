@@ -217,3 +217,17 @@ func TestFanout(t *testing.T) {
 		t.Fatal(totals, err)
 	}
 }
+
+// TestAssignedKeys rejects missing IDs without publishing earlier rows in the same batch.
+func TestAssignedKeys(t *testing.T) {
+	_, db := catalogDB(t)
+	ctx := t.Context()
+	q := catalog.Tag{}.Query(db)
+	tags := []catalog.Tag{{ID: "one", TenantID: 1}, {TenantID: 1}}
+	if err := q.InsertMany(ctx, tags); err == nil {
+		t.Fatal("missing identity")
+	}
+	if n, err := q.Count(ctx); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+}

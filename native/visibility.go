@@ -55,6 +55,17 @@ func (q Query[T]) secure(ctx context.Context, d DB, write bool) (Query[T], error
 
 // validateValues compares the actual bound arguments after before-create hooks.
 func (q Query[T]) validateValues(values []any) error {
+	if q.model.ID == nil && len(q.model.keys()) == 1 {
+		i := slices.Index(q.model.insertColumns(), q.model.keys()[0])
+		if i < 0 {
+			return errors.New("missing assigned key")
+		}
+		key, err := driver.DefaultParameterConverter.ConvertValue(values[i])
+		if err != nil || key == nil || key == "" {
+			return errors.New("invalid assigned key")
+		}
+		values[i] = key
+	}
 	for _, rule := range q.rules {
 		i := slices.Index(q.model.insertColumns(), rule.Column)
 		if i < 0 {

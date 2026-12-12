@@ -159,7 +159,7 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 				linked := join.Query(d).Where(left+" IN ?", ids...)
 				targetQuery := q
 				if limit > 0 {
-					targetQuery = q.OrderBy(right)
+					targetQuery = q.stableOrder()
 				}
 				rows, err := membership(targetQuery, right, linked, joinRight).All(ctx)
 				if err != nil {

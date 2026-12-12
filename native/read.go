@@ -127,11 +127,7 @@ func (q Query[T]) Batches(ctx context.Context, size int, visit func([]T) error) 
 	if q.err != nil {
 		return q.err
 	}
-	if q.order == "" {
-		for _, k := range q.model.keys() {
-			q = q.OrderBy(k)
-		}
-	}
+	q = q.stableOrder()
 	d, err := q.db.pin(ctx, q.model.Name, q.lock)
 	if err != nil {
 		return err
