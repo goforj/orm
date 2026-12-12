@@ -68,6 +68,7 @@ func checkRelatedFilters(t *testing.T, db *gorm.DB) {
 	if rows, err := c.Query(db).WhereHas(c.WithMonitor().Where("name = ?", "B")).All(ctx); err != nil || len(rows) != 1 || rows[0].ID != 3 {
 		t.Fatal("inverse", rows, err)
 	}
+	checkSummaryProjection(t, root, &selects)
 	before := selects
 	counts, err := orm.RelatedCount(ctx, root, failed)
 	if err != nil || !maps.Equal(counts, map[int64]int64{1: 2, 2: 0, 3: 0}) || selects != before+1 {
@@ -139,6 +140,11 @@ func checkRelatedFilters(t *testing.T, db *gorm.DB) {
 		if err := tx.Exec("INSERT INTO checks VALUES(4,3,'down')").Error; err != nil {
 			return err
 		}
+		type result struct{ Failures int64 }
+		pending, err := orm.ProjectWith[result](ctx, m.Query(tx).WhereID(3), failed.Count("Failures"))
+		if err != nil || len(pending) != 1 || pending[0].Failures != 1 {
+			t.Fatal("transaction projection", pending, err)
+		}
 		if counts, err := orm.RelatedCount(ctx, m.Query(tx), failed); err != nil || counts[3] != 1 {
 			t.Fatal("pending count", counts, err)
 		}
@@ -161,5 +167,55 @@ func checkRelatedFilters(t *testing.T, db *gorm.DB) {
 	}
 	if row, err := c.Query(db).With(legacy).First(ctx); err != nil || row.Monitor == nil {
 		t.Fatal("legacy preload", row, err)
+	}
+}
+
+// checkSummaryProjection exercises positional scanning, root pagination and filtered child aggregates.
+func checkSummaryProjection(t *testing.T, root uptime.MonitorQuery, selects *int) {
+	t.Helper()
+	ctx := t.Context()
+	m := uptime.Monitor{}
+	failed := m.WithChecks().Where("status = ?", "down")
+	nested := m.WithChecks(uptime.Check{}.WithNotes().Where("body = ?", "timeout"))
+	type summary struct {
+		Failures int64
+		Name     string
+		HasNotes bool
+	}
+	before := *selects
+	rows, err := orm.ProjectWith[summary](ctx, root.Where("id > ?", 0).OrderByDesc("id").Offset(1).Limit(2), m.WithNotes().Exists("HasNotes"), failed.Count("Failures"))
+	if err != nil || len(rows) != 2 || rows[0] != (summary{Name: "B"}) || rows[1] != (summary{Name: "A", Failures: 2, HasNotes: true}) || *selects != before+1 {
+		t.Fatal(rows, err, *selects-before)
+	}
+	type count struct{ ID, Failures int64 }
+	reported, err := orm.ProjectWith[count](ctx, root.WhereID(1), nested.Count("Failures"))
+	if err != nil || len(reported) != 1 || reported[0] != (count{1, 1}) {
+		t.Fatal(reported, err)
+	}
+	page, err := orm.ProjectWith[count](ctx, root.Limit(0), failed.Count("Failures"))
+	if err != nil || page == nil || len(page) != 0 {
+		t.Fatal(page, err)
+	}
+	before = *selects
+	var missing orm.Load[uptime.Monitor, int64]
+	if _, err := orm.ProjectWith[count](ctx, root, missing.Count("Failures")); err == nil {
+		t.Fatal("nil aggregate path accepted")
+	}
+	if _, err := orm.ProjectWith[count](ctx, root); err == nil {
+		t.Fatal("unmapped result field accepted")
+	}
+	for _, invalid := range []orm.Aggregate[orm.Table[uptime.Monitor, int64], uptime.Monitor]{
+		{}, failed.Count("ID"), failed.Count("unknown"), failed.Count("Failures"), failed.Max("unknown", "Failures"), failed.Sum("", "Failures"), failed.Limit(1).Count("Failures"),
+	} {
+		// The second expression catches repeated destinations even if the first expression is valid.
+		if _, err := orm.ProjectWith[count](ctx, root, invalid, failed.Count("Failures")); err == nil {
+			t.Fatal("invalid projection accepted")
+		}
+	}
+	if _, err := orm.ProjectWith[count](ctx, root.WithChecks(), failed.Count("Failures")); err == nil {
+		t.Fatal("discarded preload")
+	}
+	if *selects != before {
+		t.Fatal("invalid projection executed SQL")
 	}
 }

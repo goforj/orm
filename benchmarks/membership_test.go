@@ -352,3 +352,45 @@ func TestDuplicateMembershipTarget(t *testing.T) {
 		t.Fatal(rows, err)
 	}
 }
+
+// BenchmarkOwnerReport compares one projected page with attaching the same filtered counts in Go.
+func BenchmarkOwnerReport(b *testing.B) {
+	type identity struct{ ID int64 }
+	type result struct{ ID, Matches int64 }
+	for _, d := range databaseDialects() {
+		for _, mode := range []string{"map", "project"} {
+			b.Run(d.Name()+"/"+mode, func(b *testing.B) {
+				db, c := membershipFixture(b, d, false, true)
+				ctx := b.Context()
+				read := func() ([]result, error) {
+					q := openOwners(db).OrderBy("id")
+					path := withTags().Where("name = ?", "tag3")
+					if mode == "project" {
+						return orm.ProjectWith[result](ctx, q, path.Count("Matches"))
+					}
+					owners, err := orm.Project[identity](ctx, q)
+					if err != nil {
+						return nil, err
+					}
+					counts, err := orm.RelatedCount(ctx, q, path)
+					if err != nil {
+						return nil, err
+					}
+					rows := make([]result, len(owners))
+					for i, row := range owners {
+						rows[i] = result{row.ID, counts[row.ID]}
+					}
+					return rows, nil
+				}
+				b.ReportAllocs()
+				for b.Loop() {
+					rows, err := read()
+					if err != nil || len(rows) != ownerCount || rows[0] != (result{1, 1}) || rows[ownerCount-1] != (result{ownerCount, 0}) {
+						b.Fatal("owner report", len(rows), err)
+					}
+				}
+				b.ReportMetric(float64(c.reads)/float64(b.N), "queries/op")
+			})
+		}
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -20,6 +21,12 @@ func (q Reader[M, K]) reader() Reader[M, K] { return q }
 
 // Project reads the mapped columns named by the exported fields of a result struct.
 func Project[T, M any, K comparable](ctx context.Context, source projectionSource[M, K]) ([]T, error) {
+	return ProjectWith[T](ctx, source)
+}
+
+// ProjectWith selects root columns and relationship aggregates into one result struct per row.
+// Name each aggregate destination by its exported Go field. Root columns cannot be replaced.
+func ProjectWith[T, M any, K comparable](ctx context.Context, source projectionSource[M, K], aggregates ...Aggregate[Table[M, K], M]) ([]T, error) {
 	q := source.reader()
 	if reflect.TypeFor[T]().Kind() != reflect.Struct {
 		return nil, errors.New("orm: Project requires a struct result")
@@ -36,22 +43,18 @@ func Project[T, M any, K comparable](ctx context.Context, source projectionSourc
 		return nil, errors.New("orm: projection result must contain only scalar columns")
 	}
 	fields := projectionFields(stmt.Schema)
-	columns := make([]clause.Column, len(fields))
-	if len(columns) == 0 {
+	if len(fields) == 0 {
 		return nil, errors.New("orm: projection has no columns")
 	}
-	for i, field := range fields {
-		name := field.DBName
-		columns[i] = clause.Column{Name: name}
-		if !q.layout.hasColumn(name) {
-			return nil, fmt.Errorf("orm: unknown projection column %q", name)
-		}
+	selection, err := projectionSelect(q, fields, aggregates)
+	if err != nil {
+		return nil, err
 	}
 	db, err = ordered(q.page(db), q.layout, q.key.name, q.order)
 	if err != nil {
 		return nil, err
 	}
-	query := db.Clauses(clause.Select{Columns: columns})
+	query := db.Clauses(selection)
 	dest := make([]any, len(fields))
 	return scanRows(query, []T{}, func(rows *sql.Rows, row *T) error {
 		value := reflect.ValueOf(row).Elem()
@@ -60,6 +63,46 @@ func Project[T, M any, K comparable](ctx context.Context, source projectionSourc
 		}
 		return rows.Scan(dest...)
 	})
+}
+
+// projectionSelect keeps plain projections on the existing column-only path.
+func projectionSelect[M any, K comparable](q Reader[M, K], fields []*schema.Field, aggregates []Aggregate[Table[M, K], M]) (clause.Select, error) {
+	columns := make([]clause.Column, len(fields))
+	var exprs []clause.Expression
+	if len(aggregates) > 0 {
+		exprs = make([]clause.Expression, len(fields))
+		for _, agg := range aggregates {
+			i := slices.IndexFunc(fields, func(f *schema.Field) bool { return f.Name == agg.field })
+			if i < 0 {
+				return clause.Select{}, fmt.Errorf("orm: unknown aggregate field %q", agg.field)
+			}
+			if exprs[i] != nil || q.layout.hasColumn(fields[i].DBName) {
+				return clause.Select{}, fmt.Errorf("orm: aggregate field %q already selected", agg.field)
+			}
+			scalar, err := relatedScalar(q, agg.path, agg.function, agg.column)
+			if err != nil {
+				return clause.Select{}, err
+			}
+			exprs[i] = scalar
+		}
+	}
+	for i, field := range fields {
+		if exprs != nil && exprs[i] != nil {
+			continue
+		}
+		name := field.DBName
+		if !q.layout.hasColumn(name) {
+			return clause.Select{}, fmt.Errorf("orm: unknown projection column %q", name)
+		}
+		columns[i] = clause.Column{Name: name}
+		if exprs != nil {
+			exprs[i] = clause.Select{Columns: columns[i : i+1]}
+		}
+	}
+	if exprs != nil {
+		return clause.Select{Expression: clause.CommaExpression{Exprs: exprs}}, nil
+	}
+	return clause.Select{Columns: columns}, nil
 }
 
 // projectionFields reuses GORM's field order when every field maps to a distinct column.

@@ -212,7 +212,28 @@ The page includes full check histories. The report groups enabled monitors by ow
 
 ### Summarize related records
 
-Count failed checks for a page of monitors without loading check histories.
+Use `ProjectWith` to return a page of monitors and their summaries in one statement. Only the result struct needs the extra fields.
+
+```go
+type Summary struct {
+    ID       int64
+    Name     string
+    Failures int64
+    HasNotes bool
+}
+
+monitor := Monitor{}
+page := monitor.Query(db).OrderBy("name").Limit(20)
+failed := monitor.WithChecks().Where("status = ?", "down")
+rows, err := orm.ProjectWith[Summary](ctx, page,
+    failed.Count("Failures"),
+    monitor.WithNotes().Exists("HasNotes"),
+)
+```
+
+The last argument of each calculation names an exported Go result field. Sync does not generate these fields. The ORM checks the names before executing SQL. Each calculation adds a correlated subquery. `Count` and `Exists` return zero and false for empty groups. For `Sum`, `Avg`, `Min` and `Max`, pass the mapped child column first, as in `failed.Max("id", "LatestID")`, and use a nullable field such as `LatestID *int64`. MySQL cannot read the same temporary table twice in one statement.
+
+When only a lookup by monitor ID is needed, return counts directly.
 
 ```go
 monitor := Monitor{}
