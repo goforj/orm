@@ -1,47 +1,49 @@
 # Native backend measurements
 
-The native runtime used fewer bytes and allocations per operation than the current GoForj backend in all 30 common cases. Latency varied. PostgreSQL exact batches and concurrent MySQL lookups are reasons to benchmark before switching. These are local measurements, not a production capacity estimate.
+Native used fewer bytes and allocations than GoForj on GORM in all 30 cases and fewer than direct GORM in 28. Median latency was lower in 24 cases against GoForj on GORM and 25 against direct GORM. Server timing varied widely. Native beat direct GORM in at least five of six samples in 12 cases. Direct GORM had lower median latency for 32-row bulk inserts on all three engines. The native path retrieves exact generated keys. Check the guarantees your application needs before choosing a batch strategy.
 
 ## Method
 
-The existing backend was GoForj at `8fe5f29` with GORM v1.31.2. The native measurements used generated dashboard bindings during development of this branch. The host was an Apple M4 Max running Go 1.27.5 with four Go CPUs. SQLite ran in process. PostgreSQL 16 and MySQL 8.4 ran in disposable containers. The same driver and schema served all four clients on each engine. The common benchmark includes query construction and excludes setup and commit of the caller transaction.
+The comparison used the root GoForj runtime and GORM v1.31.2 from this checkout. The native client used generated dashboard bindings. The common insert cases do not request a full row reload. The host was an Apple M4 Max running Go 1.27.5 with four Go CPUs. SQLite ran in process. PostgreSQL 16 and MySQL 8.4 ran in disposable containers. The same driver and schema served all four clients on each engine. The common benchmark includes query construction and excludes setup and commit of the caller transaction.
 
-Each cell below gives median microseconds per operation from five samples of 96 operations. The last columns compare bytes and allocations per operation for GoForj on GORM and native. The [complete samples summary](measurements.csv) includes all four clients, byte counts, allocations and latency ranges. The SQL control is hand-written for the workload. It does not implement a general ORM.
+The first four numeric columns show median microseconds per operation from six samples of 96 operations, alternating the client order in forward and reverse pairs. The last columns compare bytes and allocations per operation for GoForj on GORM and native. The [measurements](measurements.csv) include all six timing samples per client. Compare samples at the same position within a workload. For example, native MySQL select32 ranged from 111 to 1,070 microseconds. These counts describe this run and do not establish statistical significance. The SQL control is hand-written for the workload. It does not implement a general ORM.
 
 | Engine | Operation | SQL | GORM | GoForj | Native | Bytes, GoForj / native | Allocs, GoForj / native |
 |---|---|---:|---:|---:|---:|---:|---:|
-| SQLite | select1 | 11.5 | 16.1 | 12.3 | 12.6 | 5,330 / 1,825 | 79 / 51 |
-| SQLite | select32 | 30.5 | 56.4 | 33.9 | 29.8 | 10,432 / 7,010 | 290 / 262 |
-| SQLite | filtered32 | 34.3 | 61.9 | 42.1 | 39.4 | 11,221 / 7,227 | 309 / 271 |
-| SQLite | preload32 | 144.7 | 211.4 | 144.6 | 120.3 | 51,529 / 38,989 | 747 / 635 |
-| SQLite | nested32 | 627.2 | 1,062.7 | 846.4 | 473.6 | 142,811 / 100,911 | 2,399 / 2,124 |
-| SQLite | insert1 | 17.0 | 16.5 | 15.3 | 12.1 | 6,567 / 1,975 | 98 / 46 |
-| SQLite | insert32_loop | 353.9 | 479.2 | 529.9 | 548.4 | 209,824 / 63,081 | 3,183 / 1,513 |
-| SQLite | insert32_bulk | 71.8 | 85.3 | 519.6 | 410.4 | 174,512 / 42,409 | 2,720 / 990 |
-| SQLite | update1 | 6.7 | 11.6 | 10.7 | 20.0 | 4,587 / 984 | 70 / 28 |
-| SQLite | update32 | 16.0 | 17.5 | 19.5 | 16.5 | 4,595 / 982 | 70 / 28 |
-| PostgreSQL | select1 | 93.7 | 100.5 | 98.0 | 101.6 | 5,909 / 2,394 | 85 / 57 |
-| PostgreSQL | select32 | 116.4 | 134.5 | 118.2 | 105.5 | 10,834 / 7,279 | 237 / 205 |
-| PostgreSQL | filtered32 | 117.0 | 105.9 | 96.9 | 103.6 | 11,640 / 7,511 | 255 / 215 |
-| PostgreSQL | preload32 | 279.3 | 345.5 | 285.6 | 259.3 | 52,594 / 39,967 | 602 / 488 |
-| PostgreSQL | nested32 | 559.3 | 768.9 | 599.0 | 555.0 | 153,519 / 110,294 | 1,886 / 1,609 |
-| PostgreSQL | insert1 | 91.3 | 96.0 | 96.3 | 96.1 | 6,942 / 2,355 | 92 / 42 |
-| PostgreSQL | insert32_loop | 2,917.2 | 3,060.9 | 3,061.9 | 2,916.7 | 222,281 / 75,032 | 2,975 / 1,374 |
-| PostgreSQL | insert32_bulk | 136.8 | 153.4 | 384.7 | 444.7 | 48,643 / 39,075 | 531 / 229 |
-| PostgreSQL | update1 | 98.6 | 103.7 | 101.4 | 99.6 | 4,752 / 1,155 | 68 / 26 |
-| PostgreSQL | update32 | 147.5 | 155.7 | 156.3 | 153.3 | 4,758 / 1,155 | 68 / 26 |
-| MySQL | select1 | 184.5 | 207.2 | 193.0 | 197.7 | 5,562 / 2,054 | 79 / 51 |
-| MySQL | select32 | 729.8 | 224.2 | 178.6 | 116.8 | 11,009 / 7,255 | 232 / 196 |
-| MySQL | filtered32 | 220.7 | 234.3 | 227.2 | 208.6 | 11,768 / 7,653 | 249 / 209 |
-| MySQL | preload32 | 506.3 | 593.8 | 535.4 | 423.0 | 54,975 / 42,176 | 595 / 477 |
-| MySQL | nested32 | 998.7 | 1,209.6 | 1,040.9 | 1,003.6 | 154,122 / 111,628 | 1,866 / 1,590 |
-| MySQL | insert1 | 137.4 | 158.4 | 343.9 | 146.8 | 5,843 / 1,383 | 70 / 28 |
-| MySQL | insert32_loop | 7,132.6 | 5,743.7 | 5,793.8 | 5,701.6 | 186,728 / 44,075 | 2,271 / 896 |
-| MySQL | insert32_bulk | 450.1 | 271.1 | 3,090.9 | 2,957.7 | 143,622 / 20,199 | 1,721 / 327 |
-| MySQL | update1 | 156.3 | 174.2 | 175.8 | 194.6 | 4,680 / 1,072 | 68 / 26 |
-| MySQL | update32 | 253.9 | 246.1 | 271.2 | 222.2 | 4,689 / 1,071 | 68 / 26 |
+| SQLite | select1 | 13.8 | 16.3 | 14.2 | 12.9 | 5,317 / 1,550 | 79 / 38 |
+| SQLite | select32 | 31.7 | 42.4 | 31.9 | 28.8 | 10,463 / 6,848 | 290 / 253 |
+| SQLite | filtered32 | 41.5 | 52.8 | 40.4 | 33.3 | 11,974 / 8,258 | 311 / 261 |
+| SQLite | preload32 | 132.1 | 226.5 | 144.7 | 115.8 | 51,496 / 29,530 | 746 / 611 |
+| SQLite | nested32 | 691.3 | 866.5 | 641.9 | 442.1 | 142,968 / 86,468 | 2,400 / 2,087 |
+| SQLite | insert1 | 7.4 | 11.0 | 18.5 | 8.1 | 6,614 / 1,799 | 98 / 39 |
+| SQLite | insert32_loop | 212.2 | 539.9 | 641.9 | 231.3 | 210,298 / 57,996 | 3,184 / 1,280 |
+| SQLite | insert32_bulk | 68.4 | 86.2 | 474.0 | 125.9 | 174,538 / 28,169 | 2,720 / 700 |
+| SQLite | update1 | 4.0 | 7.1 | 12.2 | 4.7 | 4,589 / 1,482 | 70 / 30 |
+| SQLite | update32 | 10.1 | 14.0 | 19.3 | 10.8 | 4,588 / 1,481 | 70 / 30 |
+| PostgreSQL | select1 | 220.1 | 230.7 | 235.7 | 197.3 | 5,928 / 2,154 | 85 / 44 |
+| PostgreSQL | select32 | 267.8 | 786.5 | 196.5 | 263.2 | 10,840 / 7,102 | 237 / 196 |
+| PostgreSQL | filtered32 | 210.3 | 271.3 | 270.0 | 517.8 | 11,750 / 7,871 | 255 / 203 |
+| PostgreSQL | preload32 | 1,042.4 | 731.0 | 743.5 | 691.8 | 52,564 / 36,980 | 601 / 465 |
+| PostgreSQL | nested32 | 1,268.1 | 1,201.8 | 1,242.8 | 1,316.7 | 153,733 / 102,307 | 1,886 / 1,571 |
+| PostgreSQL | insert1 | 172.5 | 386.6 | 310.1 | 242.2 | 6,960 / 2,238 | 92 / 35 |
+| PostgreSQL | insert32_loop | 9,811.4 | 8,393.3 | 8,393.1 | 8,334.7 | 222,556 / 71,374 | 2,976 / 1,151 |
+| PostgreSQL | insert32_bulk | 700.7 | 236.5 | 754.8 | 1,318.9 | 48,839 / 36,062 | 532 / 161 |
+| PostgreSQL | update1 | 302.0 | 288.8 | 370.2 | 222.4 | 4,758 / 1,650 | 68 / 28 |
+| PostgreSQL | update32 | 761.6 | 735.1 | 332.3 | 266.8 | 4,764 / 1,651 | 68 / 28 |
+| MySQL | select1 | 1,090.5 | 671.0 | 517.4 | 346.8 | 5,572 / 1,813 | 79 / 38 |
+| MySQL | select32 | 1,229.6 | 607.9 | 1,105.6 | 156.5 | 10,978 / 7,112 | 231 / 187 |
+| MySQL | filtered32 | 962.3 | 866.3 | 465.5 | 774.1 | 11,881 / 8,030 | 250 / 198 |
+| MySQL | preload32 | 2,451.8 | 3,032.1 | 1,796.1 | 1,960.2 | 54,920 / 39,198 | 594 / 454 |
+| MySQL | nested32 | 2,875.4 | 4,273.7 | 3,233.6 | 3,071.0 | 154,140 / 89,892 | 1,866 / 1,551 |
+| MySQL | insert1 | 862.5 | 882.8 | 931.5 | 459.6 | 5,840 / 1,249 | 70 / 21 |
+| MySQL | insert32_loop | 24,696.7 | 35,176.4 | 29,285.4 | 28,994.4 | 186,703 / 39,984 | 2,271 / 672 |
+| MySQL | insert32_bulk | 2,523.2 | 1,884.5 | 15,735.7 | 15,359.1 | 143,622 / 20,064 | 1,721 / 319 |
+| MySQL | update1 | 742.8 | 851.2 | 939.2 | 398.8 | 4,680 / 1,570 | 68 / 28 |
+| MySQL | update32 | 994.0 | 780.4 | 1,498.0 | 337.4 | 4,692 / 1,569 | 68 / 28 |
 
 ## Longer comparisons
+
+These earlier experiments compare specific revisions and configurations. The refreshed table above uses a separate measurement window.
 
 Six alternating pairs per server used 160 operations per sample. Separate diagnostic builds changed one variable at a time. These runs used different measurement windows from the table.
 
@@ -120,11 +122,11 @@ go -C native/integration test -run '^$' -bench '^BenchmarkNativeBatches$' -cpu=4
 
 ### Scalar key binding
 
-After the main comparison, the generator stopped emitting a key adapter for scalar IDs. A follow-up SQLite run compared two native binaries against the same benchmark fixture, using commit `0908b50` as the baseline. Eight samples per binary alternated in ABBA order with Go 1.27.5, four CPUs and 400 ms per case. The median `select1` allocation count fell from 51 to 49 per lookup. Counts held at 28 for `update1`, 47 for `insert1`, 971 for `insert32_bulk` and 2,133 for `nested32`. The original table retains its measured values. The update case measures a filtered set update. MySQL's additional locking read for `UpdateOne` is outside this comparison.
+An earlier generator revision stopped emitting a key adapter for scalar IDs. A follow-up SQLite run compared two native binaries against the same benchmark fixture, using commit `0908b50` as the baseline. Eight samples per binary alternated in ABBA order with Go 1.27.5, four CPUs and 400 ms per case. The median `select1` allocation count fell from 51 to 49 per lookup. Counts held at 28 for `update1`, 47 for `insert1`, 971 for `insert32_bulk` and 2,133 for `nested32`. The update case measures a filtered set update. MySQL's additional locking read for `UpdateOne` is outside this comparison.
 
 ### Compiler and batch follow-up
 
-The next pass used `c1d6d97` as the baseline. The same machine ran the two native benchmark binaries in alternating order. The SQLite results use four 350 ms samples per binary. PostgreSQL used eight samples per binary with 1,024 iterations for 32 rows and 24 iterations for ingestion. Times are medians. The main comparison above retains the original measurements.
+The next pass used `c1d6d97` as the baseline. The same machine ran the two native benchmark binaries in alternating order. The SQLite results use four 350 ms samples per binary. PostgreSQL used eight samples per binary with 1,024 iterations for 32 rows and 24 iterations for ingestion. Times are medians.
 
 | Workload | Previous time | New time | Allocations before / after |
 |---|---:|---:|---:|
@@ -259,12 +261,12 @@ Two stripped SQLite programs opened one pool and looked up one monitor. The nati
 
 ## Reproduce the main comparisons
 
-Run these commands at the repository root. Replace the SQLite invocation with `./scripts/test-postgres` or `./scripts/test-mysql` and a final `./benchmarks` package argument for the server cases. See the [benchmark suite](../benchmarks/README.md) for the workload definitions.
+Run these commands at the repository root. For alternating samples, select one client at a time with a benchmark filter such as `^BenchmarkDatabase$/^db=sqlite$/^op=.*/^api=native$` and use a count of one. Run SQL, GORM, GoForj and native, then reverse the order. Repeat with GORM, SQL, native and GoForj, then with GoForj, native, GORM and SQL. Reverse each order for its second pass. Replace the SQLite invocation with `./scripts/test-postgres` or `./scripts/test-mysql` and a final `./benchmarks` package argument for the server cases. See the [benchmark suite](../benchmarks/README.md) for the workload definitions.
 
 ```sh
-go -C benchmarks test -run '^$' -bench '^BenchmarkDatabase$' -benchmem -cpu=4 -count=5 -benchtime=96x .
+go -C benchmarks test -run '^$' -bench '^BenchmarkDatabase$' -benchmem -cpu=4 -count=6 -benchtime=96x .
 go -C benchmarks test -run '^$' -bench '^BenchmarkConcurrentLookup$' -benchmem -cpu=4 -count=5 -benchtime=4096x .
 go -C benchmarks test -run '^$' -bench '^BenchmarkMonitorTraffic$/sqlite/.*/8w-4c' -benchmem -cpu=4 -count=3 -benchtime=1024x .
 go -C benchmarks test -run '^$' -bench '^Benchmark(AtomicIngestion|NativeSession)$' -benchmem -cpu=4 -count=3 -benchtime=4x .
-./scripts/test-postgres -run '^$' -bench '^BenchmarkDatabase$/db=postgres' -benchmem -cpu=4 -count=5 -benchtime=96x ./benchmarks
+./scripts/test-postgres -run '^$' -bench '^BenchmarkDatabase$/db=postgres' -benchmem -cpu=4 -count=6 -benchtime=96x ./benchmarks
 ```
