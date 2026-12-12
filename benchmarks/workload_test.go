@@ -202,11 +202,7 @@ func newWorkloadClient(ctx context.Context, db *gorm.DB, p *workloadPool, name, 
 			},
 		}
 	default:
-		query := orm.PrepareQuery[counterQuery](func(db *gorm.DB) orm.Table[counterRow, string] {
-			t := orm.Model(db, name, "id", func(r *counterRow) *string { return &r.ID })
-			orm.Field(t, "hits", func(r *counterRow) *int64 { return &r.Hits })
-			return t
-		})
+		query := prepareCounter(name)
 		var plan counterQuery
 		return workloadClient{
 			setup: func() {
@@ -223,6 +219,15 @@ func newWorkloadClient(ctx context.Context, db *gorm.DB, p *workloadPool, name, 
 			insert: func(rows []counterRow) error { return query(db).InsertManyWithoutIDs(ctx, rows) },
 		}
 	}
+}
+
+// prepareCounter shares the assigned key and counter mapping between concurrent workloads.
+func prepareCounter(name string) func(*gorm.DB) counterQuery {
+	return orm.PrepareQuery[counterQuery](func(db *gorm.DB) orm.Table[counterRow, string] {
+		t := orm.Model(db, name, "id", func(r *counterRow) *string { return &r.ID })
+		orm.Field(t, "hits", func(r *counterRow) *int64 { return &r.Hits })
+		return t
+	})
 }
 
 // importRows builds a fresh batch with unique assigned keys for each committed import.
