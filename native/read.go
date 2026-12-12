@@ -139,48 +139,6 @@ func (q Query[T]) each(ctx context.Context, scratch *T, visit func(*T) (bool, er
 	})
 }
 
-// Batches releases each page's connection before calling application code.
-// Use a stable unique order and a consistent transaction if rows may change.
-func (q Query[T]) Batches(ctx context.Context, size int, visit func([]T) error) error {
-	if size <= 0 {
-		return errors.New("positive batch size required")
-	}
-	if q.err != nil {
-		return q.err
-	}
-	q = q.stableOrder()
-	d, err := q.db.pin(ctx, q.model.Name, q.lock)
-	if err != nil {
-		return err
-	}
-	q.db = d
-	remaining := q.limit
-	for remaining != 0 {
-		n := size
-		if remaining > 0 {
-			n = min(n, remaining)
-		}
-		rows, err := q.Limit(n).All(ctx)
-		if err != nil {
-			return err
-		}
-		if len(rows) == 0 {
-			return nil
-		}
-		if err := visit(rows); err != nil {
-			return err
-		}
-		if len(rows) < n {
-			return nil
-		}
-		q.offset += len(rows)
-		if remaining > 0 {
-			remaining -= len(rows)
-		}
-	}
-	return nil
-}
-
 // Aggregate returns nil for a group with no non-null values. The driver checks the result type.
 func Aggregate[R, T any](ctx context.Context, source querySource[T], function, column string) (*R, error) {
 	q := source.queryHandle()

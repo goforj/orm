@@ -242,11 +242,11 @@ func Project[R, T any](ctx context.Context, source querySource[T], cols []string
 			return nil, errors.New("unknown projection")
 		}
 	}
-	return read(ctx, q, cols, bind, nil, nil)
+	return read(ctx, q, cols, bind, nil, nil, nil)
 }
 
 // read closes the cursor before invoking child loaders on a single connection.
-func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R, []any), loads []Load[R], calculations []Calculation[T]) ([]R, error) {
+func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R, []any), loads []Load[R], calculations []Calculation[T], page *readWindow[R]) ([]R, error) {
 	if q.err != nil {
 		return nil, q.err
 	}
@@ -268,6 +268,13 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 		result = make([]R, 0, max(q.hint, min(256, q.limit)))
 		dest := make([]any, len(cols)+len(calculations))
 		for rows.Next() {
+			if page != nil && page.detectMore && len(result) == q.limit-1 {
+				page.more = true
+				if err := rows.Close(); err != nil {
+					return err
+				}
+				break
+			}
 			var zero R
 			result = append(result, zero)
 			bind(&result[len(result)-1], dest)
@@ -277,6 +284,11 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 		}
 		if err := rows.Err(); err != nil {
 			return err
+		}
+		if page != nil && page.advance != nil && len(result) > 0 && len(result) == q.limit {
+			if err := page.advance(&result[len(result)-1]); err != nil {
+				return err
+			}
 		}
 		e.Rows = int64(len(result))
 		if len(result) > 0 {
@@ -303,7 +315,7 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 
 // All returns a fully attached page or a single error.
 func (q Query[T]) All(ctx context.Context) ([]T, error) {
-	return read(ctx, q, q.model.Columns, q.model.Bind, q.loads, nil)
+	return read(ctx, q, q.model.Columns, q.model.Bind, q.loads, nil, nil)
 }
 
 // First preserves an explicit zero limit.

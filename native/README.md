@@ -116,7 +116,33 @@ err = active.WithChecks().Batches(ctx, 100, consumePage)
 text, parameterCount, err := active.Limit(20).Inspect(ctx)
 ```
 
-`Each` holds a cursor through the callback. Avoid nested queries on the same connection. Use `Batches` for eager loads or callbacks that need the pool. It uses ordered offsets. Choose transaction isolation for a consistent multi-query snapshot. `Inspect` returns parameterized root SQL and a count. Mapped identifiers, bound comparisons, grouped OR, sets and numeric deltas cover common operations. For other SQL use an application-owned statement, sqlc, or `DB.Raw` on a trusted unscoped writer. Raw SQL cannot infer model visibility rules.
+`Each` holds a cursor through the callback. Avoid nested queries on the same connection. Use `Batches` for eager loads or callbacks that need the pool. It applies the offset once and records the last sort values before hooks and callbacks run. You can delete the rows you just processed without skipping the next batch. Use a transaction with suitable isolation if other writers can change the result set.
+
+`Inspect` returns parameterized root SQL and a count. Mapped identifiers, bound comparisons, grouped OR, sets and numeric deltas cover common operations. For other SQL use an application-owned statement, sqlc, or `DB.Raw` on a trusted unscoped writer. Raw SQL cannot infer model visibility rules.
+
+### Resume a page
+
+Use `PageAfter` to fetch a page and find out whether more rows exist. Start with a positive limit and no offset. For the next page, pass the last monitor from the previous page with its sort fields unchanged.
+
+```go
+page := active.OrderByDesc("name").WithChecks().Limit(25)
+var last *dashboard.Monitor
+for {
+	monitors, more, err := page.PageAfter(ctx, last)
+	if err != nil {
+		return err
+	}
+	if more {
+		cursor := monitors[len(monitors)-1]
+		last = &cursor
+	}
+	if err := consumePage(monitors); err != nil || !more {
+		return err
+	}
+}
+```
+
+The query orders equal names by primary key. It reads one extra row to detect another page. Only the visible rows load relationships and run model hooks. Use `page.AllAfter(ctx, last)` when you only need the rows. It respects the same limit. Keep the filters, ordering and database consistent between calls. The cursor predicate uses extra bind parameters for sort values. [Pagination tests](integration/cursor_test.go) cover nullable sort values, compound keys and changes between batches.
 
 ## Write records
 

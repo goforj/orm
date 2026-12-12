@@ -110,6 +110,14 @@ go -C native/integration test -run '^$' -bench '^BenchmarkOwnerPages$/sqlite/' -
 ./scripts/test-mysql -run '^$' -bench '^BenchmarkOwnerPages$/mysql/' -cpu=4 -benchtime=224x ./native/integration
 ```
 
+### Walking a filtered result set
+
+[BenchmarkNativeBatches](integration/cursor_test.go) scans 8,192 SQLite rows in pages of 32, ordered by primary key. The offset loop issued a fresh query with the number of rows already visited. `Batches` sought past the previous key. Median traversal time fell from 10.23 ms to 4.37 ms. Allocated bytes rose from 1,291,076 to 1,443,945 per traversal. The comparison used six alternating samples per method with 28 traversals per sample.
+
+```sh
+go -C native/integration test -run '^$' -bench '^BenchmarkNativeBatches$' -cpu=4 -benchtime=28x .
+```
+
 ### Scalar key binding
 
 After the main comparison, the generator stopped emitting a key adapter for scalar IDs. A follow-up SQLite run compared two native binaries against the same benchmark fixture, using commit `0908b50` as the baseline. Eight samples per binary alternated in ABBA order with Go 1.27.5, four CPUs and 400 ms per case. The median `select1` allocation count fell from 51 to 49 per lookup. Counts held at 28 for `update1`, 47 for `insert1`, 971 for `insert32_bulk` and 2,133 for `nested32`. The original table retains its measured values. The update case measures a filtered set update. MySQL's additional locking read for `UpdateOne` is outside this comparison.

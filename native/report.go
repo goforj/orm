@@ -189,5 +189,5 @@ func ProjectWith[R, T any](ctx context.Context, source querySource[T], calculati
 		for i, field := range indexes {
 			dest[i] = v.Field(field).Addr().Interface()
 		}
-	}, nil, calculations)
+	}, nil, calculations, nil)
 }
