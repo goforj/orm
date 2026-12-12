@@ -1,6 +1,7 @@
 package orm
 
 import (
+	"database/sql"
 	"math"
 	"slices"
 	"testing"
@@ -208,4 +209,29 @@ func FuzzPageCapacity(f *testing.F) {
 			t.Fatal("ceiling", limit, n, stop)
 		}
 	})
+}
+
+// TestScanRowsCursorError forces a driver error after a successful scan to detect partial results.
+func TestScanRowsCursorError(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	scanned := 0
+	query := db.Raw("SELECT 1 UNION ALL SELECT abs(-9223372036854775808)")
+	result, err := scanRows(query, []int64{}, func(rows *sql.Rows, row *int64) error {
+		scanned++
+		return rows.Scan(row)
+	})
+	if err == nil || scanned != 1 || result != nil {
+		t.Fatal("late cursor failure", scanned, result, err)
+	}
+	if pool.Stats().InUse != 0 {
+		t.Fatal("cursor retained its connection")
+	}
 }

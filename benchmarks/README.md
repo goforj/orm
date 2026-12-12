@@ -32,6 +32,12 @@ go test -run TestScanPages -bench BenchmarkScan -benchmem -benchtime=10x -count=
 
 Divide `allocs/op` by `rows/op` for allocations per row. The SQL reader reuses query text and reserves the full page up front. Both ORMs build a fresh query and manage their own result capacity. Each fixture has exactly one page of rows, so a full reservation fits this workload. In an application, a large limit can return only a few rows.
 
+Use `BenchmarkProjection` to compare GoForj result shapes on the same table. It reads one column with `Values`, three or 33 columns with `Project`, and all 33 columns with the model query. Each case reads 1, 32 or 1,000 rows in one statement.
+
+```sh
+go test -run TestProjectedPages -bench BenchmarkProjection -benchmem -benchtime=100x -count=4 -cpu=1 ./benchmarks
+```
+
 ## Recursive reads
 
 `BenchmarkTree` follows two, three and five child edges from 17 roots. Each parent has two children. The fixture includes an extra level so the test can detect reads beyond the requested depth.
