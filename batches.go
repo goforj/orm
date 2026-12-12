@@ -138,11 +138,11 @@ func (q Query[M, K, Q]) afterRow(row *M) (Predicate[M], error) {
 	terms := q.layout.stableOrder(q.key.name, q.order)
 	var prefix, branches []clause.Expression
 	for _, term := range terms {
-		idx := slices.IndexFunc(q.layout.cols, func(c columnMap[M]) bool { return c.name == term.Column.Name })
-		if idx < 0 {
+		c := q.layout.column(term.Column.Name)
+		if c == nil {
 			return Predicate[M]{}, fmt.Errorf("orm: unknown cursor column %q", term.Column.Name)
 		}
-		value, err := driver.DefaultParameterConverter.ConvertValue(q.layout.cols[idx].value(row))
+		value, err := driver.DefaultParameterConverter.ConvertValue(c.value(row))
 		if err != nil {
 			return Predicate[M]{}, err
 		}
@@ -151,7 +151,7 @@ func (q Query[M, K, Q]) afterRow(row *M) (Predicate[M], error) {
 			value = bytes.Clone(b)
 		}
 		// Primary keys cannot be NULL, so their seek can use a single index range.
-		nullsLast := !q.primaryColumn(term.Column.Name) && ((q.layout.db.Dialector.Name() == "postgres") != term.Desc)
+		nullsLast := !q.primaryColumn(term.Column.Name) && (isPostgres(q.layout.db) != term.Desc)
 		next := afterValue(term, value, nullsLast)
 		if next != nil {
 			branches = append(branches, clause.And(append(slices.Clip(prefix), next)...))
