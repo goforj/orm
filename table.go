@@ -811,16 +811,24 @@ func batchSize(parametersPerRow int) int {
 func (t Table[M, K]) insertBatch(tx *gorm.DB, rows []M, requireAll bool) error {
 	assigned := t.layout.compound != nil || assignedKey[K]()
 	size := batchSize(len(t.layout.cols))
+	width := 0
+	for _, c := range t.layout.cols {
+		if c.behavior != generatedColumn && (assigned || c.name != t.key.name) {
+			width++
+		}
+	}
 	// DEFAULT VALUES creates one row even when GORM receives a slice of empty maps.
-	if !assigned && !slices.ContainsFunc(t.layout.cols, func(c columnMap[M]) bool {
-		return c.name != t.key.name && c.behavior != generatedColumn
-	}) {
+	if !assigned && width == 0 {
 		size = 1
+	}
+	// GORM adds @id to maps on drivers that return LastInsertId.
+	if !assigned && !isPostgres(tx) {
+		width++
 	}
 	for batch := range slices.Chunk(rows, size) {
 		values := make([]map[string]any, len(batch))
 		for i := range batch {
-			values[i] = t.recordValues(&batch[i])
+			values[i] = t.recordMap(&batch[i], width)
 			if assigned {
 				t.includeKey(values[i], &batch[i])
 			}
@@ -850,7 +858,12 @@ func batchStatement(stmt *gorm.DB, values []map[string]any) *gorm.DB {
 
 // recordValues projects persisted scalar fields, excluding the primary key and related models.
 func (t Table[M, K]) recordValues(row *M) map[string]any {
-	values := make(map[string]any, len(t.layout.cols))
+	return t.recordMap(row, len(t.layout.cols))
+}
+
+// recordMap gives each row independent storage that callbacks can keep after the batch.
+func (t Table[M, K]) recordMap(row *M, width int) map[string]any {
+	values := make(map[string]any, width)
 	for _, c := range t.layout.cols {
 		if !t.primaryColumn(c.name) && c.behavior != generatedColumn {
 			values[c.name] = c.insertValue(row)
