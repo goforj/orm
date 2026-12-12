@@ -1,7 +1,9 @@
 package benchmarks
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -209,5 +211,71 @@ func BenchmarkAtomicIngestion(b *testing.B) {
 				}
 			})
 		}
+	}
+}
+
+// TestRetainedBatch verifies callback-visible state before and after a caller savepoint fails.
+func TestRetainedBatch(t *testing.T) {
+	for _, d := range databaseDialects() {
+		t.Run(d.Name(), func(t *testing.T) {
+			db := writeFixture(t, d)
+			type ctxKey struct{}
+			ctx := context.WithValue(t.Context(), ctxKey{}, "ingest")
+			var retained []map[string]any
+			var calls int
+			fail := errors.New("reject second batch")
+			if err := db.Callback().Create().Before("gorm:create").Register("observe:records", func(tx *gorm.DB) {
+				calls++
+				values, ok := tx.Statement.Dest.(*[]map[string]any)
+				if !ok {
+					t.Fatalf("unexpected callback input %T", tx.Statement.Dest)
+				}
+				if tx.Statement.Context.Value(ctxKey{}) != "ingest" {
+					t.Fatal("lost context")
+				}
+				switch calls {
+				case 1:
+					if len(*values) != 128 {
+						t.Fatal(len(*values))
+					}
+					retained = *values
+					retained[0]["status"] = "mutated"
+				case 2:
+					var seen int
+					if err := tx.Session(&gorm.Session{NewDB: true}).Raw("SELECT COUNT(*) FROM checks WHERE status='mutated'").Row().Scan(&seen); err != nil || seen != 1 {
+						t.Fatal(seen, err)
+					}
+
+					if (*values)[0]["status"] != "128" || retained[0]["status"] != "mutated" {
+						t.Fatal("batch aliased", retained[0], (*values)[0])
+					}
+					tx.AddError(fail)
+				case 3:
+					(*values)[0]["status"] = "after"
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			rows := make([]uptime.Check, 129)
+			for i := range rows {
+				rows[i] = uptime.Check{Status: fmt.Sprint(i), MonitorID: 1}
+			}
+			q := uptime.Check{}.Query(db)
+			if err := q.InsertManyWithoutIDs(ctx, rows); !errors.Is(err, fail) || calls != 2 {
+				t.Fatal(calls, err)
+			}
+			if n, err := q.Where("status=?", "mutated").Count(ctx); err != nil || n != 0 {
+				t.Fatal(err, n)
+			}
+			if err := q.InsertManyWithoutIDs(ctx, rows[:1]); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := q.Where("status=?", "after").Count(ctx); err != nil || n != 1 {
+				t.Fatal(err, n)
+			}
+			if retained[0]["status"] != "mutated" || rows[0].Status != "0" {
+				t.Fatal(retained[0], rows[0])
+			}
+		})
 	}
 }

@@ -793,7 +793,7 @@ func (t Table[M, K]) insertBatch(tx *gorm.DB, rows []M, requireAll bool) error {
 				t.includeKey(values[i], &batch[i])
 			}
 		}
-		result := tx.Table(t.layout.name).Create(&values)
+		result := batchStatement(tx.Table(t.layout.name), values).Create(&values)
 		if result.Error != nil {
 			return result.Error
 		}
@@ -803,6 +803,17 @@ func (t Table[M, K]) insertBatch(tx *gorm.DB, rows []M, requireAll bool) error {
 		}
 	}
 	return nil
+}
+
+// batchStatement reserves statement storage from the mapped values before callbacks run.
+// Callbacks can still change the columns, so the estimate never limits the actual bindings.
+func batchStatement(stmt *gorm.DB, values []map[string]any) *gorm.DB {
+	// MySQL measured slower with a preallocated argument slice on medium-width inserts.
+	if len(values) > 1 && !isMySQL(stmt) {
+		n := len(values) * len(values[0])
+		stmt.Statement.Vars = slices.Grow(stmt.Statement.Vars, n)
+	}
+	return stmt
 }
 
 // recordValues projects persisted scalar fields, excluding the primary key and related models.
