@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 )
 
@@ -22,9 +23,16 @@ func BenchmarkMixed(b *testing.B) {
 	}
 }
 
-// warmPool opens every connection before timing and lets SQLite writers wait for a concurrent reader.
+// warmPool opens every connection before timing and lets SQLite readers keep their snapshots during commits.
 func warmPool(t testing.TB, p *workloadPool, sqlite bool) {
 	t.Helper()
+	if sqlite {
+		// A rollback journal requires every reader to release its snapshot before a writer can commit.
+		var mode string
+		if err := p.DB.QueryRowContext(t.Context(), "PRAGMA journal_mode=WAL").Scan(&mode); err != nil || mode != "wal" {
+			t.Fatalf("SQLite journal mode %q: %v", mode, err)
+		}
+	}
 	for range p.Stats().MaxOpenConnections {
 		conn, err := p.Conn(t.Context())
 		if err != nil {
@@ -120,4 +128,32 @@ func TestMixed(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestMixedReaderSnapshot holds a reader open while another connection commits an increment.
+func TestMixedReaderSnapshot(t *testing.T) {
+	db, pool, name := workloadFixture(t, sqlite.Open(":memory:"))
+	warmPool(t, pool, true)
+	ctx := t.Context()
+	reader, err := pool.DB.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Rollback()
+	check := func() {
+		t.Helper()
+		var hits int
+		if err := reader.QueryRowContext(ctx, "SELECT hits FROM "+name+" WHERE id='seed'").Scan(&hits); err != nil || hits != 1 {
+			t.Fatal(hits, err)
+		}
+	}
+	check()
+	if err := newWorkloadClient(ctx, db, pool, name, "sql").add(); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	if err := reader.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	checkWorkload(t, pool, name, 1, 1, 1, 2)
 }
