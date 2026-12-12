@@ -181,7 +181,28 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 		links := membership(join.Query(q.db), joinRight, c, right)
 		return membership(q, q.model.keys()[0], links, left)
 	}
+	// A unique link pair lets the membership subquery preserve multiplicity.
+	// Keep the two reads when callbacks can inspect or modify individual rows.
+	_, joinHook := any((*J)(nil)).(AfterFinder)
+	_, targetHook := any((*C)(nil)).(AfterFinder)
+	unique := len(join.Keys) == 2 && left != joinRight && slices.Contains(join.Keys, left) && slices.Contains(join.Keys, joinRight)
 	p.link = func(ctx context.Context, d DB, parents []P, q Query[C], limit int) error {
+		hooks := d.cfg.Hooks
+		if len(parents) == 1 && unique && !joinHook && !targetHook && hooks.Before == nil && hooks.After == nil && limit != 0 {
+			linked := join.Query(d).Where(left+" = ?", parent(&parents[0]))
+			if limit > 0 {
+				q = q.stableOrder().Limit(limit)
+			}
+			rows, err := membership(q, right, linked, joinRight).All(ctx)
+			if err != nil {
+				return err
+			}
+			if len(rows) == 0 {
+				rows = nil
+			}
+			set(&parents[0], rows)
+			return nil
+		}
 		for group := range slices.Chunk(parents, 500) {
 			ids := make([]any, len(group))
 			for i := range group {

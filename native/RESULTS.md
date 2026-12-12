@@ -73,6 +73,18 @@ go -C native/integration test -run '^$' -bench '^BenchmarkKeyPairRead$/sqlite$' 
 ./scripts/test-mysql -run '^$' -bench '^BenchmarkKeyPairRead$/mysql$' -cpu=4 -benchtime=180x ./native/integration
 ```
 
+### Two tags for one account
+
+[BenchmarkLimitedTags](integration/catalog_test.go) loads one account with its two highest visible tags. The account has 1,050 links. The tag with the highest label belongs to another tenant. The benchmark checks both returned IDs on each iteration.
+
+Previously, Go read all 1,050 links and 1,049 visible tags before keeping two. For a single parent with a unique pair of link keys, the target query can apply membership, visibility and the limit together. The account and its two tags take two queries in total. Multiple parents and callbacks that need the link rows retain the separate link read.
+
+On SQLite, median time fell from 1.497 ms to 0.764 ms. Allocated bytes fell from 523,052 to 8,180 per read and allocations fell from 10,674 to 127. The baseline was `976e0b0`. Each binary ran six alternating samples of 180 iterations.
+
+```sh
+go -C native/integration test -run '^$' -bench '^BenchmarkLimitedTags$' -cpu=4 -benchtime=180x .
+```
+
 ### Scalar key binding
 
 After the main comparison, the generator stopped emitting a key adapter for scalar IDs. A follow-up SQLite run compared two native binaries against the same benchmark fixture, using commit `0908b50` as the baseline. Eight samples per binary alternated in ABBA order with Go 1.27.5, four CPUs and 400 ms per case. The median `select1` allocation count fell from 51 to 49 per lookup. Counts held at 28 for `update1`, 47 for `insert1`, 971 for `insert32_bulk` and 2,133 for `nested32`. The original table retains its measured values. The update case measures a filtered set update. MySQL's additional locking read for `UpdateOne` is outside this comparison.

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/goforj/orm/native"
 	"github.com/goforj/orm/native/integration/catalog"
@@ -16,7 +17,7 @@ import (
 var schema string
 
 // catalogDB isolates policy checks from the driver comparison fixture.
-func catalogDB(t *testing.T) (*sql.DB, native.DB) {
+func catalogDB(t testing.TB) (*sql.DB, native.DB) {
 	t.Helper()
 	pool, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
@@ -175,8 +176,9 @@ func TestBatchedPaths(t *testing.T) {
 	}
 }
 
-// TestFanout checks global pivot ordering and grouped visibility beyond a single bind window.
-func TestFanout(t *testing.T) {
+// fanoutDB gives one owner more visible links than the SQLite parameter budget.
+func fanoutDB(t testing.TB) (*sql.DB, native.DB, catalog.Account) {
+	t.Helper()
 	ctx := t.Context()
 	pool, db := catalogDB(t)
 	a := catalog.Account{TenantID: 1, Name: "large"}
@@ -200,11 +202,31 @@ func TestFanout(t *testing.T) {
 	if _, err := pool.Exec("UPDATE tags SET tenant_id=2 WHERE id='t1049'"); err != nil {
 		t.Fatal(err)
 	}
+	return pool, db, a
+}
+
+// BenchmarkLimitedTags measures a small visible result against a large pivot table.
+func BenchmarkLimitedTags(b *testing.B) {
+	_, db, a := fanoutDB(b)
+	b.ReportAllocs()
+	for b.Loop() {
+		got, err := a.Query(db).With(a.WithTags().OrderByDesc("label").Limit(2)).ByID(b.Context(), a.ID)
+		if err != nil || len(got.Tags) != 2 || got.Tags[0].ID != "t1048" || got.Tags[1].ID != "t1047" {
+			b.Fatal(err, got)
+		}
+	}
+}
+
+// TestFanout checks global pivot ordering and grouped visibility beyond a single bind window.
+func TestFanout(t *testing.T) {
+	ctx := t.Context()
+	_, db, a := fanoutDB(t)
+	q := a.Query(db)
 	got, err := q.With(a.WithTags().OrderByDesc("label").Limit(2)).First(ctx)
 	if err != nil || len(got.Tags) != 2 || got.Tags[0].ID != "t1048" || got.Tags[1].ID != "t1047" {
 		t.Fatal(err, got)
 	}
-	visible := native.WhereSubquery(links[0].Query(db), "tag_id", tags[0].Query(db), "id")
+	visible := native.WhereSubquery(catalog.Membership{}.Query(db), "tag_id", catalog.Tag{}.Query(db), "id")
 	totals, err := native.RelatedAggregate[int64, int64](ctx, q, "id", visible, "account_id", "count", "tag_id")
 	if err != nil || totals[a.ID] == nil || *totals[a.ID] != 1049 {
 		t.Fatal(totals, err)
@@ -254,5 +276,62 @@ func TestScalarBinding(t *testing.T) {
 	}
 	if got, err := row.Query(db).ByID(ctx, row.ID); err != nil || got.Name != "correct" {
 		t.Fatal(got, err)
+	}
+}
+
+// TestSingleOwnerTags keeps both scopes in the SQL and preserves callback vetoes on the pivot.
+func TestSingleOwnerTags(t *testing.T) {
+	for _, dialect := range []native.Dialect{native.SQLite, native.Postgres, native.MySQL} {
+		t.Run(string(dialect), func(t *testing.T) {
+			pool := poolFor(t, dialect)
+			ctx := t.Context()
+			for _, stmt := range []string{
+				"CREATE TEMPORARY TABLE accounts (id BIGINT PRIMARY KEY, tenant_id BIGINT, name VARCHAR(40), version BIGINT, deleted_at TIMESTAMP NULL)",
+				"CREATE TEMPORARY TABLE tags (id VARCHAR(40) PRIMARY KEY, tenant_id BIGINT, label VARCHAR(40))",
+				"CREATE TEMPORARY TABLE memberships (account_id BIGINT, tag_id VARCHAR(40), PRIMARY KEY(account_id,tag_id))",
+				"INSERT INTO accounts VALUES (1,1,'one',1,NULL),(2,1,'two',1,NULL)",
+				"INSERT INTO tags VALUES ('a',1,'visible'),('b',1,'visible'),('c',2,'hidden'),('d',1,'different owner')",
+				"INSERT INTO memberships VALUES (1,'a'),(1,'b'),(1,'c'),(2,'d')",
+			} {
+				if _, err := pool.Exec(stmt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var events []native.Event
+			cfg := native.Config{Dialect: dialect, Policy: tenantPolicy}
+			cfg.Hooks.Observe = func(e native.Event, _ time.Duration, _ error) { events = append(events, e) }
+			owner := catalog.Account{}
+			query := func() catalog.AccountQuery { return owner.Query(native.Open(pool, cfg).Shard("1")) }
+			got, err := query().With(owner.WithTags().OrderByDesc("id").Limit(1)).ByID(ctx, 1)
+			if err != nil || len(got.Tags) != 1 || got.Tags[0].ID != "b" {
+				t.Fatal(got, err)
+			}
+			if len(events) != 2 || events[0].Table != "tags" || events[0].Rows != 1 {
+				t.Fatalf("expected one tag and one owner read: %+v", events)
+			}
+			cfg.Policy = func(ctx context.Context, r native.Route) ([]native.Constraint, error) {
+				if r.Table == "memberships" {
+					return []native.Constraint{{Column: "tag_id", Value: "a"}}, nil
+				}
+				return tenantPolicy(ctx, r)
+			}
+			got, err = query().WithTags().ByID(ctx, 1)
+			if err != nil || len(got.Tags) != 1 || got.Tags[0].ID != "a" {
+				t.Fatal(got, err)
+			}
+			got, err = query().WithTags().ByID(ctx, 2)
+			if err != nil || got.Tags != nil {
+				t.Fatal(got, err)
+			}
+			cfg.Hooks.Before = func(_ context.Context, _ native.DB, e native.Event) error {
+				if e.Table == "memberships" {
+					return native.ErrScope
+				}
+				return nil
+			}
+			if _, err := query().WithTags().ByID(ctx, 1); !errors.Is(err, native.ErrScope) {
+				t.Fatal(err)
+			}
+		})
 	}
 }
