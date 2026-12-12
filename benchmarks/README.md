@@ -12,6 +12,18 @@ To include PostgreSQL in a temporary Docker container, use the repository's test
 ./scripts/test-postgres -run '^$' -bench BenchmarkDatabase -benchmem -benchtime=160x -count=9 -cpu=1 ./benchmarks
 ```
 
+## Atomic ingestion and sparse edits
+
+Run both write comparisons on the same indexed fixtures. Each operation starts inside an existing transaction. The timer includes SQL construction and savepoints. It excludes input generation and fixture reset.
+
+```sh
+go test -run 'TestAtomicIngestion|TestMonitorEdits' -bench 'BenchmarkAtomicIngestion|BenchmarkMonitorEdits' -benchmem -benchtime=10x -cpu=1 ./benchmarks
+```
+
+`BenchmarkAtomicIngestion` inserts 2,048 checks and updates 128 monitors. SQL, GORM, and GoForj's `callbacks` path use 128 checks per insert. GORM also fills IDs. The `exact` path uses GoForj's generated ID mapping. The `direct` path skips create callbacks and ID retrieval. It uses 1,024 rows per insert on PostgreSQL and MySQL and 128 on SQLite. GoForj's bulk methods also protect their own writes with a nested savepoint.
+
+`BenchmarkMonitorEdits` changes status, assignment, or both for 1, 32, or 128 monitors. Compare `UpdateEach` with the same handwritten CASE logic through GORM Exec and database/sql. Every variant alternates values so MySQL counts each target as changed. The tests check explicit NULL and false values as well as omitted fields.
+
 ## Workload
 
 Each sample starts with 128 monitors and three checks per monitor. All implementations use the same driver and run serially inside an open transaction on one connection. Timing includes query construction, driver calls, row scanning, and relationship assembly. Connection setup, seeding, committing, and durable storage are outside the measurement. PostgreSQL timings include the round trip to the local Docker container. Allocation metrics cover the Go process.

@@ -14,17 +14,8 @@ import (
 func BenchmarkCheckImport(b *testing.B) {
 	for _, d := range databaseDialects() {
 		b.Run(d.Name(), func(b *testing.B) {
-			db, err := gorm.Open(d, &gorm.Config{SkipDefaultTransaction: true})
-			if err != nil {
-				b.Fatal(err)
-			}
-			pool, err := db.DB()
-			if err != nil {
-				b.Fatal(err)
-			}
-			b.Cleanup(func() { pool.Close() })
 			for _, api := range []string{"sql", "gorm", "callbacks", "direct"} {
-				b.Run(api, func(b *testing.B) { measureCheckImport(b, fixture(b, db), api) })
+				b.Run(api, func(b *testing.B) { measureCheckImport(b, writeFixture(b, d), api) })
 			}
 		})
 	}
@@ -33,12 +24,8 @@ func BenchmarkCheckImport(b *testing.B) {
 // measureCheckImport restores the fixture outside the timer so index size stays constant.
 func measureCheckImport(b *testing.B, db *gorm.DB, api string) {
 	ctx := b.Context()
-	rows := make([]uptime.Check, 2048)
-	native := make([]check, len(rows))
-	for i := range rows {
-		rows[i] = uptime.Check{MonitorID: int64(i%seedRows + 1), Status: "up"}
-		native[i] = check{MonitorID: rows[i].MonitorID, Status: rows[i].Status}
-	}
+	in := newIngestion()
+	rows, native := in.rows, in.native
 	size := 1024
 	if db.Name() == "sqlite" {
 		size = 128
