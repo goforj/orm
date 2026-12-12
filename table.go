@@ -12,6 +12,7 @@ import (
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
 )
 
 // Source resolves the connection for an operation, including a transaction carried by its context.
@@ -284,17 +285,43 @@ func (q Reader[M, K]) All(ctx context.Context) ([]M, error) {
 	return rows, err
 }
 
+// RootSQL builds the parameterized SELECT used by All, without reading rows.
+// Preloads need the returned keys and are excluded. GORM row callbacks run in dry-run mode.
+// Arguments can contain sensitive values. SQL literals supplied by the caller remain visible.
+func (q Reader[M, K]) RootSQL(ctx context.Context) (string, []any, error) {
+	_, query, err := q.rootSelect(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	// Rows reports an unsupported cursor in dry-run mode. Run its builder directly instead.
+	dry := query.Session(&gorm.Session{DryRun: true, Logger: logger.Discard}).Set("rows", true)
+	result := dry.Callback().Row().Execute(dry)
+	if result.Error != nil {
+		return "", nil, result.Error
+	}
+	return result.Statement.SQL.String(), slices.Clone(result.Statement.Vars), nil
+}
+
+// rootSelect keeps the original connection for preloads and builds the root statement on a separate session.
+func (q Reader[M, K]) rootSelect(ctx context.Context) (source, query *gorm.DB, err error) {
+	source, err = q.layout.source(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := q.validateIncludes(); err != nil {
+		return nil, nil, err
+	}
+	query, err = selectRows(ctx, q.page(source), q.layout, q.key.name, q.predicates, q.order)
+	return source, query, err
+}
+
 // readPage removes the extra cursor row before loading any relationships.
 func (q Reader[M, K]) readPage(ctx context.Context, visible int) ([]M, bool, error) {
-	db, err := q.layout.source(ctx)
+	db, query, err := q.rootSelect(ctx)
 	if err != nil {
 		return nil, false, err
 	}
-	if err := q.validateIncludes(); err != nil {
-		return nil, false, err
-	}
-	root := q.page(db)
-	rows, err := readInto(ctx, root, q.layout, q.key.name, q.predicates, []M{}, q.order...)
+	rows, err := q.layout.scanInto(query, []M{})
 	if err != nil {
 		return nil, false, err
 	}
@@ -486,16 +513,20 @@ func ordered[M any](query *gorm.DB, t *layout[M], key string, order []clause.Ord
 
 // readInto appends successive key batches directly to the result and closes each cursor before the next query.
 func readInto[M any](ctx context.Context, db *gorm.DB, t *layout[M], key string, ps []Predicate[M], out []M, order ...clause.OrderByColumn) ([]M, error) {
-	query, err := filteredTable(ctx, db, t, ps)
-	if err != nil {
-		return nil, err
-	}
-	query = query.Clauses(clause.Select{Columns: t.columns()})
-	query, err = ordered(query, t, key, order)
+	query, err := selectRows(ctx, db, t, key, ps, order)
 	if err != nil {
 		return nil, err
 	}
 	return t.scanInto(query, out)
+}
+
+// selectRows keeps the mapped projection and deterministic ordering identical for inspection and execution.
+func selectRows[M any](ctx context.Context, db *gorm.DB, t *layout[M], key string, ps []Predicate[M], order []clause.OrderByColumn) (*gorm.DB, error) {
+	query, err := filteredTable(ctx, db, t, ps)
+	if err != nil {
+		return nil, err
+	}
+	return ordered(query.Clauses(clause.Select{Columns: t.columns()}), t, key, order)
 }
 
 // columns keeps the SQL projection in the same order as the scan destinations.

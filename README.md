@@ -599,6 +599,34 @@ func (Monitor) Relationships(r orm.Relationships) {
 
 Run sync and replace `db.Preload("Checks").Find(&monitors)` with `Monitor{}.Query(db).WithChecks().All(ctx)`. Compare the owner IDs and related IDs on existing records, including an owner with no children. For writes, also verify defaults, zero values, NULL, callbacks and rollback before switching callers. Keep tags required by remaining native GORM queries. Once every consumer of a YAML entry has migrated, remove the entry. Delete the YAML file and its generator configuration when the last consumer has moved.
 
+### Inspect a query
+
+Use `RootSQL` to preview the first SELECT that `All` will run. It returns the SQL template and bound arguments separately, using the current driver’s placeholders.
+
+```go
+q := uptime.Monitor{}.Query(db).
+    Where("enabled = ?", true).
+    OrderBy("name").Limit(20).WithChecks()
+
+statement, args, err := q.RootSQL(ctx)
+if err != nil {
+    return err
+}
+fmt.Println(statement)
+```
+
+To inspect a plan on the same connection, pass the arguments to the underlying SQL pool or transaction. This step contacts the database.
+
+```go
+plan, err := pool.QueryContext(ctx, "EXPLAIN "+statement, args...)
+if err != nil {
+    return err
+}
+defer plan.Close()
+```
+
+The preview runs GORM row callbacks in dry-run mode. Have custom callbacks check `tx.DryRun` before recording a read. Keep bound arguments out of logs. Any SQL literals supplied by the application remain visible. The check preload depends on the monitor IDs returned by the first SELECT, so it only appears when the query runs.
+
 ### Diagnose a slow preload
 
 Install the dashboard's `LogModelReads` callback once, when opening the pool, to record the SQL template and duration of each model SELECT. A monitor page with `WithChecks()` produces a root read and a batched check read. Look for the table in the slow entry and count the statements for the request. The callback passes the request context to `slog`, so an application handler can attach its trace ID. [Read logger](examples/dashboard/diagnostics.go)

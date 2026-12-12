@@ -13,7 +13,9 @@ func LogModelReads(db *gorm.DB, log *slog.Logger, slow time.Duration) error {
 	const name = "dashboard:read_timer"
 	rows := db.Callback().Row()
 	if err := rows.Before("gorm:row").Register(name, func(tx *gorm.DB) {
-		tx.Statement.Settings.Store(name, time.Now())
+		if !tx.DryRun {
+			tx.Statement.Settings.Store(name, time.Now())
+		}
 	}); err != nil {
 		return err
 	}
