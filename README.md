@@ -439,6 +439,20 @@ SQLite and PostgreSQL combine rows in bounded statements. Repeated keys apply in
 
 MySQL checks the unique index and inserts each row individually. On a duplicate it updates only the requested key. If no row changes, a locking read distinguishes an unchanged or hidden match from an unrelated conflict. An unrelated unique violation still returns an error. A standalone import can retry an InnoDB deadlock up to twice. A caller-owned transaction must handle its own retry. [Concurrent import example](upsert_test.go)
 
+If workers import the same feed in different orders, they can deadlock on overlapping keys. On MySQL or PostgreSQL, you can serialize those workers by locking the feed's existing source row first. Every writer for the feed must use the same source ID. Keep the lock and the import in one transaction.
+
+```go
+err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	locked := tx.Clauses(clause.Locking{Strength: "UPDATE"})
+	if _, err := source.Query(locked).ByID(ctx, sourceID); err != nil {
+		return err
+	}
+	return catalog.Query(tx).UpsertMany(ctx, items, conflict)
+})
+```
+
+This adds a read and makes other writers for that source wait. Set a deadline on `ctx` to bound the wait. Other sources can still compete for shared unique values. [Source lock and rollback test](import_lock_test.go)
+
 For multi-row MySQL imports, the ORM can reuse one prepared insert and one prepared update on the current transaction. The statements close when the import returns. GORM callbacks still run for each write. In a callback, use the GORM connection interface for transaction work. A type assertion to `*sql.Tx` can fail because the ORM wraps the connection. Use `tx.DB()` to inspect the underlying pool.
 
 ### Save, change a column, or delete
