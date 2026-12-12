@@ -566,11 +566,16 @@ func pageCapacity[M any](query *gorm.DB) (int, int) {
 func (t *layout[M]) scanInto(query *gorm.DB, out []M) ([]M, error) {
 	dest := make([]any, len(t.cols))
 	return scanRows(query, out, func(rows *sql.Rows, row *M) error {
-		for i, c := range t.cols {
-			dest[i] = c.dest(row)
-		}
-		return rows.Scan(dest...)
+		return t.scanRow(rows, row, dest)
 	})
+}
+
+// scanRow binds every destination again because a codec can depend on the current record.
+func (t *layout[M]) scanRow(rows *sql.Rows, row *M, dest []any) error {
+	for i, c := range t.cols {
+		dest[i] = c.dest(row)
+	}
+	return rows.Scan(dest...)
 }
 
 // scanRows keeps cursor cleanup, error handling and bounded page growth consistent across result types.

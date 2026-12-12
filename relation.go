@@ -360,10 +360,57 @@ func ManyToMany[A, B, J any, AK, BK Key](left *Many[A, B, AK], a Column[J, AK], 
 	through(right, b, a, left.key)
 }
 
+// linkCapacity avoids repeated growth for small collections without sizing every owner for a large result.
+const linkCapacity = 8
+
+// readLinks keeps pivot order while retaining only the keys needed for attachment.
+func readLinks[A, J any, AK, BK Key](ctx context.Context, db *gorm.DB, parents []A, owner Column[A, AK], from Column[J, AK], to Column[J, BK]) (map[AK][]BK, error) {
+	keys := relationKeys(parents, owner.ref)
+	groups := make(map[AK][]BK, min(len(keys), keyBatchSize))
+	for batch := range slices.Chunk(keys, keyBatchSize) {
+		query, err := selectRows(ctx, db, from.table, from.table.defaultOrder(), []Predicate[J]{from.in(batch)}, nil)
+		if err != nil {
+			return nil, err
+		}
+		if err := scanLinks(query, groups, from, to, linkCapacity); err != nil {
+			return nil, err
+		}
+	}
+	return groups, nil
+}
+
+// scanLinks decodes the full mapping so custom fields and scan errors behave like ordinary reads.
+func scanLinks[J any, AK, BK Key](query *gorm.DB, groups map[AK][]BK, from Column[J, AK], to Column[J, BK], reserve int) error {
+	rows, err := query.Rows()
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	dest := make([]any, len(from.table.cols))
+	var row, zero J
+	for rows.Next() {
+		row = zero
+		if err := from.table.scanRow(rows, &row, dest); err != nil {
+			return err
+		}
+		source, target := from.ref(&row), to.ref(&row)
+		if source == nil || target == nil {
+			return fmt.Errorf("orm: null join key in %s", from.table.name)
+		}
+		owner, id := *source, *target
+		group := groups[owner]
+		if group == nil {
+			group = make([]BK, 0, reserve)
+		}
+		groups[owner] = append(group, id)
+	}
+	return rows.Err()
+}
+
 // through batches both hops and attaches records in join primary-key order.
 func through[A, B, J any, AK, BK Key](out *Many[A, B, AK], from Column[J, AK], to Column[J, BK], target Column[B, BK]) {
 	out.fetch = func(ctx context.Context, db *gorm.DB, parents []A, nested childPlan[B]) error {
-		var links map[AK][]J
+		var links map[AK][]BK
 		var err error
 		switch {
 		case nested.scope.limited():
@@ -373,7 +420,7 @@ func through[A, B, J any, AK, BK Key](out *Many[A, B, AK], from Column[J, AK], t
 		case len(nested.scope.order) > 0:
 			return orderedThrough(ctx, db, parents, out, from, to, target, nested)
 		default:
-			links, err = matches(ctx, db, parents, out.key, from, childPlan[J]{})
+			links, err = readLinks(ctx, db, parents, out.key, from, to)
 		}
 		if err != nil {
 			return err
@@ -383,7 +430,7 @@ func through[A, B, J any, AK, BK Key](out *Many[A, B, AK], from Column[J, AK], t
 		// Visit owners in input order so batch boundaries are independent of map iteration.
 		for i := range parents {
 			group := links[*out.key.ref(&parents[i])]
-			keys = appendKeys(keys, seen, group, to.ref)
+			keys = appendKeys(keys, seen, group, func(k *BK) *BK { return k })
 		}
 		related, err := loadMatches(ctx, db, keys, target, nested)
 		if err != nil {
@@ -400,8 +447,8 @@ func through[A, B, J any, AK, BK Key](out *Many[A, B, AK], from Column[J, AK], t
 			if !filtered {
 				children = make([]B, 0, len(group))
 			}
-			for j := range group {
-				row := targets[*to.ref(&group[j])]
+			for _, id := range group {
+				row := targets[id]
 				if row == nil && filtered {
 					continue
 				}

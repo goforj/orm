@@ -133,8 +133,9 @@ func (p childPlan[C]) load(ctx context.Context, db *gorm.DB, t *layout[C], rows 
 // orderedThrough queries targets in database order for each batch of owners.
 // A join subquery keeps all of one owner's targets in one sort even across key batches.
 func orderedThrough[A, B, J any, AK, BK Key](ctx context.Context, db *gorm.DB, parents []A, out *Many[A, B, AK], from Column[J, AK], to Column[J, BK], target Column[B, BK], plan childPlan[B]) error {
+	filtered := target.table.filtersTargets(db, plan.scope)
 	for batch := range slices.Chunk(parents, keyBatchSize) {
-		links, err := matches(ctx, db, batch, out.key, from, childPlan[J]{})
+		links, err := readLinks(ctx, db, batch, out.key, from, to)
 		if err != nil {
 			return err
 		}
@@ -144,10 +145,13 @@ func orderedThrough[A, B, J any, AK, BK Key](ctx context.Context, db *gorm.DB, p
 		for i := range batch {
 			key := *out.key.ref(&batch[i])
 			keys[i] = key
-			children[i] = []B{}
 			members := links[key]
-			for j := range members {
-				id := *to.ref(&members[j])
+			if filtered {
+				children[i] = []B{}
+			} else {
+				children[i] = make([]B, 0, len(members))
+			}
+			for _, id := range members {
 				owners[id] = append(owners[id], i)
 			}
 		}
@@ -168,7 +172,7 @@ func orderedThrough[A, B, J any, AK, BK Key](ctx context.Context, db *gorm.DB, p
 				}
 				delete(owners, id)
 			}
-			if len(owners) > 0 && !target.table.filtersTargets(db, plan.scope) {
+			if len(owners) > 0 && !filtered {
 				return fmt.Errorf("orm: missing join target in %s", target.table.name)
 			}
 		}
