@@ -348,6 +348,8 @@ err := (uptime.Check{}).Query(db).InsertMany(ctx, checks)
 
 A failed batch rolls back its writes and leaves the slice's IDs unchanged. Pass a transaction to `Query` to include the batch in a larger operation. Its IDs become durable when the outer transaction commits.
 
+On MySQL, `InsertMany` reads each generated ID from its own insert. With the default connection pool, the batch can reuse one prepared statement for identical inserts. If you enable GORM's `PrepareStmt`, GORM manages the statements and can hold one per row until the outer transaction ends. Splitting the slice inside that transaction can still exhaust MySQL's `max_prepared_stmt_count`. Use separate transactions only when partial commits are acceptable.
+
 For imports that only need confirmation, use `InsertManyWithoutIDs`. It writes multiple rows per statement on SQLite, PostgreSQL and MySQL and leaves the input slice untouched. Pass unset integer IDs or supply the assigned string or composite keys. Models with only database-generated columns use one default insert per row.
 
 ```go
