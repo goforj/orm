@@ -149,6 +149,7 @@ func checkBatchInsert(t *testing.T, d gorm.Dialector) {
 		t.Fatal("accepted assigned IDs")
 	}
 	checkImport(t, db, key, &writes)
+	checkDirectInsert(t, db, key, &writes)
 	checkCanceledImport(t, db)
 }
 
@@ -354,6 +355,13 @@ func TestWidePostgresBatch(t *testing.T) {
 	rows := make([]wide, 128)
 	for i := range rows {
 		rows[i].Values[511] = int32(i + 1)
+	}
+	if err := table.InsertDirect(t.Context(), rows); err != nil {
+		t.Fatal(err)
+	}
+	var sum int64
+	if err := tx.Raw("SELECT SUM(v511) FROM wide_entries").Row().Scan(&sum); err != nil || sum != 128*129/2 {
+		t.Fatal(sum, err)
 	}
 	var widths []int
 	if err := db.Callback().Row().Before("gorm:row").Register("batch:width", func(current *gorm.DB) {

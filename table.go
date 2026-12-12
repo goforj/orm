@@ -700,19 +700,25 @@ func (t Table[M, K]) InsertManyWithoutIDs(ctx context.Context, rows []M) error {
 	return t.insertMany(ctx, rows, false)
 }
 
-// insertMany validates every key before opening the transaction shared by all chunks.
-func (t Table[M, K]) insertMany(ctx context.Context, rows []M, returnIDs bool) error {
+// batchSource checks all keys before any chunk can reach the database.
+func (t Table[M, K]) batchSource(ctx context.Context, rows []M) (*gorm.DB, error) {
 	db, err := t.keySource(ctx)
 	if err != nil {
-		return err
-	}
-	if len(rows) == 0 {
-		return nil
+		return nil, err
 	}
 	for i := range rows {
 		if err := t.validateInsertKey(&rows[i]); err != nil {
-			return fmt.Errorf("orm: insert row %d: %w", i, err)
+			return nil, fmt.Errorf("orm: insert row %d: %w", i, err)
 		}
+	}
+	return db, nil
+}
+
+// insertMany keeps generated keys private until the entire batch succeeds.
+func (t Table[M, K]) insertMany(ctx context.Context, rows []M, returnIDs bool) error {
+	db, err := t.batchSource(ctx, rows)
+	if err != nil || len(rows) == 0 {
+		return err
 	}
 	if t.layout.compound != nil || assignedKey[K]() || !returnIDs {
 		return atomicWrite(ctx, db, func(tx *gorm.DB) error { return t.insertBatch(tx, rows, !returnIDs) })
