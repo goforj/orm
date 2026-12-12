@@ -52,6 +52,8 @@ Each read and write checks for one driver statement. The benchmarks count commit
 
 `BenchmarkMixed` measures eight workers reading and incrementing a single counter. `BenchmarkMonitorTraffic` spreads requests across 32 monitors. Half the reads and half the writes target two busy monitors. Each writer updates a failure total and one of four history buckets in the same transaction. Each reader checks that the buckets add up to the total in one ordered query.
 
+The concurrent SQLite fixtures use a private file in WAL mode so readers can keep their snapshot while a writer commits. Each connection waits up to five seconds for another writer. Compare SQLite runs with the same journal mode.
+
 Run fixed operation counts to compare one worker on one connection, eight workers on four connections, and eight workers on eight connections.
 
 ```sh

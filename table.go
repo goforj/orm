@@ -452,14 +452,24 @@ func (t Table[M, K]) keySource(ctx context.Context) (*gorm.DB, error) {
 	return t.layout.source(ctx)
 }
 
-// ByIDs returns the records found, indexed by primary key. Missing IDs have no map entry.
+// ByIDs applies the root predicates to every key batch. Missing and filtered IDs have no map entry.
+// Use All for ordered, paged or preloaded results. Each batch also binds the filter arguments.
 func (t Table[M, K]) ByIDs(ctx context.Context, ids []K) (map[K]*M, error) {
-	db, err := t.keySource(ctx)
+	if t.hasReadOptions() {
+		return nil, errors.New("orm: ByIDs cannot apply ordering, pagination or preloads")
+	}
+	db, err := t.layout.source(ctx)
 	if err != nil {
 		return nil, err
 	}
+	if len(ids) == 0 && len(t.predicates) > 0 {
+		// Empty key batches skip selectRows, including its predicate validation.
+		if _, err := filteredTable(ctx, db, t.layout, t.predicates); err != nil {
+			return nil, err
+		}
+	}
 	keys := distinctKeys(ids, func(id *K) *K { return id })
-	rows, err := readKeys(ctx, db, t.key, keys, nil, loadScope{})
+	rows, err := readKeys(ctx, db, t.key, keys, t.predicates, loadScope{})
 	if err != nil {
 		return nil, err
 	}
