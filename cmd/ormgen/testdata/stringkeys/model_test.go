@@ -180,10 +180,11 @@ func TestCompoundKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	edge := Membership{DeviceID: "hub-a", EventID: first, Role: "owner"}
-	if got, err := q.InsertReturning(ctx, edge); err != nil || got.DeviceID != edge.DeviceID || got.EventID != edge.EventID || got.Role != edge.Role {
+	if got, err := q.InsertReturning(ctx, edge); err != nil || got.DeviceID != edge.DeviceID || got.EventID != edge.EventID || got.Role != edge.Role || got.ID != nil {
 		t.Fatal("composite return", got, err)
 	}
-	rows := []Membership{{DeviceID: "hub-b", EventID: first, Role: "guest"}, {DeviceID: "hub-a", EventID: second, Role: "viewer"}}
+	zero := int64(0)
+	rows := []Membership{{DeviceID: "hub-b", EventID: first, Role: "guest", ID: &zero}, {DeviceID: "hub-a", EventID: second, Role: "viewer"}}
 	if err := q.InsertMany(ctx, rows); err != nil {
 		t.Fatal(err)
 	}
@@ -212,8 +213,11 @@ func TestCompoundKeys(t *testing.T) {
 		t.Fatal(r, err)
 	}
 	both, err := q.ByIDs(ctx, []MembershipKey{key, other, key, {DeviceID: "missing", EventID: second}})
-	if err != nil || len(both) != 2 || both[other].Role != "guest" {
+	if err != nil || len(both) != 2 || both[key] == nil || both[other] == nil || both[other].Role != "guest" {
 		t.Fatal(both, err)
+	}
+	if both[key].ID != nil || both[other].ID == nil || *both[other].ID != 0 {
+		t.Fatal("nullable id must distinguish NULL from zero", both[key], both[other])
 	}
 	r.Role = "admin"
 	if err := q.Save(ctx, &r); err != nil {
