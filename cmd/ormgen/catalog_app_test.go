@@ -152,7 +152,7 @@ func TestBelongsTo(t *testing.T) {
 		if err := syncModels(db, dir); err != nil {
 			t.Fatal(err)
 		}
-		if err := runSync(db, dir, true, true); err != nil {
+		if err := runSync(db, dir, true, syncOutput{check: true}); err != nil {
 			t.Fatal(err)
 		}
 		if user != read("user.go") || strings.Contains(read("queries_gen.go"), "WithDevice") {

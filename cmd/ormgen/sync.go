@@ -9,6 +9,7 @@ import (
 	"go/format"
 	"go/parser"
 	"go/token"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -26,16 +27,23 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-// schemaCommand exposes the experiment without requiring a patched framework executable.
+// schemaCommand sends requested patches to standard output for piping or review.
 func schemaCommand(command string, args []string) error {
+	return schemaCommandTo(command, args, os.Stdout)
+}
+
+// schemaCommandTo keeps diagnostic errors separate from the patch stream.
+func schemaCommandTo(command string, args []string, out io.Writer) error {
 	set := flag.NewFlagSet(command, flag.ContinueOnError)
 	root := set.String("dir", ".", "module or package directory")
 	dialect := set.String("driver", "sqlite", "sqlite, postgres, or mysql")
 	table := set.String("table", "", "database table to scaffold")
 	name := set.String("name", "", "Go model name")
-	var queries, check bool
+	var queries, diff bool
+	var output syncOutput
 	if command == "sync" {
-		set.BoolVar(&check, "check", false, "report generated files that would change without writing them")
+		set.BoolVar(&diff, "diff", false, "preview changes with Git without writing them")
+		set.BoolVar(&output.check, "check", false, "report generated files that would change without writing them")
 		set.BoolVar(&queries, "model-queries", false, "generate model query methods for schema-inferred relationships")
 	}
 	if err := set.Parse(args); err != nil {
@@ -78,7 +86,10 @@ func schemaCommand(command string, args []string) error {
 	if command == "make:model" {
 		return scaffold(db, *root, *table, *name)
 	}
-	return runSync(db, *root, queries, check)
+	if diff {
+		output.patch = out
+	}
+	return runSync(db, *root, queries, output)
 }
 
 // textKeyColumn restricts string identities to columns with text or UUID equality semantics.
@@ -587,11 +598,17 @@ func syncModels(db *gorm.DB, root string) error {
 
 // syncMappings plans model and binding changes for the whole module before applying them.
 func syncMappings(db *gorm.DB, root string, queries bool) error {
-	return runSync(db, root, queries, false)
+	return runSync(db, root, queries, syncOutput{})
+}
+
+// syncOutput keeps both read-only modes independent so CI can request a patch on drift.
+type syncOutput struct {
+	check bool
+	patch io.Writer
 }
 
 // runSync shares discovery and validation between CI checks and ordinary synchronization.
-func runSync(db *gorm.DB, root string, queries, check bool) error {
+func runSync(db *gorm.DB, root string, queries bool, output syncOutput) error {
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return err
@@ -662,12 +679,21 @@ func runSync(db *gorm.DB, root string, queries, check bool) error {
 			return fmt.Errorf("%s changed during generation", c.path)
 		}
 	}
+	plans = slices.DeleteFunc(plans, func(c change) bool { return bytes.Equal(c.before, c.after) })
+	if len(plans) == 0 {
+		return nil
+	}
+	if output.patch != nil {
+		if err := writeDiff(root, plans, output.patch); err != nil {
+			return err
+		}
+		if !output.check {
+			return nil
+		}
+	}
 	var drift []string
 	for _, c := range plans {
-		if bytes.Equal(c.before, c.after) {
-			continue
-		}
-		if check {
+		if output.check {
 			path, err := filepath.Rel(root, c.path)
 			if err != nil {
 				return err
