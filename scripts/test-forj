@@ -39,7 +39,7 @@ mkdir -p internal/history
 cp "$poc"/testdata/forj/modelquery/* internal/history/
 export ORM_DATABASE="$scratch/history.sqlite"
 sqlite3 "$ORM_DATABASE" < internal/history/schema.sql
-for table in entries revisions; do
+for table in entries revisions tags entry_tags; do
     "$scratch/ormgen" make:model -dir internal/history -table "$table"
 done
 "$scratch/ormgen" sync -model-queries -dir internal/history
