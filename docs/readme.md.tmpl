@@ -315,6 +315,14 @@ err := (uptime.Check{}).Query(db).InsertManyWithoutIDs(ctx, checks)
 
 The import rolls back if a statement fails or the database reports fewer affected rows than expected. Use `InsertMany` when the next step needs the generated IDs.
 
+For high-volume imports, `InsertDirect` binds the same scalar columns directly through the SQL driver. It leaves generated IDs unset and rolls back the whole batch on failure.
+
+```go
+err := (uptime.Check{}).Query(db).InsertDirect(ctx, checks)
+```
+
+Pass a plain database or transaction. Direct inserts skip GORM create callbacks, scopes and SQL logging for the insert statements. Use `InsertManyWithoutIDs` if callbacks supply tenant IDs, enforce policy or write audit records. Database constraints and triggers still run.
+
 ### Update by IDs or condition
 
 Declare a struct beside the model with the fields this operation writes. Name it after the model and end the name with `Update`. For example, in the uptime package:
