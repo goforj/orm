@@ -145,7 +145,7 @@ func resolveDeclaredKeys(db *gorm.DB, m *model) error {
 // declaredLink ties a model declaration to the mapped parent primary key.
 type declaredLink struct {
 	parent               *model
-	name, key, inverse   string
+	name, key, inverse   string // An empty name requests only the child-to-parent path.
 	kindField, kindValue string
 	one                  bool
 }
@@ -161,6 +161,10 @@ func declaredKeys(db *gorm.DB, child *model, declarations []declaredLink, rows [
 	}
 	for _, decl := range declarations {
 		parent := decl.parent
+		owner, role := parent.Name, decl.name
+		if role == "" {
+			owner, role = child.Name, decl.inverse
+		}
 		key := decl.key
 		column := strings.ToLower(wordBoundary.ReplaceAllString(key, "${1}_${2}"))
 		if mapped, ok := child.fieldNamed(key); ok {
@@ -168,26 +172,26 @@ func declaredKeys(db *gorm.DB, child *model, declarations []declaredLink, rows [
 		} else {
 			for _, mapped := range child.Fields {
 				if mapped.Kind == "scalar" && mapped.SQL == column {
-					return nil, fmt.Errorf("%s.%s: use %s.%s for column %s", parent.Name, decl.name, child.Name, mapped.Name, column)
+					return nil, fmt.Errorf("%s.%s: use %s.%s for column %s", owner, role, child.Name, mapped.Name, column)
 				}
 			}
 		}
 		idx := slices.IndexFunc(cols, func(c gorm.ColumnType) bool { return c.Name() == column })
 		if idx < 0 {
-			return nil, fmt.Errorf("%s.%s needs %s.%s mapped to a column on %s", parent.Name, decl.name, child.Name, key, child.SQL)
+			return nil, fmt.Errorf("%s.%s needs %s.%s mapped to a column on %s", owner, role, child.Name, key, child.SQL)
 		}
 		scalar, err := scalarType(cols[idx])
 		if parent.stringKey(parent.Key) {
 			if err != nil || !textKeyColumn(cols[idx]) {
-				return nil, fmt.Errorf("%s.%s: relationship column %s.%s must be text", parent.Name, decl.name, child.SQL, column)
+				return nil, fmt.Errorf("%s.%s: relationship column %s.%s must be text", owner, role, child.SQL, column)
 			}
 		} else if err != nil || strings.TrimPrefix(scalar, "*") != "int64" {
-			return nil, fmt.Errorf("%s.%s: relationship column %s.%s must be an integer", parent.Name, decl.name, child.SQL, column)
+			return nil, fmt.Errorf("%s.%s: relationship column %s.%s must be an integer", owner, role, child.SQL, column)
 		}
 		if decl.kindField != "" {
 			field, ok := child.fieldNamed(decl.kindField)
 			if !ok || field.Kind != "scalar" || field.Type != "string" {
-				return nil, fmt.Errorf("%s.%s needs a mapped string field %s.%s", parent.Name, decl.name, child.Name, decl.kindField)
+				return nil, fmt.Errorf("%s.%s needs a mapped string field %s.%s", owner, role, child.Name, decl.kindField)
 			}
 			col := slices.IndexFunc(cols, func(c gorm.ColumnType) bool { return c.Name() == field.SQL })
 			if col < 0 {
@@ -211,8 +215,8 @@ func declaredKeys(db *gorm.DB, child *model, declarations []declaredLink, rows [
 			if fk.Column != column {
 				continue
 			}
-			if matched || fk.Target != parent.SQL || fk.UniqueKey != decl.one || fk.collection != "" {
-				return nil, fmt.Errorf("%s.%s conflicts with the relationship on %s.%s", parent.Name, decl.name, child.SQL, column)
+			if matched || fk.Target != parent.SQL || (decl.name != "" && fk.UniqueKey != decl.one) || fk.inverse != "" {
+				return nil, fmt.Errorf("%s.%s conflicts with the relationship on %s.%s", owner, role, child.SQL, column)
 			}
 			fk.collection, fk.inverse = decl.name, decl.inverse
 			matched = true
@@ -224,7 +228,7 @@ func declaredKeys(db *gorm.DB, child *model, declarations []declaredLink, rows [
 	return rows, nil
 }
 
-// inferRelationships generates both navigation paths from a catalog constraint or a declared collection.
+// inferRelationships keeps catalog navigation bidirectional unless the child declares only its parent.
 func inferRelationships(db *gorm.DB, models []model, known map[string]string, declarations []modelDeclaration) error {
 	tables := map[string]*model{}
 	for i := range models {
@@ -247,7 +251,11 @@ func inferRelationships(db *gorm.DB, models []model, known map[string]string, de
 		if d.pivot != "" {
 			continue
 		}
-		byChild[d.child] = append(byChild[d.child], declaredLink{parent: parent, name: d.name, key: d.key, inverse: d.inverseName(), one: d.one, kindField: d.kindField, kindValue: d.kindValue})
+		link := declaredLink{parent: parent, name: d.name, key: d.key, inverse: d.inverseName(), one: d.one, kindField: d.kindField, kindValue: d.kindValue}
+		if d.belongsTo {
+			link.name, link.inverse = "", d.name
+		}
+		byChild[d.child] = append(byChild[d.child], link)
 	}
 	for i := range models {
 		child := &models[i]
@@ -310,29 +318,31 @@ func inferRelationships(db *gorm.DB, models []model, known map[string]string, de
 				kind = "one"
 			}
 			inverse := parent.Name
-			if fk.collection != "" {
+			if fk.inverse != "" {
 				out, inverse = fk.collection, fk.inverse
 			}
-			if err := ownedField(parent, field{Name: out, Type: child.Name, Kind: kind}); err != nil {
-				return err
+			link := queryLink{Parent: parent.Name, Child: child.Name, Collection: out, InverseField: inverse, KindField: fk.kindField, KindColumn: fk.kindColumn, KindValue: fk.kindValue, Foreign: key.Name, Column: key.SQL, ParentKey: parent.Key, ChildKey: child.Key, Unique: fk.UniqueKey, Nullable: !fk.Required}
+			if out != "" {
+				if err := ownedField(parent, field{Name: out, Type: child.Name, Kind: kind}); err != nil {
+					return err
+				}
+				p, c := "s."+parent.Name+"s.", "s."+child.Name+"s."
+				fkExpr := c + key.Name
+				if !fk.Required {
+					fkExpr = "orm.Nullable(" + fkExpr + ")"
+				}
+				var line string
+				if fk.UniqueKey {
+					line = fmt.Sprintf("orm.HasOne(%s%s, %sID, %s, %s%s)", p, out, p, fkExpr, c, inverse)
+				} else {
+					line = fmt.Sprintf("orm.HasMany(%s%s, %s, %s%s)", p, out, fkExpr, c, inverse)
+				}
+				child.Inferred = append(child.Inferred, line)
+				parent.QueryLinks = append(parent.QueryLinks, link)
 			}
 			if err := ownedField(child, field{Name: inverse, Type: parent.Name, Kind: "one"}); err != nil {
 				return err
 			}
-			p, c := "s."+parent.Name+"s.", "s."+child.Name+"s."
-			fkExpr := c + key.Name
-			if !fk.Required {
-				fkExpr = "orm.Nullable(" + fkExpr + ")"
-			}
-			var line string
-			if fk.UniqueKey {
-				line = fmt.Sprintf("orm.HasOne(%s%s, %sID, %s, %s%s)", p, out, p, fkExpr, c, inverse)
-			} else {
-				line = fmt.Sprintf("orm.HasMany(%s%s, %s, %s%s)", p, out, fkExpr, c, inverse)
-			}
-			child.Inferred = append(child.Inferred, line)
-			link := queryLink{Parent: parent.Name, Child: child.Name, Collection: out, InverseField: inverse, KindField: fk.kindField, KindColumn: fk.kindColumn, KindValue: fk.kindValue, Foreign: key.Name, Column: key.SQL, ParentKey: parent.Key, ChildKey: child.Key, Unique: fk.UniqueKey, Nullable: !fk.Required}
-			parent.QueryLinks = append(parent.QueryLinks, link)
 			link.Inverse = true
 			child.QueryLinks = append(child.QueryLinks, link)
 		}

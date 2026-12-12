@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -106,4 +107,130 @@ func TestLabelPaths(t *testing.T) {
 		}
 		runCatalog(t, dir, db.Name())
 	})
+}
+
+// TestBelongsTo checks an unconstrained owner and a unique nullable foreign key to the same table.
+func TestBelongsTo(t *testing.T) {
+	testCatalog(t, func(t *testing.T, db *gorm.DB) {
+		dir := filepath.Join(t.TempDir(), "catalog")
+		prefix := fmt.Sprintf("orm_owner_%d_", time.Now().UnixNano())
+		for _, spec := range []struct{ name, table, ddl string }{
+			{"User", "users", "id INTEGER PRIMARY KEY"},
+			{"Device", "devices", "id INTEGER PRIMARY KEY, created_by INTEGER NOT NULL, reviewer_id INTEGER UNIQUE, FOREIGN KEY (reviewer_id) REFERENCES " + prefix + "users(id)"},
+		} {
+			table := prefix + spec.table
+			if err := db.Exec("CREATE TABLE " + table + " (" + spec.ddl + ")").Error; err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := db.Exec("DROP TABLE " + table).Error; err != nil {
+					t.Error(err)
+				}
+			})
+			if err := scaffold(db, dir, table, spec.name); err != nil {
+				t.Fatal(err)
+			}
+		}
+		read := func(file string) string {
+			t.Helper()
+			b, err := os.ReadFile(filepath.Join(dir, file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(b)
+		}
+		user := read("user.go")
+		for _, file := range []string{"owners.go", "owners_test.go"} {
+			code, err := os.ReadFile(filepath.Join("testdata", "owners", file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, file), code, 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := syncModels(db, dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := runSync(db, dir, true, true); err != nil {
+			t.Fatal(err)
+		}
+		if user != read("user.go") || strings.Contains(read("queries_gen.go"), "WithDevice") {
+			t.Fatal("sync added a reverse navigation")
+		}
+		runCatalog(t, dir, db.Name())
+	})
+}
+
+// TestOwnerMigration checks stale reverse field removal and keeps failed syncs atomic.
+func TestOwnerMigration(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "catalog")
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "migration.db")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	for _, table := range []struct{ name, sql, ddl string }{
+		{"User", "users", "id INTEGER PRIMARY KEY"},
+		{"Device", "devices", "id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id)"},
+	} {
+		if err := db.Exec("CREATE TABLE " + table.sql + " (" + table.ddl + ")").Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := scaffold(db, dir, table.sql, table.name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(dir, "roles.go")
+	write := func(body string) {
+		t.Helper()
+		src := "package catalog\nimport \"github.com/goforj/orm\"\nfunc (d Device) Relationships(r orm.Relations){" + body + "}\n"
+		if err := os.WriteFile(path, []byte(src), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bindings := func() string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(dir, "queries_gen.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	if err := syncMappings(db, dir, true); err != nil {
+		t.Fatal(err)
+	}
+	before := bindings()
+	if !strings.Contains(before, "WithDevices") {
+		t.Fatal("missing catalog navigation")
+	}
+	const declaration = "r.BelongsTo(User{},d.UserID)"
+	for _, tc := range []struct{ body, want string }{
+		{declaration + ";" + declaration, "Device.User conflicts"},
+		{"r.BelongsTo(Device{},d.UserID)", "Device.User conflicts"},
+		{"r.BelongsTo(User{},d.MissingID)", "Device.Missing needs Device.MissingID"},
+		{"r.BelongsTo(User{},d.UserID,d.ID)", "ambiguous Device.ID"},
+	} {
+		write(tc.body)
+		if err := syncModels(db, dir); err == nil || !strings.Contains(err.Error(), tc.want) || bindings() != before {
+			t.Fatal(tc, err)
+		}
+	}
+	write(declaration)
+	if err := syncModels(db, dir); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(bindings(), "WithDevices") || !strings.Contains(bindings(), "WithUser") {
+		t.Fatal("unexpected role methods")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncMappings(db, dir, true); err != nil || bindings() != before {
+		t.Fatal("catalog inference did not round trip", err)
+	}
 }

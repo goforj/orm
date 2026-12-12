@@ -12,3 +12,10 @@ type Relationships interface {
 	// MorphMany selects child rows by both their shared owner key and stored owner kind.
 	MorphMany(childKey any, kindField string, kind string, destination ...any)
 }
+
+// Relations adds owner-side references without changing existing Relationships implementations.
+type Relations interface {
+	Relationships
+	// BelongsTo loads a parent through a local key without generating a reverse collection.
+	BelongsTo(target, localKey any, destination ...any)
+}

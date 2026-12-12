@@ -15,7 +15,7 @@ type modelDeclaration struct {
 	parent, child, key, name    string
 	kindField, kindValue        string
 	pivot, sourceKey, targetKey string
-	one                         bool
+	one, belongsTo              bool
 	pos                         token.Position
 }
 
@@ -41,7 +41,8 @@ func modelDeclarations(fset *token.FileSet, file *ast.File) ([]modelDeclaration,
 			continue
 		}
 		param := fn.Type.Params.List[0]
-		if !relationshipParam(param.Type, pkg) {
+		paramType := relationshipParam(param.Type, pkg)
+		if paramType != "Relationships" && paramType != "Relations" {
 			continue
 		}
 		rt := fn.Recv.List[0].Type
@@ -62,6 +63,9 @@ func modelDeclarations(fset *token.FileSet, file *ast.File) ([]modelDeclaration,
 				return nil, fmt.Errorf("%s: %w", fset.Position(stmt.Pos()), err)
 			}
 			decl.pos = fset.Position(stmt.Pos())
+			if decl.belongsTo && paramType != "Relations" {
+				return nil, fmt.Errorf("%s: BelongsTo requires orm.Relations as the Relationships parameter", decl.pos)
+			}
 			out = append(out, decl)
 		}
 	}
@@ -69,17 +73,16 @@ func modelDeclarations(fset *token.FileSet, file *ast.File) ([]modelDeclaration,
 }
 
 // relationshipParam identifies the ORM declaration interface independently of its local import name.
-func relationshipParam(expr ast.Expr, pkg string) bool {
-	if pkg == "." {
-		id, ok := expr.(*ast.Ident)
-		return ok && id.Name == "Relationships"
+func relationshipParam(expr ast.Expr, pkg string) string {
+	if id, ok := expr.(*ast.Ident); ok && pkg == "." {
+		return id.Name
 	}
-	sel, ok := expr.(*ast.SelectorExpr)
-	if !ok {
-		return false
+	if sel, ok := expr.(*ast.SelectorExpr); ok {
+		if id, ok := sel.X.(*ast.Ident); ok && id.Name == pkg {
+			return sel.Sel.Name
+		}
 	}
-	id, ok := sel.X.(*ast.Ident)
-	return ok && id.Name == pkg && sel.Sel.Name == "Relationships"
+	return ""
 }
 
 // parseModelRelation accepts direct field selectors so a rename remains visible to Go tooling.
@@ -98,30 +101,42 @@ func parseModelRelation(stmt ast.Stmt, parent, receiver, param string) (modelDec
 		return d, fmt.Errorf("expected a relationship method on %s", param)
 	}
 	recv, ok := method.X.(*ast.Ident)
-	if !ok || recv.Name != param || (method.Sel.Name != "HasOne" && method.Sel.Name != "HasMany" && method.Sel.Name != "MorphMany" && method.Sel.Name != "ManyToMany") {
-		return d, fmt.Errorf("expected %s.HasOne, %s.HasMany or MorphMany or ManyToMany", param, param)
+	if !ok || recv.Name != param {
+		return d, fmt.Errorf("expected %s.HasOne or another relationship method on %s", param, param)
 	}
 	required := 1
 	arguments := "a child key"
-	if method.Sel.Name == "MorphMany" {
-		required = 3
-		arguments = "a child key, a kind field, and a stored kind"
-	}
-	if method.Sel.Name == "ManyToMany" {
-		required = 3
-		arguments = "a target model and two join keys"
+	switch method.Sel.Name {
+	case "HasOne", "HasMany":
+	case "MorphMany":
+		required, arguments = 3, "a child key, a kind field, and a stored kind"
+	case "ManyToMany":
+		required, arguments = 3, "a target model and two join keys"
+	case "BelongsTo":
+		if len(call.Args) < 2 || len(call.Args) > 3 || call.Ellipsis.IsValid() {
+			return d, fmt.Errorf("BelongsTo expects a target model, a local key and an optional navigation field")
+		}
+		target, err := targetModel("BelongsTo", call.Args[0])
+		if err != nil {
+			return d, err
+		}
+		key, ok := receiverField(call.Args[1], receiver)
+		if !ok {
+			return d, fmt.Errorf("BelongsTo needs an exported key on the model receiver")
+		}
+		d = modelDeclaration{parent: target, child: parent, key: key, belongsTo: true}
+		d.name, err = navigationName(call.Args[2:], receiver, d.inverseName())
+		return d, err
+	default:
+		return d, fmt.Errorf("unsupported relationship method %s.%s", param, method.Sel.Name)
 	}
 	if len(call.Args) < required || len(call.Args) > required+1 || call.Ellipsis.IsValid() {
 		return d, fmt.Errorf("%s expects %s and an optional navigation field", method.Sel.Name, arguments)
 	}
 	if method.Sel.Name == "ManyToMany" {
-		lit, ok := call.Args[0].(*ast.CompositeLit)
-		if !ok || len(lit.Elts) != 0 {
-			return d, fmt.Errorf("ManyToMany needs an empty target model literal")
-		}
-		target, ok := lit.Type.(*ast.Ident)
-		if !ok {
-			return d, fmt.Errorf("ManyToMany needs a target model in this package")
+		target, err := targetModel("ManyToMany", call.Args[0])
+		if err != nil {
+			return d, err
 		}
 		pivot, from, err := modelField(call.Args[1])
 		if err != nil {
@@ -131,7 +146,7 @@ func parseModelRelation(stmt ast.Stmt, parent, receiver, param string) (modelDec
 		if err != nil || other != pivot || from == to {
 			return d, fmt.Errorf("ManyToMany needs two distinct fields on %s", pivot)
 		}
-		d = modelDeclaration{parent: parent, child: target.Name, pivot: pivot, sourceKey: from, targetKey: to}
+		d = modelDeclaration{parent: parent, child: target, pivot: pivot, sourceKey: from, targetKey: to}
 	} else {
 		child, key, err := modelField(call.Args[0])
 		if err != nil {
@@ -155,26 +170,53 @@ func parseModelRelation(stmt ast.Stmt, parent, receiver, param string) (modelDec
 	if !d.one {
 		d.name = inflection.Plural(child)
 	}
-	if len(call.Args) > required {
-		dest := call.Args[required]
-		if name, ok := literalString(dest); ok {
-			d.name = name
-		} else {
-			sel, ok := dest.(*ast.SelectorExpr)
-			if !ok {
-				return d, fmt.Errorf("use a field on the parent receiver or a string literal for the navigation name")
-			}
-			id, ok := sel.X.(*ast.Ident)
-			if !ok || id.Name != receiver || receiver == "" {
-				return d, fmt.Errorf("use the model receiver for the navigation field")
-			}
-			d.name = sel.Sel.Name
+	var err error
+	d.name, err = navigationName(call.Args[required:], receiver, d.name)
+	return d, err
+}
+
+// targetModel restricts navigation targets to mapped types in the current package.
+func targetModel(method string, expr ast.Expr) (string, error) {
+	lit, ok := expr.(*ast.CompositeLit)
+	if !ok || len(lit.Elts) != 0 {
+		return "", fmt.Errorf("%s needs an empty target model literal", method)
+	}
+	target, ok := lit.Type.(*ast.Ident)
+	if !ok {
+		return "", fmt.Errorf("%s needs a target model in this package", method)
+	}
+	return target.Name, nil
+}
+
+// receiverField rejects references to similarly named fields on unrelated models.
+func receiverField(expr ast.Expr, receiver string) (string, bool) {
+	sel, ok := expr.(*ast.SelectorExpr)
+	if !ok {
+		return "", false
+	}
+	id, ok := sel.X.(*ast.Ident)
+	return sel.Sel.Name, ok && receiver != "" && id.Name == receiver && sel.Sel.IsExported()
+}
+
+// navigationName allows the destination to be named before sync creates the field.
+func navigationName(args []ast.Expr, receiver, fallback string) (string, error) {
+	if len(args) == 0 {
+		return fallback, nil
+	}
+	name, ok := literalString(args[0])
+	if !ok {
+		if _, ok := args[0].(*ast.SelectorExpr); !ok {
+			return "", fmt.Errorf("use a field on the model receiver or a string literal for the navigation name")
 		}
-		if !token.IsIdentifier(d.name) || !ast.IsExported(d.name) {
-			return d, fmt.Errorf("invalid navigation name %q", d.name)
+		name, ok = receiverField(args[0], receiver)
+		if !ok {
+			return "", fmt.Errorf("use the model receiver for the navigation field")
 		}
 	}
-	return d, nil
+	if !token.IsIdentifier(name) || !ast.IsExported(name) {
+		return "", fmt.Errorf("invalid navigation name %q", name)
+	}
+	return name, nil
 }
 
 // literalString reads a persisted value or navigation label without evaluating application code.
