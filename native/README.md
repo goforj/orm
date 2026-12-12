@@ -1,92 +1,147 @@
-# Native ORM experiment
+# Model queries with database/sql
 
-This branch tests whether GoForj can run model queries directly through `database/sql`. The existing ORM remains the reference implementation. The experiment uses hand-written model adapters in [dashboard](dashboard/monitor.go). The current generator still produces GORM bindings.
+Use this optional backend when your app already owns a `*sql.DB` and wants typed relationship loading. The runtime imports only the Go standard library. Your application supplies a driver. The [root module](../README.md) keeps its existing GORM API and generator defaults.
 
-## Query a monitor
+Start with a read path. [Benchmarks](RESULTS.md) show lower allocations across the common cases and mixed server latency. Keep the GORM path for GORM plugins, unrestricted clause expressions, or a workload where it performs better.
 
-In a caller that owns a SQLite `*sql.DB` named `pool`, import `github.com/goforj/orm/native` and `github.com/goforj/orm/native/dashboard`. The pool needs the dashboard tables. [TestNativeGraph](../benchmarks/native_test.go) exercises the full graph against the shared benchmark fixture.
+## Generate a model package
+
+Build the generator from this checkout. It uses GORM to inspect the database at development time. The generated program imports only the native runtime. Until the modules are tagged, use an absolute checkout path in an application module.
+
+```sh
+repo=/path/to/orm
+go -C "$repo" build -o "$repo/ormgen" ./cmd/ormgen
+go mod edit -require=github.com/goforj/orm/native@v0.0.0 \
+  -replace="github.com/goforj/orm/native=$repo/native"
+export ORM_DATABASE=/path/to/app.sqlite
+"$repo/ormgen" make:model -dir internal/uptime -table monitors
+"$repo/ormgen" make:model -dir internal/uptime -table checks
+"$repo/ormgen" sync -native -diff -dir internal/uptime
+"$repo/ormgen" sync -native -dir internal/uptime
+go mod tidy
+"$repo/ormgen" sync -check -dir internal/uptime
+```
+
+Use `-driver postgres` or `-driver mysql` on each command with a matching DSN. Skip scaffolding for existing models. Sync discovers literal `TableName` methods and uses the live schema. It writes marked navigation fields and one `queries_gen.go` per package. Keep your own methods outside generated regions. A subsequent sync remembers the native target. Scope the first sync to a package you intend to migrate. Generating into an existing GORM model package replaces its generated query API.
+
+[Monitor](dashboard/monitor.go), [Check](dashboard/check.go) and [Note](dashboard/note.go) live in separate files. Declare a relationship when the database lacks a foreign key or when a discriminator chooses the owner.
+
+```go
+func (Monitor) Relationships(r native.Relationships) {
+    r.HasMany(Check{}.MonitorID)
+    r.MorphMany(Note{}.OwnerID, Note{}.OwnerKind, "monitor")
+}
+```
+
+Use `HasOne` for a single child and `native.Relations` for an explicit `BelongsTo`. The [catalog example](integration/catalog/account.go) combines an inferred nullable profile with a typed pivot.
+
+```go
+func (Account) Relationships(r native.Relationships) {
+    r.ManyToMany(Tag{}, Membership{}.AccountID, Membership{}.TagID)
+}
+```
+
+The [generated bindings](dashboard/queries_gen.go) contain scan destinations, write fields, keys, update shapes and named paths. Query compilation and execution stay in the module. No store, relationship YAML, registration call or relationship tag is required. Keep bidirectional paths in one package. Across domains, use scalar foreign keys and compose a join or subquery at the call site. [Fresh application test](../scripts/test-native-app)
+
+## Read a graph
+
+The examples use the checked-in dashboard and catalog packages, a caller-owned pool and a request context. Each snippet shows one operation. Handle its error before using the result.
 
 ```go
 db := native.Open(pool, native.Config{Dialect: native.SQLite})
-monitors, err := dashboard.Monitor{}.Query(db).
-    Where("enabled = ?", true).
-    OrderByDesc("id").
-    Limit(32).
+monitors := dashboard.Monitor{}.Query(db)
+active := monitors.Where("enabled = ?", true)
+page, total, err := active.OrderByDesc("id").Limit(32).
     WithChecks(dashboard.Check{}.WithNotes()).
-    All(ctx)
+    WithNotes().AllWithCount(ctx)
 ```
 
-For a populated page of this size, the engine reads the monitors, their checks, and the notes for those checks in three statements. The note filter excludes monitors with the same owner ID. Larger graphs split child queries into groups of 500 parent keys. Each cursor closes before another query starts.
-
-Use a filtered update struct to keep explicit zero values. The following call clears the status.
+For a populated page with up to 500 monitors and 500 checks, this issues a count, one page read, one check read and two note reads. The two discriminator values keep monitor notes separate from check notes. For just the nested graph, omit the second `WithNotes` and call `All` for three reads. Empty parent sets stop early. Direct paths split after 500 parents. A many-to-many path reads links and then matching targets. Ordered pivots sort the full visible target set before trimming each collection in memory.
 
 ```go
-n, err := dashboard.Monitor{}.Query(db).
-    Where("id = ?", monitorID).
-    Update(ctx, dashboard.Status{LastStatus: ""})
+down := dashboard.Monitor{}.WithChecks().Where("status = ?", "down")
+rows, err := active.WhereHas(down).
+    With(down.OrderByDesc("id").Limit(1)).All(ctx)
 ```
 
-## Route before building SQL
-
-[DBResolver](https://gorm.io/docs/dbresolver.html) selects a source or replica before a transaction starts. Its [callback implementation](https://github.com/go-gorm/dbresolver/blob/master/callbacks.go) treats locking reads differently and preserves the active transaction. The native resolver receives explicit routing information. This example assumes an application map of trusted pool pairs.
+`WhereHas` filters parents. `With` controls which children appear. A limited direct path uses a partitioned window with key tie breakers. `WithChecks()` loads only checks. Add nested paths as arguments. Reuse a base query by value. For models already in memory, call `monitors.WithChecks().Load(ctx, rows)` on an unfiltered root. Under a policy or soft deletion, Load checks the supplied identities. It cannot authenticate arbitrary scalar values supplied by the caller.
 
 ```go
-db := native.Open(nil, native.Config{
-    Dialect: native.Postgres,
-    Resolve: func(ctx context.Context, r native.Route) (*sql.DB, error) {
-        pools, ok := shards[r.Shard]
-        if !ok {
-            return nil, errors.New("unknown shard")
-        }
-        if r.Write {
-            return pools.Writer, nil
-        }
-        return pools.Reader, nil
-    },
+checks := dashboard.Check{}.Query(db).Where("status = ?", "down")
+pairs, err := native.Join(ctx, active, "id", checks, "monitor_id")
+matching := native.WhereSubquery(active, "id", checks, "monitor_id")
+names, err := native.Pluck[string](ctx, matching.OrderBy("id"), "name")
+counts, err := native.RelatedAggregate[int64, int64](
+    ctx, active, "id", checks, "monitor_id", "count", "id",
+)
+lastID, err := native.Aggregate[int64](ctx, checks, "max", "id")
+```
+
+Joins and subqueries require the same session. Both inputs receive mandatory predicates. Missing groups have no map entry. An empty scalar aggregate returns a nil pointer. Use `Project` with a typed destination binder for a partial row. The [driver tests](integration/read_test.go) exercise subqueries, windows, counts, pagination and cancellation.
+
+```go
+names, err := native.Project(ctx, active, []string{"name"},
+    func(name *string, dest []any) { dest[0] = name })
+err = active.OrderBy("id").Each(ctx, consumeMonitor)
+err = active.WithChecks().Batches(ctx, 100, consumePage)
+text, parameterCount, err := active.Limit(20).Inspect(ctx)
+```
+
+`Each` holds a cursor through the callback. Avoid nested queries on the same connection. Use `Batches` for eager loads or callbacks that need the pool. It uses ordered offsets. Choose transaction isolation for a consistent multi-query snapshot. `Inspect` returns parameterized root SQL and a count. Mapped identifiers, bound comparisons, grouped OR, sets and numeric deltas cover common operations. For other SQL use an application-owned statement, sqlc, or `DB.Raw` on a trusted unscoped writer. Raw SQL cannot infer model visibility rules.
+
+## Write records
+
+Declare a plain update struct in the model package and regenerate. Its fields specify which columns change. An embedded pointer group includes those fields only when the group is present. A nil value inside a selected group writes NULL.
+
+```go
+type MonitorStatusUpdate struct{ LastStatus string }
+```
+
+```go
+m := dashboard.Monitor{Name: "edge"}
+err := monitors.InsertWithDefaults(ctx, &m, "enabled", "last_status")
+n, err := monitors.WhereID(m.ID).Update(ctx, dashboard.MonitorStatusUpdate{})
+n, err = monitors.WhereIDs(ids).Update(ctx, dashboard.MonitorEditUpdate{
+    Assignment: &dashboard.Assignment{Enabled: false, OwnerID: nil},
 })
-east := db.Shard("east")
-monitor, err := dashboard.Monitor{}.Query(east.Primary()).ByID(ctx, id)
+err = monitors.UpdateByID(ctx, m.ID, map[string]any{"name": "edge-2"})
 ```
 
-Choose the shard from trusted application state. `Primary()` reads from the writer when a replica could be stale. A transaction resolves once with an empty table name, so the resolver needs a database choice independent of the first statement. An ordinary graph resolves once using the root table. A read graph pins the pool only. Use a transaction when you need one connection and choose an appropriate isolation level in the application.
+`Insert` includes explicit zero values. Only named defaulted columns may be omitted. Reload to see database defaults. `Save` inserts when the generated ID is unset and otherwise replaces mutable fields on an existing row. A missing row returns `sql.ErrNoRows`. Set writes need a caller predicate. MySQL reports changed rows by default, so zero affected rows can also mean an unchanged value.
 
-[GORM sharding](https://gorm.io/docs/sharding.html) uses a [SQL rewriting plugin](https://github.com/go-gorm/sharding/blob/main/sharding.go). The experiment separates database selection from physical table mapping. `Config.Table` maps a trusted shard and logical table name to a validated identifier before SQL generation. [TestRoutes](db_test.go) covers both decisions. No SQL parsing, cross-shard fanout, distributed commit, automatic replica failover, or shard-key inference is implemented. The shard selects storage. It does not authorize rows. The caller must ensure every row in a batch belongs on the chosen shard.
-
-## Hooks and transactions
-
-[GORM model hooks](https://gorm.io/docs/hooks.html) and [operation callbacks](https://gorm.io/docs/write_plugins.html) solve different problems. The current GoForj mapping uses scalar values and deliberately skips model hooks. Existing applications must opt into any new lifecycle behavior.
-
-- The native operation policy runs once per logical query. `Hooks.Before` can reject work. `Hooks.After` sees affected rows. For writes, either hook can fail the transaction. Use the supplied session for related work. Guard against re-entering the same hook.
-- Exact inserts also support typed `BeforeCreate(context.Context, native.DB) error` and `AfterCreate(context.Context, native.DB) error` methods. The first can normalize values. The second sees the assigned key. Hooked rows execute individually. The fast batch path rejects these models.
-- `Hooks.Observe` receives timing, operation metadata and the result error. Validation can fail before dispatch. The callback can see driver errors containing sensitive data. Redact errors before logging.
-- Nested calls use [savepoints](https://gorm.io/docs/transactions.html). A successful inner call can still roll back with its caller. Send irreversible effects through a transactional outbox. An after hook is too early for email or webhooks.
-
-[The driver tests](db_test.go) reject a write after reading its generated key and verify rollback through the caller's transaction. Pending values use a shallow copy. A hook that mutates shared pointers or external state cannot be undone by a database rollback.
-
-## Features to preserve before considering a switch
-
-| Area | Design requirement |
-|---|---|
-| [Scopes](https://gorm.io/docs/scopes.html) and [soft deletion](https://gorm.io/docs/delete.html) | Apply visibility at compilation on every root, child, count, projection, update, delete, and conflict path. Prove a grouped OR cannot escape it. Keep restore and bypass explicit. A hook that only sees metadata cannot enforce this. |
-| [Associations](https://gorm.io/docs/associations.html) and [preloading](https://gorm.io/docs/preload.html) | Port the existing many-to-many, composite key, polymorphic, nested limit, and related aggregate contracts. Keep relationship persistence explicit. This spike covers has-many and a discriminator filter. |
-| [Data types](https://gorm.io/docs/data_types.html) and [serializers](https://gorm.io/docs/serializer.html) | Preserve driver Scanner and Valuer behavior, nullable and custom keys, context-aware conversion, and distinct omitted, null, and zero updates. Test codec failures before publication. |
-| [Locking](https://gorm.io/docs/advanced_query.html) and [optimistic versions](https://github.com/go-gorm/optimisticlock) | Keep locks on the selected writer. Add compare-and-swap updates with conflict detection before generalizing retries. Never replay an application transaction. |
-| [Batch creation](https://gorm.io/docs/create.html) and [updates](https://gorm.io/docs/update.html) | Keep generated IDs paired with inputs. Test trigger gaps and suppression. Port competing-index rejection before enabling explicit-target MySQL upserts. Keep hook ordering distinct for rows and statements. |
-| [Sessions](https://gorm.io/docs/session.html), [context](https://gorm.io/docs/context.html), and [errors](https://gorm.io/docs/error_handling.html) | Preserve cancellation, error identity, diagnostics, transaction ownership, and an inspectable SQL plan. Map missing-row behavior deliberately. The experiment returns sql.ErrNoRows. Existing callers can check gorm.ErrRecordNotFound. |
-| [Prepared statements](https://gorm.io/docs/performance.html), [logging](https://gorm.io/docs/logger.html), and [metrics](https://gorm.io/docs/prometheus.html) | Bound caches by pool and SQL shape. Close transaction-owned statements. Expose parameter-free timing and pool stats through optional adapters. |
-| [SQL safety](https://gorm.io/docs/security.html) | Separate bound values from validated identifiers and trusted expressions. Keep the current raw SQL and join use cases behind an explicit routing contract. The spike accepts a small comparison grammar. |
-
-Keep load balancing, tracing exporters, distributed key generators, and shard placement in application adapters. Defer [schema migration](https://gorm.io/docs/migration.html), arbitrary callback replacement, SQL rewriting, and automatic association saves. None is necessary to evaluate the execution engine.
-
-## Run the comparison
-
-Run these commands from the repository root. The two server scripts start temporary Docker databases.
-
-```sh
-go test -race ./native/... ./benchmarks
-go test -run '^$' -bench '^Benchmark(Database|ConcurrentLookup)$' -benchmem -count=5 ./benchmarks
-./scripts/test-postgres -race -count=1 ./native/... ./benchmarks
-./scripts/test-mysql -race -count=1 ./native/... ./benchmarks
+```go
+accounts := catalog.Account{}.Query(db)
+err := accounts.CompareAndSwap(ctx, id, "version", expected,
+    catalog.AccountNameUpdate{Name: "renamed"})
+n, err := accounts.WhereIDs(ids).Add(ctx, "version", 1)
+n, err = accounts.UpdateEach(ctx,
+    native.Edit[int64, catalog.Account]{ID: a, Change: catalog.AccountNameUpdate{Name: "first"}},
+    native.Edit[int64, catalog.Account]{ID: b, Change: catalog.AccountNameUpdate{Name: "second"}},
+)
 ```
 
-The CRUD benchmark borrows the same transaction and temporary tables for equivalent operations. Each client gets a fresh fixture. Concurrent lookup uses eight workers and four connections. The native tests import SQL drivers directly. Use `go list -deps ./native/...` to inspect the runtime packages. The containing module still requires GORM for its reference implementation.
+A stale, missing or invisible revision returns `native.ErrConflict`. Distinct edits run in order inside one transaction. Duplicate keys fail before execution. `UpdateEach` returns the sum of affected counts. For pessimistic locks, use `ForUpdate` in a PostgreSQL or MySQL transaction. SQLite rejects that lock.
+
+```go
+err := monitors.InsertMany(ctx, batch)
+err = monitors.InsertManyWithoutIDs(ctx, imports)
+err = accounts.Upsert(ctx, incoming, native.Conflict{
+    Columns: []string{"tenant_id", "name"}, Update: []string{"version"},
+})
+```
+
+Choose one import path per batch. Exact inserts publish keys after the operation succeeds. PostgreSQL returns the input position with each key, SQLite uses individual RETURNING statements, and MySQL uses each insert result. No path infers contiguous IDs. Caller-assigned string keys must be nonempty. Compound IDs use a generated key struct. No-ID imports chunk by width and reject create hooks. Upserts apply input order without publishing IDs. PostgreSQL and SQLite guard the conflict update. MySQL validates a full unique index, reads the selected key under lock and updates or inserts. Concurrent collisions and deadlocks can return driver errors. The runtime never replays a transaction callback.
+
+```go
+links := account.EditTags(db)
+err := links.Attach(ctx, "urgent")
+err = links.Replace(ctx, "urgent", "billing")
+err = links.Detach(ctx, "billing")
+err = links.Clear(ctx)
+key := catalog.MembershipKey{AccountID: account.ID, TagID: "urgent"}
+link, err := catalog.Membership{}.Query(db).ByID(ctx, key)
+```
+
+These are separate operations. Clearing the visible links makes a later lookup of one of those links return `sql.ErrNoRows`. Pivot edits check both endpoints and preserve hidden targets. Direct use of the pivot model needs its own table policy. [Visibility tests](integration/catalog_test.go)
+
+See [transactions, routing, hooks, telemetry and sqlc](SESSIONS.md) for application wiring and [module management](MODULES.md) for packaging.

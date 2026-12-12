@@ -1,6 +1,6 @@
 # Database benchmarks
 
-These benchmarks compare GoForj, native GORM, and handwritten `database/sql` on the same schema for each workload. To measure SQLite in memory, run the following command from the repository root.
+The common CRUD, concurrent lookup and monitor traffic cases compare GoForj on GORM, plain GORM, handwritten `database/sql` and the [native backend](../native/README.md) on a shared schema. See the [measured results](../native/RESULTS.md) for client coverage and limits. To measure SQLite in memory, run the following command from the repository root.
 
 ```sh
 go -C benchmarks test -run '^$' -bench BenchmarkDatabase -benchmem -benchtime=160x -count=9 -cpu=1 .
