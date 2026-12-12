@@ -419,3 +419,48 @@ func TestRejectedRoute(t *testing.T) {
 		}
 	}
 }
+
+// TestRecordCheck checks exact IDs with gaps and rolls back observations for a missing monitor.
+func TestRecordCheck(t *testing.T) {
+	for _, dialect := range []native.Dialect{native.SQLite, native.MySQL, native.Postgres} {
+		t.Run(string(dialect), func(t *testing.T) {
+			ctx := t.Context()
+			p := poolFor(t, dialect)
+			switch dialect {
+			case native.MySQL:
+				if _, err := p.Exec("SET SESSION auto_increment_increment=7"); err != nil {
+					t.Fatal(err)
+				}
+			case native.SQLite:
+				if _, err := p.Exec("CREATE TEMP TRIGGER gaps AFTER INSERT ON monitors WHEN NEW.name NOT LIKE 'gap%' BEGIN INSERT INTO monitors (name, enabled,last_status) VALUES ('gap'||NEW.id,0,''); END"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			db := native.Open(p, native.Config{Dialect: dialect})
+			rows := []dashboard.Monitor{{Name: "a"}, {Name: "b"}, {Name: "c"}}
+			q := rows[0].Query(db)
+			if err := q.InsertMany(ctx, rows); err != nil {
+				t.Fatal(err)
+			}
+			if dialect != native.Postgres && rows[1].ID == rows[0].ID+1 {
+				t.Fatal("fixture did not produce gaps")
+			}
+			for _, m := range rows {
+				if got, err := q.ByID(ctx, m.ID); err != nil || got.Name != m.Name {
+					t.Fatal(got, m, err)
+				}
+				for range 2 {
+					if err := dashboard.RecordCheck(ctx, db, m.ID, "up"); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if err := dashboard.RecordCheck(ctx, db, 999999, "missing"); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatal(err)
+			}
+			if n, err := (dashboard.Check{}).Query(db).Count(ctx); err != nil || n != 6 {
+				t.Fatal(n, err)
+			}
+		})
+	}
+}
