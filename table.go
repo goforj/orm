@@ -478,15 +478,28 @@ func (t *layout[M]) columns() []clause.Column {
 	return cols
 }
 
-// pageCapacity bounds the initial reservation for a nonempty page by both row count and model size.
-func pageCapacity[M any](query *gorm.DB) int {
-	window, ok := query.Statement.Clauses["LIMIT"].Expression.(clause.Limit)
-	if !ok || window.Limit == nil || *window.Limit <= 1 {
-		return 1
+// pageCapacity returns the first reservation and the ceiling for explicit growth.
+// Beyond the ceiling, append uses the runtime's normal growth policy.
+func pageCapacity[M any](query *gorm.DB) (int, int) {
+	window, _ := query.Statement.Clauses["LIMIT"].Expression.(clause.Limit)
+	if window.Limit == nil || *window.Limit <= 0 {
+		return 0, 0
 	}
-	const maxBytes = 16 << 10
+	limit := *window.Limit
+	const initialBytes = 16 << 10
+	const pageBytes = 4 << 20
 	width := max(1, int(reflect.TypeFor[M]().Size()))
-	return min(*window.Limit, 128, max(1, maxBytes/width))
+	initial := min(limit, 128, max(1, initialBytes/width))
+	// A very large limit is a poor predictor of the number of rows returned.
+	if limit > pageBytes/width {
+		return initial, initial
+	}
+	// Align growth with the limit to avoid one last large copy for a few rows.
+	n := limit
+	for n > initial {
+		n = n/2 + n%2
+	}
+	return n, limit
 }
 
 // scanInto shares the cursor lifetime and model codecs across plain and ranked reads.
@@ -497,9 +510,13 @@ func (t *layout[M]) scanInto(query *gorm.DB, out []M) ([]M, error) {
 	}
 	defer rows.Close()
 	dest := make([]any, len(t.cols))
+	capacity, limit := pageCapacity[M](query)
 	for rows.Next() {
-		if cap(out) == 0 {
-			out = make([]M, 0, pageCapacity[M](query))
+		if len(out) == cap(out) && len(out) < capacity {
+			next := make([]M, len(out), capacity)
+			copy(next, out)
+			out = next
+			capacity += min(capacity, limit-capacity)
 		}
 		var zero M
 		out = append(out, zero)
