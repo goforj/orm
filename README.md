@@ -306,6 +306,21 @@ return devices.Restore(ctx, archived.ID)
 
 Normal reads, counts, and preloads return active records. Passing GORM's `db.Unscoped()` includes historical records throughout the selected graph. A child with a deleted parent loads with a nil parent under the normal scope. Use `Where(...).DeleteWhere(ctx)` or `Where(...).RestoreWhere(ctx)` for a filtered batch and its affected count. Both operations use the caller's transaction. Models without the marker use physical deletion. Membership commands such as `Detach` and `Clear` operate directly on join rows. Use the join model’s `Delete` and `Restore` methods when the membership itself needs a deletion history.
 
+### Check model hooks before switching from GORM
+
+If `BeforeSave` encrypts a field or `AfterFind` decrypts it, keep those reads and writes on GORM structs until you have tested an equivalent transformation. GoForj writes mapped column values and scans fields directly. Switching the write alone could store plaintext.
+
+| Operation | Registered GORM callbacks | GORM model methods |
+|---|---|---|
+| GORM `Create(&row)` and `First(&row)` | Create and query callbacks | Run on the struct |
+| GoForj `Insert`, `InsertMany`, `InsertManyWithoutIDs` | Create callbacks receive mapped values | Skip create and save hooks |
+| GoForj `ByID` and `All` | Row callbacks | Skip `AfterFind` |
+| GoForj `InsertDirect` | Skip create callbacks | Skip create and save hooks |
+
+The [lifecycle test](model_hooks_test.go) writes an attempt count of 2 through a GORM struct. Its save hook stores 20. GORM reads back 2 through the find hook. GoForj reads 20. Check the stored value as well as the returned model when porting a transformation.
+
+Review timestamps, deletion and associations separately. Map timestamps explicitly or use database defaults. Use `orm.DeletedAt` for soft deletion. Save writes mapped scalars. Update membership separately in the same transaction.
+
 ### Insert a batch
 
 For database-generated integer IDs, pass a slice of model values with unset IDs. On success, each element receives its database-generated ID.
@@ -334,7 +349,7 @@ For high-volume imports, `InsertDirect` binds the same scalar columns directly t
 err := (uptime.Check{}).Query(db).InsertDirect(ctx, checks)
 ```
 
-Pass a plain database or transaction. Direct inserts skip GORM create callbacks, scopes and SQL logging for the insert statements. Use `InsertManyWithoutIDs` if callbacks supply tenant IDs, enforce policy or write audit records. Database constraints and triggers still run.
+Pass a plain database or transaction. Direct inserts skip GORM create callbacks, scopes and SQL logging for the insert statements. Use `InsertManyWithoutIDs` if registered create callbacks on mapped values supply tenant IDs, enforce policy or write audit records. Database constraints and triggers still run.
 
 ### Update by IDs or condition
 
@@ -612,6 +627,8 @@ func (Monitor) Relationships(r orm.Relationships) {
 	r.HasMany(Check{}.MonitorID)
 }
 ```
+
+During sync, review warnings on standard error for GORM hooks declared on a model or embedded through local types. The generator recognizes conventional `*gorm.DB` signatures. Check imported embeddings and type aliases manually. Warnings leave the patch on standard output unchanged.
 
 Run sync and replace `db.Preload("Checks").Find(&monitors)` with `Monitor{}.Query(db).WithChecks().All(ctx)`. Compare the owner IDs and related IDs on existing records, including an owner with no children. For writes, also verify defaults, zero values, NULL, callbacks and rollback before switching callers. Keep tags required by remaining native GORM queries. Once every consumer of a YAML entry has migrated, remove the entry. Delete the YAML file and its generator configuration when the last consumer has moved.
 

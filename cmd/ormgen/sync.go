@@ -40,7 +40,7 @@ func schemaCommandTo(command string, args []string, out io.Writer) error {
 	table := set.String("table", "", "database table to scaffold")
 	name := set.String("name", "", "Go model name")
 	var queries, diff bool
-	var output syncOutput
+	output := syncOutput{warnings: os.Stderr}
 	if command == "sync" {
 		set.BoolVar(&diff, "diff", false, "preview changes with Git without writing them")
 		set.BoolVar(&output.check, "check", false, "report generated files that would change without writing them")
@@ -601,8 +601,9 @@ func syncMappings(db *gorm.DB, root string, queries bool) error {
 
 // syncOutput keeps both read-only modes independent so CI can request a patch on drift.
 type syncOutput struct {
-	check bool
-	patch io.Writer
+	check    bool
+	patch    io.Writer
+	warnings io.Writer
 }
 
 // runSync shares discovery and validation between CI checks and ordinary synchronization.
@@ -662,6 +663,9 @@ func runSync(db *gorm.DB, root string, queries bool, output syncOutput) error {
 		return err
 	}
 	for _, dir := range dirs {
+		if output.warnings != nil {
+			warnModelHooks(output.warnings, packages[dir])
+		}
 		changes, err := planPackage(db, dir, packages[dir], known, queries)
 		if err != nil {
 			return err
