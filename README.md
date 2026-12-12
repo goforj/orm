@@ -208,7 +208,7 @@ groups, err := dashboard.FailuresByOwner(ctx, db, afterCheckID)
 
 The page includes full check histories. The report groups enabled monitors by owner and shows each monitor’s latest failure after `afterCheckID`, even if a later check succeeded. Monitors with a missing or unassigned account share a group with a nil owner.
 
-`accounts.User{}.Query(db).ByIDs(ctx, ids)` reads each distinct owner once per call. Pass the same transaction to both model queries when they need to see pending changes. The [report test](examples/dashboard/owners_test.go) loads 300 monitors with 300 distinct owners in five reads. One selects monitors, two load checks, and two load users.
+`accounts.User{}.Query(db).ByIDs(ctx, ids)` reads each distinct owner once per call. Pass the same transaction to both model queries when they need to see pending changes. The [report test](examples/dashboard/owners_test.go) loads 300 monitors with 300 distinct owners in four reads on PostgreSQL and MySQL. One selects monitors, two load checks, and one loads users. SQLite splits the users across two reads for a total of five.
 
 ### Summarize related records
 

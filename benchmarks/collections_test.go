@@ -5,7 +5,17 @@ import (
 	"testing"
 
 	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
 )
+
+// keyReads specifies the statement budget for unranked scalar lookups in these fixtures.
+func keyReads(d gorm.Dialector, keys int) int {
+	size := 2048
+	if d.Name() == "sqlite" {
+		size = 256
+	}
+	return (keys + size - 1) / size
+}
 
 // TestCollectionBatches checks that later key batches cannot overwrite earlier collections.
 func TestCollectionBatches(t *testing.T) {
@@ -25,7 +35,11 @@ func TestCollectionBatches(t *testing.T) {
 				if err := openTree(db).With(path).Load(t.Context(), rows); err != nil {
 					t.Fatal(err)
 				}
-				if c.reads != 3 {
+				want := keyReads(d, len(rows))
+				if n == 1 {
+					want = 3
+				}
+				if c.reads != want {
 					t.Fatal(c.reads)
 				}
 				for _, r := range rows {
@@ -40,16 +54,23 @@ func TestCollectionBatches(t *testing.T) {
 				}
 			}
 			// An empty first batch must clear stale children without hiding the last owner.
-			for i := range rows[:256] {
-				rows[i].ID += 10000
+			boundary := 2048
+			if d.Name() == "sqlite" {
+				boundary = 256
 			}
-			rows[257].ID = rows[256].ID
+			rows = make([]treeNode, boundary+2)
+			for i := range rows[:boundary] {
+				rows[i].ID = int64(10000 + i)
+			}
+			rows[0].Children = []treeNode{{}}
+			last := rows[boundary:]
+			last[0].ID, last[1].ID = 1, 1
 			c.reads = 0
-			if err := openTree(db).With(children()).Load(t.Context(), rows[:258]); err != nil {
+			if err := openTree(db).With(children()).Load(t.Context(), rows); err != nil {
 				t.Fatal(err)
 			}
-			if c.reads != 2 || len(rows[0].Children) != 0 || len(rows[256].Children) != 2 || len(rows[257].Children) != 2 || rows[257].Children[0].ParentID != rows[256].ID {
-				t.Fatal(c.reads, rows[0], rows[256], rows[257])
+			if c.reads != 2 || len(rows[0].Children) != 0 || len(last[0].Children) != 2 || len(last[1].Children) != 2 || last[1].Children[0].ParentID != last[0].ID {
+				t.Fatal(c.reads, rows[0], last)
 			}
 		})
 	}
@@ -90,7 +111,7 @@ func BenchmarkCollectionBatches(b *testing.B) {
 							b.Fatal(err)
 						}
 					}
-					if c.reads != b.N*((owners+255)/256) {
+					if c.reads != b.N*keyReads(d, owners) {
 						b.Fatal(c.reads)
 					}
 					for _, row := range rows {

@@ -60,7 +60,7 @@ for _, monitor := range monitors {
 }
 ```
 
-The loader batches up to 256 distinct keys per query and shares requested prefixes. On SQLite and PostgreSQL, 300 monitors, 301 checks, and 301 notes took five SELECTs in total. Iterating over the result added zero SELECTs. A reverse relationship loads only when the requested path includes it. The [nested load test](../nested_test.go) follows a path back through the parent and checks the stopping depth.
+The loader shares requested prefixes. Loading 300 monitors, 301 checks, and 301 notes takes three SELECTs on PostgreSQL and MySQL and five on SQLite. Iterating over the result added zero SELECTs. A reverse relationship loads only when the requested path includes it. The [nested load test](../nested_test.go) follows a path back through the parent and checks the stopping depth.
 
 ## Query models from two packages
 
@@ -169,7 +169,7 @@ For a list you already loaded, `ChecksByMonitor` returns a `map[MonitorID][]Chec
 byMonitor, err := store.Monitors.ChecksByMonitor(ctx, monitors)
 ```
 
-The batch query uses at most 256 distinct IDs per SELECT. A handler that always returns a monitor and its checks can put both in its response type.
+PostgreSQL and MySQL load up to 2,048 distinct scalar IDs per SELECT. SQLite, composite keys and per-parent limits keep a budget of 256 key parameters. A handler that always returns a monitor and its checks can put both in its response type.
 
 ## Declare relationships on the model
 
@@ -227,7 +227,7 @@ In a GoForj app, `store.Transaction` now delegates to the existing registry. An 
 ## Reproduce the checks
 
 - `go test -race ./...` covers SQLite, generator validation, and five intentional compile failures.
-- `./scripts/test-postgres` runs the same contract on SQLite and a temporary PostgreSQL 16 Docker container. Both engines exercise the four relationship forms, generated IDs, explicit zero and NULL writes, rollback, foreign key failures, and missing rows. The test counts three SELECTs for 300 monitors with one collection and a 256-key batch.
+- `./scripts/test-postgres` runs the same contract on SQLite and a temporary PostgreSQL 16 Docker container. Both engines exercise the four relationship forms, generated IDs, explicit zero and NULL writes, rollback, foreign key failures, and missing rows. The test counts two SELECTs on PostgreSQL and three on SQLite for 300 monitors with one collection.
 - `./scripts/test-forj` builds a pinned GoForj CLI with the [one-line experimental renderer change](../testdata/forj/omit-relationship-yaml.patch). It creates a SQLite API app in a temporary directory, generates that app's store from its own Go structs, rerenders it, checks generated parity and verifies both spellings of the relationship YAML file are absent. The script also uses the SQLite CLI to create a timestamped schema, scaffolds the model queries, and compares their files across a render and two syncs. The registry tests check nullable timestamps, scoped eager loading, and transaction rollback. Set `GOFORJ_CHECKOUT` to an existing framework clone containing the pinned revision to use local source.
 - `go vet ./...` checks all POC packages.
 

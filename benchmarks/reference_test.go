@@ -44,8 +44,8 @@ func BenchmarkReferences(b *testing.B) {
 				keys, reads int
 			}{
 				{"shared", parentPath(), 1, 1},
-				{"distinct", parentPath(), 1024, 4},
-				{"nested", parentPath(children()), 1024, 8},
+				{"distinct", parentPath(), 1024, keyReads(d, 1024)},
+				{"nested", parentPath(children()), 1024, 2 * keyReads(d, 1024)},
 			} {
 				b.Run(tc.name, func(b *testing.B) {
 					rows := make([]edge, 2048)
@@ -91,7 +91,7 @@ func TestReferenceBatches(t *testing.T) {
 			if err := q.With(parentPath()).Load(ctx, rows); err != nil {
 				t.Fatal(err)
 			}
-			if c.reads != 2 {
+			if c.reads != keyReads(d, 257) {
 				t.Fatal(c.reads)
 			}
 			for i, r := range rows {
@@ -117,7 +117,7 @@ func TestReferenceBatches(t *testing.T) {
 			if err := q.With(parentPath(children())).Load(ctx, rows); err != nil {
 				t.Fatal(err)
 			}
-			if c.reads != 4 {
+			if c.reads != 2*keyReads(d, 257) {
 				t.Fatal(c.reads)
 			}
 			for i, r := range rows {

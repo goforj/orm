@@ -189,7 +189,7 @@ func tagReader(ctx context.Context, db *gorm.DB, c *readCounter, api string, fil
 	}
 }
 
-// checkMemberships verifies the complete graph, including order across the 256-key boundary.
+// checkMemberships verifies the complete graph, including order across key batches.
 func checkMemberships(t testing.TB, rows []owner, unique, filtered bool) {
 	t.Helper()
 	count := tagsPerOwner
@@ -236,10 +236,11 @@ func TestMemberships(t *testing.T) {
 						t.Fatal(api, err)
 					}
 					checkMemberships(t, rows, unique, filtered)
-					expected := map[string]int{"sql": 1, "gorm": 3, "goforj": 4}
+					targets := tagsPerOwner
 					if unique {
-						expected["goforj"] = 9
+						targets *= ownerCount
 					}
+					expected := map[string]int{"sql": 1, "gorm": 3, "goforj": 1 + keyReads(d, ownerCount) + keyReads(d, targets)}
 					if c.reads != expected[api] {
 						t.Fatal(api, "reads", c.reads)
 					}

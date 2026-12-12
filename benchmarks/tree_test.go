@@ -51,7 +51,7 @@ func descendants(depth int) orm.Load[treeNode, int64] {
 	return path
 }
 
-// treeRoots puts 272 parents on the fifth hop, just over a single key batch.
+// treeRoots puts 272 parents on the fifth hop, just over a single SQLite key batch.
 const treeRoots = 17
 
 // treeDatabase keeps the temporary graph and query counter on the same connection.
@@ -184,7 +184,7 @@ func checkTree(t testing.TB, nodes []treeNode, parent int64, depth int) int {
 }
 
 // checkTreeRead verifies the number of driver calls including the last split key batch.
-func checkTreeRead(t testing.TB, c *readCounter, read func() ([]treeNode, error), api string, depth int) (int, int) {
+func checkTreeRead(t testing.TB, d gorm.Dialector, c *readCounter, read func() ([]treeNode, error), api string, depth int) (int, int) {
 	t.Helper()
 	c.reads = 0
 	roots, err := read()
@@ -192,7 +192,7 @@ func checkTreeRead(t testing.TB, c *readCounter, read func() ([]treeNode, error)
 		t.Fatal(err)
 	}
 	want := depth + 1
-	if api == "goforj" && depth == 5 {
+	if api == "goforj" && depth == 5 && d.Name() == "sqlite" {
 		want++
 	}
 	count := checkTree(t, roots, 0, depth)
@@ -210,10 +210,10 @@ func TestTree(t *testing.T) {
 			db, c := treeFixture(t, d)
 			for _, depth := range []int{2, 3, 5} {
 				for _, api := range []string{"sql", "gorm", "goforj"} {
-					checkTreeRead(t, c, treeReader(t.Context(), db, c, api, depth), api, depth)
+					checkTreeRead(t, d, c, treeReader(t.Context(), db, c, api, depth), api, depth)
 				}
 			}
-			checkTreeRead(t, c, func() ([]treeNode, error) {
+			checkTreeRead(t, d, c, func() ([]treeNode, error) {
 				return openTree(db).Where("parent_id = ?", 0).With(descendants(2), descendants(5)).All(t.Context())
 			}, "goforj", 5)
 			if err := db.Exec("INSERT INTO tree_nodes VALUES (-1,-2),(-2,-1)").Error; err != nil {
@@ -245,7 +245,7 @@ func BenchmarkTree(b *testing.B) {
 				b.Run(fmt.Sprintf("db=%s/hops=%d/api=%s", d.Name(), depth, api), func(b *testing.B) {
 					db, c := treeFixture(b, d)
 					read := treeReader(b.Context(), db, c, api, depth)
-					count, want := checkTreeRead(b, c, read, api, depth)
+					count, want := checkTreeRead(b, d, c, read, api, depth)
 					b.ReportAllocs()
 					for b.Loop() {
 						roots, err := read()

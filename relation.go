@@ -258,7 +258,7 @@ func groupBatches[T any, K Key](ctx context.Context, db *gorm.DB, keys []any, to
 			return err
 		}
 		if grouped == nil {
-			grouped = make(map[K][]T, min(len(scratch), keyBatchSize))
+			grouped = make(map[K][]T, min(len(scratch), owners))
 		}
 		groupRows(grouped, scratch, to, owners)
 		return nil
@@ -313,7 +313,7 @@ func (c Column[M, K]) in(keys []any) Predicate[M] {
 	return p
 }
 
-// keyBatchSize bounds the parameters used by one association lookup.
+// keyBatchSize bounds complex predicates and keeps small lookups inexpensive on SQLite.
 const keyBatchSize = 256
 
 // relationKeys skips the deduplication map while scalar keys arrive in ascending order.
@@ -391,7 +391,12 @@ func forKeyBatches[M any, K comparable](ctx context.Context, db *gorm.DB, column
 	}
 	ps := make([]Predicate[M], len(filters)+1)
 	copy(ps[1:], filters)
-	for batch := range slices.Chunk(keys, max(1, keyBatchSize/len(column.table.tieBreakers(column.name)))) {
+	size := max(1, keyBatchSize/len(column.table.tieBreakers(column.name)))
+	// A larger IN list saves round trips on servers. Keep composite and ranked predicates bounded.
+	if len(keys) > keyBatchSize && column.name != "" && !scope.limited() && (isPostgres(db) || isMySQL(db)) {
+		size = 2048
+	}
+	for batch := range slices.Chunk(keys, size) {
 		ps[0] = column.in(batch)
 		var query *gorm.DB
 		var err error
@@ -402,6 +407,11 @@ func forKeyBatches[M any, K comparable](ctx context.Context, db *gorm.DB, column
 		}
 		if err != nil {
 			return err
+		}
+		if len(batch) > keyBatchSize {
+			// Reserve space for numbered placeholders and their bound values.
+			query.Statement.SQL.Grow(100 + 6*len(batch))
+			query.Statement.Vars = slices.Grow(query.Statement.Vars, len(batch)+len(filters))
 		}
 		if err := read(query, len(batch)); err != nil {
 			return err
