@@ -78,6 +78,26 @@ func TestRoleQueries(t *testing.T) {
 		t.Fatal(err)
 	}
 	u := User{}
+	// A cycle is safe to traverse to an explicit depth, even with overlapping requests.
+	const depth = 5
+	path := u.WithFollowing()
+	for hop := 1; hop < depth; hop++ {
+		path = u.WithFollowing(path)
+	}
+	counter.count = 0
+	self, err := u.Query(tx.Session(&gorm.Session{Logger: counter})).With(u.WithFollowing(), path).ByID(ctx, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for hop := range depth {
+		if len(self.Following) != 1 || self.Following[0].ID != 2 {
+			t.Fatal("cycle stopped early", hop)
+		}
+		self = self.Following[0]
+	}
+	if self.Following != nil || counter.count != 1+2*depth {
+		t.Fatal("unexpected recursion or duplicate reads", counter.count)
+	}
 	networkRoot := u.Query(tx)
 	following := u.WithFollowing(u.WithCreatedTickets().Where("id = ?", 11))
 	if totals, err := orm.RelatedSum[int64](ctx, networkRoot, u.WithFollowing(), "id"); err != nil || totals[1] != 3 || totals[2] != 2 {

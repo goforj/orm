@@ -129,6 +129,7 @@ func TestGroupRows(t *testing.T) {
 func FuzzKeyGrouping(f *testing.F) {
 	f.Add([]byte{0, 1, 2, 1, 2, 2, 1, 0})
 	f.Add([]byte{1, 2, 3, 4, 5, 6})
+	f.Add([]byte{1, 1, 2, 2, 1, 1, 1, 3, 2, 2})
 	f.Add([]byte{})
 	f.Fuzz(func(t *testing.T, ids []byte) {
 		if len(ids) > 4096 {

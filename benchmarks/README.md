@@ -32,6 +32,18 @@ go test -run TestScanPages -bench BenchmarkScan -benchmem -benchtime=10x -count=
 
 Divide `allocs/op` by `rows/op` for allocations per row. The SQL reader reuses query text and reserves the full page up front. Both ORMs build a fresh query and manage their own result capacity. Each fixture has exactly one page of rows, so a full reservation fits this workload. In an application, a large limit can return only a few rows.
 
+## Recursive reads
+
+`BenchmarkTree` follows two, three and five child edges from 17 roots. Each parent has two children. The fixture includes an extra level so the test can detect reads beyond the requested depth.
+
+```sh
+go test -run TestTree -bench BenchmarkTree -benchmem -benchtime=50x -count=4 -cpu=1 ./benchmarks
+./scripts/test-postgres -run TestTree -bench 'BenchmarkTree/db=postgres' -benchmem -benchtime=50x -count=4 -cpu=1 ./benchmarks
+./scripts/test-mysql -run TestTree -bench 'BenchmarkTree/db=mysql' -benchmem -benchtime=50x -count=4 -cpu=1 ./benchmarks
+```
+
+Each implementation checks every node, its parent and sibling order before timing. At five hops, all three return 1,071 nodes. GoForj splits the last 272 parent IDs into batches of 256 and 16, so it issues seven reads. GORM and the SQL reader use six. Divide `allocs/op` by `nodes/op` to compare allocations per node.
+
 ## Many-to-many reads
 
 Run the membership benchmark to compare loading 300 owners and 1,500 links. The shared case reuses five tags. The unique case loads a different tag for every link. The filtered case returns one tag for 299 owners and an empty slice for the last owner.
