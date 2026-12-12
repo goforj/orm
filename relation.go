@@ -283,6 +283,9 @@ func readKeys[M any, K comparable](ctx context.Context, db *gorm.DB, column Colu
 
 // groupRows preserves SQL order within each owner's collection.
 func groupRows[T any, K comparable](groups map[K][]T, rows []T, key Column[T, K], owners int) {
+	if len(rows) == 0 {
+		return
+	}
 	// With at least three rows per owner, counting first avoids repeated slice growth and model copies.
 	if owners > 0 && len(rows)/owners >= 3 {
 		counts := make(map[K]int, min(owners, keyBatchSize))
@@ -293,10 +296,17 @@ func groupRows[T any, K comparable](groups map[K][]T, rows []T, key Column[T, K]
 			groups[k] = slices.Grow(groups[k], n)
 		}
 	}
-	for i := range rows {
-		k := *key.ref(&rows[i])
-		groups[k] = append(groups[k], rows[i])
+	// Copy adjacent siblings together without retaining other owners' rows.
+	start := 0
+	id := *key.ref(&rows[0])
+	for i := 1; i < len(rows); i++ {
+		next := *key.ref(&rows[i])
+		if next != id {
+			groups[id] = append(groups[id], rows[start:i]...)
+			start, id = i, next
+		}
 	}
+	groups[id] = append(groups[id], rows[start:]...)
 }
 
 // HasOne pairs an optional dependent row with its required parent. The database owns uniqueness.

@@ -409,6 +409,26 @@ func (u User) Relationships(r orm.Relationships) {
 
 After sync, `User{}.Query(db).WithFollowing().All(ctx)` fills each user's `Following` slice. Pass child paths to `WithFollowing` to load another level in batches.
 
+For a fixed depth, nest the selectors. This reads the user, the people they follow and the next level of connections.
+
+```go
+user, err := User{}.Query(db).WithFollowing(User{}.WithFollowing()).ByID(ctx, id)
+```
+
+For a variable depth, build the path in a loop. This example loads five hops.
+
+```go
+u := User{}
+const depth = 5
+path := u.WithFollowing()
+for hop := 1; hop < depth; hop++ {
+    path = u.WithFollowing(path)
+}
+user, err := u.Query(db).With(path).ByID(ctx, id)
+```
+
+A cycle can revisit a user at a later hop. Loading stops at the requested depth. Traversing the resulting slices runs no SQL. Keep the depth small when each user follows many people, since the number of connections can grow quickly.
+
 Filter or sort a relationship on the selected path. This query keeps every monitor on the page and loads its failed checks, newest ID first.
 
 ```go
