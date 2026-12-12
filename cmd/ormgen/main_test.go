@@ -191,3 +191,27 @@ func TestKeyExpr(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// TestKeyDeclarations bounds alias cycles and preserves imported key aliases for the compiler.
+func TestKeyDeclarations(t *testing.T) {
+	for _, tc := range []struct {
+		source string
+		valid  bool
+	}{
+		{"type Key = external.ID", true},
+		{"type Key = External[int64]", true},
+		{"type Key = (string)", true},
+		{"type Key = Other;type Other Key", false},
+		{"type Key []int64", false},
+	} {
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, "model.go", "package fixture;type Device struct { ID Key };"+tc.source, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = inspect(fset, file, optionList{"Device=devices"}, nil)
+		if (err == nil) != tc.valid {
+			t.Errorf("%s: %v", tc.source, err)
+		}
+	}
+}

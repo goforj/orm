@@ -459,10 +459,8 @@ func planPackage(db *gorm.DB, dir string, p *packageSource, known map[string]str
 	if err != nil {
 		return nil, err
 	}
-	stringKeys := stringKeyTypes(p.file)
 	for i := range models {
 		m := &models[i]
-		m.stringKeys = stringKeys
 		if err := resolveDeclaredKeys(db, m); err != nil {
 			return nil, err
 		}

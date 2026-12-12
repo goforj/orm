@@ -614,3 +614,59 @@ func TestMorphColumns(t *testing.T) {
 		})
 	}
 }
+
+// TestKeyPreflight keeps a bad key from replacing a working package during sync.
+func TestKeyPreflight(t *testing.T) {
+	dir := t.TempDir()
+	db, err := gorm.Open(sqlite.Open(filepath.Join(dir, "catalog.db")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"devices", "owners"} {
+		if err := db.Exec("CREATE TABLE " + table + " (id INTEGER PRIMARY KEY)").Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	source := filepath.Join(dir, "devices.go")
+	generated := filepath.Join(dir, "queries_gen.go")
+	write := func(key string) []byte {
+		data := []byte(fmt.Sprintf(`package inventory
+type Device struct { ID %s }
+func (Device) TableName() string {return "devices"}
+type Owner struct { ID int64 }
+func (Owner) TableName() string {return "owners"}
+type DeviceID = Identifier
+type Identifier int64
+type Small = Native
+type Native int
+`, key))
+		if err := os.WriteFile(source, data, 0644); err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	read := func(path string) []byte {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	write("DeviceID")
+	for range 2 {
+		if err := syncMappings(db, dir, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := read(generated)
+	for _, key := range []string{"int", "Small", "uint64", "*int64", "[]byte"} {
+		original := write(key)
+		err := syncMappings(db, dir, true)
+		if err == nil || !strings.Contains(err.Error(), "inventory.Device.ID") || !strings.Contains(err.Error(), "devices.id") || !strings.Contains(err.Error(), key) || !strings.Contains(err.Error(), "int64 or string") {
+			t.Fatalf("%s: %v", key, err)
+		}
+		if !bytes.Equal(before, read(generated)) || !bytes.Equal(original, read(source)) {
+			t.Fatalf("sync changed files for %s", key)
+		}
+	}
+}
