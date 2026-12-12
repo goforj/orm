@@ -23,20 +23,24 @@ func (t Table[M, K]) insertPostgresBatch(tx *gorm.DB, rows []M, ids []K) error {
 	if size == 0 {
 		return fmt.Errorf("orm: too many insert columns on %s", t.layout.name)
 	}
+	var statement string
 	for start := 0; start < len(rows); start += size {
 		stop := min(start+size, len(rows))
-		if err := t.insertPostgresChunk(tx, rows[start:stop], ids[start:stop], columns); err != nil {
+		if start == 0 || stop-start != size {
+			statement = postgresInsertSQL(stop-start, len(columns))
+		}
+		if err := t.insertPostgresChunk(tx, rows[start:stop], ids[start:stop], columns, statement); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// insertPostgresChunk pairs each key with its source without assuming RETURNING row order.
-func (t Table[M, K]) insertPostgresChunk(tx *gorm.DB, rows []M, ids []K, columns []any) error {
+// postgresInsertSQL shares the statement across full chunks of the same batch.
+func postgresInsertSQL(size, width int) string {
 	insert := "INSERT INTO ? DEFAULT VALUES"
-	if len(columns) > 0 {
-		params := strings.TrimSuffix(strings.Repeat("?,", len(columns)), ",")
+	if width > 0 {
+		params := strings.TrimSuffix(strings.Repeat("?,", width), ",")
 		insert = "INSERT INTO ? (" + params + ") VALUES (" + params + ")"
 	}
 	var sql strings.Builder
@@ -44,16 +48,31 @@ func (t Table[M, K]) insertPostgresChunk(tx *gorm.DB, rows []M, ids []K, columns
 	const cte = "r%d AS (%s RETURNING ? AS generated_id)"
 	const selector = " SELECT %d, generated_id FROM r%d"
 	const union = " UNION ALL "
-	sql.Grow(len(rows) * (len(insert) + len(cte+", "+selector+union)))
-	var table any = clause.Table{Name: t.layout.name}
-	var key any = clause.Column{Name: t.key.name}
-	args := make([]any, 0, len(rows)*(2+2*len(columns)))
+	sql.Grow(size * (len(insert) + len(cte+", "+selector+union)))
 	sql.WriteString("WITH ")
-	for i := range rows {
+	// Box the repeated fragment once for the variadic formatter.
+	var fragment any = insert
+	for i := range size {
 		if i > 0 {
 			sql.WriteString(", ")
 		}
-		fmt.Fprintf(&sql, cte, i, insert)
+		fmt.Fprintf(&sql, cte, i, fragment)
+	}
+	for i := range size {
+		if i > 0 {
+			sql.WriteString(union)
+		}
+		fmt.Fprintf(&sql, selector, i, i)
+	}
+	return sql.String()
+}
+
+// insertPostgresChunk pairs each key with its source without assuming RETURNING row order.
+func (t Table[M, K]) insertPostgresChunk(tx *gorm.DB, rows []M, ids []K, columns []any, statement string) error {
+	var table any = clause.Table{Name: t.layout.name}
+	var key any = clause.Column{Name: t.key.name}
+	args := make([]any, 0, len(rows)*(2+2*len(columns)))
+	for i := range rows {
 		args = append(args, table)
 		args = append(args, columns...)
 		for _, c := range t.layout.cols {
@@ -63,21 +82,16 @@ func (t Table[M, K]) insertPostgresChunk(tx *gorm.DB, rows []M, ids []K, columns
 		}
 		args = append(args, key)
 	}
-	for i := range rows {
-		if i > 0 {
-			sql.WriteString(union)
-		}
-		fmt.Fprintf(&sql, selector, i, i)
-	}
-	result, err := tx.Raw(sql.String(), args...).Rows()
+	result, err := tx.Raw(statement, args...).Rows()
 	if err != nil {
 		return err
 	}
 	defer result.Close()
-	var count int
+	var count, index int
+	var id, zero K
 	for result.Next() {
-		var index int
-		var id K
+		// A custom scanner must see a fresh value even when the storage is reused.
+		id = zero
 		if err := result.Scan(&index, &id); err != nil {
 			return err
 		}
