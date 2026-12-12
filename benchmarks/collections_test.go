@@ -124,3 +124,67 @@ func BenchmarkCollectionBatches(b *testing.B) {
 		})
 	}
 }
+
+// TestCollectionBlocks exercises interleaved owners across multiple scan blocks on one connection.
+func TestCollectionBlocks(t *testing.T) {
+	for _, d := range databaseDialects() {
+		t.Run(d.Name(), func(t *testing.T) {
+			db, c := treeFixture(t, d)
+			if err := db.Exec("UPDATE tree_nodes SET parent_id = 1 + id % 2").Error; err != nil {
+				t.Fatal(err)
+			}
+			q := openTree(db).With(children().OrderByDesc("id"))
+			owners := []treeNode{{ID: 1}, {ID: 2}, {ID: 3, Children: []treeNode{{ID: 42}}}}
+			const count = treeRoots * 127
+			c.reads = 0
+			if err := q.Load(t.Context(), owners); err != nil {
+				t.Fatal(err)
+			}
+			for i, owner := range owners[:2] {
+				if len(owner.Children) != (count+i)/2 {
+					t.Fatal(owner.ID, len(owner.Children))
+				}
+				for j, row := range owner.Children {
+					if row.ID != int64(count-1+i-2*j) || row.ParentID != owner.ID {
+						t.Fatal(owner.ID, j, row)
+					}
+				}
+			}
+			if len(owners[2].Children) != 0 || c.reads != 1 || c.Stats().InUse != 0 {
+				t.Fatal(owners[2], c.reads, c.Stats())
+			}
+			// A new read must be possible before the caller asks for another page.
+			for page, err := range q.Batches(t.Context(), 2) {
+				if err != nil || len(page) != 2 || len(page[0].Children) != count/2 || c.Stats().InUse != 0 {
+					t.Fatal(err, len(page), c.Stats())
+				}
+				break
+			}
+			if c.reads != 3 {
+				t.Fatal(c.reads)
+			}
+		})
+	}
+}
+
+// TestCollectionBlockFailure keeps previously loaded values when a later block fails to scan.
+func TestCollectionBlockFailure(t *testing.T) {
+	db, c := treeFixture(t, sqlite.Open(":memory:"))
+	if err := db.Exec("UPDATE tree_nodes SET parent_id = 1").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO tree_nodes VALUES ('bad',2)").Error; err != nil {
+		t.Fatal(err)
+	}
+	owners := []treeNode{{ID: 1, Children: []treeNode{{ID: 42}}}, {ID: 2}}
+	q := openTree(db).With(children())
+	if err := q.Load(t.Context(), owners); err == nil || len(owners[0].Children) != 1 || owners[0].Children[0].ID != 42 || c.Stats().InUse != 0 {
+		t.Fatal(err, len(owners[0].Children), c.Stats())
+	}
+	if err := db.Exec("DELETE FROM tree_nodes WHERE id='bad'").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Load(t.Context(), owners); err != nil || len(owners[0].Children) != treeRoots*127 {
+		t.Fatal(err, len(owners[0].Children))
+	}
+}
