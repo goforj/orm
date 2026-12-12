@@ -9,7 +9,7 @@ export GOMODCACHE="$tmp/cache"
 export GOPROXY="file://$tmp/proxy,$(go env GOPROXY)"
 export GONOSUMDB="github.com/goforj/orm/native"
 base=github.com/goforj/orm/native
-for component in native plugins/otel plugins/prometheus; do
+for component in native plugins/dberrors plugins/otel plugins/prometheus; do
     dir="$tmp/${component##*/}"
     mkdir "$dir"
     cd "$dir"
@@ -26,7 +26,9 @@ for component in native plugins/otel plugins/prometheus; do
     test "$(go list -m -f '{{.Version}}:{{if .Replace}}local{{end}}' "$base")" = "v0.0.0:"
     test "$(go list -m -f '{{.Version}}:{{if .Replace}}local{{end}}' "$target")" = "v0.0.0:"
     go list -m -f '{{.Path}}' all >modules
-    if grep -E '^(gorm.io/|github.com/goforj/orm$|github.com/go-sql-driver/|github.com/jackc/pgx|modernc.org/sqlite)' modules; then
+    if grep -E '^(gorm.io/|github.com/goforj/orm$|github.com/jackc/pgx|modernc.org/sqlite)' modules || {
+        [ "$component" != plugins/dberrors ] && grep -q '^github.com/go-sql-driver/' modules
+    }; then
         echo 'unexpected database dependency' >&2
         exit 1
     fi

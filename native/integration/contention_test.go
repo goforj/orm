@@ -14,6 +14,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 	"github.com/goforj/orm/native"
 	"github.com/goforj/orm/native/integration/catalog"
+	"github.com/goforj/orm/native/plugins/dberrors"
 )
 
 // TestCompetingWriters exercises independent live connections and one winning revision.
@@ -52,6 +53,9 @@ func TestCompetingWriters(t *testing.T) {
 			}
 			db := native.Open(pool, native.Config{Dialect: dialect, Table: func(string, string) (string, error) { return table, nil }, Policy: tenantPolicy}).Shard("1")
 			q := catalog.Account{}.Query(db)
+			if dialect != native.SQLite {
+				checkLockOptions(t, ctx, db)
+			}
 			var group sync.WaitGroup
 			results := make(chan error, 8)
 			start := make(chan struct{})
@@ -214,5 +218,39 @@ func checkCompetingCreates(t *testing.T, ctx context.Context, pool *sql.DB, dial
 	}
 	if successes == 0 {
 		t.Fatal(failures)
+	}
+}
+
+// checkLockOptions holds a row on one connection while two independent transactions compete.
+func checkLockOptions(t *testing.T, ctx context.Context, db native.DB) {
+	t.Helper()
+	err := db.Transaction(ctx, func(tx native.DB) error {
+		q := catalog.Account{}.Query(tx).WhereID(1).ForUpdate()
+		if _, err := q.First(ctx); err != nil {
+			return err
+		}
+		if _, err := q.NoWait().SkipLocked().All(ctx); err == nil {
+			return errors.New("conflicting lock options")
+		}
+		if err := db.Transaction(ctx, func(other native.DB) error {
+			rows, err := catalog.Account{}.Query(other).WhereID(1).ForUpdate().SkipLocked().All(ctx)
+			if err == nil && len(rows) != 0 {
+				return errors.New("claimed a locked row")
+			}
+			return err
+		}); err != nil {
+			return err
+		}
+		err := db.Transaction(ctx, func(other native.DB) error {
+			_, err := catalog.Account{}.Query(other).WhereID(1).ForUpdate().NoWait().First(ctx)
+			return err
+		})
+		if dberrors.Classify(err) != dberrors.Locked {
+			return errors.Join(errors.New("expected lock contention"), err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

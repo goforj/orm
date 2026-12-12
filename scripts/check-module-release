@@ -13,7 +13,7 @@ fi
 case "$module" in
     .) tag=$version ;;
     native) tag=native/$version ;;
-    native/plugins/otel|native/plugins/prometheus)
+    native/plugins/dberrors|native/plugins/otel|native/plugins/prometheus)
         tag=$module/$version
         base=github.com/goforj/orm/native
         required=$(go -C "$module" list -m -f '{{.Version}}' "$base")

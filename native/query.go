@@ -36,6 +36,8 @@ type Query[T any] struct {
 	err         error
 	rules       []Constraint
 	deletedOnly bool
+	distinct    bool
+	wait        lockWait
 }
 
 // Query binds a model to a session without acquiring a connection.
@@ -58,7 +60,7 @@ func (q Query[T]) OrderBy(col string) Query[T] { return q.sort(col, false) }
 
 // sort quotes a mapped sort key before keeping it in the immutable order clause.
 func (q Query[T]) sort(col string, desc bool) Query[T] {
-	if !slices.Contains(q.model.Columns, col) || !validIdentifier(col) {
+	if q.model == nil || !slices.Contains(q.model.Columns, col) || !validIdentifier(col) {
 		q.err = errors.New("unknown sort key")
 		return q
 	}
@@ -104,6 +106,10 @@ func (q Query[T]) With(paths ...Load[T]) Query[T] {
 	for _, path := range paths {
 		if missingInput(path) {
 			q.err = errors.New("missing relationship path")
+			return q
+		}
+		if err := path.loadError(); err != nil {
+			q.err = err
 			return q
 		}
 	}
@@ -155,6 +161,9 @@ func (q Query[T]) selectFields(ctx context.Context, d DB, projection string, agg
 	var b strings.Builder
 	b.Grow(80 + len(projection) + columnWidth(cols))
 	b.WriteString("SELECT ")
+	if q.distinct {
+		b.WriteString("DISTINCT ")
+	}
 	b.WriteString(projection)
 	if err := d.writeColumns(&b, cols); err != nil {
 		return "", nil, err
@@ -224,6 +233,12 @@ func (q Query[T]) selectFields(ctx context.Context, d DB, projection string, agg
 				return "", nil, errors.New("locking requires a server transaction")
 			}
 			b.WriteString(" FOR UPDATE")
+			switch q.wait {
+			case skipLocked:
+				b.WriteString(" SKIP LOCKED")
+			case noWait:
+				b.WriteString(" NOWAIT")
+			}
 		}
 	}
 	return b.String(), args, nil

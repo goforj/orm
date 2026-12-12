@@ -66,17 +66,32 @@ rows, err := active.WhereHas(down).
 
 `WhereHas` filters parents. `With` controls which children appear. A limited direct path uses a partitioned window with key tie breakers. `WithChecks()` loads only checks. Add nested paths as arguments. Reuse a base query by value. For models already in memory, call `monitors.WithChecks().Load(ctx, rows)` on an unfiltered root. Under a policy or soft deletion, Load checks the supplied identities. It cannot authenticate arbitrary scalar values supplied by the caller.
 
-To find monitors with at least two failed checks that each have a note, put the note path inside the check path. Two notes on one check still count as one check.
+To show only failed checks that have notes, put `WhereHas` on the child path. Reuse the predicate to select monitors, load the matching checks or count them. Two notes on one check still count as one check.
 
 ```go
 monitor := dashboard.Monitor{}
-annotated := monitor.WithChecks(dashboard.Check{}.WithNotes()).Where("status = ?", "down")
-flagged, err := active.WhereHasAtLeast(annotated, 2).All(ctx)
+annotated := monitor.WithChecks().Where("status = ?", "down").
+    WhereHas(dashboard.Check{}.WithNotes())
+flagged, err := active.WhereHasAtLeast(annotated, 2).With(annotated).All(ctx)
 ```
+
+Use `annotated.Count("Failures")` in `ProjectWith` to count the same checks. To also fetch notes, start with `monitor.WithChecks(dashboard.Check{}.WithNotes())`. A nested load by itself preserves checks without notes. Keep nested loads out of calculations.
 
 Use `active.WhereMissing(annotated)` to find monitors with no such check. A missing or null reference also qualifies. Every nested path must match the same immediate child. Many-to-many filters count distinct visible targets. Keep ordering and limits on the separate load path.
 
 A limit on a many-to-many path applies to each parent. The loader adds the target key to break ties. When the two link columns form the primary key and no record or operation hooks need the full results, the loader can stop scanning once every linked parent has a full page. Shared targets load their descendants once per group. A limit of zero clears the relationship without reading the links in this case.
+
+Build each `WhereAny` branch from the same unpaged query. Conditions within a branch use AND. The outer filters and policy apply to the whole group.
+
+```go
+alerts := active.WhereAny(
+    monitors.Where("last_status = ?", "down"),
+    monitors.Where("last_status = ?", "slow").Where("owner_id IS NULL"),
+)
+names, err := native.DistinctValues[string](ctx, alerts.OrderBy("name"), "name")
+```
+
+Use `native.Value[string](ctx, alerts.OrderBy("id"), "name")` for one result. Both `Value` and `First` return `sql.ErrNoRows` on an empty result. Specify an order when the choice matters. For a recycle bin, `accounts.OnlyDeleted().All(ctx)` keeps the tenant policy. Only a filtered `Restore` can write through that scope.
 
 ### Count failures on a page
 
@@ -173,6 +188,20 @@ err = monitors.UpdateByID(ctx, m.ID, map[string]any{"name": "edge-2"})
 ```
 
 `Insert` includes explicit zero values. Only named defaulted columns may be omitted. Reload to see database defaults. `Save` inserts when the generated ID is unset and otherwise replaces mutable fields on an existing row. A missing row returns `sql.ErrNoRows`.
+
+Use `InsertReturning` to read the stored row on the writer before commit. The insert and reload share one physical table and one create event. The reload applies read policy and runs `AfterFind`.
+
+```go
+account, err := catalog.Account{}.Query(db).InsertReturning(ctx,
+    catalog.Account{TenantID: 1, Name: "edge"}, "version")
+```
+
+Use `InsertRelated` to create a direct child. It checks the owner under read and write policy, fills the foreign key and enforces equality conditions such as the owner kind. Conflicting values fail. The owner and child share the owner's writer and transaction. A veto on `create_related` rolls back the child.
+
+```go
+check, err := native.InsertRelated(ctx, monitors, monitorID,
+    dashboard.Monitor{}.WithChecks(), dashboard.Check{Status: "down"})
+```
 
 Use `UpdateOne` for a typed change to one key. Use `UpdateByID` when you only know the column names at runtime. Both keep earlier filters and return `sql.ErrNoRows` for missing, filtered or hidden rows. An unchanged value succeeds. On MySQL these calls lock the matching row with `SELECT ... FOR UPDATE` inside the writer transaction because the driver normally counts only changed rows.
 

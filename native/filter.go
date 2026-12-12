@@ -18,6 +18,10 @@ type predicate struct {
 
 // Where accepts mapped comparisons. Disjunctions are grouped before adding mandatory filters.
 func (q Query[T]) Where(expr string, args ...any) Query[T] {
+	if q.model == nil {
+		q.err = errors.New("missing query model")
+		return q
+	}
 	if strings.Contains(expr, " OR ") {
 		var groups [][]predicate
 		for piece := range strings.SplitSeq(expr, " OR ") {
@@ -324,4 +328,32 @@ func (d DB) budget() int {
 		return 999
 	}
 	return 65535
+}
+
+// WhereAny groups filtered queries with OR before applying the outer filters and policy.
+// Build each branch from the same unpaged root. Empty branches cannot authorize a write.
+func (b Bound[T, K, Q]) WhereAny(branches ...querySource[T]) Q {
+	q := b.Query
+	if len(branches) == 0 {
+		q.err = errors.New("expected at least one branch")
+		return b.next(q)
+	}
+	groups := make([][]predicate, 0, len(branches))
+	for _, branch := range branches {
+		if missingInput(branch) {
+			q.err = errors.New("missing filter branch")
+			return b.next(q)
+		}
+		part := branch.queryHandle()
+		if part.err != nil {
+			q.err = part.err
+			return b.next(q)
+		}
+		if part.model != q.model || part.db != q.db || part.deletedOnly != q.deletedOnly || len(part.filters) == 0 || part.limit >= 0 || part.offset != 0 || part.order != "" || part.lock || len(part.loads) > 0 {
+			q.err = errors.New("expected filtered branches from the same unpaged root")
+			return b.next(q)
+		}
+		groups = append(groups, part.filters)
+	}
+	return b.next(q.add(disjunction(groups)))
 }

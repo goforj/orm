@@ -95,3 +95,52 @@ func TestKeyListValidation(t *testing.T) {
 		t.Fatal("invalid mapped identifier")
 	}
 }
+
+// TestFrozenPolicy separates the checked tenant key from mutable resolver buffers.
+func TestFrozenPolicy(t *testing.T) {
+	key := []byte("east")
+	db := DB{cfg: &Config{Dialect: Postgres, Policy: func(context.Context, Route) ([]Constraint, error) {
+		return []Constraint{{Column: "tenant", Value: key}}, nil
+	}}}
+	model := Model[int64]{Columns: []string{"id", "tenant"}, ID: func(id *int64) *int64 { return id }}
+	q, err := model.Query(db).secure(t.Context(), db, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(key, "west")
+	if err := q.validateValues([]any{key}); err != ErrScope {
+		t.Fatal(err)
+	}
+	if err := q.validateValues([]any{[]byte("east")}); err != nil {
+		t.Fatal(err)
+	}
+	if string(q.filters[0].args[0].([]byte)) != "east" {
+		t.Fatal("policy changed")
+	}
+}
+
+// TestIncompleteBindings rejects missing or null key components before inserting.
+func TestIncompleteBindings(t *testing.T) {
+	model := Model[int]{Columns: []string{"a", "b"}, Keys: []string{"a", "b"}, InsertColumns: []string{"a", "b"}}
+	if err := model.Query(DB{}).freezeKeys([]any{1, []byte(nil)}); err == nil {
+		t.Fatal("null component")
+	}
+	model.InsertColumns = []string{"a"}
+	if err := model.Query(DB{}).freezeKeys([]any{1}); err == nil {
+		t.Fatal("missing component")
+	}
+	model.Keys = nil
+	model.InsertColumns = []string{"a", "b"}
+	model.Bind = func(_ *int, d []any) { d[1] = 1 }
+	if err := model.assignRequired(new(int), []Constraint{{Column: "b", Value: 1}}); err == nil {
+		t.Fatal("non pointer binding")
+	}
+	model.Bind = func(_ *int, d []any) { d[1] = new([]byte) }
+	if err := model.assignRequired(new(int), []Constraint{{Column: "b", Value: []byte(nil)}}); err != ErrScope {
+		t.Fatal(err)
+	}
+	var p Path[int, int]
+	if p.Where("id = ?", 1).child.err == nil || p.OrderBy("id").child.err == nil || p.WhereHas(p).child.err == nil {
+		t.Fatal("zero path")
+	}
+}

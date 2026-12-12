@@ -201,3 +201,62 @@ func (d DB) Raw(ctx context.Context, text string, scan func(*sql.Rows) error, ar
 		return rows.Err()
 	})
 }
+
+// OnlyDeleted restricts reads to soft-deleted rows without removing the application policy.
+// Restore is the only write allowed through this query.
+func (b Bound[T, K, Q]) OnlyDeleted() Q {
+	if b.model.Deleted == "" {
+		b.err = errors.New("model does not support soft deletion")
+	}
+	b.deletedOnly = true
+	return b.wrap(b)
+}
+
+// Value reads one mapped column using the caller's ordering and returns sql.ErrNoRows on absence.
+func Value[R, T any](ctx context.Context, source querySource[T], column string) (R, error) {
+	q := source.queryHandle()
+	if q.limit != 0 {
+		q.limit = 1
+	}
+	var zero R
+	rows, err := Pluck[R](ctx, q, column)
+	if err != nil {
+		return zero, err
+	}
+	if len(rows) == 0 {
+		return zero, sql.ErrNoRows
+	}
+	return rows[0], nil
+}
+
+// DistinctValues applies the page after deduplication. Only the selected column can order it.
+func DistinctValues[R, T any](ctx context.Context, source querySource[T], column string) ([]R, error) {
+	q := source.queryHandle()
+	if q.lock || q.order != "" && q.order != column && q.order != column+" DESC" {
+		return nil, errors.New("distinct values require an unlocked query ordered by the selected column")
+	}
+	q.distinct = true
+	return Pluck[R](ctx, q, column)
+}
+
+type lockWait uint8
+
+const (
+	skipLocked lockWait = iota + 1
+	noWait
+)
+
+// SkipLocked lets a worker skip rows already claimed by another transaction.
+func (b Bound[T, K, Q]) SkipLocked() Q { return b.withWait(skipLocked) }
+
+// NoWait asks the server to return an error immediately on a conflicting row lock.
+func (b Bound[T, K, Q]) NoWait() Q { return b.withWait(noWait) }
+
+// withWait rejects contradictory policies and never acquires a lock implicitly.
+func (b Bound[T, K, Q]) withWait(mode lockWait) Q {
+	if !b.lock || b.wait != 0 && b.wait != mode {
+		b.err = errors.New("expected ForUpdate with one lock wait policy")
+	}
+	b.wait = mode
+	return b.wrap(b)
+}

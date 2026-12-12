@@ -252,7 +252,7 @@ func (m *Model[T]) identity(row *T) ([]any, error) {
 			return nil, errors.New("unmapped key")
 		}
 		v, err := driver.DefaultParameterConverter.ConvertValue(dest[idx])
-		if err != nil || v == nil {
+		if err != nil || nullValue(v) {
 			return nil, errors.New("invalid key")
 		}
 		keys[i] = v

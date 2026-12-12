@@ -11,14 +11,22 @@ type Pivot[K comparable] struct {
 	edit func(context.Context, []K, bool, bool) error
 }
 
+// apply rejects a zero pivot before dispatching any membership changes.
+func (p Pivot[K]) apply(ctx context.Context, ids []K, add, replace bool) error {
+	if p.edit == nil {
+		return errors.New("uninitialized pivot")
+	}
+	return p.edit(ctx, ids, add, replace)
+}
+
 // Attach adds each missing visible target once.
-func (p Pivot[K]) Attach(ctx context.Context, ids ...K) error { return p.edit(ctx, ids, true, false) }
+func (p Pivot[K]) Attach(ctx context.Context, ids ...K) error { return p.apply(ctx, ids, true, false) }
 
 // Detach removes only the named targets. An empty list is a no-op.
-func (p Pivot[K]) Detach(ctx context.Context, ids ...K) error { return p.edit(ctx, ids, false, false) }
+func (p Pivot[K]) Detach(ctx context.Context, ids ...K) error { return p.apply(ctx, ids, false, false) }
 
 // Replace reconciles visible memberships while leaving hidden targets untouched.
-func (p Pivot[K]) Replace(ctx context.Context, ids ...K) error { return p.edit(ctx, ids, true, true) }
+func (p Pivot[K]) Replace(ctx context.Context, ids ...K) error { return p.apply(ctx, ids, true, true) }
 
 // Clear removes all visible targets from this owner.
 func (p Pivot[K]) Clear(ctx context.Context) error { return p.Replace(ctx) }

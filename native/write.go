@@ -28,7 +28,7 @@ func (q Query[T]) writable(filtered bool) error {
 	if q.err != nil {
 		return q.err
 	}
-	if (len(q.filters) > 0) != filtered || q.offset != 0 || q.limit >= 0 || q.order != "" || q.lock || len(q.loads) > 0 {
+	if q.deletedOnly || (len(q.filters) > 0) != filtered || q.offset != 0 || q.limit >= 0 || q.order != "" || q.lock || len(q.loads) > 0 {
 		return errors.New("unsafe write scope")
 	}
 	return nil
@@ -87,6 +87,7 @@ func (q Query[T]) modifyChecked(ctx context.Context, op string, cols []string, v
 	if err := q.writable(true); err != nil {
 		return 0, err
 	}
+	q.deletedOnly = op == "restore"
 	// MySQL reports changed rows. Lock the match first so an unchanged value
 	// cannot be mistaken for a missing row or a concurrent insert.
 	lock := expect == requireRow && q.db.cfg.Dialect == MySQL
@@ -134,11 +135,16 @@ func (q Query[T]) Insert(ctx context.Context, row *T) error {
 
 // InsertMany retains input order without assuming consecutive generated IDs.
 func (q Query[T]) InsertMany(ctx context.Context, rows []T) error {
+	return q.insertRows(ctx, rows, false, nil)
+}
+
+// insertRows keeps optional readback inside the create transaction and hook boundary.
+func (q Query[T]) insertRows(ctx context.Context, rows []T, reload bool, required []Constraint) error {
 	if err := q.writable(false); err != nil || len(rows) == 0 {
 		return err
 	}
 	hooks := createHooks(&rows[0])
-	if q.model.ID == nil && !hooks {
+	if q.model.ID == nil && !hooks && !reload {
 		return q.batch(ctx, rows)
 	}
 	pending := slices.Clone(rows)
@@ -147,10 +153,14 @@ func (q Query[T]) InsertMany(ctx context.Context, rows []T) error {
 			return errors.New("expected unset key")
 		}
 	}
-	err := q.db.run(ctx, q.model.Name, "create", true, len(rows) > 1 || hooks, func(ctx context.Context, d DB, e *Event) error {
+	err := q.db.run(ctx, q.model.Name, "create", true, len(rows) > 1 || hooks || reload, func(ctx context.Context, d DB, e *Event) error {
 		q, err := q.secure(ctx, d, true)
 		if err != nil {
 			return err
+		}
+		for _, r := range required {
+			q.rules = append(q.rules, r)
+			q = q.Where(r.Column+" = ?", r.Value)
 		}
 		if d.cfg.Dialect == Postgres && len(pending) > 1 && !hooks {
 			if err := q.postgresKeys(ctx, d, pending); err != nil {
@@ -211,6 +221,11 @@ func (q Query[T]) InsertMany(ctx context.Context, rows []T) error {
 			if err := q.validateValues(args); err != nil {
 				return err
 			}
+			if reload && len(q.model.keys()) > 1 {
+				if err := q.freezeKeys(args); err != nil {
+					return err
+				}
+			}
 			if !returning {
 				result, err := exec(ctx, query, args...)
 				if err != nil {
@@ -245,6 +260,9 @@ func (q Query[T]) InsertMany(ctx context.Context, rows []T) error {
 				}
 			}
 			e.Rows++
+			if reload {
+				return q.reloadInserted(ctx, name, row, args, e)
+			}
 		}
 		return nil
 	})
@@ -436,11 +454,19 @@ func (q Query[T]) changeTable(ctx context.Context, d DB, e *Event, name, op stri
 // InsertWithDefaults omits explicitly named defaulted columns without treating zero as missing.
 // Read the row again to observe computed fields and database defaults.
 func (q Query[T]) InsertWithDefaults(ctx context.Context, row *T, first string, more ...string) error {
-	omit := append([]string{first}, more...)
+	return q.omitDefaults(append([]string{first}, more...)).Insert(ctx, row)
+}
+
+// omitDefaults retains the full read mapping while narrowing insert bindings.
+func (q Query[T]) omitDefaults(omit []string) Query[T] {
+	if len(omit) == 0 {
+		return q
+	}
 	m := *q.model
 	for i, k := range omit {
 		if !m.writable(k) || !slices.Contains(m.Defaults, k) || slices.Contains(omit[:i], k) {
-			return errors.New("invalid default column")
+			q.err = errors.New("invalid default column")
+			return q
 		}
 	}
 	all := m.insertColumns()
@@ -461,7 +487,7 @@ func (q Query[T]) InsertWithDefaults(ctx context.Context, row *T, first string, 
 		}
 	}
 	q.model = &m
-	return q.Insert(ctx, row)
+	return q
 }
 
 // rowIDAlias requires an INTEGER primary key without a separate primary index.

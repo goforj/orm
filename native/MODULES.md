@@ -6,6 +6,7 @@ Each module keeps Go 1.25. A root tag publishes only the root module. Run comman
 |---|---|---|
 | `.` | Existing GORM runtime and ormgen | `vX.Y.Z` |
 | `native` | Standard library runtime and dashboard example | `native/vX.Y.Z` |
+| `native/plugins/dberrors` | Optional driver error classification, imports go-sql-driver/mysql | `native/plugins/dberrors/vX.Y.Z` |
 | `native/plugins/otel` | Optional tracer | `native/plugins/otel/vX.Y.Z` |
 | `native/plugins/prometheus` | Optional metrics | `native/plugins/prometheus/vX.Y.Z` |
 | `native/integration` | SQL drivers, catalog and sqlc tests | Test only |

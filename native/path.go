@@ -10,6 +10,7 @@ import (
 type Load[P any] interface {
 	attach(context.Context, DB, []P) error
 	filter(Query[P], int) Query[P]
+	loadError() error
 }
 
 // Path keeps child predicates and per-parent limits independent of the root.
@@ -21,6 +22,14 @@ type Path[P, C any] struct {
 	through          func(context.Context, DB, string, []any) (string, []any, error)
 	link             func(context.Context, DB, []P, Query[C], int) error
 	limit            int
+}
+
+// loadError catches incomplete paths before even an empty root query executes.
+func (p Path[P, C]) loadError() error {
+	if p.link == nil {
+		return errors.New("uninitialized relationship path")
+	}
+	return p.child.err
 }
 
 // Where constrains children without filtering the selected parents.
@@ -40,8 +49,8 @@ func (p Path[P, C]) Limit(n int) Path[P, C] {
 
 // attach pins the target query to the parent's resolved session.
 func (p Path[P, C]) attach(ctx context.Context, d DB, parents []P) error {
-	if p.child.err != nil {
-		return p.child.err
+	if err := p.loadError(); err != nil {
+		return err
 	}
 	p.child.db = d
 	return p.link(ctx, d, parents, p.child, p.limit)

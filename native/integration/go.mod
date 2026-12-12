@@ -6,6 +6,7 @@ require (
 	github.com/glebarez/go-sqlite v1.21.2
 	github.com/go-sql-driver/mysql v1.10.2
 	github.com/goforj/orm/native v0.0.0
+	github.com/goforj/orm/native/plugins/dberrors v0.0.0
 	github.com/jackc/pgx/v5 v5.10.0
 )
 
@@ -28,3 +29,5 @@ require (
 )
 
 replace github.com/goforj/orm/native => ..
+
+replace github.com/goforj/orm/native/plugins/dberrors => ../plugins/dberrors

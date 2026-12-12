@@ -15,16 +15,38 @@ func (b Bound[T, K, Q]) WhereMissing(path Load[T]) Q { return b.next(b.related(p
 
 // WhereHasAtLeast counts matching immediate children, regardless of their descendant counts.
 func (b Bound[T, K, Q]) WhereHasAtLeast(path Load[T], minimum int) Q {
+	return b.next(b.matching(path, minimum))
+}
+
+// matching reserves zero for explicit missing queries.
+func (q Query[T]) matching(path Load[T], minimum int) Query[T] {
 	if minimum < 1 {
-		b.Query.err = errors.New("relationship minimum must be positive")
-		return b.next(b.Query)
+		q.err = errors.New("relationship minimum must be positive")
+		return q
 	}
-	return b.next(b.related(path, minimum))
+	return q.related(path, minimum)
+}
+
+// WhereHas restricts the children themselves, independently of which descendants are loaded.
+func (p Path[P, C]) WhereHas(path Load[C]) Path[P, C] {
+	return p.WhereHasAtLeast(path, 1)
+}
+
+// WhereHasAtLeast keeps children with the requested number of matching descendants.
+func (p Path[P, C]) WhereHasAtLeast(path Load[C], minimum int) Path[P, C] {
+	p.child = p.child.matching(path, minimum)
+	return p
+}
+
+// WhereMissing keeps children that have no visible matching descendant.
+func (p Path[P, C]) WhereMissing(path Load[C]) Path[P, C] {
+	p.child = p.child.related(path, 0)
+	return p
 }
 
 // related keeps an invalid relationship from authorizing an unfiltered write.
 func (q Query[T]) related(path Load[T], minimum int) Query[T] {
-	if missingInput(path) {
+	if q.model == nil || missingInput(path) {
 		q.err = errors.New("missing relationship path")
 		return q
 	}

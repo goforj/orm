@@ -235,8 +235,7 @@ func (q Query[T]) bindConflict(row *T, args []any, columns []string, lookup bool
 	for _, col := range columns {
 		i := slices.Index(q.model.insertColumns(), col)
 		v, err := driver.DefaultParameterConverter.ConvertValue(args[i])
-		binary, isBinary := v.([]byte)
-		if err != nil || v == nil || isBinary && binary == nil {
+		if err != nil || nullValue(v) {
 			return q, errors.New("invalid conflict value")
 		}
 		args[i] = v
@@ -300,39 +299,9 @@ func (q Query[T]) FindOrCreate(ctx context.Context, defaults T, columns ...strin
 // trigger ON DUPLICATE KEY. All dialects read back database defaults on the pinned writer.
 func (q Query[T]) findWinner(ctx context.Context, table, suffix string, args []any, saved *T) error {
 	d := q.db
-	visible, err := q.secure(ctx, d, false)
+	lookup, err := q.storedRow(ctx, table, saved)
 	if err != nil {
 		return err
-	}
-	fields, err := d.columns(q.model.Columns)
-	if err != nil {
-		return err
-	}
-	text, params, err := visible.conflictLookup(ctx, table, fields)
-	if err != nil {
-		return err
-	}
-	dest := make([]any, len(q.model.Columns))
-	q.model.Bind(saved, dest)
-	lookup := func() error {
-		rows, err := d.conn().QueryContext(ctx, text, params...)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		if !rows.Next() {
-			if err := rows.Err(); err != nil {
-				return err
-			}
-			return sql.ErrNoRows
-		}
-		if err := rows.Scan(dest...); err != nil {
-			return err
-		}
-		if rows.Next() {
-			return errors.New("ambiguous conflict key")
-		}
-		return rows.Err()
 	}
 	if d.cfg.Dialect == MySQL {
 		if err := lookup(); err != sql.ErrNoRows {
@@ -365,4 +334,43 @@ func (q Query[T]) conflictLookup(ctx context.Context, table, fields string) (str
 		b.WriteString(" FOR UPDATE")
 	}
 	return b.String(), args, nil
+}
+
+// storedRow prepares a scoped read on the original writer and physical table.
+func (q Query[T]) storedRow(ctx context.Context, table string, saved *T) (func() error, error) {
+	d := q.db
+	visible, err := q.secure(ctx, d, false)
+	if err != nil {
+		return nil, err
+	}
+	fields, err := d.columns(q.model.Columns)
+	if err != nil {
+		return nil, err
+	}
+	text, params, err := visible.conflictLookup(ctx, table, fields)
+	if err != nil {
+		return nil, err
+	}
+	dest := make([]any, len(q.model.Columns))
+	q.model.Bind(saved, dest)
+	return func() error {
+		rows, err := d.conn().QueryContext(ctx, text, params...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		if !rows.Next() {
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			return sql.ErrNoRows
+		}
+		if err := rows.Scan(dest...); err != nil {
+			return err
+		}
+		if rows.Next() {
+			return errors.New("ambiguous conflict key")
+		}
+		return rows.Err()
+	}, nil
 }

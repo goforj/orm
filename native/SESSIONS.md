@@ -53,6 +53,8 @@ return db.TransactionWith(ctx, &sql.TxOptions{
 
 `Transaction` uses driver defaults. A nested call creates a savepoint. Nested options are rejected. On failure or panic the runtime rolls back the savepoint and attempts release with a bounded cleanup context. The outer transaction still decides durability. Discard any in-memory IDs after outer rollback. Treat cleanup failures as transaction failures. The caller retains ownership of pools and borrowed transactions.
 
+On PostgreSQL and MySQL, chain `ForUpdate().SkipLocked()` to skip claimed rows or `ForUpdate().NoWait()` to fail immediately on contention. Both require a caller transaction. Use `dberrors.Classify(err)` from the optional `native/plugins/dberrors` module to distinguish lock contention, deadlocks, duplicate keys, foreign key violations and stale revisions. Keep the original error for `errors.Is` and `errors.As`. The application decides whether a retry is safe.
+
 ### Reuse statements across requests
 
 For repeated lookups, call `Prepared` once around the lifetime of the workers. Pass the callback session to the workers and wait for them to stop before returning. Here `serveRequests` runs the application until shutdown.

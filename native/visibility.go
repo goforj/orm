@@ -25,6 +25,12 @@ type Policy func(context.Context, Route) ([]Constraint, error)
 // ErrScope identifies attempts to move a record across a visibility boundary.
 var ErrScope = errors.New("native: row violates scope")
 
+// nullValue recognizes typed nil binary parameters after driver conversion.
+func nullValue(v driver.Value) bool {
+	b, ok := v.([]byte)
+	return v == nil || ok && b == nil
+}
+
 // secure adds policy constraints independently of caller predicates.
 func (q Query[T]) secure(ctx context.Context, d DB, write bool) (Query[T], error) {
 	q.db = d
@@ -36,11 +42,14 @@ func (q Query[T]) secure(ctx context.Context, d DB, write bool) (Query[T], error
 		q.rules = slices.Clone(rules)
 		for i, r := range q.rules {
 			val, err := driver.DefaultParameterConverter.ConvertValue(r.Value)
-			if err != nil || val == nil || !slices.Contains(q.model.Columns, r.Column) {
+			if err != nil || nullValue(val) || !slices.Contains(q.model.Columns, r.Column) {
 				return q, ErrScope
 			}
+			if buf, ok := val.([]byte); ok {
+				val = slices.Clone(buf)
+			}
 			q.rules[i].Value = val
-			q = q.Where(r.Column+" = ?", val)
+			q = q.add(predicate{column: r.Column, op: "= ?", args: []any{val}})
 		}
 	}
 	if col := q.model.Deleted; col != "" {
@@ -61,7 +70,7 @@ func (q Query[T]) validateValues(values []any) error {
 			return errors.New("missing assigned key")
 		}
 		key, err := driver.DefaultParameterConverter.ConvertValue(values[i])
-		if err != nil || key == nil || key == "" {
+		if err != nil || nullValue(key) || key == "" {
 			return errors.New("invalid assigned key")
 		}
 		values[i] = key
@@ -79,7 +88,7 @@ func (q Query[T]) validateValues(values []any) error {
 			return ErrScope
 		}
 		// Execute the checked value even when the input is a stateful driver.Valuer.
-		values[i] = a
+		values[i] = rule.Value
 	}
 	if q.model.Deleted != "" {
 		i := slices.Index(q.model.insertColumns(), q.model.Deleted)
@@ -109,7 +118,7 @@ func (q Query[T]) Restore(ctx context.Context) (int64, error) {
 	if q.model.Deleted == "" {
 		return 0, errors.New("model does not support soft deletion")
 	}
-	q.deletedOnly = true
+	q.deletedOnly = false
 	return q.modify(ctx, "restore", []string{q.model.Deleted}, []any{nil})
 }
 
@@ -130,7 +139,7 @@ func (q Query[T]) authorizePage(ctx context.Context, d DB, rows []T) error {
 		for i := range group {
 			q.model.Bind(&group[i], dest)
 			key, err := driver.DefaultParameterConverter.ConvertValue(dest[0])
-			if err != nil || key == nil || !reflect.TypeOf(key).Comparable() {
+			if err != nil || nullValue(key) || !reflect.TypeOf(key).Comparable() {
 				return ErrScope
 			}
 			if !seen[key] {
@@ -138,7 +147,9 @@ func (q Query[T]) authorizePage(ctx context.Context, d DB, rows []T) error {
 				ids = append(ids, key)
 			}
 		}
-		n, err := q.model.Query(d).Where(col+" IN ?", ids...).Count(ctx)
+		root := q.model.Query(d)
+		root.deletedOnly = q.deletedOnly
+		n, err := root.Where(col+" IN ?", ids...).Count(ctx)
 		if err != nil {
 			return err
 		}
