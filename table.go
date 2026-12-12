@@ -70,6 +70,12 @@ func atomicWrite(ctx context.Context, db *gorm.DB, work func(*gorm.DB) error) er
 	})
 }
 
+// isMySQL selects MySQL's offset, identity and affected-row rules through the active dialector.
+func isMySQL(db *gorm.DB) bool { return db.Dialector.Name() == "mysql" }
+
+// isPostgres selects PostgreSQL's null ordering, key retrieval and conflict rules.
+func isPostgres(db *gorm.DB) bool { return db.Dialector.Name() == "postgres" }
+
 // columnMap supplies scanning and write values without inspecting the domain struct.
 type columnMap[M any] struct {
 	behavior columnBehavior
@@ -99,10 +105,18 @@ type layout[M any] struct {
 	store    *Source
 }
 
-// hasColumn checks caller-supplied SQL names against the model's scalar mapping.
-func (t *layout[M]) hasColumn(name string) bool {
-	return slices.ContainsFunc(t.cols, func(c columnMap[M]) bool { return c.name == name })
+// column resolves a mapped name without copying the column's scan and write functions.
+func (t *layout[M]) column(name string) *columnMap[M] {
+	for i := range t.cols {
+		if t.cols[i].name == name {
+			return &t.cols[i]
+		}
+	}
+	return nil
 }
+
+// hasColumn checks caller-supplied SQL names against the model's scalar mapping.
+func (t *layout[M]) hasColumn(name string) bool { return t.column(name) != nil }
 
 // columnBehavior records which values the database can supply for a mapped column.
 type columnBehavior uint8
@@ -116,9 +130,8 @@ const (
 
 // writable rejects unmapped and computed columns in explicit writes.
 func (t *layout[M]) writable(name string) bool {
-	return slices.ContainsFunc(t.cols, func(c columnMap[M]) bool {
-		return c.name == name && (c.behavior == ordinaryColumn || c.behavior == defaultColumn)
-	})
+	c := t.column(name)
+	return c != nil && (c.behavior == ordinaryColumn || c.behavior == defaultColumn)
 }
 
 // Column binds an identifier to exactly one model and value type.
@@ -207,10 +220,8 @@ func DefaultField[M any, K comparable, V any](t Table[M, K], name string, ref fu
 
 // mapField keeps scan destinations and write behavior on the same scalar mapping.
 func mapField[M any, K comparable, V any](t Table[M, K], name string, ref func(*M) *V, behavior columnBehavior) Column[M, V] {
-	for _, c := range t.layout.cols {
-		if c.name == name {
-			panic("orm: duplicate column " + name)
-		}
+	if t.layout.hasColumn(name) {
+		panic("orm: duplicate column " + name)
 	}
 	typ := reflect.TypeFor[V]()
 	if typ.Kind() == reflect.Pointer {
@@ -260,7 +271,7 @@ func (q Reader[M, K]) page(db *gorm.DB) *gorm.DB {
 	if q.offset != nil {
 		root = root.Session(&gorm.Session{}).Offset(*q.offset)
 		// MySQL requires LIMIT when OFFSET appears, even for an otherwise unbounded page.
-		if *q.offset > 0 && root.Dialector.Name() == "mysql" && (q.limit == nil || *q.limit < 0) {
+		if *q.offset > 0 && isMySQL(root) && (q.limit == nil || *q.limit < 0) {
 			root = root.Limit(math.MaxInt)
 		}
 	}
@@ -573,9 +584,8 @@ func (t Table[M, K]) InsertWithDefaults(ctx context.Context, row *M, first strin
 // validateDefaults keeps explicit omissions limited to writable columns with a database default.
 func (t Table[M, K]) validateDefaults(columns []string) error {
 	for _, name := range columns {
-		if !slices.ContainsFunc(t.layout.cols, func(c columnMap[M]) bool {
-			return c.name == name && !t.primaryColumn(name) && c.behavior == defaultColumn
-		}) {
+		c := t.layout.column(name)
+		if c == nil || t.primaryColumn(name) || c.behavior != defaultColumn {
 			return fmt.Errorf("orm: column %q has no mapped default", name)
 		}
 	}
@@ -632,12 +642,12 @@ func (t Table[M, K]) insertMany(ctx context.Context, rows []M, returnIDs bool) e
 	}
 	ids := make([]K, len(rows))
 	err = atomicWrite(ctx, db, func(tx *gorm.DB) error {
-		if tx.Dialector.Name() == "postgres" && len(rows) > 1 {
+		if isPostgres(tx) && len(rows) > 1 {
 			return t.insertPostgresBatch(tx, rows, ids)
 		}
 		// Share table setup, but clone the statement for each Create so callbacks and results stay independent.
 		insert := tx.WithContext(ctx).Table(t.layout.name).Session(&gorm.Session{})
-		if len(rows) > 1 && tx.Name() == "mysql" {
+		if len(rows) > 1 && isMySQL(tx) {
 			if batch := prepareMySQLBatch(tx); batch != nil {
 				defer batch.close()
 				insert.Statement.ConnPool = batch
@@ -754,7 +764,7 @@ func (t Table[M, K]) insertRow(ctx context.Context, db *gorm.DB, row *M, default
 
 // insertGenerated reads one database-assigned key without assuming contiguous IDs or RETURNING order.
 func (t Table[M, K]) insertGenerated(insert *gorm.DB, values map[string]any, dest *K) error {
-	if insert.Name() == "mysql" {
+	if isMySQL(insert) {
 		result := gorm.WithResult()
 		if err := insert.Clauses(result).Create(&values).Error; err != nil {
 			return err
@@ -809,7 +819,7 @@ func (t Table[M, K]) update(ctx context.Context, id K, values map[string]any) er
 		return err
 	}
 	db = db.WithContext(ctx)
-	if db.Dialector.Name() != "mysql" {
+	if !isMySQL(db) {
 		return affected(t.layout.active(db.Table(t.layout.name)).Where(t.key.Eq(id).expr).Updates(values))
 	}
 	// Keep the row lock through the existence check when MySQL reports an unchanged value.

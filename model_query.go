@@ -263,7 +263,7 @@ func (q Query[M, K, Q]) UpdateColumn(ctx context.Context, column string, value a
 // Add atomically adds a signed integer delta to a mapped numeric column.
 // A negative delta decrements the value. SQL NULL remains NULL.
 func (q Query[M, K, Q]) Add(ctx context.Context, column string, delta int64) (int64, error) {
-	if !slices.ContainsFunc(q.layout.cols, func(c columnMap[M]) bool { return c.name == column && c.numeric }) {
+	if c := q.layout.column(column); c == nil || !c.numeric {
 		return 0, fmt.Errorf("orm: expected a numeric column, got %q", column)
 	}
 	return q.UpdateColumn(ctx, column, gorm.Expr("? + ?", clause.Column{Name: column}, delta))

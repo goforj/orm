@@ -71,16 +71,15 @@ func (q Query[M, K, Q]) importRows(ctx context.Context, rows []M, conflict Confl
 		return nil
 	}
 	work := func(tx *gorm.DB) error {
-		if tx.Dialector.Name() == "mysql" {
-			if err := checkMySQLUnique(tx, q.layout.name, conflict.Columns); err != nil {
-				return err
-			}
-		}
 		on := clause.OnConflict{Columns: key, DoNothing: len(conflict.Update) == 0, DoUpdates: clause.AssignmentColumns(conflict.Update)}
 		if len(on.DoUpdates) > 0 && q.layout.hidesDeleted(tx) {
 			on.Where.Exprs = []clause.Expression{clause.Eq{Column: clause.Column{Table: q.layout.name, Name: q.layout.deleted}, Value: nil}}
 		}
-		if len(rows) > 1 && tx.Dialector.Name() != "mysql" {
+		if isMySQL(tx) {
+			if err := checkMySQLUnique(tx, q.layout.name, conflict.Columns); err != nil {
+				return err
+			}
+		} else if len(rows) > 1 {
 			return q.importBatches(tx, rows, on)
 		}
 		for i := range rows {
@@ -158,7 +157,7 @@ func (q Query[M, K, Q]) importBatches(tx *gorm.DB, rows []M, on clause.OnConflic
 // Only the database can compare keys with the index's collation and trigger transformations.
 func importChunk(tx *gorm.DB, table string, values []map[string]any, on clause.OnConflict) error {
 	insert := func(db *gorm.DB) error { return db.Table(table).Clauses(on).Create(&values).Error }
-	if tx.Dialector.Name() != "postgres" || on.DoNothing || len(values) == 1 {
+	if !isPostgres(tx) || on.DoNothing || len(values) == 1 {
 		return insert(tx)
 	}
 	err := tx.Transaction(insert)
@@ -183,12 +182,16 @@ func (q Query[M, K, Q]) importRow(tx *gorm.DB, row *M, on clause.OnConflict, sav
 	if err != nil {
 		return err
 	}
-	match := make(map[string]any, len(on.Columns))
-	for _, col := range on.Columns {
-		match[col.Name] = values[col.Name]
+	mysqlWrite := isMySQL(tx)
+	var match map[string]any
+	if mysqlWrite || saved != nil {
+		match = make(map[string]any, len(on.Columns))
+		for _, col := range on.Columns {
+			match[col.Name] = values[col.Name]
+		}
 	}
 	table := tx.Table(q.layout.name)
-	if tx.Dialector.Name() == "mysql" {
+	if mysqlWrite {
 		if err := q.importMySQL(table, values, match, on.DoUpdates); err != nil {
 			return err
 		}
@@ -197,7 +200,7 @@ func (q Query[M, K, Q]) importRow(tx *gorm.DB, row *M, on clause.OnConflict, sav
 	}
 	if saved != nil {
 		source := tx.Table(q.layout.name).Where(match)
-		if tx.Dialector.Name() == "mysql" {
+		if mysqlWrite {
 			source = source.Clauses(clause.Locking{Strength: "UPDATE"})
 		}
 		record, err := firstRow(readInto(tx.Statement.Context, source, q.layout, q.key.name, nil, []M{}))

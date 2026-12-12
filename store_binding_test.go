@@ -145,3 +145,43 @@ func TestMorphKey(t *testing.T) {
 		t.Fatal("unexpected owner key")
 	}
 }
+
+// TestColumnPolicies checks that read, write and default validation agree on the same mapping.
+func TestColumnPolicies(t *testing.T) {
+	type row struct {
+		ID, Amount, Units, Total int64
+		Removed                  DeletedAt
+	}
+	table := Model(nil, "rows", "id", func(r *row) *int64 { return &r.ID })
+	Field(table, "amount", func(r *row) *int64 { return &r.Amount })
+	DefaultField(table, "units", func(r *row) *int64 { return &r.Units })
+	GeneratedField(table, "total", func(r *row) *int64 { return &r.Total })
+	SoftDeleteField(table, "removed", func(r *row) *DeletedAt { return &r.Removed })
+	for _, tc := range []struct {
+		name                            string
+		readable, writable, defaultable bool
+	}{
+		{"id", true, false, false},
+		{"amount", true, true, false},
+		{"units", true, true, true},
+		{"total", true, false, false},
+		{"removed", true, false, false},
+		{"absent", false, false, false},
+	} {
+		if table.layout.hasColumn(tc.name) != tc.readable {
+			t.Errorf("read policy for %s", tc.name)
+		}
+		if err := table.validateColumns(map[string]any{tc.name: 0}); (err == nil) != tc.writable {
+			t.Errorf("write policy for %s: %v", tc.name, err)
+		}
+		if err := table.validateDefaults([]string{tc.name}); (err == nil) != tc.defaultable {
+			t.Errorf("default policy for %s: %v", tc.name, err)
+		}
+	}
+	defer func() {
+		if got := recover(); got != "orm: duplicate column units" {
+			t.Fatalf("duplicate column: %v", got)
+		}
+	}()
+	Field(table, "units", func(r *row) *int64 { return &r.Amount })
+}

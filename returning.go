@@ -37,7 +37,7 @@ func (t Table[M, K]) InsertReturning(ctx context.Context, row M, defaults ...str
 
 // returningRow scans through the model's codecs before the write can commit.
 func (t Table[M, K]) returningRow(ctx context.Context, tx *gorm.DB, row *M, defaults []string) (M, error) {
-	if tx.Dialector.Name() == "mysql" {
+	if isMySQL(tx) {
 		if err := t.insertRow(ctx, tx, row, defaults); err != nil {
 			var zero M
 			return zero, err
