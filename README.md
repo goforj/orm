@@ -210,6 +210,14 @@ The page includes full check histories. The report groups enabled monitors by ow
 
 `accounts.User{}.Query(db).ByIDs(ctx, ids)` reads each distinct owner once per call. Pass the same transaction to both model queries when they need to see pending changes. The [report test](examples/dashboard/owners_test.go) loads 300 monitors with 300 distinct owners in four reads on PostgreSQL and MySQL. One selects monitors, two load checks, and one loads users. SQLite splits the users across two reads for a total of five.
 
+To look up a subset of owners, pass the filter before `ByIDs`. Each batch applies the filter. The result map omits missing IDs and owners that did not match.
+
+```go
+owners, err := accounts.User{}.Query(db).Where("name LIKE ?", "North%").ByIDs(ctx, ids)
+```
+
+Use `WhereIDs(ids).All(ctx)` when you need a sorted slice or preloads. That query binds all IDs in one statement. Large raw SQL filters can exceed the database parameter limit with either approach.
+
 ### Summarize related records
 
 Use `ProjectWith` to return a page of monitors and their summaries in one statement. Only the result struct needs the extra fields.

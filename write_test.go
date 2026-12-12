@@ -249,3 +249,52 @@ func TestScopedLookup(t *testing.T) {
 		})
 	}
 }
+
+// TestFilteredByIDs checks tenant and model predicates on both sides of the largest key batch.
+func TestFilteredByIDs(t *testing.T) {
+	for _, d := range writeDialects(filepath.Join(t.TempDir(), "filtered.db")) {
+		t.Run(d.Name(), func(t *testing.T) {
+			db, name := openCounterTable(t, d)
+			ctx := t.Context()
+			rows := []counter{{Attempts: 1}, {Attempts: 2}, {Attempts: 3}, {Attempts: 4}}
+			if err := counters(db, name).InsertMany(ctx, rows); err != nil {
+				t.Fatal(err)
+			}
+			scoped := counters(db.Where("attempts > ?", 1), name).Where("attempts = ? OR attempts = ? OR attempts = ?", 1, 2, 4)
+			ids := []int64{rows[0].ID, rows[1].ID}
+			for i := int64(1); i <= 2048; i++ {
+				ids = append(ids, -i)
+			}
+			ids = append(ids, rows[2].ID, rows[3].ID, rows[1].ID)
+			got, err := scoped.ByIDs(ctx, ids)
+			if err != nil || len(got) != 2 || got[rows[1].ID] == nil || got[rows[3].ID] == nil {
+				t.Fatal(got, err)
+			}
+			if got, err := scoped.ByIDs(ctx, nil); err != nil || len(got) != 0 {
+				t.Fatal(got, err)
+			}
+			if d.Name() == "sqlite" {
+				values := make([]int64, 32766-32)
+				values[0] = 2
+				matched, err := counters(db, name).WhereIn("attempts", values).ByIDs(ctx, ids[:64])
+				if err != nil || len(matched) != 1 || matched[rows[1].ID] == nil {
+					t.Fatal(matched, err)
+				}
+				excluded, err := counters(db, name).WhereNotIn("attempts", values).ByIDs(ctx, ids[:64])
+				if err != nil || len(excluded) != 1 || excluded[rows[0].ID] == nil {
+					t.Fatal(excluded, err)
+				}
+			}
+			if err := scoped.Delete(ctx, rows[1].ID); err == nil {
+				t.Fatal("filtered key write")
+			}
+			for _, q := range []counterQuery{scoped.Limit(1), scoped.OrderBy("id"), scoped.WhereIn("missing", []int{1})} {
+				for _, keys := range [][]int64{nil, ids} {
+					if got, err := q.ByIDs(ctx, keys); err == nil || got != nil {
+						t.Fatal("invalid lookup", got, err)
+					}
+				}
+			}
+		})
+	}
+}

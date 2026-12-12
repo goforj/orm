@@ -399,6 +399,25 @@ func forKeyBatches[M any, K comparable](ctx context.Context, db *gorm.DB, column
 	if len(keys) > keyBatchSize && column.name != "" && !scope.limited() && (isPostgres(db) || isMySQL(db)) {
 		size = 2048
 	}
+	if len(filters) > 0 {
+		// Large WhereIn and WhereIDs sets share the statement's parameter budget with the key batch.
+		budget := 32766
+		if isPostgres(db) || isMySQL(db) {
+			budget = 65535
+		}
+		for _, filter := range filters {
+			expr := filter.expr
+			if negated, ok := expr.(clause.NotConditions); ok && len(negated.Exprs) == 1 {
+				expr = negated.Exprs[0]
+			}
+			if set, ok := expr.(clause.IN); ok {
+				budget -= len(set.Values)
+			} else {
+				budget--
+			}
+		}
+		size = min(size, max(1, budget/len(column.table.tieBreakers(column.name))))
+	}
 	for batch := range slices.Chunk(keys, size) {
 		ps[0] = column.in(batch)
 		var query *gorm.DB
