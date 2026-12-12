@@ -90,7 +90,14 @@ func (q Query[T]) orderSQL(d DB) string {
 }
 
 // ForUpdate requires a writer transaction so locks survive the read.
-func (q Query[T]) ForUpdate() Query[T] { q.lock = true; return q }
+func (q Query[T]) ForUpdate() Query[T] {
+	if q.db.tx == nil || q.db.cfg.Dialect == SQLite {
+		q.err = errors.New("locking requires a server transaction")
+		return q
+	}
+	q.lock = true
+	return q
+}
 
 // With appends typed child loaders without mutating a shared base query.
 func (q Query[T]) With(paths ...Load[T]) Query[T] {

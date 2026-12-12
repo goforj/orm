@@ -144,3 +144,31 @@ func TestReplicaEndpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestLockOwnership ensures operation callbacks cannot shorten the lock lifetime.
+func TestLockOwnership(t *testing.T) {
+	for _, dialect := range []native.Dialect{native.SQLite, native.Postgres, native.MySQL} {
+		t.Run(string(dialect), func(t *testing.T) {
+			ctx := t.Context()
+			pool := poolFor(t, dialect)
+			if _, err := pool.Exec("INSERT INTO monitors(name,enabled,last_status) VALUES('example',true,'up')"); err != nil {
+				t.Fatal(err)
+			}
+			for _, hooks := range []native.Hooks{{}, {Before: func(context.Context, native.DB, native.Event) error { return nil }}, {After: func(context.Context, native.DB, native.Event) error { return nil }}} {
+				db := native.Open(pool, native.Config{Dialect: dialect, Hooks: hooks})
+				m := dashboard.Monitor{}
+				if _, err := m.Query(db).ForUpdate().First(ctx); err == nil {
+					t.Fatal("accepted lock without caller transaction")
+				}
+				if err := m.Query(db).ForUpdate().Each(ctx, func(dashboard.Monitor) error { return nil }); err == nil {
+					t.Fatal("accepted streaming lock without caller transaction")
+				}
+				if dialect != native.SQLite {
+					if err := db.Transaction(ctx, func(tx native.DB) error { _, err := m.Query(tx).ForUpdate().First(ctx); return err }); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		})
+	}
+}
