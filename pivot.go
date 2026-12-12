@@ -43,8 +43,7 @@ func (p Pivot[K, T]) Clear(ctx context.Context) error {
 
 // withOwner scopes each edit to one transaction or a savepoint in the caller's transaction.
 func (p Pivot[K, T]) withOwner(ctx context.Context, edit func(*gorm.DB) error) error {
-	db := writeSession(ctx, p.db)
-	return db.Transaction(func(tx *gorm.DB) error {
+	return atomicWrite(ctx, p.db, func(tx *gorm.DB) error {
 		lock := clause.Locking{Strength: "UPDATE"}
 		var owner []K
 		if err := tx.Table(p.parent).Clauses(lock).Where(clause.Eq{Column: clause.Column{Name: p.primary}, Value: p.owner}).Pluck(p.primary, &owner).Error; err != nil {

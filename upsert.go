@@ -70,7 +70,6 @@ func (q Query[M, K, Q]) importRows(ctx context.Context, rows []M, conflict Confl
 	if len(rows) == 0 {
 		return nil
 	}
-	txDB := writeSession(ctx, db)
 	work := func(tx *gorm.DB) error {
 		if tx.Dialector.Name() == "mysql" {
 			if err := checkMySQLUnique(tx, q.layout.name, conflict.Columns); err != nil {
@@ -93,7 +92,7 @@ func (q Query[M, K, Q]) importRows(ctx context.Context, rows []M, conflict Confl
 	}
 	_, outer := db.Statement.ConnPool.(gorm.TxCommitter)
 	for attempt := 1; ; attempt++ {
-		err := txDB.Transaction(work)
+		err := atomicWrite(ctx, db, work)
 		var deadlock *mysql.MySQLError
 		if outer || attempt >= 3 || !errors.As(err, &deadlock) || deadlock.Number != 1213 {
 			return err

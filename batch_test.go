@@ -149,6 +149,7 @@ func checkBatchInsert(t *testing.T, d gorm.Dialector) {
 		t.Fatal("accepted assigned IDs")
 	}
 	checkImport(t, db, key, &writes)
+	checkCanceledImport(t, db)
 }
 
 // checkImport checks that skipping key retrieval still protects the caller's transaction.
@@ -378,5 +379,56 @@ func TestWidePostgresBatch(t *testing.T) {
 		if got := stored[row.ID]; got == nil || *got != row {
 			t.Fatalf("lost input %d", i)
 		}
+	}
+}
+
+// checkCanceledImport commits the caller's work after cancellation between chunks or after the final statement.
+func checkCanceledImport(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	var cancel context.CancelFunc
+	var remaining int
+	if err := db.Callback().Create().After("gorm:create").Register("batch:cancel", func(tx *gorm.DB) {
+		if remaining > 0 && tx.RowsAffected > 0 {
+			remaining--
+			if remaining == 0 {
+				cancel()
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range []int{1, 2, 3} {
+		t.Run(fmt.Sprintf("cancel_after_%d", at), func(t *testing.T) {
+			prefix := fmt.Sprintf("canceled-%d-", at)
+			rows := make([]uptime.Check, 257)
+			for i := range rows {
+				rows[i].Status = fmt.Sprintf("%s%d", prefix, i)
+			}
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			cancel = stop
+			keep := fmt.Sprintf("prior-%d", at)
+			err := db.Transaction(func(tx *gorm.DB) error {
+				if err := tx.Exec("INSERT INTO checks (monitor_id,status) VALUES (?,?)", 1, keep).Error; err != nil {
+					return err
+				}
+				remaining = at
+				err := uptime.Check{}.Query(tx).InsertManyWithoutIDs(ctx, rows)
+				if remaining != 0 || !errors.Is(err, context.Canceled) {
+					t.Errorf("expected cancellation after chunk %d, got %v with %d chunks left", at, err, remaining)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := uptime.Check{}.Query(db)
+			if ok, err := q.Where("status = ?", keep).Exists(t.Context()); err != nil || !ok {
+				t.Fatal("lost earlier write", err)
+			}
+			if n, err := q.Where("status LIKE ?", prefix+"%").Count(t.Context()); err != nil || n != 0 {
+				t.Fatalf("committed %d canceled rows, err %v", n, err)
+			}
+		})
 	}
 }
