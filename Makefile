@@ -22,4 +22,4 @@ generate:
 	./scripts/generate
 
 check-generated: generate
-	git diff --exit-code -- README.md examples internal/testapp/models native/dashboard
+	git diff --exit-code -- README.md examples internal/testapp/models native/dashboard native/integration/catalog

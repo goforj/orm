@@ -97,7 +97,7 @@ func timestampField(fset *token.FileSet, file *ast.File, expr ast.Expr) string {
 			if path == "time" && sel.Sel.Name == "Time" {
 				return prefix + "time.Time"
 			}
-			if path == "github.com/goforj/orm" && sel.Sel.Name == "DeletedAt" && prefix == "" {
+			if (path == ormImport || path == nativeImport) && sel.Sel.Name == "DeletedAt" && prefix == "" {
 				return "orm.DeletedAt"
 			}
 		}

@@ -54,6 +54,7 @@ type Config struct {
 	Table     func(shard, logical string) (string, error)
 	Hooks     Hooks
 	Observers []Observer
+	Policy    Policy
 }
 
 // DB is a copyable session. A pinned session never resolves another pool.

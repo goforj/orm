@@ -12,15 +12,15 @@ import (
 
 // Model describes generated accessors for one table with an int64 primary key.
 type Model[T any] struct {
-	Name    string
-	Columns []string
-	ID      func(*T) *int64
-	Bind    func(*T, []any)
-	Values  func(*T, []any)
+	Name                string
+	Columns             []string
+	Keys, InsertColumns []string
+	Deleted             string
+	ID                  func(*T) *int64
+	Bind                func(*T, []any)
+	Values              func(*T, []any)
 }
 
-// Load attaches a relationship to a whole page on the root connection.
-type Load[T any] func(context.Context, DB, []T) error
 type predicate struct {
 	column, op string
 	args       []any
@@ -28,15 +28,17 @@ type predicate struct {
 
 // Query stores a reusable value description without a mutable statement.
 type Query[T any] struct {
-	db      DB
-	model   *Model[T]
-	filters []predicate
-	loads   []Load[T]
-	order   string
-	hint    int
-	limit   int
-	lock    bool
-	err     error
+	db          DB
+	model       *Model[T]
+	filters     []predicate
+	loads       []Load[T]
+	order       string
+	hint        int
+	limit       int
+	lock        bool
+	err         error
+	rules       []Constraint
+	deletedOnly bool
 }
 
 // Query binds a model to a session without acquiring a connection.
@@ -47,6 +49,8 @@ func (q Query[T]) Where(expr string, args ...any) Query[T] {
 	col, op, _ := strings.Cut(expr, " ")
 	valid := false
 	switch op {
+	case "IS NULL", "IS NOT NULL":
+		valid = len(args) == 0
 	case "= ?", "<> ?", "< ?", "> ?", "<= ?", ">= ?":
 		valid = len(args) == 1
 	case "BETWEEN ? AND ?":
@@ -215,6 +219,10 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 	}
 	var result []R
 	err := q.db.run(ctx, q.model.Name, "select", q.lock, false, func(ctx context.Context, d DB, e *Event) error {
+		q, err := q.secure(ctx, d, false)
+		if err != nil {
+			return err
+		}
 		fields, err := d.columns(cols)
 		if err != nil {
 			return err
@@ -244,7 +252,7 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 		e.Rows = int64(len(result))
 		if len(result) > 0 {
 			for _, load := range loads {
-				if err := load(ctx, d, result); err != nil {
+				if err := load.attach(ctx, d, result); err != nil {
 					return err
 				}
 			}
@@ -302,6 +310,10 @@ func (q Query[T]) scalar(ctx context.Context, exists bool) (int64, error) {
 	}
 	var n int64
 	err := q.db.run(ctx, q.model.Name, "aggregate", false, false, func(ctx context.Context, d DB, e *Event) error {
+		q, err := q.secure(ctx, d, false)
+		if err != nil {
+			return err
+		}
 		projection := "COUNT(*)"
 		if exists {
 			projection = "1"
@@ -321,49 +333,6 @@ func (q Query[T]) scalar(ctx context.Context, exists bool) (int64, error) {
 		return err
 	})
 	return n, err
-}
-
-// Many loads children in bounded groups and attaches them by parent key.
-func Many[P, C any](parent *Model[P], child *Model[C], column string, key func(*C) int64, set func(*P, []C), scope func(Query[C]) Query[C]) Load[P] {
-	return func(ctx context.Context, d DB, parents []P) error {
-		for group := range slices.Chunk(parents, 500) {
-			ids := make([]any, len(group))
-			for i := range group {
-				ids[i] = *parent.ID(&group[i])
-			}
-			q := child.Query(d)
-			q.hint = len(group) * 2
-			if scope != nil {
-				q = scope(q)
-			}
-			if q.model != child || q.db != d || q.limit >= 0 {
-				return errors.New("invalid child scope")
-			}
-			rows, err := q.Where(column+" IN ?", ids...).All(ctx)
-			if err != nil {
-				return err
-			}
-			matches := make(map[int64][]C, len(group))
-			// Allocate child segments once after counting fanout, preserving query order.
-			counts := make(map[int64]int, len(group))
-			for i := range rows {
-				counts[key(&rows[i])]++
-			}
-			storage := make([]C, len(rows))
-			for id, n := range counts {
-				matches[id] = storage[:0:n]
-				storage = storage[n:]
-			}
-			for i := range rows {
-				k := key(&rows[i])
-				matches[k] = append(matches[k], rows[i])
-			}
-			for i := range group {
-				set(&group[i], matches[*parent.ID(&group[i])])
-			}
-		}
-		return nil
-	}
 }
 
 // Pluck binds a single projected column using the driver's normal conversions.

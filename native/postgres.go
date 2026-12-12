@@ -18,7 +18,7 @@ func (q Query[T]) postgresKeys(ctx context.Context, d DB, rows []T) error {
 	if err != nil {
 		return err
 	}
-	cols := q.model.Columns[1:]
+	cols := q.model.insertColumns()
 	fields, err := d.columns(cols)
 	if err != nil {
 		return err
@@ -59,7 +59,11 @@ func (q Query[T]) postgresKeys(ctx context.Context, d DB, rows []T) error {
 			query = b.String()
 		}
 		for i := range group {
-			q.model.Values(&group[i], args[i*width:(i+1)*width])
+			values := args[i*width : (i+1)*width]
+			q.model.Values(&group[i], values)
+			if err := q.validateValues(values); err != nil {
+				return err
+			}
 		}
 		if err := q.readKeys(ctx, d, query, args[:len(group)*width], group); err != nil {
 			return err

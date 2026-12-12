@@ -6,4 +6,8 @@ db=$(mktemp)
 trap 'rm -f "$db"' EXIT
 sqlite3 "$db" < examples/dashboard/schema.sql
 ORM_DATABASE="$db" go run ./cmd/ormgen sync -model-queries -dir examples/dashboard
+ORM_DATABASE="$db" go run ./cmd/ormgen sync -native -dir native/dashboard
+: > "$db"
+sqlite3 "$db" < native/integration/catalog/schema.sql
+ORM_DATABASE="$db" go run ./cmd/ormgen sync -native -dir native/integration/catalog
 python3 scripts/generate-readme.py

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Change is implemented by generated update structs, including explicit zero values.
@@ -43,6 +44,9 @@ func (q Query[T]) Update(ctx context.Context, change Change) (int64, error) {
 
 // Delete requires an explicit filter.
 func (q Query[T]) Delete(ctx context.Context) (int64, error) {
+	if col := q.model.Deleted; col != "" {
+		return q.modify(ctx, "delete", []string{col}, []any{time.Now().UTC()})
+	}
 	return q.modify(ctx, "delete", nil, nil)
 }
 
@@ -53,17 +57,21 @@ func (q Query[T]) modify(ctx context.Context, op string, cols []string, values [
 	}
 	var n int64
 	err := q.db.run(ctx, q.model.Name, op, true, false, func(ctx context.Context, d DB, e *Event) error {
+		q, err := q.secure(ctx, d, true)
+		if err != nil {
+			return err
+		}
 		name, err := d.table(q.model.Name)
 		if err != nil {
 			return err
 		}
 		var b strings.Builder
-		if op == "delete" {
+		if op == "delete" && len(cols) == 0 {
 			b.WriteString("DELETE FROM " + name)
 		} else {
 			b.WriteString("UPDATE " + name + " SET ")
 			for i, col := range cols {
-				if !slices.Contains(q.model.Columns[1:], col) || slices.Contains(cols[:i], col) {
+				if q.protected(col) || op == "update" && !q.model.writable(col) || slices.Contains(cols[:i], col) {
 					return errors.New("invalid update column")
 				}
 				id, err := d.quote(col)
@@ -112,6 +120,9 @@ func (q Query[T]) InsertMany(ctx context.Context, rows []T) error {
 	if err := q.writable(false); err != nil || len(rows) == 0 {
 		return err
 	}
+	if q.model.ID == nil {
+		return q.batch(ctx, rows, "", "")
+	}
 	pending := slices.Clone(rows)
 	for i := range pending {
 		if *q.model.ID(&pending[i]) != 0 {
@@ -121,6 +132,10 @@ func (q Query[T]) InsertMany(ctx context.Context, rows []T) error {
 	_, before := any(&pending[0]).(BeforeCreator)
 	_, after := any(&pending[0]).(AfterCreator)
 	err := q.db.run(ctx, q.model.Name, "create", true, len(rows) > 1 || before || after, func(ctx context.Context, d DB, e *Event) error {
+		q, err := q.secure(ctx, d, true)
+		if err != nil {
+			return err
+		}
 		if d.cfg.Dialect == Postgres && len(pending) > 1 && !before && !after {
 			if err := q.postgresKeys(ctx, d, pending); err != nil {
 				return err
@@ -132,7 +147,7 @@ func (q Query[T]) InsertMany(ctx context.Context, rows []T) error {
 		if err != nil {
 			return err
 		}
-		args := make([]any, len(q.model.Columns)-1)
+		args := make([]any, len(q.model.insertColumns()))
 		exec := d.conn().ExecContext
 		if d.cfg.Dialect == MySQL && len(rows) > 1 {
 			stmt, err := d.tx.PrepareContext(ctx, query)
@@ -154,6 +169,9 @@ func (q Query[T]) InsertMany(ctx context.Context, rows []T) error {
 				return errors.New("hook changed generated key")
 			}
 			q.model.Values(row, args)
+			if err := q.validateValues(args); err != nil {
+				return err
+			}
 			if d.cfg.Dialect == MySQL {
 				result, err := exec(ctx, query, args...)
 				if err != nil {
@@ -198,7 +216,7 @@ func (q Query[T]) insertSQL(d DB, n int, exact bool, suffix string) (string, err
 	if err != nil {
 		return "", err
 	}
-	cols := q.model.Columns[1:]
+	cols := q.model.insertColumns()
 	if len(cols) == 0 {
 		return "", errors.New("no writable columns")
 	}
@@ -240,7 +258,7 @@ func (q Query[T]) InsertManyWithoutIDs(ctx context.Context, rows []T) error {
 
 // UpsertMany targets one unique column on engines supporting explicit targets.
 func (q Query[T]) UpsertMany(ctx context.Context, rows []T, target, update string) error {
-	if q.db.cfg.Dialect == MySQL || target == update || !slices.Contains(q.model.Columns[1:], target) || !slices.Contains(q.model.Columns[1:], update) {
+	if q.db.cfg.Dialect == MySQL || target == update || !slices.Contains(q.model.insertColumns(), target) || !q.model.writable(update) {
 		return errors.New("unsupported conflict target")
 	}
 	return q.batch(ctx, rows, target, update)
@@ -256,12 +274,12 @@ func (q Query[T]) batch(ctx context.Context, rows []T, target, update string) er
 	if before || after {
 		return errors.New("row hooks require InsertMany")
 	}
-	width := len(q.model.Columns) - 1
+	width := len(q.model.insertColumns())
 	if width < 1 || width > 900 {
 		return errors.New("unsupported row width")
 	}
 	for i := range rows {
-		if *q.model.ID(&rows[i]) != 0 {
+		if q.model.ID != nil && *q.model.ID(&rows[i]) != 0 {
 			return errors.New("batch requires unset keys")
 		}
 	}
@@ -270,6 +288,13 @@ func (q Query[T]) batch(ctx context.Context, rows []T, target, update string) er
 		op = "upsert"
 	}
 	return q.db.run(ctx, q.model.Name, op, true, true, func(ctx context.Context, d DB, e *Event) error {
+		q, err := q.secure(ctx, d, true)
+		if err != nil {
+			return err
+		}
+		if target != "" && (len(q.rules) > 0 || q.model.Deleted != "") {
+			return ErrScope
+		}
 		suffix := ""
 		if target != "" {
 			a, err := d.quote(target)
@@ -294,7 +319,11 @@ func (q Query[T]) batch(ctx context.Context, rows []T, target, update string) er
 				}
 			}
 			for i := range chunk {
-				q.model.Values(&chunk[i], args[i*width:(i+1)*width])
+				values := args[i*width : (i+1)*width]
+				q.model.Values(&chunk[i], values)
+				if err := q.validateValues(values); err != nil {
+					return err
+				}
 			}
 			result, err := d.conn().ExecContext(ctx, query, args[:len(chunk)*width]...)
 			if err != nil {

@@ -24,8 +24,11 @@ func modelDeclarations(fset *token.FileSet, file *ast.File) ([]modelDeclaration,
 	pkg := ""
 	for _, spec := range file.Imports {
 		path, _ := strconv.Unquote(spec.Path.Value)
-		if path == ormImport {
+		if path == ormImport || path == nativeImport {
 			pkg = "orm"
+			if path == nativeImport {
+				pkg = "native"
+			}
 			if spec.Name != nil {
 				pkg = spec.Name.Name
 			}

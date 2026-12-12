@@ -1,0 +1,103 @@
+package native
+
+import (
+	"context"
+	"database/sql/driver"
+	"errors"
+	"reflect"
+	"slices"
+	"time"
+)
+
+// DeletedAt identifies a nullable deletion timestamp during generation.
+type DeletedAt = *time.Time
+
+// Constraint restricts the rows an application can see or write. A nil value fails closed.
+type Constraint struct {
+	Column string
+	Value  any
+}
+
+// Policy returns mandatory equality predicates for each logical table on the current shard.
+// Return an error for an unknown table, missing tenant or invalid route.
+type Policy func(context.Context, Route) ([]Constraint, error)
+
+// ErrScope identifies attempts to move a record across a visibility boundary.
+var ErrScope = errors.New("native: row violates scope")
+
+// secure adds policy constraints independently of caller predicates.
+func (q Query[T]) secure(ctx context.Context, d DB, write bool) (Query[T], error) {
+	q.db = d
+	if d.cfg.Policy != nil {
+		rules, err := d.cfg.Policy(ctx, Route{q.model.Name, d.shard, write})
+		if err != nil {
+			return q, err
+		}
+		q.rules = slices.Clone(rules)
+		for _, r := range q.rules {
+			val, err := driver.DefaultParameterConverter.ConvertValue(r.Value)
+			if err != nil || val == nil || !slices.Contains(q.model.Columns, r.Column) {
+				return q, ErrScope
+			}
+			q = q.Where(r.Column+" = ?", val)
+		}
+	}
+	if col := q.model.Deleted; col != "" {
+		predicate := col + " IS NULL"
+		if q.deletedOnly {
+			predicate = col + " IS NOT NULL"
+		}
+		q = q.Where(predicate)
+	}
+	return q, q.err
+}
+
+// validateValues compares the actual bound arguments after before-create hooks.
+func (q Query[T]) validateValues(values []any) error {
+	for _, rule := range q.rules {
+		i := slices.Index(q.model.insertColumns(), rule.Column)
+		if i < 0 {
+			return ErrScope
+		}
+		a, err := driver.DefaultParameterConverter.ConvertValue(values[i])
+		if err != nil {
+			return err
+		}
+		b, err := driver.DefaultParameterConverter.ConvertValue(rule.Value)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(a, b) {
+			return ErrScope
+		}
+	}
+	if q.model.Deleted != "" {
+		i := slices.Index(q.model.insertColumns(), q.model.Deleted)
+		if i >= 0 {
+			v, err := driver.DefaultParameterConverter.ConvertValue(values[i])
+			if err != nil || v != nil {
+				return ErrScope
+			}
+		}
+	}
+	return nil
+}
+
+// protected prevents assignment to a visibility column, even on a filtered update.
+func (q Query[T]) protected(col string) bool {
+	for _, r := range q.rules {
+		if col == r.Column {
+			return true
+		}
+	}
+	return false
+}
+
+// Restore affects only deleted records inside the active application scope.
+func (q Query[T]) Restore(ctx context.Context) (int64, error) {
+	if q.model.Deleted == "" {
+		return 0, errors.New("model does not support soft deletion")
+	}
+	q.deletedOnly = true
+	return q.modify(ctx, "restore", []string{q.model.Deleted}, []any{nil})
+}
