@@ -67,7 +67,11 @@ func (q Query[T]) Where(expr string, args ...any) Query[T] {
 
 // cloneArgs owns byte buffers that callers may reuse before query execution.
 func cloneArgs(args []any) []any {
-	out := slices.Clone(args)
+	return ownBuffers(slices.Clone(args))
+}
+
+// ownBuffers snapshots binary values in an already private argument list.
+func ownBuffers(out []any) []any {
 	for i, v := range out {
 		if b, ok := v.([]byte); ok {
 			out[i] = slices.Clone(b)
@@ -82,25 +86,34 @@ func (q Query[T]) add(p predicate) Query[T] { q.filters = append(slices.Clip(q.f
 // set distinguishes the empty inclusion set from a dangerous empty exclusion.
 func (q Query[T]) set(column string, values any, exclude bool) Query[T] {
 	v := reflect.ValueOf(values)
-	if !slices.Contains(q.model.Columns, column) || !v.IsValid() || v.Kind() != reflect.Slice && v.Kind() != reflect.Array {
+	if !v.IsValid() || v.Kind() != reflect.Slice && v.Kind() != reflect.Array {
 		q.err = errors.New("expected a mapped column and slice")
 		return q
-	}
-	if v.Len() == 0 {
-		if exclude {
-			return q
-		}
-		return q.add(predicate{op: "empty"})
 	}
 	args := make([]any, v.Len())
 	for i := range args {
 		args[i] = v.Index(i).Interface()
 	}
+	return q.ownedSet(column, args, exclude)
+}
+
+// ownedSet avoids copying argument lists assembled in the loader or boxed by set.
+func (q Query[T]) ownedSet(column string, args []any, exclude bool) Query[T] {
+	if !slices.Contains(q.model.Columns, column) {
+		q.err = errors.New("expected a mapped column and slice")
+		return q
+	}
+	if len(args) == 0 {
+		if exclude {
+			return q
+		}
+		return q.add(predicate{op: "empty"})
+	}
 	op := "IN ?"
 	if exclude {
 		op = "NOT IN ?"
 	}
-	return q.add(predicate{column: column, op: op, args: cloneArgs(args)})
+	return q.add(predicate{column: column, op: op, args: ownBuffers(args)})
 }
 
 // WhereIn accepts typed slices without forcing callers to box each element.
@@ -146,11 +159,13 @@ func (q Query[T]) filtersSQL(ctx context.Context, b *strings.Builder, args []any
 
 // writeFilters compiles an OR of AND groups with explicit parentheses.
 func writeFilters(ctx context.Context, d DB, b *strings.Builder, filters []predicate, args []any) ([]any, error) {
-	n := 0
-	for _, p := range filters {
-		n += len(p.args)
+	if len(filters) > 1 {
+		n := 0
+		for _, p := range filters {
+			n += len(p.args)
+		}
+		args = slices.Grow(args, n)
 	}
-	args = slices.Grow(args, n)
 	for i, p := range filters {
 		if i > 0 {
 			b.WriteString(" AND ")
@@ -194,7 +209,14 @@ func writeFilters(ctx context.Context, d DB, b *strings.Builder, filters []predi
 		if list {
 			b.WriteByte('(')
 		}
-		for j, v := range p.args {
+		start := len(args)
+		if start == 0 && len(filters) == 1 {
+			// Arguments are immutable once captured. Clip capacity before later clauses append.
+			args = slices.Clip(p.args)
+		} else {
+			args = append(args, p.args...)
+		}
+		for j := range p.args {
 			if j > 0 {
 				if list {
 					b.WriteByte(',')
@@ -202,8 +224,7 @@ func writeFilters(ctx context.Context, d DB, b *strings.Builder, filters []predi
 					b.WriteString(" AND ")
 				}
 			}
-			args = append(args, v)
-			b.WriteString(d.param(len(args)))
+			b.WriteString(d.param(start + j + 1))
 		}
 		if list {
 			b.WriteByte(')')

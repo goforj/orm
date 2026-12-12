@@ -88,7 +88,7 @@ func (q Query[T]) Upsert(ctx context.Context, rows []T, c Conflict) error {
 				suffix += " WHERE " + strings.Join(guards, " AND ")
 			}
 		}
-		insert, err := q.insertSQL(d, 1, false, suffix)
+		insert, err := q.insertSQL(d, 1, suffix)
 		if err != nil {
 			return err
 		}

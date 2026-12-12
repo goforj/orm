@@ -159,7 +159,12 @@ func (q Query[T]) InsertMany(ctx context.Context, rows []T) error {
 			e.Rows = int64(len(pending))
 			return nil
 		}
-		query, err := q.insertSQL(d, 1, q.model.ID != nil, "")
+		name, err := d.table(q.model.Name)
+		if err != nil {
+			return err
+		}
+		returning := q.model.ID != nil && d.cfg.Dialect != MySQL
+		query, err := q.insertInto(d, name, 1, returning, "")
 		if err != nil {
 			return err
 		}
@@ -174,6 +179,14 @@ func (q Query[T]) InsertMany(ctx context.Context, rows []T) error {
 			exec = func(ctx context.Context, _ string, a ...any) (sql.Result, error) { return stmt.ExecContext(ctx, a...) }
 		}
 		for i := range pending {
+			// Inspect the schema only after the first write holds the SQLite transaction.
+			if i == 1 && d.cfg.Dialect == SQLite && len(pending) >= 32 && !hooks && d.rowIDAlias(ctx, name, q.model.Columns[0]) {
+				returning = false
+				query, err = q.insertInto(d, name, 1, false, "")
+				if err != nil {
+					return err
+				}
+			}
 			row := &pending[i]
 			if hooks {
 				if err := beforeWrite(ctx, d.callback(*e), row, "create"); err != nil {
@@ -191,23 +204,13 @@ func (q Query[T]) InsertMany(ctx context.Context, rows []T) error {
 			if err := q.validateValues(args); err != nil {
 				return err
 			}
-			if id == nil || d.cfg.Dialect == MySQL {
+			if !returning {
 				result, err := exec(ctx, query, args...)
 				if err != nil {
 					return err
 				}
-				n, err := result.RowsAffected()
-				if err != nil {
+				if err := d.insertResult(ctx, result, id); err != nil {
 					return err
-				}
-				if n != 1 {
-					return errors.New("missing generated row")
-				}
-				if id != nil {
-					*id, err = result.LastInsertId()
-					if err != nil {
-						return err
-					}
 				}
 			} else if err := d.scanRow(ctx, id, query, args...); err != nil {
 				return err
@@ -244,12 +247,41 @@ func (q Query[T]) InsertMany(ctx context.Context, rows []T) error {
 	return err
 }
 
+// insertResult checks for an ignored insert before trusting the connection's last key.
+func (d DB) insertResult(ctx context.Context, result sql.Result, id *int64) error {
+	n, err := result.RowsAffected()
+	if err != nil && d.cfg.Dialect == SQLite && id != nil {
+		var changes int64
+		err = d.scanRow(ctx, &changes, "SELECT changes()")
+		n = changes
+	}
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return errors.New("missing generated row")
+	}
+	if id == nil {
+		return nil
+	}
+	*id, err = result.LastInsertId()
+	if err != nil && d.cfg.Dialect == SQLite {
+		return d.scanRow(ctx, id, "SELECT last_insert_rowid()")
+	}
+	return err
+}
+
 // insertSQL emits numbered placeholders without reparsing user SQL.
-func (q Query[T]) insertSQL(d DB, n int, exact bool, suffix string) (string, error) {
+func (q Query[T]) insertSQL(d DB, n int, suffix string) (string, error) {
 	name, err := d.table(q.model.Name)
 	if err != nil {
 		return "", err
 	}
+	return q.insertInto(d, name, n, false, suffix)
+}
+
+// insertInto reuses a single resolved table name throughout a batch.
+func (q Query[T]) insertInto(d DB, name string, n int, returning bool, suffix string) (string, error) {
 	cols := q.model.insertColumns()
 	if len(cols) == 0 {
 		return "", errors.New("no writable columns")
@@ -274,7 +306,7 @@ func (q Query[T]) insertSQL(d DB, n int, exact bool, suffix string) (string, err
 		}
 		b.WriteByte(')')
 	}
-	if exact && d.cfg.Dialect != MySQL {
+	if returning {
 		key, err := d.quote(q.model.Columns[0])
 		if err != nil {
 			return "", err
@@ -318,7 +350,7 @@ func (q Query[T]) batch(ctx context.Context, rows []T) error {
 		for chunk := range slices.Chunk(rows, size) {
 			if query == "" || len(chunk) != size {
 				var err error
-				query, err = q.insertSQL(d, len(chunk), false, "")
+				query, err = q.insertSQL(d, len(chunk), "")
 				if err != nil {
 					return err
 				}
@@ -418,4 +450,15 @@ func (q Query[T]) InsertWithDefaults(ctx context.Context, row *T, first string, 
 	}
 	q.model = &m
 	return q.Insert(ctx, row)
+}
+
+// rowIDAlias requires an INTEGER primary key without a separate primary index.
+// A descending primary key or a WITHOUT ROWID table has its own index.
+// When schema inspection is unavailable, keep using RETURNING for every row.
+func (d DB) rowIDAlias(ctx context.Context, quoted, key string) bool {
+	const check = `SELECT EXISTS (SELECT 1 FROM pragma_table_info(?) WHERE name=? AND type='INTEGER' AND pk=1)
+ AND NOT EXISTS (SELECT 1 FROM pragma_index_list(?) WHERE origin='pk')`
+	table := strings.Trim(quoted, `"`)
+	var alias bool
+	return d.scanRow(ctx, &alias, check, table, key, table) == nil && alias
 }

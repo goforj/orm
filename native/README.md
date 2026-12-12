@@ -163,7 +163,11 @@ err = accounts.Upsert(ctx, incoming, native.Conflict{
 })
 ```
 
-Choose one import path per batch. Exact inserts publish keys after the operation succeeds. PostgreSQL returns the input position with each key, SQLite uses individual RETURNING statements, and MySQL uses each insert result. No path infers contiguous IDs. Caller-assigned string keys must be nonempty. Compound IDs use a generated key struct. No-ID imports chunk by width and reject create hooks. Upserts apply input order without publishing IDs. PostgreSQL and SQLite guard the conflict update. MySQL validates a full unique index, reads the selected key under lock and updates or inserts. Concurrent collisions and deadlocks can return driver errors. The runtime never replays a transaction callback.
+Choose one import path per batch. Exact inserts publish keys after the operation succeeds. PostgreSQL returns the input position with each key. MySQL reads each insert result. No path infers contiguous IDs. Caller-assigned string keys must be nonempty. Compound IDs use a generated key struct. No-ID imports chunk by width and reject create hooks.
+
+SQLite starts with `RETURNING`. For at least 32 rows without record hooks, the runtime checks the physical table inside the writer transaction after the first insert. If the mapped key aliases SQLite's rowid, each remaining insert supplies its own ID. Other cases keep `RETURNING`, including when the driver cannot inspect the schema. [SQLite tests](integration/sqlite_keys_test.go) cover trigger gaps, ignored inserts and alternate key definitions.
+
+Upserts apply input order without publishing IDs. PostgreSQL and SQLite guard the conflict update. MySQL validates a full unique index, reads the selected key under lock and updates or inserts. Concurrent collisions and deadlocks can return driver errors. The runtime never replays a transaction callback.
 
 ```go
 links := account.EditTags(db)

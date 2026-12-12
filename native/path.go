@@ -95,32 +95,18 @@ func Related[P, C any, K comparable](target *Model[C], column string, local func
 					q.perParent = limit
 				}
 				var err error
-				rows, err = q.Where(column+" IN ?", ids...).All(ctx)
+				rows, err = q.ownedSet(column, ids, false).All(ctx)
 				if err != nil {
 					return err
 				}
 			}
-			matches := make(map[K][]C, len(group))
-			counts := make(map[K]int, len(group))
-			for i := range rows {
-				if k := remote(&rows[i]); k != nil {
-					counts[*k]++
-				}
-			}
-			storage := make([]C, len(rows))
-			for key, n := range counts {
-				matches[key] = storage[:0:n]
-				storage = storage[n:]
-			}
-			for i := range rows {
-				if k := remote(&rows[i]); k != nil {
-					matches[*k] = append(matches[*k], rows[i])
-				}
-			}
+			rows, spans := groupRelated(rows, remote, len(group))
 			for i := range group {
 				var out []C
 				if id := local(&group[i]); id != nil {
-					out = matches[*id]
+					if span, ok := spans[*id]; ok {
+						out = rows[span.start:span.end:span.end]
+					}
 				}
 				if limit >= 0 && len(out) > limit {
 					out = out[:limit:limit]
@@ -131,6 +117,51 @@ func Related[P, C any, K comparable](target *Model[C], column string, local func
 		return nil
 	}
 	return path
+}
+
+type childSpan struct{ start, end int }
+
+// groupRelated reuses adjacent child rows and packs interleaved rows in their original order.
+// A full slice expression at attachment keeps appends from overwriting another parent's rows.
+func groupRelated[C any, K comparable](rows []C, remote func(*C) *K, parents int) ([]C, map[K]childSpan) {
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	spans := make(map[K]childSpan, min(len(rows), parents))
+	_, pack := any((*C)(nil)).(AfterFinder)
+	for i := range rows {
+		id := remote(&rows[i])
+		if id == nil {
+			continue
+		}
+		span, ok := spans[*id]
+		if !ok {
+			span = childSpan{i, i}
+		} else if span.end != i {
+			pack = true
+		}
+		span.end++
+		spans[*id] = span
+	}
+	if !pack && cap(rows) <= 2*len(rows) {
+		return rows, spans
+	}
+	// Reserve a disjoint range per key. Never expose spare capacity or hook-owned rows.
+	size := 0
+	for key, span := range spans {
+		spans[key] = childSpan{size, size}
+		size += span.end - span.start
+	}
+	packed := make([]C, size)
+	for i := range rows {
+		if id := remote(&rows[i]); id != nil {
+			span := spans[*id]
+			packed[span.end] = rows[i]
+			span.end++
+			spans[*id] = span
+		}
+	}
+	return packed, spans
 }
 
 // Through reads association keys once per group before loading shared targets.
@@ -156,7 +187,8 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 			for i := range group {
 				ids[i] = parent(&group[i])
 			}
-			links, err := join.Query(d).Where(left+" IN ?", ids...).All(ctx)
+			linked := join.Query(d).ownedSet(left, ids, false)
+			links, err := linked.All(ctx)
 			if err != nil {
 				return err
 			}
@@ -168,7 +200,6 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 			matches := map[A][]C{}
 			if len(links) > 0 && limit != 0 {
 				// Keep ordering global even when one owner has more targets than the bind budget.
-				linked := join.Query(d).Where(left+" IN ?", ids...)
 				targetQuery := q
 				if limit > 0 {
 					targetQuery = q.stableOrder()

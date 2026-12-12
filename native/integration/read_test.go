@@ -153,3 +153,42 @@ func TestGuardedExpressions(t *testing.T) {
 		t.Fatal("discarded filter")
 	}
 }
+
+// TestChildOrder verifies grouped and interleaved child scans own disjoint attachment ranges.
+func TestChildOrder(t *testing.T) {
+	for _, dialect := range []native.Dialect{native.SQLite, native.MySQL, native.Postgres} {
+		t.Run(string(dialect), func(t *testing.T) {
+			pool := poolFor(t, dialect)
+			ctx := t.Context()
+			db := native.Open(pool, native.Config{Dialect: dialect})
+			m := dashboard.Monitor{}
+			q := m.Query(db)
+			parents := []dashboard.Monitor{{Name: "a"}, {Name: "b"}, {Name: "c"}}
+			if err := q.InsertMany(ctx, parents); err != nil {
+				t.Fatal(err)
+			}
+			children := []dashboard.Check{
+				{MonitorID: parents[0].ID, Status: "a1"}, {MonitorID: parents[1].ID, Status: "b1"},
+				{MonitorID: parents[0].ID, Status: "a2"}, {MonitorID: parents[1].ID, Status: "b2"},
+			}
+			if err := children[0].Query(db).InsertManyWithoutIDs(ctx, children); err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range []native.Load[dashboard.Monitor]{m.WithChecks().OrderBy("monitor_id").OrderByDesc("id"), m.WithChecks().OrderByDesc("id")} {
+				got, err := q.OrderBy("id").With(path).All(ctx)
+				if err != nil || len(got) != 3 || got[2].Checks != nil {
+					t.Fatal(got, err)
+				}
+				for _, row := range got[:2] {
+					if len(row.Checks) != 2 || cap(row.Checks) != 2 || row.Checks[0].Status != row.Name+"2" || row.Checks[1].Status != row.Name+"1" {
+						t.Fatal(row)
+					}
+				}
+				got[0].Checks = append(got[0].Checks, dashboard.Check{})
+				if got[1].Checks[0].Status != "b2" {
+					t.Fatal("sibling overwritten")
+				}
+			}
+		})
+	}
+}

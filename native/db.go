@@ -16,7 +16,7 @@ import (
 type Dialect string
 
 const (
-	// SQLite uses RETURNING to distinguish a mapped key from rowid.
+	// SQLite uses RETURNING unless the mapped key is a verified rowid alias.
 	SQLite Dialect = "sqlite"
 	// Postgres uses numbered parameters.
 	Postgres Dialect = "postgres"

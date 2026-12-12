@@ -72,21 +72,21 @@ func (q Query[T]) sort(col string, desc bool) Query[T] {
 	return q
 }
 
-// orderSQL uses the active session dialect for paths assembled before routing.
-func (q Query[T]) orderSQL(d DB) string {
-	var b strings.Builder
-	for i, item := range strings.Split(q.order, ",") {
-		if i > 0 {
-			b.WriteByte(',')
-		}
+// writeOrder quotes previously validated sort keys after selecting the session dialect.
+func (q Query[T]) writeOrder(b *strings.Builder, d DB) {
+	order := q.order
+	for order != "" {
+		item, rest, _ := strings.Cut(order, ",")
 		name, _, desc := strings.Cut(item, " ")
-		s, _ := d.quote(name)
-		b.WriteString(s)
+		_ = d.writeIdentifier(b, name)
 		if desc {
 			b.WriteString(" DESC")
 		}
+		if rest != "" {
+			b.WriteByte(',')
+		}
+		order = rest
 	}
-	return b.String()
 }
 
 // ForUpdate requires a writer transaction so locks survive the read.
@@ -108,43 +108,60 @@ func (q Query[T]) With(paths ...Load[T]) Query[T] {
 // columns quotes each field from the static model mapping.
 func (d DB) columns(names []string) (string, error) {
 	var b strings.Builder
+	b.Grow(columnWidth(names))
+	err := d.writeColumns(&b, names)
+	return b.String(), err
+}
+
+// columnWidth reserves space for delimiters and commas before building SQL.
+func columnWidth(names []string) int {
 	size := 3 * len(names)
-	for _, n := range names {
-		size += len(n)
+	for _, name := range names {
+		size += len(name)
 	}
-	b.Grow(size)
+	return size
+}
+
+// writeColumns binds mapped projections without building a second SQL string.
+func (d DB) writeColumns(b *strings.Builder, names []string) error {
 	for i, n := range names {
 		if i != 0 {
 			b.WriteByte(',')
 		}
-		if err := d.writeIdentifier(&b, n); err != nil {
-			return "", err
+		if err := d.writeIdentifier(b, n); err != nil {
+			return err
 		}
 	}
-	return b.String(), nil
+	return nil
 }
 
 // selectSQL keeps row windows separate from scalar aggregates.
 func (q Query[T]) selectSQL(ctx context.Context, d DB, projection string, aggregate bool) (string, []any, error) {
-	return q.selectFields(ctx, d, projection, aggregate, nil)
+	return q.selectFields(ctx, d, projection, aggregate, nil, nil)
 }
 
 // selectFields binds related expressions before root filters so numbered parameters follow SQL order.
-func (q Query[T]) selectFields(ctx context.Context, d DB, projection string, aggregate bool, calculations []Calculation[T]) (string, []any, error) {
+func (q Query[T]) selectFields(ctx context.Context, d DB, projection string, aggregate bool, cols []string, calculations []Calculation[T]) (string, []any, error) {
 	table, err := d.table(q.model.Name)
 	if err != nil {
 		return "", nil, err
 	}
 	var b strings.Builder
-	b.Grow(80 + len(projection))
-	if q.partition != "" {
-		b.WriteString("SELECT " + projection + " FROM (")
-	}
+	b.Grow(80 + len(projection) + columnWidth(cols))
 	b.WriteString("SELECT ")
 	b.WriteString(projection)
+	if err := d.writeColumns(&b, cols); err != nil {
+		return "", nil, err
+	}
+	if q.partition != "" {
+		// Both levels need the same projection, excluding the window column.
+		header := b.String()
+		b.WriteString(" FROM (")
+		b.WriteString(header)
+	}
 	var args []any
 	for i, calc := range calculations {
-		if i > 0 || projection != "" {
+		if i > 0 || len(cols) > 0 || projection != "" {
 			b.WriteByte(',')
 		}
 		var expr string
@@ -163,7 +180,9 @@ func (q Query[T]) selectFields(ctx context.Context, d DB, projection string, agg
 			return "", nil, err
 		}
 		q = q.stableOrder()
-		b.WriteString(",ROW_NUMBER() OVER (PARTITION BY " + col + " ORDER BY " + q.orderSQL(d) + ") AS __orm_position")
+		b.WriteString(",ROW_NUMBER() OVER (PARTITION BY " + col + " ORDER BY ")
+		q.writeOrder(&b, d)
+		b.WriteString(") AS __orm_position")
 	}
 	b.WriteString(" FROM ")
 	b.WriteString(table)
@@ -177,7 +196,8 @@ func (q Query[T]) selectFields(ctx context.Context, d DB, projection string, agg
 	}
 	if !aggregate {
 		if q.order != "" {
-			b.WriteString(" ORDER BY " + q.orderSQL(d))
+			b.WriteString(" ORDER BY ")
+			q.writeOrder(&b, d)
 		}
 		if q.limit >= 0 {
 			b.WriteString(" LIMIT " + strconv.Itoa(q.limit))
@@ -236,11 +256,7 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 		if err != nil {
 			return err
 		}
-		fields, err := d.columns(cols)
-		if err != nil {
-			return err
-		}
-		query, args, err := q.selectFields(ctx, d, fields, false, calculations)
+		query, args, err := q.selectFields(ctx, d, "", false, cols, calculations)
 		if err != nil {
 			return err
 		}

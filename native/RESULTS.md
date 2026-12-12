@@ -69,6 +69,30 @@ The next pass used `c1d6d97` as the baseline. The same machine ran the two nativ
 
 PostgreSQL batches of up to 32 rows still use a short union. Larger chunks collect the generated keys in an array with one position per input and read them with ordinality. A suppressed insert leaves a null slot and fails the operation. The ingestion workload writes 2,048 checks and updates 128 monitors. The small timing difference for 32 rows is inconclusive. SQLite still reads each generated ID individually. Preparing that insert once per batch increased allocation counts with the tested driver, so the runtime keeps individual calls.
 
+### Exact SQLite keys and relationship loading
+
+The following measurements compare native at `91eb065` with the next revision on the same machine. Each binary ran six samples in alternating order. SQLite insert samples ran for 500 ms each, ingestion used 28 iterations per sample, and reads ran for 360 ms each. PostgreSQL and MySQL reads used 256 iterations per sample.
+
+| Workload | Previous time | New time | Previous bytes/op | New bytes/op |
+|---|---:|---:|---:|---:|
+| SQLite exact insert of 32 | 172.27 µs | 104.73 µs | 39,992 | 28,050 |
+| SQLite ingestion with exact IDs | 19.18 ms | 5.27 ms | 2,016,456 | 988,369 |
+| SQLite preload of 32 parents | 112.22 µs | 108.42 µs | 39,205 | 29,899 |
+| SQLite nested page | 386.43 µs | 386.42 µs | 101,423 | 86,235 |
+| PostgreSQL nested page | 531.28 µs | 524.04 µs | 111,019 | 102,381 |
+| MySQL nested page | 923.52 µs | 983.02 µs | 112,269 | 90,034 |
+
+SQLite still performs one insert per row. For eligible batches, one schema check lets the runtime read each subsequent key from the insert result. The first row and tables without a verified [rowid alias](https://www.sqlite.org/lang_createtable.html#rowid) use `RETURNING`. The ingestion fixture writes 2,048 checks and updates 128 monitor statuses. Single inserts stayed near 5.9 µs.
+
+For relationship loads, adjacent child rows can share the scan buffer. Interleaved children use a separate buffer that preserves their order for each parent. The clearest gain was fewer allocated bytes. Eight longer MySQL samples per binary at 1,536 iterations reversed the timing difference, from 1.148 ms to 1.126 ms, with the same reduction in memory. Treat the latency result as inconclusive.
+
+Run the exact-ID workloads against both revisions from the repository root.
+
+```sh
+go -C benchmarks test -run '^$' -bench '^BenchmarkDatabase$/db=sqlite/op=(insert32_bulk|insert1)$/api=native$' -cpu=4 -benchmem -benchtime=500ms -count=6 .
+go -C benchmarks test -run '^$' -bench '^BenchmarkAtomicIngestion$/sqlite/native_exact$' -cpu=4 -benchmem -benchtime=28x -count=6 .
+```
+
 ## Concurrent requests
 
 Eight workers shared four connections. Lookups used five samples of 4,096 operations. Mixed traffic used three samples of 1,024 operations, with one transaction updating two counters per eight requests and five-row snapshots for the rest. Each cell shows operations/s and p95 in microseconds. The mixed native harness counts logical single-statement operations through an observer, while the other paths count calls through the benchmark pool. All verify final bucket totals and pool release.

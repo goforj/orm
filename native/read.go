@@ -65,11 +65,7 @@ func (q Query[T]) Inspect(ctx context.Context) (string, int, error) {
 	if err != nil {
 		return "", 0, err
 	}
-	columns, err := d.columns(q.model.Columns)
-	if err != nil {
-		return "", 0, err
-	}
-	text, args, err := q.selectSQL(ctx, d, columns, false)
+	text, args, err := q.selectFields(ctx, d, "", false, q.model.Columns, nil)
 	return text, len(args), err
 }
 
@@ -86,11 +82,7 @@ func (q Query[T]) Each(ctx context.Context, visit func(T) error) error {
 		if err != nil {
 			return err
 		}
-		fields, err := d.columns(q.model.Columns)
-		if err != nil {
-			return err
-		}
-		query, args, err := q.selectSQL(ctx, d, fields, false)
+		query, args, err := q.selectFields(ctx, d, "", false, q.model.Columns, nil)
 		if err != nil {
 			return err
 		}
