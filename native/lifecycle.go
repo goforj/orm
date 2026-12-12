@@ -1,0 +1,281 @@
+package native
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"reflect"
+	"slices"
+	"time"
+)
+
+// BeforeSaver validates a complete record before create or save.
+type BeforeSaver interface {
+	BeforeSave(context.Context, DB) error
+}
+
+// AfterSaver can veto a complete write before commit.
+type AfterSaver interface {
+	AfterSave(context.Context, DB) error
+}
+
+// BeforeUpdater normalizes a complete record during Save.
+type BeforeUpdater interface {
+	BeforeUpdate(context.Context, DB) error
+}
+
+// AfterUpdater sees a saved record in its transaction.
+type AfterUpdater interface {
+	AfterUpdate(context.Context, DB) error
+}
+
+// BeforeDeleter validates an explicit record deletion.
+type BeforeDeleter interface {
+	BeforeDelete(context.Context, DB) error
+}
+
+// AfterDeleter can veto an explicit record deletion.
+type AfterDeleter interface {
+	AfterDelete(context.Context, DB) error
+}
+
+// AfterFinder runs after a model page has closed its cursor and attached children.
+type AfterFinder interface {
+	AfterFind(context.Context, DB) error
+}
+
+// ErrRecursion rejects a hook that re-enters its own operation through the supplied session.
+var ErrRecursion = errors.New("native: recursive hook")
+
+type frame struct {
+	table, op string
+	parent    *frame
+}
+
+// callback limits cycle detection to calls that originate in a hook.
+func (d DB) callback(e Event) DB {
+	d.frame = &frame{e.Table, e.Operation, d.frame}
+	return d
+}
+
+// Chain runs before callbacks in registration order and unwinds after callbacks on success.
+func Chain(list ...Hooks) Hooks {
+	list = append([]Hooks(nil), list...)
+	var out Hooks
+	for _, item := range list {
+		if item.Before != nil {
+			out.Before = func(ctx context.Context, db DB, e Event) error {
+				for _, h := range list {
+					if h.Before != nil {
+						if err := h.Before(ctx, db, e); err != nil {
+							return err
+						}
+					}
+				}
+				return nil
+			}
+		}
+		if item.After != nil {
+			out.After = func(ctx context.Context, db DB, e Event) error {
+				for i := len(list) - 1; i >= 0; i-- {
+					if f := list[i].After; f != nil {
+						if err := f(ctx, db, e); err != nil {
+							return err
+						}
+					}
+				}
+				return nil
+			}
+		}
+		if item.Observe != nil {
+			out.Observe = func(e Event, t time.Duration, err error) {
+				for _, h := range list {
+					if h.Observe != nil {
+						h.Observe(e, t, err)
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// createHooks keeps bulk paths from bypassing per-record invariants.
+func createHooks(row any) bool {
+	_, a := row.(BeforeCreator)
+	_, b := row.(AfterCreator)
+	_, c := row.(BeforeSaver)
+	_, d := row.(AfterSaver)
+	return a || b || c || d
+}
+
+// beforeWrite permits normalization before binding the row.
+func beforeWrite(ctx context.Context, d DB, row any, op string) error {
+	if op == "delete" {
+		if h, ok := row.(BeforeDeleter); ok {
+			return h.BeforeDelete(ctx, d)
+		}
+		return nil
+	}
+	if h, ok := row.(BeforeSaver); ok {
+		if err := h.BeforeSave(ctx, d); err != nil {
+			return err
+		}
+	}
+	if op == "create" {
+		if h, ok := row.(BeforeCreator); ok {
+			return h.BeforeCreate(ctx, d)
+		}
+	} else if h, ok := row.(BeforeUpdater); ok {
+		return h.BeforeUpdate(ctx, d)
+	}
+	return nil
+}
+
+// afterWrite runs while database side effects can still be rolled back.
+func afterWrite(ctx context.Context, d DB, row any, op string) error {
+	if op == "delete" {
+		if h, ok := row.(AfterDeleter); ok {
+			return h.AfterDelete(ctx, d)
+		}
+		return nil
+	}
+	if op == "create" {
+		if h, ok := row.(AfterCreator); ok {
+			if err := h.AfterCreate(ctx, d); err != nil {
+				return err
+			}
+		}
+	} else if h, ok := row.(AfterUpdater); ok {
+		if err := h.AfterUpdate(ctx, d); err != nil {
+			return err
+		}
+	}
+	if h, ok := row.(AfterSaver); ok {
+		return h.AfterSave(ctx, d)
+	}
+	return nil
+}
+
+// Save inserts a record with an unset generated key or replaces an existing row, including zero values.
+func (q Query[T]) Save(ctx context.Context, row *T) error {
+	if row != nil && q.model.ID != nil && *q.model.ID(row) == 0 {
+		return q.Insert(ctx, row)
+	}
+	return q.record(ctx, row, "update")
+}
+
+// DeleteRecord invokes record callbacks for an existing identity within the current scope.
+func (q Query[T]) DeleteRecord(ctx context.Context, row *T) error {
+	return q.record(ctx, row, "delete")
+}
+
+// record locks and validates the original key before callbacks can produce side effects.
+func (q Query[T]) record(ctx context.Context, row *T, op string) error {
+	if row == nil {
+		return errors.New("missing record")
+	}
+	if err := q.writable(len(q.filters) > 0); err != nil {
+		return err
+	}
+	pending := *row
+	keys, err := q.model.identity(row)
+	if err != nil {
+		return err
+	}
+	for i, col := range q.model.keys() {
+		q = q.Where(col+" = ?", keys[i])
+	}
+	err = q.db.run(ctx, q.model.Name, op, true, true, func(ctx context.Context, d DB, e *Event) error {
+		scoped, err := q.secure(ctx, d, true)
+		if err != nil {
+			return err
+		}
+		if d.cfg.Dialect != SQLite {
+			scoped.lock = true
+		}
+		sqlText, args, err := scoped.selectSQL(ctx, d, "1", false)
+		if err != nil {
+			return err
+		}
+		var found int
+		if err = d.scanRow(ctx, &found, sqlText, args...); err != nil {
+			return err
+		}
+		hook := d.callback(*e)
+		if err := beforeWrite(ctx, hook, &pending, op); err != nil {
+			return err
+		}
+		if err := q.model.checkIdentity(&pending, keys); err != nil {
+			return err
+		}
+		fields := q.model.insertColumns()
+		args = make([]any, len(fields))
+		q.model.Values(&pending, args)
+		if err := scoped.validateValues(args); err != nil {
+			return err
+		}
+		var cols []string
+		var values []any
+		if op == "update" {
+			for i, col := range fields {
+				if q.model.writable(col) && !scoped.protected(col) {
+					cols = append(cols, col)
+					values = append(values, args[i])
+				}
+			}
+			if len(cols) == 0 {
+				return errors.New("no mutable fields")
+			}
+		} else if col := q.model.Deleted; col != "" {
+			cols = []string{col}
+			values = []any{time.Now().UTC()}
+		}
+		if err := scoped.executeChange(ctx, d, e, op, cols, values); err != nil {
+			return err
+		}
+		if e.Rows != 1 && !(d.cfg.Dialect == MySQL && op == "update" && e.Rows == 0) {
+			return sql.ErrNoRows
+		}
+		if err := afterWrite(ctx, hook, &pending, op); err != nil {
+			return err
+		}
+		return q.model.checkIdentity(&pending, keys)
+	})
+	if err == nil {
+		*row = pending
+	}
+	return err
+}
+
+// identity copies key values in declared order, independent of column order.
+func (m *Model[T]) identity(row *T) ([]any, error) {
+	dest := make([]any, len(m.Columns))
+	m.Bind(row, dest)
+	keys := make([]any, len(m.keys()))
+	for i, k := range m.keys() {
+		idx := slices.Index(m.Columns, k)
+		if idx < 0 {
+			return nil, errors.New("unmapped key")
+		}
+		v, err := driver.DefaultParameterConverter.ConvertValue(dest[idx])
+		if err != nil || v == nil {
+			return nil, errors.New("invalid key")
+		}
+		keys[i] = v
+	}
+	return cloneArgs(keys), nil
+}
+
+// checkIdentity prevents a callback from redirecting or misreporting a write.
+func (m *Model[T]) checkIdentity(row *T, want []any) error {
+	got, err := m.identity(row)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(got, want) {
+		return errors.New("hook changed record identity")
+	}
+	return nil
+}

@@ -74,7 +74,7 @@ func BenchmarkDatabase(b *testing.B) {
 		}
 		b.Cleanup(func() { pool.Close() })
 		for _, op := range []string{"filtered32", "nested32"} {
-			for _, api := range []string{"sql", "gorm", "goforj"} {
+			for _, api := range []string{"sql", "gorm", "goforj", "native"} {
 				b.Run("op="+op+"/api="+api, func(b *testing.B) {
 					tx := graphFixture(b, db)
 					nested := op == "nested32"
@@ -83,6 +83,8 @@ func BenchmarkDatabase(b *testing.B) {
 						measurePage(b, sqlPage(b.Context(), tx, nested))
 					case "gorm":
 						measurePage(b, gormPage(b.Context(), tx, nested))
+					case "native":
+						measurePage(b, nativePage(b.Context(), tx, nested))
 					case "goforj":
 						measurePage(b, forjPage(b.Context(), tx, nested))
 					}
@@ -104,7 +106,7 @@ func BenchmarkDatabase(b *testing.B) {
 			checkInserted(b, tx, iterations*batchSize)
 		})
 		for _, op := range []string{"insert1", "update1", "select1", "select32", "update32", "insert32_loop", "insert32_bulk", "preload32"} {
-			for _, api := range []string{"sql", "gorm", "goforj"} {
+			for _, api := range []string{"sql", "gorm", "goforj", "native"} {
 				b.Run("op="+op+"/api="+api, func(b *testing.B) {
 					tx := fixture(b, db)
 					var c client
@@ -115,6 +117,8 @@ func BenchmarkDatabase(b *testing.B) {
 						c = gormClient(b.Context(), tx)
 					case "goforj":
 						c = forjClient(b.Context(), tx)
+					case "native":
+						c = nativeClient(b.Context(), tx)
 					}
 					measure(b, tx, c, op)
 				})

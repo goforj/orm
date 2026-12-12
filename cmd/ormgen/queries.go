@@ -109,29 +109,8 @@ func (m {{$m.Name}}) Edit{{$name}}(db *gorm.DB) orm.Pivot[{{$m.Key}},{{$key}}] {
 
 // renderQueries emits model entry points for packages whose relationships are inferred by sync.
 func renderQueries(pkg string, models []model) ([]byte, error) {
-	for _, m := range models {
-		if m.HasRelationships || m.HasTableMethods {
-			return nil, fmt.Errorf("%s uses store-based hooks or table methods; keep its store binding", m.Name)
-		}
-		for _, f := range m.Fields {
-			if f.Kind == "many" && !slices.ContainsFunc(m.QueryLinks, func(link queryLink) bool { return !link.Inverse && link.Collection == f.Name }) {
-				return nil, fmt.Errorf("%s.%s: replace the handwritten collection with a HasMany declaration before syncing", m.Name, f.Name)
-			}
-		}
-		for _, link := range m.QueryLinks {
-			if link.Pivot != "" {
-				name := "Edit" + link.Field()
-				if _, exists := m.fieldNamed(name); exists || m.Methods[name] {
-					return nil, fmt.Errorf("%s.%s conflicts with a generated pivot method", m.Name, name)
-				}
-			}
-			if _, exists := m.fieldNamed("With" + link.Field()); exists || m.Methods["With"+link.Field()] {
-				return nil, fmt.Errorf("%s.With%s conflicts with a generated eager-load method", m.Name, link.Field())
-			}
-		}
-		if _, field := m.fieldNamed("Query"); field || m.Methods["Query"] {
-			return nil, fmt.Errorf("%s.Query already exists", m.Name)
-		}
+	if err := validateQueryModels(models); err != nil {
+		return nil, err
 	}
 	var b bytes.Buffer
 	err := template.Must(template.New("queries").Parse(queriesTemplate)).Execute(&b, bindingPackage{pkg, models})
@@ -139,4 +118,33 @@ func renderQueries(pkg string, models []model) ([]byte, error) {
 		return nil, err
 	}
 	return format.Source(b.Bytes())
+}
+
+// validateQueryModels prevents either target from overwriting application-owned methods.
+func validateQueryModels(models []model) error {
+	for _, m := range models {
+		if m.HasRelationships || m.HasTableMethods {
+			return fmt.Errorf("%s uses store-based hooks or table methods; keep its store binding", m.Name)
+		}
+		for _, f := range m.Fields {
+			if f.Kind == "many" && !slices.ContainsFunc(m.QueryLinks, func(link queryLink) bool { return !link.Inverse && link.Collection == f.Name }) {
+				return fmt.Errorf("%s.%s: replace the handwritten collection with a HasMany declaration before syncing", m.Name, f.Name)
+			}
+		}
+		for _, link := range m.QueryLinks {
+			if link.Pivot != "" {
+				name := "Edit" + link.Field()
+				if _, exists := m.fieldNamed(name); exists || m.Methods[name] {
+					return fmt.Errorf("%s.%s conflicts with a generated pivot method", m.Name, name)
+				}
+			}
+			if _, exists := m.fieldNamed("With" + link.Field()); exists || m.Methods["With"+link.Field()] {
+				return fmt.Errorf("%s.With%s conflicts with a generated eager-load method", m.Name, link.Field())
+			}
+		}
+		if _, field := m.fieldNamed("Query"); field || m.Methods["Query"] {
+			return fmt.Errorf("%s.Query already exists", m.Name)
+		}
+	}
+	return nil
 }

@@ -1,0 +1,307 @@
+package integration_test
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/goforj/orm/native"
+	"github.com/goforj/orm/native/dashboard"
+	"github.com/goforj/orm/native/integration/catalog"
+)
+
+// TestRevision checks stale edits, explicit zero, and rollback under a tenant predicate.
+func TestRevision(t *testing.T) {
+	_, db := catalogDB(t)
+	ctx := t.Context()
+	q := catalog.Account{}.Query(db)
+	a := catalog.Account{Name: "first", TenantID: 1}
+	b := catalog.Account{Name: "second", TenantID: 1}
+	if err := q.Insert(ctx, &a); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Insert(ctx, &b); err != nil {
+		t.Fatal(err)
+	}
+	clear := catalog.AccountNameUpdate{}
+	if err := q.CompareAndSwap(ctx, a.ID, "version", 0, clear); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.CompareAndSwap(ctx, a.ID, "version", 0, clear); !errors.Is(err, native.ErrConflict) {
+		t.Fatal(err)
+	}
+	if _, err := q.Add(ctx, "version", 1); err == nil {
+		t.Fatal("unfiltered increment")
+	}
+	if _, err := q.WhereID(a.ID).Add(ctx, "tenant_id", 1); err == nil {
+		t.Fatal("tenant reassignment")
+	}
+	if n, err := q.WhereIDs([]int64{a.ID, b.ID}).Add(ctx, "version", 2); n != 2 || err != nil {
+		t.Fatal(n, err)
+	}
+	type edit = native.Edit[int64, catalog.Account]
+	one := edit{ID: a.ID, Change: catalog.AccountNameUpdate{Name: "same"}}
+	two := edit{ID: b.ID, Change: one.Change}
+	if _, err := q.UpdateEach(ctx, one, one); err == nil {
+		t.Fatal("duplicate")
+	}
+	if _, err := q.UpdateEach(ctx, one, two); err == nil {
+		t.Fatal("collision")
+	}
+	got, err := q.ByID(ctx, a.ID)
+	if err != nil || got.Name != "" || got.Version != 3 {
+		t.Fatal(got, err)
+	}
+	two.Change = catalog.AccountNameUpdate{Name: "new"}
+	if n, err := q.UpdateEach(ctx, one, two); n != 2 || err != nil {
+		t.Fatal(n, err)
+	}
+	target := native.Conflict{Columns: []string{"tenant_id", "name"}, Update: []string{"version"}}
+	a.Name = "same"
+	a.ID = 0
+	a.Version = 9
+	if err := q.Upsert(ctx, []catalog.Account{a}, target); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := q.ByID(ctx, got.ID); v.Version != 9 || err != nil {
+		t.Fatal(v, err)
+	}
+	if err := q.DeleteRecord(ctx, &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Upsert(ctx, []catalog.Account{a}, target); !errors.Is(err, native.ErrScope) {
+		t.Fatal(err)
+	}
+	if err := q.Save(ctx, &got); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal(err)
+	}
+	if _, err := q.WhereID(got.ID).Restore(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got.TenantID = 2
+	if err := q.Save(ctx, &got); !errors.Is(err, native.ErrScope) {
+		t.Fatal(err)
+	}
+	if err := q.InsertManyWithoutIDs(ctx, []catalog.Account{a, {TenantID: 2, Name: "bad"}}); !errors.Is(err, native.ErrScope) {
+		t.Fatal(err)
+	}
+}
+
+// TestCompetingIndexes requires rollback when the requested key is new but a different key exists.
+func TestCompetingIndexes(t *testing.T) {
+	for _, dialect := range []native.Dialect{native.SQLite, native.Postgres, native.MySQL} {
+		t.Run(string(dialect), func(t *testing.T) {
+			ctx := t.Context()
+			pool := poolFor(t, dialect)
+			if _, err := pool.Exec("CREATE UNIQUE INDEX status_unique ON monitors(last_status)"); err != nil {
+				t.Fatal(err)
+			}
+			db := native.Open(pool, native.Config{Dialect: dialect})
+			q := dashboard.Monitor{}.Query(db)
+			row := dashboard.Monitor{Name: "first", LastStatus: "old"}
+			if err := q.Insert(ctx, &row); err != nil {
+				t.Fatal(err)
+			}
+			row.Enabled = true
+			if err := q.Save(ctx, &row); err != nil {
+				t.Fatal(err)
+			}
+			rows := []dashboard.Monitor{{Name: "first", LastStatus: "changed"}, {Name: "other", LastStatus: "changed"}}
+			if err := q.UpsertMany(ctx, rows, "name", "last_status"); err == nil {
+				t.Fatal("redirected conflict")
+			}
+			if got, err := q.ByID(ctx, row.ID); err != nil || got.LastStatus != "old" || !got.Enabled {
+				t.Fatal(got, err)
+			}
+			if err := q.UpsertMany(ctx, rows[:1], "enabled", "name"); err == nil {
+				t.Fatal("nonunique target")
+			}
+			if err := q.DeleteRecord(ctx, &row); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+type tracked struct {
+	ID, MonitorID int64
+	Status        string
+	Steps         string
+}
+
+// BeforeSave records normalization before the operation-specific hook.
+func (r *tracked) BeforeSave(context.Context, native.DB) error { r.Steps += "s"; return nil }
+
+// AfterSave records completion of all operation-specific callbacks.
+func (r *tracked) AfterSave(context.Context, native.DB) error { r.Steps += "S"; return nil }
+
+// BeforeCreate tags the insert in the callback trace.
+func (r *tracked) BeforeCreate(context.Context, native.DB) error { r.Steps += "c"; return nil }
+
+// AfterCreate confirms that the insert supplied an identity.
+func (r *tracked) AfterCreate(context.Context, native.DB) error {
+	if r.ID == 0 {
+		return sql.ErrNoRows
+	}
+	r.Steps += "C"
+	return nil
+}
+
+// BeforeUpdate simulates an accidental key mutation.
+func (r *tracked) BeforeUpdate(context.Context, native.DB) error {
+	if r.Status == "move" {
+		r.ID++
+	}
+	r.Steps += "u"
+	return nil
+}
+
+// AfterUpdate can reject a completed statement before commit.
+func (r *tracked) AfterUpdate(context.Context, native.DB) error {
+	if r.Status == "reject" {
+		return native.ErrScope
+	}
+	r.Steps += "U"
+	return nil
+}
+
+// BeforeDelete tags the pending deletion.
+func (r *tracked) BeforeDelete(context.Context, native.DB) error { r.Steps += "d"; return nil }
+
+// AfterDelete tags the final callback.
+func (r *tracked) AfterDelete(context.Context, native.DB) error { r.Steps += "D"; return nil }
+
+// AfterFind checks the hydration boundary.
+func (r *tracked) AfterFind(context.Context, native.DB) error { r.Steps += "f"; return nil }
+
+// TestTypedHooks verifies callback ordering, identity checks and rollback.
+func TestTypedHooks(t *testing.T) {
+	ctx := t.Context()
+	pool := poolFor(t, native.SQLite)
+	m := native.Model[tracked]{Name: "checks", Columns: []string{"id", "monitor_id", "status"}, ID: func(r *tracked) *int64 { return &r.ID }, Bind: func(r *tracked, a []any) { a[0], a[1], a[2] = &r.ID, &r.MonitorID, &r.Status }, Values: func(r *tracked, a []any) { a[0], a[1] = r.MonitorID, r.Status }}
+	var calls []string
+	wrap := func(s string) native.Hooks {
+		return native.Hooks{Before: func(context.Context, native.DB, native.Event) error { calls = append(calls, "+"+s); return nil }, After: func(context.Context, native.DB, native.Event) error { calls = append(calls, "-"+s); return nil }}
+	}
+	q := m.Query(native.Open(pool, native.Config{Dialect: native.SQLite, Hooks: native.Chain(wrap("a"), wrap("b"))}))
+	r := tracked{Status: "ok"}
+	if err := q.Insert(ctx, &r); err != nil || r.Steps != "scCS" || !reflect.DeepEqual(calls, []string{"+a", "+b", "-b", "-a"}) {
+		t.Fatal(err, r, calls)
+	}
+	if err := q.Save(ctx, &r); err != nil || r.Steps != "scCSsuUS" {
+		t.Fatal(err, r)
+	}
+	for _, s := range []string{"move", "reject"} {
+		r.Status = s
+		if err := q.Save(ctx, &r); err == nil {
+			t.Fatal(s)
+		}
+	}
+	got, err := q.First(ctx)
+	if err != nil || got.Steps != "f" || got.Status != "ok" {
+		t.Fatal(got, err)
+	}
+	if err := q.DeleteRecord(ctx, &got); err != nil || got.Steps != "fdD" {
+		t.Fatal(err, got)
+	}
+	db := native.Open(pool, native.Config{Dialect: native.SQLite, Hooks: native.Hooks{Before: func(ctx context.Context, d native.DB, _ native.Event) error {
+		return m.Query(d).Insert(ctx, &tracked{})
+	}}})
+	if err := m.Query(db).Insert(ctx, &tracked{}); !errors.Is(err, native.ErrRecursion) {
+		t.Fatal(err)
+	}
+	if n, err := q.Count(ctx); n != 0 || err != nil {
+		t.Fatal(n, err)
+	}
+}
+
+// TestExplicitDefaults keeps omitted columns distinct from supplied zero values.
+func TestExplicitDefaults(t *testing.T) {
+	_, db := catalogDB(t)
+	ctx := t.Context()
+	a := catalog.Account{TenantID: 1, Name: "default"}
+	q := a.Query(db)
+	for _, bad := range []string{"name", "id", "tenant_id", "missing"} {
+		if err := q.InsertWithDefaults(ctx, &a, bad); err == nil {
+			t.Fatal(bad)
+		}
+	}
+	if err := q.InsertWithDefaults(ctx, &a, "version"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := q.ByID(ctx, a.ID); err != nil || got.Version != 1 {
+		t.Fatal(got, err)
+	}
+	a.ID = 0
+	a.Name = "explicit"
+	if err := q.Insert(ctx, &a); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := q.ByID(ctx, a.ID); err != nil || got.Version != 0 {
+		t.Fatal(got, err)
+	}
+}
+
+// TestDeferredPublication keeps caller rows unchanged on a late path failure or panic.
+func TestDeferredPublication(t *testing.T) {
+	pool, db := catalogDB(t)
+	ctx := t.Context()
+	a := catalog.Account{TenantID: 1, Name: "new"}
+	q := a.Query(db)
+	if err := q.Save(ctx, &a); err != nil || a.ID == 0 {
+		t.Fatal(a, err)
+	}
+	a.Tags = []catalog.Tag{{ID: "unchanged"}}
+	page := []catalog.Account{a}
+	if err := q.WithTags().With(a.WithProfile().Where("oops = ?", 0)).Load(ctx, page); err == nil || len(page[0].Tags) != 1 {
+		t.Fatal(page, err)
+	}
+	var success bool
+	db = native.Open(pool, native.Config{Dialect: native.SQLite, Policy: tenantPolicy, Observers: []native.Observer{
+		func(ctx context.Context, _ native.Event) (context.Context, func(native.Event, time.Duration, bool)) {
+			return ctx, func(_ native.Event, _ time.Duration, ok bool) { success = ok }
+		},
+	}, Hooks: native.Hooks{After: func(context.Context, native.DB, native.Event) error { panic("test") }}}).Shard("1")
+	success = true
+	func() {
+		defer func() {
+			if recover() != "test" {
+				t.Fatal("lost panic")
+			}
+		}()
+		_, _ = a.Query(db).WhereID(a.ID).Delete(ctx)
+	}()
+	if success {
+		t.Fatal("recorded a panicked operation as successful")
+	}
+	if _, err := q.ByID(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type encodedTenant struct{ calls int }
+
+// Value simulates a codec which would bind a different tenant if evaluated twice.
+func (v *encodedTenant) Value() (driver.Value, error) { v.calls++; return int64(v.calls), nil }
+
+// TestCheckedBinding pins the exact driver value accepted by the policy.
+func TestCheckedBinding(t *testing.T) {
+	_, db := catalogDB(t)
+	ctx := t.Context()
+	type row struct {
+		ID     int64
+		Tenant encodedTenant
+	}
+	m := native.Model[row]{Name: "accounts", Columns: []string{"id", "tenant_id", "name", "version"}, ID: func(v *row) *int64 { return &v.ID }, Values: func(v *row, args []any) { args[0], args[1], args[2] = &v.Tenant, "encoded", 0 }}
+	r := row{}
+	if err := m.Query(db).Insert(ctx, &r); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := (catalog.Account{}).Query(db).ByID(ctx, r.ID); err != nil || got.TenantID != 1 || r.Tenant.calls != 1 {
+		t.Fatal(got, err, r)
+	}
+}

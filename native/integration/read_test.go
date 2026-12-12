@@ -1,0 +1,155 @@
+package integration_test
+
+import (
+	"database/sql"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/goforj/orm/native"
+	"github.com/goforj/orm/native/dashboard"
+	"github.com/goforj/orm/native/integration/catalog"
+)
+
+// TestPages compares scoped joins, subqueries and per-parent row numbers on each driver.
+func TestPages(t *testing.T) {
+	for _, dialect := range []native.Dialect{native.SQLite, native.Postgres, native.MySQL} {
+		t.Run(string(dialect), func(t *testing.T) {
+			pool := poolFor(t, dialect)
+			ctx := t.Context()
+			db := native.Open(pool, native.Config{Dialect: dialect})
+			root := dashboard.Monitor{}
+			q := root.Query(db)
+			parents := []dashboard.Monitor{{Name: "a"}, {Name: "b"}, {Name: "c"}}
+			if err := q.InsertMany(ctx, parents); err != nil {
+				t.Fatal(err)
+			}
+			c := dashboard.Check{}.Query(db)
+			for _, id := range []int64{1, 2} {
+				checks := []dashboard.Check{{MonitorID: id, Status: "down"}, {MonitorID: id, Status: "down"}, {MonitorID: id, Status: "up"}}
+				if err := c.InsertManyWithoutIDs(ctx, checks); err != nil {
+					t.Fatal(err)
+				}
+			}
+			down := root.WithChecks().Where("status = ?", "down")
+			page := q.Where("id > ?", 0).WhereHas(down).OrderBy("id").Limit(2)
+			matches, n, err := page.With(down.OrderByDesc("id").Limit(1)).AllWithCount(ctx)
+			if err != nil || n != 2 || len(matches) != 2 {
+				t.Fatal(n, matches, err)
+			}
+			for i, row := range matches {
+				if len(row.Checks) != 1 || row.Checks[0].ID != int64(2+i*3) {
+					t.Fatal(row)
+				}
+			}
+			latest, err := page.With(root.WithChecks().OrderByDesc("id").Limit(1)).All(ctx)
+			if err != nil || len(latest) != 2 || latest[0].Checks[0].Status != "up" {
+				t.Fatal(latest, err)
+			}
+			ids := []int64{1, 2}
+			base := q.WhereIn("id", ids)
+			ids[0] = 3
+			found, err := native.Pluck[int64](ctx, base.OrderBy("id"), "id")
+			if err != nil || !reflect.DeepEqual(found, []int64{1, 2}) {
+				t.Fatal(found, err)
+			}
+			if n, err := q.WhereIDs(nil).Delete(ctx); err != nil || n != 0 {
+				t.Fatal(n, err)
+			}
+			if _, err := q.WhereNotIn("id", []int64{}).Delete(ctx); err == nil {
+				t.Fatal("empty exclusion enabled delete")
+			}
+			sub := native.WhereSubquery(base, "id", c.Where("status = ?", "up"), "monitor_id")
+			if n, err := sub.Count(ctx); err != nil || n != 2 {
+				t.Fatal(n, err)
+			}
+			pairs, err := native.Join(ctx, base, "id", c.Where("status = ?", "down"), "monitor_id")
+			if err != nil || len(pairs) != 4 {
+				t.Fatal(err, len(pairs))
+			}
+			for _, pair := range pairs {
+				if pair.Left.ID != pair.Right.MonitorID {
+					t.Fatal(pair)
+				}
+			}
+			result, err := native.Aggregate[int64](ctx, base, "max", "id")
+			if err != nil || result == nil || *result != 2 {
+				t.Fatal(result, err)
+			}
+			if empty, err := native.Aggregate[int64](ctx, q.WhereID(99), "min", "id"); err != nil || empty != nil {
+				t.Fatal(empty, err)
+			}
+			var pages []int
+			if err := q.Batches(ctx, 2, func(ms []dashboard.Monitor) error { pages = append(pages, len(ms)); return nil }); err != nil || !reflect.DeepEqual(pages, []int{2, 1}) {
+				t.Fatal(pages, err)
+			}
+			halt := errors.New("enough")
+			if err := q.Each(ctx, func(dashboard.Monitor) error { return halt }); !errors.Is(err, halt) {
+				t.Fatal(err)
+			}
+			if pool.Stats().InUse != 0 {
+				t.Fatal("cursor did not close")
+			}
+			plan, args, err := q.Where("name = ? OR id = ?", "sensitive", 3).WhereHas(down).Offset(1).Inspect(ctx)
+			if err != nil || strings.Contains(plan, "sensitive") || args != 3 || !strings.Contains(plan, " OR ") {
+				t.Fatal(plan, args, err)
+			}
+			if err := db.Raw(ctx, "SELECT 1", func(rows *sql.Rows) error {
+				if !rows.Next() {
+					return errors.New("no result")
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// TestGuardedExpressions checks policy injection at each derived source, not only the root.
+func TestGuardedExpressions(t *testing.T) {
+	ctx := t.Context()
+	pool, db := catalogDB(t)
+	_, err := pool.Exec("INSERT INTO accounts(id,tenant_id,name,version) VALUES (1,1,'ok',0),(2,2,'secret',0); INSERT INTO tags VALUES ('ok',1,'ok'),('hidden',2,'bad');INSERT INTO memberships VALUES (1,'ok'),(1,'hidden'),(2,'ok');INSERT INTO profiles(account_id,tenant_id) VALUES (1,2),(2,1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := catalog.Account{}
+	q := a.Query(db)
+	if rows, err := q.Where("id = ? OR id = ?", 2, 1).All(ctx); err != nil || len(rows) != 1 || rows[0].ID != 1 {
+		t.Fatal(rows, err)
+	}
+	if n, err := q.Where("id = ? OR id = ?", 2, 1).Update(ctx, catalog.AccountNameUpdate{Name: "safe"}); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	if n, err := q.WhereHas(a.WithTags().Where("label = ?", "bad")).Count(ctx); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	if n, err := q.WhereHas(a.WithTags()).Count(ctx); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	profiles := catalog.Profile{}.Query(db)
+	if pairs, err := native.Join(ctx, q, "id", profiles, "account_id"); err != nil || len(pairs) != 0 {
+		t.Fatal(pairs, err)
+	}
+	if n, err := profiles.WhereHas(catalog.Profile{}.WithAccount()).Count(ctx); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	if err := db.Raw(ctx, "SELECT 1", nil); !errors.Is(err, native.ErrScope) {
+		t.Fatal(err)
+	}
+	if _, err := native.Join(ctx, q, "id", catalog.Profile{}.Query(db.Shard("2")), "account_id"); err == nil {
+		t.Fatal("cross-shard join")
+	}
+	if err := q.WithTags().Load(ctx, []catalog.Account{{ID: 2}}); !errors.Is(err, native.ErrScope) {
+		t.Fatal("unauthorized page", err)
+	}
+	page := []catalog.Account{{ID: 1}, {ID: 1}}
+	if err := q.WithTags().Load(ctx, page); err != nil || len(page[0].Tags) != 1 || len(page[1].Tags) != 1 {
+		t.Fatal(page, err)
+	}
+	if err := q.WhereID(1).WithTags().Load(ctx, nil); err == nil {
+		t.Fatal("discarded filter")
+	}
+}

@@ -44,6 +44,7 @@ func schemaCommandTo(command string, args []string, out io.Writer) error {
 	if command == "sync" {
 		set.BoolVar(&diff, "diff", false, "preview changes with Git without writing them")
 		set.BoolVar(&output.check, "check", false, "report generated files that would change without writing them")
+		set.BoolVar(&output.native, "native", false, "generate database/sql model queries without GORM imports")
 		set.BoolVar(&queries, "model-queries", false, "generate model query methods for schema-inferred relationships")
 	}
 	if err := set.Parse(args); err != nil {
@@ -235,14 +236,15 @@ type modelSite struct {
 
 // packageSource keeps original bytes so sync can preserve every handwritten declaration.
 type packageSource struct {
-	name         string
-	file         *ast.File
-	fset         *token.FileSet
-	names, cols  optionList
-	sites        map[string]modelSite
-	declarations []modelDeclaration
-	inlineFiles  map[string]bool
-	input        map[string][]byte
+	nativeDeclarations bool
+	name               string
+	file               *ast.File
+	fset               *token.FileSet
+	names, cols        optionList
+	sites              map[string]modelSite
+	declarations       []modelDeclaration
+	inlineFiles        map[string]bool
+	input              map[string][]byte
 }
 
 // tableMethod recognizes GORM's ordinary literal TableName method without executing application code.
@@ -314,6 +316,13 @@ func readPackage(dir string) (*packageSource, error) {
 		decls, err := modelDeclarations(fset, f)
 		if err != nil {
 			return nil, err
+		}
+		if len(decls) > 0 {
+			for _, spec := range f.Imports {
+				if spec.Path.Value == strconv.Quote(nativeImport) {
+					p.nativeDeclarations = true
+				}
+			}
 		}
 		p.declarations = append(p.declarations, decls...)
 		hasMarker := false
@@ -445,7 +454,7 @@ type change struct {
 }
 
 // planPackage produces all model edits before any changes are written.
-func planPackage(db *gorm.DB, dir string, p *packageSource, known map[string]string, queries bool) ([]change, error) {
+func planPackage(db *gorm.DB, dir string, p *packageSource, known map[string]string, queries, native bool) ([]change, error) {
 	primary := map[string][]string{}
 	for _, mapping := range p.names {
 		_, table, _ := strings.Cut(mapping, "=")
@@ -474,7 +483,8 @@ func planPackage(db *gorm.DB, dir string, p *packageSource, known map[string]str
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	queries = queries || len(p.declarations) > 0 || len(p.inlineFiles) > 0 || bytes.HasPrefix(oldQueries, []byte(syncHeader))
+	native = native || len(oldQueries) == 0 && p.nativeDeclarations || bytes.HasPrefix(oldQueries, []byte(syncHeader)) && bytes.Contains(oldQueries, []byte(strconv.Quote(nativeImport)))
+	queries = native || queries || len(p.declarations) > 0 || len(p.inlineFiles) > 0 || bytes.HasPrefix(oldQueries, []byte(syncHeader))
 	if !queries && slices.ContainsFunc(models, func(m model) bool { return len(m.KeyParts) > 0 }) {
 		if _, err := os.Stat(storePath); err == nil {
 			return nil, fmt.Errorf("composite models require model queries; run sync -model-queries to migrate %s", dir)
@@ -558,6 +568,9 @@ func planPackage(db *gorm.DB, dir string, p *packageSource, known map[string]str
 	path, render := storePath, renderStore
 	if queries {
 		path, render = queryPath, renderQueries
+		if native {
+			render = renderNative
+		}
 		oldStore, err := os.ReadFile(storePath)
 		if err == nil {
 			if !bytes.HasPrefix(oldStore, []byte(syncHeader)) {
@@ -601,6 +614,7 @@ func syncMappings(db *gorm.DB, root string, queries bool) error {
 
 // syncOutput keeps both read-only modes independent so CI can request a patch on drift.
 type syncOutput struct {
+	native   bool
 	check    bool
 	patch    io.Writer
 	warnings io.Writer
@@ -666,7 +680,7 @@ func runSync(db *gorm.DB, root string, queries bool, output syncOutput) error {
 		if output.warnings != nil {
 			warnModelHooks(output.warnings, packages[dir])
 		}
-		changes, err := planPackage(db, dir, packages[dir], known, queries)
+		changes, err := planPackage(db, dir, packages[dir], known, queries, output.native)
 		if err != nil {
 			return err
 		}

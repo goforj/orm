@@ -1,0 +1,147 @@
+# Model queries with database/sql
+
+Use this optional backend when your app already owns a `*sql.DB` and wants typed relationship loading. The runtime imports only the Go standard library. Your application supplies a driver. The [root module](../README.md) keeps its existing GORM API and generator defaults.
+
+Start with a read path. [Benchmarks](RESULTS.md) show lower allocations across the common cases and mixed server latency. Keep the GORM path for GORM plugins, unrestricted clause expressions, or a workload where it performs better.
+
+## Generate a model package
+
+Build the generator from this checkout. It uses GORM to inspect the database at development time. The generated program imports only the native runtime. Until the modules are tagged, use an absolute checkout path in an application module.
+
+```sh
+repo=/path/to/orm
+go -C "$repo" build -o "$repo/ormgen" ./cmd/ormgen
+go mod edit -require=github.com/goforj/orm/native@v0.0.0 \
+  -replace="github.com/goforj/orm/native=$repo/native"
+export ORM_DATABASE=/path/to/app.sqlite
+"$repo/ormgen" make:model -dir internal/uptime -table monitors
+"$repo/ormgen" make:model -dir internal/uptime -table checks
+"$repo/ormgen" sync -native -diff -dir internal/uptime
+"$repo/ormgen" sync -native -dir internal/uptime
+go mod tidy
+"$repo/ormgen" sync -check -dir internal/uptime
+```
+
+Use `-driver postgres` or `-driver mysql` on each command with a matching DSN. Skip scaffolding for existing models. Sync discovers literal `TableName` methods and uses the live schema. It writes marked navigation fields and one `queries_gen.go` per package. Keep your own methods outside generated regions. A subsequent sync remembers the native target. Scope the first sync to a package you intend to migrate. Generating into an existing GORM model package replaces its generated query API.
+
+[Monitor](dashboard/monitor.go), [Check](dashboard/check.go) and [Note](dashboard/note.go) live in separate files. Declare a relationship when the database lacks a foreign key or when a discriminator chooses the owner.
+
+```go
+func (Monitor) Relationships(r native.Relationships) {
+    r.HasMany(Check{}.MonitorID)
+    r.MorphMany(Note{}.OwnerID, Note{}.OwnerKind, "monitor")
+}
+```
+
+Use `HasOne` for a single child and `native.Relations` for an explicit `BelongsTo`. The [catalog example](integration/catalog/account.go) combines an inferred nullable profile with a typed pivot.
+
+```go
+func (Account) Relationships(r native.Relationships) {
+    r.ManyToMany(Tag{}, Membership{}.AccountID, Membership{}.TagID)
+}
+```
+
+The [generated bindings](dashboard/queries_gen.go) contain scan destinations, write fields, keys, update shapes and named paths. Query compilation and execution stay in the module. No store, relationship YAML, registration call or relationship tag is required. Keep bidirectional paths in one package. Across domains, use scalar foreign keys and compose a join or subquery at the call site. [Fresh application test](../scripts/test-native-app)
+
+## Read a graph
+
+The examples use the checked-in dashboard and catalog packages, a caller-owned pool and a request context. Each snippet shows one operation. Handle its error before using the result.
+
+```go
+db := native.Open(pool, native.Config{Dialect: native.SQLite})
+monitors := dashboard.Monitor{}.Query(db)
+active := monitors.Where("enabled = ?", true)
+page, total, err := active.OrderByDesc("id").Limit(32).
+    WithChecks(dashboard.Check{}.WithNotes()).
+    WithNotes().AllWithCount(ctx)
+```
+
+For a populated page with up to 500 monitors and 500 checks, this issues a count, one page read, one check read and two note reads. The two discriminator values keep monitor notes separate from check notes. For just the nested graph, omit the second `WithNotes` and call `All` for three reads. Empty parent sets stop early. Direct paths split after 500 parents. A many-to-many path reads links and then matching targets. Ordered pivots sort the full visible target set before trimming each collection in memory.
+
+```go
+down := dashboard.Monitor{}.WithChecks().Where("status = ?", "down")
+rows, err := active.WhereHas(down).
+    With(down.OrderByDesc("id").Limit(1)).All(ctx)
+```
+
+`WhereHas` filters parents. `With` controls which children appear. A limited direct path uses a partitioned window with key tie breakers. `WithChecks()` loads only checks. Add nested paths as arguments. Reuse a base query by value. For models already in memory, call `monitors.WithChecks().Load(ctx, rows)` on an unfiltered root. Under a policy or soft deletion, Load checks the supplied identities. It cannot authenticate arbitrary scalar values supplied by the caller.
+
+```go
+checks := dashboard.Check{}.Query(db).Where("status = ?", "down")
+pairs, err := native.Join(ctx, active, "id", checks, "monitor_id")
+matching := native.WhereSubquery(active, "id", checks, "monitor_id")
+names, err := native.Pluck[string](ctx, matching.OrderBy("id"), "name")
+counts, err := native.RelatedAggregate[int64, int64](
+    ctx, active, "id", checks, "monitor_id", "count", "id",
+)
+lastID, err := native.Aggregate[int64](ctx, checks, "max", "id")
+```
+
+Joins and subqueries require the same session. Both inputs receive mandatory predicates. Missing groups have no map entry. An empty scalar aggregate returns a nil pointer. Use `Project` with a typed destination binder for a partial row. The [driver tests](integration/read_test.go) exercise subqueries, windows, counts, pagination and cancellation.
+
+```go
+names, err := native.Project(ctx, active, []string{"name"},
+    func(name *string, dest []any) { dest[0] = name })
+err = active.OrderBy("id").Each(ctx, consumeMonitor)
+err = active.WithChecks().Batches(ctx, 100, consumePage)
+text, parameterCount, err := active.Limit(20).Inspect(ctx)
+```
+
+`Each` holds a cursor through the callback. Avoid nested queries on the same connection. Use `Batches` for eager loads or callbacks that need the pool. It uses ordered offsets. Choose transaction isolation for a consistent multi-query snapshot. `Inspect` returns parameterized root SQL and a count. Mapped identifiers, bound comparisons, grouped OR, sets and numeric deltas cover common operations. For other SQL use an application-owned statement, sqlc, or `DB.Raw` on a trusted unscoped writer. Raw SQL cannot infer model visibility rules.
+
+## Write records
+
+Declare a plain update struct in the model package and regenerate. Its fields specify which columns change. An embedded pointer group includes those fields only when the group is present. A nil value inside a selected group writes NULL.
+
+```go
+type MonitorStatusUpdate struct{ LastStatus string }
+```
+
+```go
+m := dashboard.Monitor{Name: "edge"}
+err := monitors.InsertWithDefaults(ctx, &m, "enabled", "last_status")
+n, err := monitors.WhereID(m.ID).Update(ctx, dashboard.MonitorStatusUpdate{})
+n, err = monitors.WhereIDs(ids).Update(ctx, dashboard.MonitorEditUpdate{
+    Assignment: &dashboard.Assignment{Enabled: false, OwnerID: nil},
+})
+err = monitors.UpdateByID(ctx, m.ID, map[string]any{"name": "edge-2"})
+```
+
+`Insert` includes explicit zero values. Only named defaulted columns may be omitted. Reload to see database defaults. `Save` inserts when the generated ID is unset and otherwise replaces mutable fields on an existing row. A missing row returns `sql.ErrNoRows`. Set writes need a caller predicate. MySQL reports changed rows by default, so zero affected rows can also mean an unchanged value.
+
+```go
+accounts := catalog.Account{}.Query(db)
+err := accounts.CompareAndSwap(ctx, id, "version", expected,
+    catalog.AccountNameUpdate{Name: "renamed"})
+n, err := accounts.WhereIDs(ids).Add(ctx, "version", 1)
+n, err = accounts.UpdateEach(ctx,
+    native.Edit[int64, catalog.Account]{ID: a, Change: catalog.AccountNameUpdate{Name: "first"}},
+    native.Edit[int64, catalog.Account]{ID: b, Change: catalog.AccountNameUpdate{Name: "second"}},
+)
+```
+
+A stale, missing or invisible revision returns `native.ErrConflict`. Distinct edits run in order inside one transaction. Duplicate keys fail before execution. `UpdateEach` returns the sum of affected counts. For pessimistic locks, use `ForUpdate` in a PostgreSQL or MySQL transaction. SQLite rejects that lock.
+
+```go
+err := monitors.InsertMany(ctx, batch)
+err = monitors.InsertManyWithoutIDs(ctx, imports)
+err = accounts.Upsert(ctx, incoming, native.Conflict{
+    Columns: []string{"tenant_id", "name"}, Update: []string{"version"},
+})
+```
+
+Choose one import path per batch. Exact inserts publish keys after the operation succeeds. PostgreSQL returns the input position with each key, SQLite uses individual RETURNING statements, and MySQL uses each insert result. No path infers contiguous IDs. Caller-assigned string keys must be nonempty. Compound IDs use a generated key struct. No-ID imports chunk by width and reject create hooks. Upserts apply input order without publishing IDs. PostgreSQL and SQLite guard the conflict update. MySQL validates a full unique index, reads the selected key under lock and updates or inserts. Concurrent collisions and deadlocks can return driver errors. The runtime never replays a transaction callback.
+
+```go
+links := account.EditTags(db)
+err := links.Attach(ctx, "urgent")
+err = links.Replace(ctx, "urgent", "billing")
+err = links.Detach(ctx, "billing")
+err = links.Clear(ctx)
+key := catalog.MembershipKey{AccountID: account.ID, TagID: "urgent"}
+link, err := catalog.Membership{}.Query(db).ByID(ctx, key)
+```
+
+These are separate operations. Clearing the visible links makes a later lookup of one of those links return `sql.ErrNoRows`. Pivot edits check both endpoints and preserve hidden targets. Direct use of the pivot model needs its own table policy. [Visibility tests](integration/catalog_test.go)
+
+See [transactions, routing, hooks, telemetry and sqlc](SESSIONS.md) for application wiring and [module management](MODULES.md) for packaging.

@@ -1,0 +1,124 @@
+package native
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"maps"
+	"reflect"
+	"slices"
+)
+
+// ErrConflict means the expected revision was no longer visible.
+var ErrConflict = errors.New("native: revision conflict")
+
+type increment int64
+
+// Add applies a signed delta without a read-modify-write race.
+func (q Query[T]) Add(ctx context.Context, column string, delta int64) (int64, error) {
+	if !q.model.numeric(column) {
+		return 0, errors.New("expected numeric column")
+	}
+	return q.modify(ctx, "update", []string{column}, []any{increment(delta)})
+}
+
+// CompareAndSwap increments the revision only when the key, filters and revision all match.
+func (b Bound[T, K, Q]) CompareAndSwap(ctx context.Context, key K, column string, revision int64, change Change[T]) error {
+	if !b.model.numeric(column) {
+		return errors.New("expected numeric revision")
+	}
+	cols, values := change.Assignments(nil)
+	if len(cols) == 0 || len(cols) != len(values) {
+		return errors.New("invalid change")
+	}
+	q := b.byKey(key).Where(column+" = ?", revision)
+	n, err := q.modify(ctx, "update", append(slices.Clip(cols), column), append(slices.Clip(values), increment(1)))
+	if err == nil && n != 1 {
+		return ErrConflict
+	}
+	return err
+}
+
+// Edit pairs a complete key with a change for the same model.
+type Edit[K comparable, T any] struct {
+	ID     K
+	Change Change[T]
+}
+
+// UpdateEach applies distinct edits in caller order and rolls back the batch on error.
+// Counts follow driver RowsAffected semantics, including unchanged rows on MySQL.
+func (b Bound[T, K, Q]) UpdateEach(ctx context.Context, edits ...Edit[K, T]) (int64, error) {
+	if len(edits) == 0 {
+		return 0, b.err
+	}
+	seen := make(map[K]bool, len(edits))
+	for _, e := range edits {
+		if seen[e.ID] || e.Change == nil {
+			return 0, errors.New("duplicate key or missing edit")
+		}
+		seen[e.ID] = true
+	}
+	var total int64
+	err := b.db.Transaction(ctx, func(tx DB) error {
+		b.db = tx
+		for _, e := range edits {
+			n, err := b.byKey(e.ID).Update(ctx, e.Change)
+			if err != nil {
+				return err
+			}
+			total += n
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
+// numeric validates counter operations before engines such as SQLite coerce text to zero.
+func (m *Model[T]) numeric(column string) bool {
+	if !m.writable(column) {
+		return false
+	}
+	dest := make([]any, len(m.Columns))
+	m.Bind(new(T), dest)
+	t := reflect.TypeOf(dest[slices.Index(m.Columns, column)])
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t.Kind() >= reflect.Int && t.Kind() <= reflect.Float64
+}
+
+// UpdateColumn applies a single bound value to a mapped field.
+func (q Query[T]) UpdateColumn(ctx context.Context, column string, value any) (int64, error) {
+	return q.modify(ctx, "update", []string{column}, []any{value})
+}
+
+// DeleteWhere applies the model's deletion policy to a caller-filtered set.
+func (q Query[T]) DeleteWhere(ctx context.Context) (int64, error) { return q.Delete(ctx) }
+
+// UpdateByID keeps caller predicates and sorts dynamic assignments for statement reuse.
+func (b Bound[T, K, Q]) UpdateByID(ctx context.Context, id K, values map[string]any) error {
+	if len(values) == 0 {
+		return errors.New("missing assignments")
+	}
+	cols := slices.Sorted(maps.Keys(values))
+	args := make([]any, len(cols))
+	for i, k := range cols {
+		args[i] = values[k]
+	}
+	q := b.byKey(id)
+	n, err := q.modify(ctx, "update", cols, args)
+	if err != nil || n > 0 {
+		return err
+	}
+	if q.db.cfg.Dialect == MySQL {
+		q.db = q.db.Primary()
+		ok, err := q.Exists(ctx)
+		if err != nil || ok {
+			return err
+		}
+	}
+	return sql.ErrNoRows
+}

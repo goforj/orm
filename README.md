@@ -4,6 +4,8 @@
 
 Declare relationships on Go models and batch-load the paths a query needs. The shared runtime uses the application's GORM connection or transaction.
 
+The optional [native backend](native/README.md) generates model queries for `database/sql`. It shares caller-owned transactions with SQL and sqlc. See [measurements and tradeoffs](native/RESULTS.md) before choosing a backend.
+
 ## Quick start
 
 From the repository root, run `go run ./examples/quickstart`. The program creates a monitor and a check in SQLite and runs this query:

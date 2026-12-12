@@ -1,0 +1,40 @@
+#!/bin/sh
+# Print the one tag applicable to this module after verifying its dependencies.
+# This preflight creates no tags and does not publish a release.
+set -eu
+cd "$(dirname "$0")/.."
+export GOWORK=off
+module=${1:?expected a module directory}
+version=${2:?expected a version}
+if ! printf '%s\n' "$version" | grep -Eq '^v(0|1)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' || [ "$version" = v0.0.0 ]; then
+    echo "Expected a stable v0 or v1 release other than the local test pin" >&2
+    exit 1
+fi
+case "$module" in
+    .) tag=$version ;;
+    native) tag=native/$version ;;
+    native/plugins/otel|native/plugins/prometheus)
+        tag=$module/$version
+        base=github.com/goforj/orm/native
+        required=$(go -C "$module" list -m -f '{{.Version}}' "$base")
+        if [ "$required" = v0.0.0 ]; then
+            echo "Pin a published native version in $module/go.mod before tagging" >&2
+            exit 1
+        fi
+        tmp=$(mktemp -d)
+        trap 'rm -rf "$tmp"' EXIT
+        cp "$module"/*.go "$module"/go.mod "$module"/go.sum "$tmp/"
+        go -C "$tmp" mod edit -dropreplace="$base"
+        go -C "$tmp" mod tidy
+        test "$(go -C "$tmp" list -m -f '{{.Version}}' "$base")" = "$required"
+        go -C "$tmp" test -race ./...
+        ;;
+    *) echo "Unknown or test-only module" >&2; exit 1 ;;
+esac
+if git rev-parse --verify -q "refs/tags/$tag" >/dev/null; then
+    echo "Local tag already exists" >&2
+    exit 1
+fi
+go -C "$module" vet ./...
+go -C "$module" test ./...
+printf '%s\n' "$tag"

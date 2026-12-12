@@ -1,0 +1,76 @@
+package native
+
+import (
+	"context"
+	"errors"
+	"slices"
+)
+
+// Bound keeps fluent chains on the generated model type without exposing a shared mutable query.
+type Bound[T any, K comparable, Q any] struct {
+	Query[T]
+	wrap  func(Bound[T, K, Q]) Q
+	parts func(K) []any
+}
+
+// Bind joins a generated model, its typed key and its relationship methods.
+func Bind[T any, K comparable, Q any](db DB, m *Model[T], parts func(K) []any, wrap func(Bound[T, K, Q]) Q) Q {
+	return wrap(Bound[T, K, Q]{m.Query(db), wrap, parts})
+}
+
+// next preserves model-specific methods when a generic operation returns a new query.
+func (b Bound[T, K, Q]) next(q Query[T]) Q { b.Query = q; return b.wrap(b) }
+
+// Where retains typed paths on a filtered query.
+func (b Bound[T, K, Q]) Where(s string, a ...any) Q { return b.next(b.Query.Where(s, a...)) }
+
+// With retains typed paths when several loads share a root.
+func (b Bound[T, K, Q]) With(paths ...Load[T]) Q { return b.next(b.Query.With(paths...)) }
+
+// Limit keeps typed paths after pagination.
+func (b Bound[T, K, Q]) Limit(n int) Q { return b.next(b.Query.Limit(n)) }
+
+// OrderByDesc keeps typed paths after sorting.
+func (b Bound[T, K, Q]) OrderByDesc(col string) Q { return b.next(b.Query.OrderByDesc(col)) }
+
+// ByID filters on every part of the generated key.
+func (b Bound[T, K, Q]) ByID(ctx context.Context, id K) (T, error) { return b.byKey(id).First(ctx) }
+
+// WhereID scopes writes and reads to one complete key.
+func (b Bound[T, K, Q]) WhereID(id K) Q { return b.next(b.byKey(id)) }
+
+// byKey never drops a predicate supplied before a key lookup.
+func (b Bound[T, K, Q]) byKey(id K) Query[T] {
+	q := b.Query
+	keys := q.model.keys()
+	values := b.parts(id)
+	if len(keys) != len(values) {
+		q.err = errors.New("incomplete key")
+		return q
+	}
+	for i, k := range keys {
+		q = q.Where(k+" = ?", values[i])
+	}
+	return q
+}
+
+// keys exposes scalar and compound key names in binding order.
+func (m *Model[T]) keys() []string {
+	if len(m.Keys) > 0 {
+		return m.Keys
+	}
+	return m.Columns[:1]
+}
+
+// insertColumns excludes generated fields and includes caller-assigned keys.
+func (m *Model[T]) insertColumns() []string {
+	if m.InsertColumns != nil {
+		return m.InsertColumns
+	}
+	return m.Columns[1:]
+}
+
+// writable rejects identity and computed field changes.
+func (m *Model[T]) writable(name string) bool {
+	return !slices.Contains(m.keys(), name) && slices.Contains(m.insertColumns(), name) && name != m.Deleted
+}

@@ -12,7 +12,4 @@ until docker exec "$instance" sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql --protoco
     if [ "$attempt" -ge 90 ]; then echo 'MySQL did not become ready' >&2; exit 1; fi
     sleep 1
 done
-if [ "$#" -eq 0 ]; then
-    set -- -count=1 -race -v ./...
-fi
-ORM_MYSQL_DSN="orm:$MYSQL_PASSWORD@tcp(127.0.0.1:$port)/orm_test?parseTime=true" go test "$@"
+ORM_MYSQL_DSN="orm:$MYSQL_PASSWORD@tcp(127.0.0.1:$port)/orm_test?parseTime=true" ./scripts/database-tests "$@"
