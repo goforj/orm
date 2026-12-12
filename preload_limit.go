@@ -82,7 +82,7 @@ func limitedLinks[A, B, J any, AK, BK Key](ctx context.Context, db *gorm.DB, par
 		join = "LEFT " + join
 	}
 	groups := make(map[AK][]J)
-	keys := distinctKeys(parents, out.key.ref)
+	keys := relationKeys(parents, out.key.ref)
 	for batch := range slices.Chunk(keys, keyBatchSize) {
 		links := from.table.active(db.WithContext(ctx).Table(from.table.name)).Where(from.in(batch).expr)
 		source := db.WithContext(ctx).Table("(?) AS orm_links", links).

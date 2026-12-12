@@ -191,7 +191,7 @@ func bindOne[S, T any, K Key](out *One[S, T], from Column[S, K], to Column[T, K]
 
 // matches fetches each distinct key once and stays below driver parameter limits.
 func matches[S, T any, SK, TK Key](ctx context.Context, db *gorm.DB, rows []S, from Column[S, SK], to Column[T, TK], nested childPlan[T], filters ...Predicate[T]) (map[TK][]T, error) {
-	keys := distinctKeys(rows, from.ref)
+	keys := relationKeys(rows, from.ref)
 	related, err := loadMatches(ctx, db, keys, to, nested, filters...)
 	if err != nil {
 		return nil, err
@@ -236,6 +236,39 @@ func (c Column[M, K]) in(keys []any) Predicate[M] {
 
 // keyBatchSize bounds the parameters used by one association lookup.
 const keyBatchSize = 256
+
+// relationKeys skips the deduplication map while scalar keys arrive in ascending order.
+// A custom order or repeated foreign key can put earlier values anywhere in the remaining rows.
+func relationKeys[M any, K Key](rows []M, ref func(*M) *K) []any {
+	var keys []any
+	var last K
+	var seen map[K]bool
+	for i := range rows {
+		id := ref(&rows[i])
+		if id == nil {
+			continue
+		}
+		if keys == nil {
+			keys = make([]any, 0, min(len(rows), keyBatchSize))
+		} else if *id == last {
+			continue
+		} else if seen == nil && *id < last {
+			seen = make(map[K]bool, len(keys))
+			for _, key := range keys {
+				seen[key.(K)] = true
+			}
+		}
+		if seen != nil {
+			if seen[*id] {
+				continue
+			}
+			seen[*id] = true
+		}
+		last = *id
+		keys = append(keys, last)
+	}
+	return keys
+}
 
 // distinctKeys collects non-null keys in first-seen order directly into SQL arguments.
 func distinctKeys[M any, K comparable](rows []M, ref func(*M) *K) []any {
