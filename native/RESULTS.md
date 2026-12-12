@@ -50,6 +50,29 @@ Six alternating pairs per server used 160 operations per sample. Separate diagno
 - SQLite single updates reversed the initial slowdown in six pairs of 8,192 operations. Native took 5.65 µs and GoForj 8.70 µs. MySQL single updates similarly reversed in six pairs of 320 operations, at 324 µs and 397 µs. Short measurements alone were misleading.
 - MySQL concurrent lookups stayed slower in six pairs of 8,192 operations. Native reached 6,402 operations/s at p95 2.57 ms versus 7,212 at 2.31 ms. Both waited for pooled connections on nearly every operation. The allocation advantage did not translate to higher throughput.
 
+### Selecting a list of keys
+
+`WhereIDs` binds scalar IDs directly. For a compound key, it groups the columns into a tuple and matches the complete pair. The [key list benchmarks](integration/filter_test.go) compare the same calls before and after this change, with `222223b` as the baseline.
+
+| Workload | Before | After | Allocations before | Allocations after |
+|---|---:|---:|---:|---:|
+| Compile 128 scalar IDs | 4.22 µs | 2.13 µs | 166 | 6 |
+| Compile 128 compound keys | 46.11 µs | 7.06 µs | 1,203 | 263 |
+| Read 128 pairs on SQLite | 480 µs | 322 µs | 1,580 | 802 |
+| Read 128 pairs on PostgreSQL | 2,045 µs | 1,981 µs | 1,621 | 682 |
+| Read 128 pairs on MySQL | 1,016 µs | 508 µs | 1,452 | 670 |
+
+The compiler cases call `Inspect` with PostgreSQL placeholders and no database connection. The reads include compilation, execution and scanning. Each query selects every 32nd row of a 4,096-row table with a compound primary key. PostgreSQL latency changed little. All three engines needed fewer Go allocations.
+
+Each median covers six samples per binary in alternating order on the same host. Compilation ran for 400 ms per sample. Each read sample ran 180 iterations. Run these commands at the repository root to measure the current checkout.
+
+```sh
+go -C native/integration test -run '^$' -bench '^BenchmarkNativeKeyLists$' -cpu=4 -benchtime=400ms .
+go -C native/integration test -run '^$' -bench '^BenchmarkKeyPairRead$/sqlite$' -cpu=4 -benchtime=180x .
+./scripts/test-postgres -run '^$' -bench '^BenchmarkKeyPairRead$/postgres$' -cpu=4 -benchtime=180x ./native/integration
+./scripts/test-mysql -run '^$' -bench '^BenchmarkKeyPairRead$/mysql$' -cpu=4 -benchtime=180x ./native/integration
+```
+
 ### Scalar key binding
 
 After the main comparison, the generator stopped emitting a key adapter for scalar IDs. A follow-up SQLite run compared two native binaries against the same benchmark fixture, using commit `0908b50` as the baseline. Eight samples per binary alternated in ABBA order with Go 1.27.5, four CPUs and 400 ms per case. The median `select1` allocation count fell from 51 to 49 per lookup. Counts held at 28 for `update1`, 47 for `insert1`, 971 for `insert32_bulk` and 2,133 for `nested32`. The original table retains its measured values. The update case measures a filtered set update. MySQL's additional locking read for `UpdateOne` is outside this comparison.

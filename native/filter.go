@@ -6,21 +6,21 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 )
 
 type predicate struct {
-	column, op   string
-	args         []any
-	alternatives [][]predicate
-	selectKeys   func(context.Context, DB, *strings.Builder, []any) ([]any, error)
+	column, op string
+	args       []any
+	compile    func(context.Context, DB, *strings.Builder, []any) ([]any, error)
 }
 
 // Where accepts mapped comparisons. Disjunctions are grouped before adding mandatory filters.
 func (q Query[T]) Where(expr string, args ...any) Query[T] {
 	if strings.Contains(expr, " OR ") {
 		var groups [][]predicate
-		for _, piece := range strings.Split(expr, " OR ") {
+		for piece := range strings.SplitSeq(expr, " OR ") {
 			n := strings.Count(piece, "?")
 			if n > len(args) {
 				q.err = errors.New("missing predicate arguments")
@@ -38,7 +38,14 @@ func (q Query[T]) Where(expr string, args ...any) Query[T] {
 			q.err = errors.New("extra predicate arguments")
 			return q
 		}
-		return q.add(predicate{alternatives: groups})
+		// An empty exclusion matches everything. Validate all branches first,
+		// then drop the entire disjunction so it cannot authorize a write.
+		for _, group := range groups {
+			if len(group) == 0 {
+				return q
+			}
+		}
+		return q.add(disjunction(groups))
 	}
 	col, op, _ := strings.Cut(expr, " ")
 	valid := false
@@ -75,6 +82,14 @@ func ownBuffers(out []any) []any {
 	for i, v := range out {
 		if b, ok := v.([]byte); ok {
 			out[i] = slices.Clone(b)
+			continue
+		}
+		// Preserve named byte slices and their driver.Valuer methods.
+		rv := reflect.ValueOf(v)
+		if rv.Kind() == reflect.Slice && rv.Type().Elem().Kind() == reflect.Uint8 && !rv.IsNil() {
+			snapshot := reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
+			reflect.Copy(snapshot, rv)
+			out[i] = snapshot.Interface()
 		}
 	}
 	return out
@@ -126,26 +141,109 @@ func (b Bound[T, K, Q]) WhereNotIn(column string, values any) Q {
 	return b.next(b.Query.set(column, values, true))
 }
 
-// WhereIDs groups compound predicates to preserve key correspondence.
+// WhereIDs binds each complete identity once, preserving compound key correspondence.
 func (b Bound[T, K, Q]) WhereIDs(ids []K) Q {
 	if len(ids) == 0 {
 		return b.next(b.Query.add(predicate{op: "empty"}))
 	}
 	keys := b.model.keys()
+	if len(ids) > b.db.budget()/len(keys) {
+		b.err = errors.New("query exceeds dialect parameter budget")
+		return b.next(b.Query)
+	}
 	if len(keys) == 1 {
-		return b.WhereIn(keys[0], ids)
-	}
-	groups := make([][]predicate, len(ids))
-	for i, id := range ids {
-		alt := b
-		alt.Query = b.model.Query(b.db)
-		item := alt.byKey(id)
-		if item.err != nil {
-			return b.next(item)
+		args := make([]any, len(ids))
+		for i, id := range ids {
+			args[i] = id
 		}
-		groups[i] = item.filters
+		return b.next(b.Query.ownedSet(keys[0], args, false))
 	}
-	return b.next(b.Query.add(predicate{alternatives: groups}))
+	if b.parts == nil {
+		b.err = errors.New("incomplete key")
+		return b.next(b.Query)
+	}
+	for _, key := range keys {
+		if !slices.Contains(b.model.Columns, key) {
+			b.err = errors.New("unknown key column")
+			return b.next(b.Query)
+		}
+	}
+	values := make([]any, 0, len(keys)*len(ids))
+	for _, id := range ids {
+		parts := b.parts(id)
+		if len(parts) != len(keys) {
+			b.err = errors.New("incomplete key")
+			return b.next(b.Query)
+		}
+		values = append(values, parts...)
+	}
+	return b.next(b.Query.add(keyTuples(keys, ownBuffers(values))))
+}
+
+// keyTuples avoids rebuilding a query per identity and keeps SQL expression depth constant.
+func keyTuples(keys []string, values []any) predicate {
+	return predicate{compile: func(_ context.Context, d DB, b *strings.Builder, args []any) ([]any, error) {
+		if len(args)+len(values) > d.budget() {
+			return nil, errors.New("query exceeds dialect parameter budget")
+		}
+		b.WriteByte('(')
+		if err := d.writeColumns(b, keys); err != nil {
+			return nil, err
+		}
+		b.WriteString(") IN (")
+		if d.cfg.Dialect == SQLite {
+			b.WriteString("VALUES ")
+		}
+		b.Grow(len(values) * 5)
+		for i := 0; i < len(values); i += len(keys) {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteByte('(')
+			for j := range keys {
+				if j > 0 {
+					b.WriteByte(',')
+				}
+				d.writeParam(b, len(args)+i+j+1)
+			}
+			b.WriteByte(')')
+		}
+		b.WriteByte(')')
+		if len(args) == 0 {
+			return slices.Clip(values), nil
+		}
+		return append(args, values...), nil
+	}}
+}
+
+// disjunction groups alternatives before mandatory scope predicates are appended.
+func disjunction(groups [][]predicate) predicate {
+	return predicate{compile: func(ctx context.Context, d DB, b *strings.Builder, args []any) ([]any, error) {
+		b.WriteByte('(')
+		for j, group := range groups {
+			if j > 0 {
+				b.WriteString(" OR ")
+			}
+			var err error
+			args, err = writeFilters(ctx, d, b, group, args)
+			if err != nil {
+				return nil, err
+			}
+		}
+		b.WriteByte(')')
+		return args, nil
+	}}
+}
+
+// writeParam appends numbered parameters without allocating an intermediate string per ID.
+func (d DB) writeParam(b *strings.Builder, i int) {
+	if d.cfg.Dialect != Postgres {
+		b.WriteByte('?')
+		return
+	}
+	var digits [20]byte
+	b.WriteByte('$')
+	b.Write(strconv.AppendInt(digits[:0], int64(i), 10))
 }
 
 // filtersSQL numbers placeholders after preceding assignments or subqueries.
@@ -174,19 +272,12 @@ func writeFilters(ctx context.Context, d DB, b *strings.Builder, filters []predi
 			b.WriteString("1=0")
 			continue
 		}
-		if len(p.alternatives) > 0 {
-			b.WriteByte('(')
-			for j, group := range p.alternatives {
-				if j > 0 {
-					b.WriteString(" OR ")
-				}
-				var err error
-				args, err = writeFilters(ctx, d, b, group, args)
-				if err != nil {
-					return nil, err
-				}
+		if p.compile != nil {
+			var err error
+			args, err = p.compile(ctx, d, b, args)
+			if err != nil {
+				return nil, err
 			}
-			b.WriteByte(')')
 			continue
 		}
 		if err := d.writeIdentifier(b, p.column); err != nil {
@@ -195,18 +286,9 @@ func writeFilters(ctx context.Context, d DB, b *strings.Builder, filters []predi
 		b.WriteByte(' ')
 		op, _, _ := strings.Cut(p.op, "?")
 		b.WriteString(op)
-		if p.selectKeys != nil {
-			b.WriteByte('(')
-			var err error
-			args, err = p.selectKeys(ctx, d, b, args)
-			if err != nil {
-				return nil, err
-			}
-			b.WriteByte(')')
-			continue
-		}
 		list := p.op == "IN ?" || p.op == "NOT IN ?"
 		if list {
+			b.Grow(len(p.args) * 4)
 			b.WriteByte('(')
 		}
 		start := len(args)
@@ -224,7 +306,7 @@ func writeFilters(ctx context.Context, d DB, b *strings.Builder, filters []predi
 					b.WriteString(" AND ")
 				}
 			}
-			b.WriteString(d.param(start + j + 1))
+			d.writeParam(b, start+j+1)
 		}
 		if list {
 			b.WriteByte(')')

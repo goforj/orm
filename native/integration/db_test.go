@@ -18,7 +18,7 @@ import (
 )
 
 // poolFor isolates tables on one connection so a leaked cursor stalls the test.
-func poolFor(t *testing.T, d native.Dialect) *sql.DB {
+func poolFor(t testing.TB, d native.Dialect) *sql.DB {
 	t.Helper()
 	driver, dsn, key := "sqlite", ":memory:", "INTEGER PRIMARY KEY"
 	switch d {

@@ -47,3 +47,51 @@ func TestHookedAttachment(t *testing.T) {
 		t.Fatal(grouped, spans)
 	}
 }
+
+// TestNamedBuffers preserves a named slice's type and nil state while callers reuse its backing array.
+func TestNamedBuffers(t *testing.T) {
+	type payload []byte
+	input := payload("abc")
+	args := cloneArgs([]any{input, payload(nil), payload{}, nil})
+	input[0] = 'z'
+	if !reflect.DeepEqual(args, []any{payload("abc"), payload(nil), payload{}, nil}) {
+		t.Fatal(args)
+	}
+}
+
+// TestKeyListValidation checks hand-written bindings and combined parameter counts before execution.
+func TestKeyListValidation(t *testing.T) {
+	type pair [2]int
+	type query struct{ Bound[int, pair, query] }
+	db := DB{cfg: &Config{Dialect: SQLite}}
+	model := Model[int]{Name: "pairs", Columns: []string{"a", "b"}, Keys: []string{"a", "b"}}
+	bind := func(parts func(pair) []any) query {
+		return Bind(db, &model, parts, func(b Bound[int, pair, query]) query { return query{b} })
+	}
+	ids := []pair{{1, 2}}
+	if bind(nil).WhereIDs(ids).err == nil {
+		t.Fatal("missing key adapter")
+	}
+	if bind(func(pair) []any { return []any{1} }).WhereIDs(ids).err == nil {
+		t.Fatal("partial key")
+	}
+	q := bind(func(k pair) []any { return []any{k[0], k[1]} })
+	if q.WhereIDs(make([]pair, 500)).err == nil {
+		t.Fatal("exceeded dialect budget")
+	}
+	full := q.Where("a > ?", 0).WhereIDs(make([]pair, 499))
+	if _, n, err := full.Inspect(t.Context()); err != nil || n != 999 {
+		t.Fatal(n, err)
+	}
+	if _, _, err := q.Where("a BETWEEN ? AND ?", 0, 2).WhereIDs(make([]pair, 499)).Inspect(t.Context()); err == nil {
+		t.Fatal("ignored preceding placeholders")
+	}
+	model.Keys[1] = "missing"
+	if q.WhereIDs(ids).err == nil {
+		t.Fatal("unmapped key column")
+	}
+	model.Keys[1], model.Columns[1] = "bad name", "bad name"
+	if _, _, err := q.WhereIDs(ids).Inspect(t.Context()); err == nil {
+		t.Fatal("invalid mapped identifier")
+	}
+}

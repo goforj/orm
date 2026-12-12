@@ -138,6 +138,8 @@ err = monitors.UpdateByID(ctx, m.ID, map[string]any{"name": "edge-2"})
 
 Use `UpdateOne` for a typed change to one key. Use `UpdateByID` when you only know the column names at runtime. Both keep earlier filters and return `sql.ErrNoRows` for missing, filtered or hidden rows. An unchanged value succeeds. On MySQL these calls lock the matching row with `SELECT ... FOR UPDATE` inside the writer transaction because the driver normally counts only changed rows.
 
+Use `WhereIDs` with a slice of IDs or generated compound keys. Each compound key matches one complete pair. An empty ID list matches no rows. An empty `WhereNotIn` list leaves the query unchanged, so it cannot authorize a bulk update or delete by itself. In an `OR` group, an empty exclusion makes the whole group true. Other filters and the application's visibility policy still apply.
+
 For a set of rows, supply a predicate and call `Update`. It returns the driver count, which can be zero for unchanged values on MySQL.
 
 ```go

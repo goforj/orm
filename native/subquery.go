@@ -61,7 +61,7 @@ func membership[P, C any](q Query[P], local string, c Query[C], column string) Q
 		q.err = errors.New("invalid membership subquery")
 		return q
 	}
-	return q.add(predicate{column: local, op: "IN ?", selectKeys: func(ctx context.Context, d DB, b *strings.Builder, args []any) ([]any, error) {
+	return q.add(predicate{compile: func(ctx context.Context, d DB, b *strings.Builder, args []any) ([]any, error) {
 		inner, err := c.secure(ctx, d, false)
 		if err != nil {
 			return nil, err
@@ -74,8 +74,13 @@ func membership[P, C any](q Query[P], local string, c Query[C], column string) Q
 		if err != nil {
 			return nil, err
 		}
-		b.WriteString("SELECT " + col + " FROM " + table)
-		return inner.filtersSQL(ctx, b, args)
+		if err := d.writeIdentifier(b, local); err != nil {
+			return nil, err
+		}
+		b.WriteString(" IN (SELECT " + col + " FROM " + table)
+		args, err = inner.filtersSQL(ctx, b, args)
+		b.WriteByte(')')
+		return args, err
 	}})
 }
 
