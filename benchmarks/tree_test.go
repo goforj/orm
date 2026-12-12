@@ -307,3 +307,20 @@ func FuzzTree(f *testing.F) {
 		}
 	})
 }
+
+// TestTreeAggregate checks that a nested self-reference correlates to its immediate parent.
+func TestTreeAggregate(t *testing.T) {
+	db, c := treeDatabase(t, sqlite.Open(":memory:"))
+	if err := db.Exec("INSERT INTO tree_nodes VALUES (1,0),(2,1),(3,1),(4,2),(5,3),(6,3)").Error; err != nil {
+		t.Fatal(err)
+	}
+	type summary struct {
+		ID   int64
+		Last *int64
+	}
+	q := openTree(db).WhereHas(children(children())).OrderBy("id")
+	rows, err := orm.ProjectWith[summary](t.Context(), q, children().Max("id", "Last"))
+	if err != nil || c.reads != 1 || len(rows) != 1 || rows[0].ID != 1 || rows[0].Last == nil || *rows[0].Last != 3 {
+		t.Fatal(rows, c.reads, err)
+	}
+}

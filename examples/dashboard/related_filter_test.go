@@ -69,6 +69,7 @@ func checkRelatedFilters(t *testing.T, db *gorm.DB) {
 		t.Fatal("inverse", rows, err)
 	}
 	checkSummaryProjection(t, root, &selects)
+	checkDirectCorrelation(t, root)
 	before := selects
 	counts, err := orm.RelatedCount(ctx, root, failed)
 	if err != nil || !maps.Equal(counts, map[int64]int64{1: 2, 2: 0, 3: 0}) || selects != before+1 {
@@ -217,5 +218,29 @@ func checkSummaryProjection(t *testing.T, root uptime.MonitorQuery, selects *int
 	}
 	if *selects != before {
 		t.Fatal("invalid projection executed SQL")
+	}
+}
+
+// checkDirectCorrelation keeps disjunctions inside the child scope even when the derived table is gone.
+func checkDirectCorrelation(t *testing.T, root uptime.MonitorQuery) {
+	t.Helper()
+	m := uptime.Monitor{}
+	path := m.WithChecks().Where("checks.status = ? OR checks.id = ?", "missing", 3)
+	q := root.WhereHas(path)
+	query, _, err := q.RootSQL(t.Context())
+	if err != nil || strings.Count(strings.ToUpper(query), "SELECT ") != 2 {
+		t.Fatal(query, err)
+	}
+	rows, err := q.All(t.Context())
+	if err != nil || len(rows) != 1 || rows[0].ID != 2 {
+		t.Fatal(rows, err)
+	}
+	type summary struct {
+		ID     int64
+		Latest *int64
+	}
+	projected, err := orm.ProjectWith[summary](t.Context(), root.OrderBy("id"), path.Max("id", "Latest"))
+	if err != nil || len(projected) != 3 || projected[0].Latest != nil || projected[1].Latest == nil || *projected[1].Latest != 3 || projected[2].Latest != nil {
+		t.Fatal(projected, err)
 	}
 }

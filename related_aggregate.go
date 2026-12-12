@@ -72,16 +72,17 @@ func relatedScalar[M any, K comparable](q Reader[M, K], path Load[M, K], functio
 		return nil, err
 	}
 	scalar := clause.Expr{SQL: "(?)"}
+	rows := related.rows
 	switch function {
 	case "EXISTS":
 		scalar.SQL = "EXISTS (?)"
-		related = related.Select("1")
+		rows = rows.Select("1")
 	case "COUNT":
-		related = related.Select("COUNT(*)")
+		rows = rows.Select("COUNT(*)")
 	default:
-		related = related.Select(function+"(?)", clause.Column{Name: "orm_value"})
+		rows = rows.Select(function+"(?)", clause.Column{Name: related.value})
 	}
-	scalar.Vars = []any{related}
+	scalar.Vars = []any{rows}
 	return scalar, nil
 }
 
