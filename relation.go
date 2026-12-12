@@ -208,7 +208,7 @@ func readReferences[T any, K Key](ctx context.Context, db *gorm.DB, keys []any, 
 	}
 	if len(nested.children) == 0 {
 		filters := scopePredicates(db, to.table, nested.scope)
-		err := forKeyBatches(ctx, db, to, keys, filters, nested.scope, func(query *gorm.DB) error {
+		err := forKeyBatches(ctx, db, to, keys, filters, nested.scope, func(query *gorm.DB, _ int) error {
 			return to.table.scanEach(query, func(row *T) error {
 				add(row)
 				return nil
@@ -229,13 +229,55 @@ func readReferences[T any, K Key](ctx context.Context, db *gorm.DB, keys []any, 
 // matches fetches each distinct key once and stays below driver parameter limits.
 func matches[S, T any, SK, TK Key](ctx context.Context, db *gorm.DB, rows []S, from Column[S, SK], to Column[T, TK], nested childPlan[T], filters ...Predicate[T]) (map[TK][]T, error) {
 	keys := relationKeys(rows, from.ref)
+	if len(nested.children) == 0 && len(keys) > keyBatchSize {
+		return groupBatches(ctx, db, keys, to, nested.scope, filters)
+	}
 	related, err := loadMatches(ctx, db, keys, to, nested, filters...)
 	if err != nil {
 		return nil, err
 	}
 	grouped := make(map[TK][]T, min(len(keys), len(related), keyBatchSize))
+	// A single owner can take the complete scan without pinning unrelated rows or spare capacity.
+	if len(keys) == 1 && len(related) > 0 && len(related) == cap(related) && sameOwner(related, to) {
+		grouped[*to.ref(&related[0])] = related
+		return grouped, nil
+	}
 	groupRows(grouped, related, to, len(keys))
 	return grouped, nil
+}
+
+// groupBatches reuses the scan buffer after copying each terminal collection into independent storage.
+func groupBatches[T any, K Key](ctx context.Context, db *gorm.DB, keys []any, to Column[T, K], scope loadScope, filters []Predicate[T]) (map[K][]T, error) {
+	var grouped map[K][]T
+	ps := append(filters, scopePredicates(db, to.table, scope)...)
+	var scratch []T
+	err := forKeyBatches(ctx, db, to, keys, ps, scope, func(query *gorm.DB, owners int) error {
+		var err error
+		scratch, err = to.table.scanInto(query, scratch[:0])
+		if err != nil {
+			return err
+		}
+		if grouped == nil {
+			grouped = make(map[K][]T, min(len(scratch), keyBatchSize))
+		}
+		groupRows(grouped, scratch, to, owners)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return grouped, nil
+}
+
+// sameOwner checks the scanned Go keys because a database collation can equate distinct strings.
+func sameOwner[T any, K Key](rows []T, key Column[T, K]) bool {
+	id := *key.ref(&rows[0])
+	for i := 1; i < len(rows); i++ {
+		if *key.ref(&rows[i]) != id {
+			return false
+		}
+	}
+	return true
 }
 
 // loadMatches finishes the selected descendants before indexing rows by a primary or foreign key.
@@ -331,7 +373,7 @@ func appendKeys[M any, K comparable](keys []any, seen map[K]bool, rows []M, ref 
 // readKeys collects every batch before nested relationships load their own keys.
 func readKeys[M any, K comparable](ctx context.Context, db *gorm.DB, column Column[M, K], keys []any, filters []Predicate[M], scope loadScope) ([]M, error) {
 	var rows []M
-	err := forKeyBatches(ctx, db, column, keys, filters, scope, func(query *gorm.DB) error {
+	err := forKeyBatches(ctx, db, column, keys, filters, scope, func(query *gorm.DB, _ int) error {
 		var err error
 		rows, err = column.table.scanInto(query, rows)
 		return err
@@ -343,7 +385,7 @@ func readKeys[M any, K comparable](ctx context.Context, db *gorm.DB, column Colu
 }
 
 // forKeyBatches keeps parameter limits, filters and ordering common to all key lookups.
-func forKeyBatches[M any, K comparable](ctx context.Context, db *gorm.DB, column Column[M, K], keys []any, filters []Predicate[M], scope loadScope, read func(*gorm.DB) error) error {
+func forKeyBatches[M any, K comparable](ctx context.Context, db *gorm.DB, column Column[M, K], keys []any, filters []Predicate[M], scope loadScope, read func(*gorm.DB, int) error) error {
 	if len(keys) == 0 {
 		return nil
 	}
@@ -361,7 +403,7 @@ func forKeyBatches[M any, K comparable](ctx context.Context, db *gorm.DB, column
 		if err != nil {
 			return err
 		}
-		if err := read(query); err != nil {
+		if err := read(query, len(batch)); err != nil {
 			return err
 		}
 	}
@@ -421,7 +463,7 @@ const linkCapacity = 8
 func readLinks[A, J any, AK, BK Key](ctx context.Context, db *gorm.DB, parents []A, owner Column[A, AK], from Column[J, AK], to Column[J, BK]) (map[AK][]BK, error) {
 	keys := relationKeys(parents, owner.ref)
 	groups := make(map[AK][]BK, min(len(keys), keyBatchSize))
-	err := forKeyBatches(ctx, db, from, keys, nil, loadScope{}, func(query *gorm.DB) error {
+	err := forKeyBatches(ctx, db, from, keys, nil, loadScope{}, func(query *gorm.DB, _ int) error {
 		return scanLinks(query, groups, from, to, linkCapacity)
 	})
 	return groups, err
