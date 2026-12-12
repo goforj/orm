@@ -50,32 +50,38 @@ func (q Query[M, K, Q]) related(path Load[M, K], minimum int) Q {
 	return q.condition(relatedCondition(q.layout.db, q.layout, edge, minimum))
 }
 
+// relatedQuery tracks the selected value when self-references or pivots require an alias.
+type relatedQuery struct {
+	rows  *gorm.DB
+	value string
+}
+
 // filterPath is implemented only by paths with queryable model metadata.
 type filterPath interface {
-	relatedRows(*gorm.DB, string) (*gorm.DB, error)
+	relatedRows(*gorm.DB, string) (relatedQuery, error)
 }
 
 // relatedCondition keeps matching rows out of the outer FROM so paging and counts retain root cardinality.
 func relatedCondition[M any](db *gorm.DB, owner *layout[M], edge Relation[M], minimum int) (clause.Expression, error) {
-	rows, err := matchingRows(db, owner, edge, "")
+	related, err := matchingRows(db, owner, edge, "")
 	if err != nil {
 		return nil, err
 	}
 	switch minimum {
 	case 0:
-		return clause.Expr{SQL: "NOT EXISTS (?)", Vars: []any{rows.Select("1")}}, nil
+		return clause.Expr{SQL: "NOT EXISTS (?)", Vars: []any{related.rows.Select("1")}}, nil
 	case 1:
-		return clause.Expr{SQL: "EXISTS (?)", Vars: []any{rows.Select("1")}}, nil
+		return clause.Expr{SQL: "EXISTS (?)", Vars: []any{related.rows.Select("1")}}, nil
 	default:
-		return clause.Expr{SQL: "(?) >= ?", Vars: []any{rows.Select("COUNT(*)"), minimum}}, nil
+		return clause.Expr{SQL: "(?) >= ?", Vars: []any{related.rows.Select("COUNT(*)"), minimum}}, nil
 	}
 }
 
 // matchingRows validates ownership before a filter or projection can use the path.
-func matchingRows[M any](db *gorm.DB, owner *layout[M], edge Relation[M], column string) (*gorm.DB, error) {
+func matchingRows[M any](db *gorm.DB, owner *layout[M], edge Relation[M], column string) (relatedQuery, error) {
 	path, ok := edge.(filterPath)
 	if !ok || edge.owner() != owner {
-		return nil, errors.New("orm: expected a relationship on this model")
+		return relatedQuery{}, errors.New("orm: expected a relationship on this model")
 	}
 	return path.relatedRows(db, column)
 }
@@ -89,17 +95,17 @@ func relationTable(db *gorm.DB, name, deleted string) *gorm.DB {
 	return query
 }
 
-// relatedRows filters the target inside a derived table before correlating it to the outer owner.
-// This separates repeated names in self-references and keeps user conditions on the target table.
-func (p preloadPath[P, C, Q]) relatedRows(db *gorm.DB, column string) (*gorm.DB, error) {
+// relatedRows correlates distinct tables directly. Self-references and pivots need
+// a separate scope to keep the owner visible and target predicates unambiguous.
+func (p preloadPath[P, C, Q]) relatedRows(db *gorm.DB, column string) (relatedQuery, error) {
 	if p.scope.limited() || len(p.scope.order) > 0 {
-		return nil, errors.New("orm: relationship filters accept Where and nested paths; apply order and limit when loading")
+		return relatedQuery{}, errors.New("orm: relationship filters accept Where and nested paths; apply order and limit when loading")
 	}
 	child, edge := p.bind()
 	mapped, ok := edge.(interface{ plan() *slot[P, C] })
 	target, bound := any(child).(interface{ queryLayout() *layout[C] })
 	if !ok || !bound || mapped.plan().link.remote == "" {
-		return nil, errors.New("orm: missing relationship metadata for " + p.field + "; run ormgen sync")
+		return relatedQuery{}, errors.New("orm: missing relationship metadata for " + p.field + "; run ormgen sync")
 	}
 	link := mapped.plan().link
 	t := target.queryLayout()
@@ -112,35 +118,43 @@ func (p preloadPath[P, C, Q]) relatedRows(db *gorm.DB, column string) (*gorm.DB,
 	}
 	for _, path := range p.children {
 		if path == nil {
-			return nil, errors.New("orm: nil nested relationship filter")
+			return relatedQuery{}, errors.New("orm: nil nested relationship filter")
 		}
 		condition, err := relatedCondition(db, t, path(child), 1)
 		if err != nil {
-			return nil, err
+			return relatedQuery{}, err
 		}
 		eligible = eligible.Where(condition)
 	}
-	columns := []clause.Column{{Name: link.remote, Alias: "orm_key"}}
-	if column != "" {
-		if !t.hasColumn(column) {
-			return nil, fmt.Errorf("orm: unknown aggregate column %q", column)
+	if column != "" && !t.hasColumn(column) {
+		return relatedQuery{}, fmt.Errorf("orm: unknown aggregate column %q", column)
+	}
+	return link.correlate(db, eligible, p.table.name, column), nil
+}
+
+// correlate keeps a derived table for joins and names that could shadow the outer key.
+func (link relationLink) correlate(db, eligible *gorm.DB, owner, column string) relatedQuery {
+	targetName, remote := eligible.Statement.Table, link.remote
+	if link.pivot != nil || targetName == "" || strings.EqualFold(targetName, owner) || strings.ContainsAny(owner, ". ") {
+		columns := []clause.Column{{Name: link.remote, Alias: "orm_key"}}
+		if column != "" {
+			columns = append(columns, clause.Column{Name: column, Alias: "orm_value"})
 		}
-		columns = append(columns, clause.Column{Name: column, Alias: "orm_value"})
+		eligible = eligible.Clauses(clause.Select{Columns: columns})
+		if pivot := link.pivot; pivot != nil {
+			eligible = pivot.matchingLinks(db, eligible, column != "")
+		}
+		targetName, remote, column = "orm_related", "orm_key", "orm_value"
+		if strings.EqualFold(owner, targetName) {
+			targetName += "_"
+		}
+		eligible = db.Session(&gorm.Session{NewDB: true}).Table("(?) AS "+targetName, eligible)
 	}
-	eligible = eligible.Clauses(clause.Select{Columns: columns})
-	if pivot := link.pivot; pivot != nil {
-		eligible = pivot.matchingLinks(db, eligible, column != "")
-	}
-	alias := "orm_related"
-	if strings.EqualFold(p.table.name, alias) {
-		alias += "_"
-	}
-	rows := db.Session(&gorm.Session{NewDB: true}).Table("(?) AS "+alias, eligible).
-		Where(clause.Eq{Column: clause.Column{Table: alias, Name: "orm_key"}, Value: clause.Column{Table: p.table.name, Name: link.local}})
+	rows := eligible.Where(clause.Eq{Column: clause.Column{Table: targetName, Name: remote}, Value: clause.Column{Table: owner, Name: link.local}})
 	if link.ownerKindColumn != "" {
-		rows = rows.Where(clause.Eq{Column: clause.Column{Table: p.table.name, Name: link.ownerKindColumn}, Value: link.ownerKind})
+		rows = rows.Where(clause.Eq{Column: clause.Column{Table: owner, Name: link.ownerKindColumn}, Value: link.ownerKind})
 	}
-	return rows, nil
+	return relatedQuery{rows: rows, value: column}
 }
 
 // matchingLinks uses membership alone for counts and joins only when the target supplies a value.
