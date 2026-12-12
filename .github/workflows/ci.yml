@@ -13,6 +13,8 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: ${{ matrix.go }}
+          cache-dependency-path: "**/go.sum"
       - run: make vet test-race
+      - run: ./scripts/test-native-modules
       - if: matrix.go == 'stable'
         run: make check-generated test-postgres test-mysql

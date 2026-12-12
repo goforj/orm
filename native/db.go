@@ -49,10 +49,11 @@ type Hooks struct {
 
 // Config is copied at open. Table maps logical names to trusted physical tables within one shard.
 type Config struct {
-	Dialect Dialect
-	Resolve Resolver
-	Table   func(shard, logical string) (string, error)
-	Hooks   Hooks
+	Dialect   Dialect
+	Resolve   Resolver
+	Table     func(shard, logical string) (string, error)
+	Hooks     Hooks
+	Observers []Observer
 }
 
 // DB is a copyable session. A pinned session never resolves another pool.
@@ -72,6 +73,7 @@ func Open(pool *sql.DB, config Config) DB {
 	if pool == nil && config.Resolve == nil {
 		panic("missing pool or resolver")
 	}
+	config.Observers = append([]Observer(nil), config.Observers...)
 	return DB{cfg: &config, pool: pool}
 }
 
@@ -198,9 +200,17 @@ func (d DB) nested(ctx context.Context, fn func(DB) error) (err error) {
 }
 
 // run encloses mutating hooks in the same transaction as their operation.
-func (d DB) run(ctx context.Context, table, op string, write, atomic bool, fn func(DB, *Event) error) (err error) {
+func (d DB) run(ctx context.Context, table, op string, write, atomic bool, fn func(context.Context, DB, *Event) error) (err error) {
 	h := d.cfg.Hooks
 	event := Event{Route: Route{table, d.shard, write}, Operation: op}
+	if len(d.cfg.Observers) > 0 {
+		start := time.Now()
+		for _, begin := range d.cfg.Observers {
+			next, end := begin(ctx, event)
+			ctx = next
+			defer func() { end(event, time.Since(start), err == nil) }()
+		}
+	}
 	if h.Observe != nil {
 		start := time.Now()
 		defer func() { h.Observe(event, time.Since(start), err) }()
@@ -215,7 +225,7 @@ func (d DB) run(ctx context.Context, table, op string, write, atomic bool, fn fu
 				return e
 			}
 		}
-		if e := fn(tx, &event); e != nil {
+		if e := fn(ctx, tx, &event); e != nil {
 			return e
 		}
 		if h.After != nil {

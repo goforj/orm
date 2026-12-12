@@ -52,7 +52,7 @@ func (q Query[T]) modify(ctx context.Context, op string, cols []string, values [
 		return 0, err
 	}
 	var n int64
-	err := q.db.run(ctx, q.model.Name, op, true, false, func(d DB, e *Event) error {
+	err := q.db.run(ctx, q.model.Name, op, true, false, func(ctx context.Context, d DB, e *Event) error {
 		name, err := d.table(q.model.Name)
 		if err != nil {
 			return err
@@ -120,7 +120,7 @@ func (q Query[T]) InsertMany(ctx context.Context, rows []T) error {
 	}
 	_, before := any(&pending[0]).(BeforeCreator)
 	_, after := any(&pending[0]).(AfterCreator)
-	err := q.db.run(ctx, q.model.Name, "create", true, len(rows) > 1 || before || after, func(d DB, e *Event) error {
+	err := q.db.run(ctx, q.model.Name, "create", true, len(rows) > 1 || before || after, func(ctx context.Context, d DB, e *Event) error {
 		if d.cfg.Dialect == Postgres && len(pending) > 1 && !before && !after {
 			if err := q.postgresKeys(ctx, d, pending); err != nil {
 				return err
@@ -269,7 +269,7 @@ func (q Query[T]) batch(ctx context.Context, rows []T, target, update string) er
 	if target != "" {
 		op = "upsert"
 	}
-	return q.db.run(ctx, q.model.Name, op, true, true, func(d DB, e *Event) error {
+	return q.db.run(ctx, q.model.Name, op, true, true, func(ctx context.Context, d DB, e *Event) error {
 		suffix := ""
 		if target != "" {
 			a, err := d.quote(target)

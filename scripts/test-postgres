@@ -12,7 +12,4 @@ until docker exec "$instance" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&
     if [ "$attempt" -ge 60 ]; then echo 'Postgres did not become ready' >&2; exit 1; fi
     sleep 1
 done
-if [ "$#" -eq 0 ]; then
-    set -- -count=1 -race -v ./...
-fi
-PGPASSWORD="$POSTGRES_PASSWORD" ORM_POSTGRES_DSN="host=127.0.0.1 port=$port user=postgres dbname=postgres sslmode=disable" go test "$@"
+PGPASSWORD="$POSTGRES_PASSWORD" ORM_POSTGRES_DSN="host=127.0.0.1 port=$port user=postgres dbname=postgres sslmode=disable" ./scripts/database-tests "$@"

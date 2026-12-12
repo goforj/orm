@@ -214,7 +214,7 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 		return nil, q.err
 	}
 	var result []R
-	err := q.db.run(ctx, q.model.Name, "select", q.lock, false, func(d DB, e *Event) error {
+	err := q.db.run(ctx, q.model.Name, "select", q.lock, false, func(ctx context.Context, d DB, e *Event) error {
 		fields, err := d.columns(cols)
 		if err != nil {
 			return err
@@ -301,7 +301,7 @@ func (q Query[T]) scalar(ctx context.Context, exists bool) (int64, error) {
 		return 0, errors.New("aggregate requires a filtered query without a page")
 	}
 	var n int64
-	err := q.db.run(ctx, q.model.Name, "aggregate", false, false, func(d DB, e *Event) error {
+	err := q.db.run(ctx, q.model.Name, "aggregate", false, false, func(ctx context.Context, d DB, e *Event) error {
 		projection := "COUNT(*)"
 		if exists {
 			projection = "1"

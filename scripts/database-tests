@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+export GOWORK=off
+if [ "$#" -eq 0 ]; then
+    for module in . native native/integration benchmarks; do
+        go -C "$module" test -count=1 -race -v ./...
+    done
+    exit 0
+fi
+for arg in "$@"; do
+    case "$arg" in
+        ./benchmarks|./native/integration|./native)
+            module=${arg#./}
+            for token in "$@"; do
+                shift
+                if [ "$token" = "$arg" ]; then token=.; fi
+                set -- "$@" "$token"
+            done
+            exec go -C "$module" test "$@" ;;
+    esac
+done
+exec go test "$@"

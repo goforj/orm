@@ -1,0 +1,32 @@
+#!/bin/sh
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+export GOWORK=off
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+base=github.com/goforj/orm/native
+for component in native plugins/otel plugins/prometheus; do
+    dir="$tmp/${component##*/}"
+    mkdir "$dir"
+    cd "$dir"
+    go mod init example.com/consumer
+    go mod edit -go=1.25.0 -require="$base@v0.0.0" -replace="$base=$root/native"
+    target=$base
+    if [ "$component" != native ]; then
+        target=$base/$component
+        go mod edit -require="$target@v0.0.0" -replace="$target=$root/native/$component"
+    fi
+    printf 'package consumer\nimport _ "%s"\n' "$target" > consumer.go
+    go mod tidy
+    go build ./...
+    go list -m -f '{{.Path}}' all >modules
+    if grep -E '^(gorm.io/|github.com/goforj/orm$|github.com/go-sql-driver/|github.com/jackc/pgx|modernc.org/sqlite)' modules; then
+        echo 'unexpected database dependency' >&2
+        exit 1
+    fi
+    case "$component" in
+        native) test "$(wc -l <modules)" -eq 2 ;;
+        plugins/otel) if grep '^github.com/prometheus/' modules; then exit 1; fi ;;
+        plugins/prometheus) if grep '^go.opentelemetry.io/' modules; then exit 1; fi ;;
+    esac
+done
