@@ -938,7 +938,9 @@ func (t Table[M, K]) insertGenerated(insert *gorm.DB, values map[string]any, des
 		if err := insert.Clauses(result).Create(&values).Error; err != nil {
 			return err
 		}
-		if result.Result == nil {
+		// INSERT IGNORE can succeed without inserting a row. Its zero ID cannot
+		// stand in for the missing input when the batch publishes generated keys.
+		if result.Result == nil || result.RowsAffected == 0 {
 			return errors.New("orm: insert returned no generated ID")
 		}
 		id, err := result.Result.LastInsertId()
