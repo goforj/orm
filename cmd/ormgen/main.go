@@ -35,7 +35,7 @@ type field struct {
 // model describes a generated table and its key type.
 type model struct {
 	KeyParts               []field
-	stringKeys             map[string]bool
+	keyBases               map[string]string
 	HasRelationships       bool
 	HasTableMethods        bool
 	GenerateRelations      bool
@@ -192,10 +192,11 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 		}
 		return true
 	})
+	bases := keyBases(file)
 	var out []model
 	for _, mapping := range names {
 		name, _, _ := strings.Cut(mapping, "=")
-		m := model{Name: name, SQL: tables[name], HasRelationships: declares[name], HasTableMethods: len(methods[name+"Table"]) > 0, Methods: methods[name]}
+		m := model{keyBases: bases, Name: name, SQL: tables[name], HasRelationships: declares[name], HasTableMethods: len(methods[name+"Table"]) > 0, Methods: methods[name]}
 		st := structs[name]
 		if st == nil {
 			return nil, fmt.Errorf("no struct %s", name)
@@ -282,7 +283,14 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 			}
 		}
 		if m.Key == "" {
-			return nil, fmt.Errorf("%s needs an ID field", name)
+			return nil, fmt.Errorf("%s.%s needs an ID field for table %s with underlying type int64 or string", file.Name.Name, name, m.SQL)
+		}
+		if len(m.KeyParts) == 0 {
+			switch m.keyBase(m.Key) {
+			case "int64", "string", "":
+			default:
+				return nil, fmt.Errorf("%s.%s.ID (%s) maps to %s.%s and requires underlying type int64 or string", file.Name.Name, name, m.Key, m.SQL, m.KeySQL)
+			}
 		}
 		out = append(out, m)
 	}
