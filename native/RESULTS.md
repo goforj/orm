@@ -50,6 +50,10 @@ Six alternating pairs per server used 160 operations per sample. Separate diagno
 - SQLite single updates reversed the initial slowdown in six pairs of 8,192 operations. Native took 5.65 µs and GoForj 8.70 µs. MySQL single updates similarly reversed in six pairs of 320 operations, at 324 µs and 397 µs. Short measurements alone were misleading.
 - MySQL concurrent lookups stayed slower in six pairs of 8,192 operations. Native reached 6,402 operations/s at p95 2.57 ms versus 7,212 at 2.31 ms. Both waited for pooled connections on nearly every operation. The allocation advantage did not translate to higher throughput.
 
+### Scalar key binding
+
+After the main comparison, the generator stopped emitting a key adapter for scalar IDs. A follow-up SQLite run compared two native binaries against the same benchmark fixture, using commit `0908b50` as the baseline. Eight samples per binary alternated in ABBA order with Go 1.27.5, four CPUs and 400 ms per case. The median `select1` allocation count fell from 51 to 49 per lookup. Counts held at 28 for `update1`, 47 for `insert1`, 971 for `insert32_bulk` and 2,133 for `nested32`. The original table retains its measured values. The update case measures a filtered set update. MySQL's additional locking read for `UpdateOne` is outside this comparison.
+
 ## Concurrent requests
 
 Eight workers shared four connections. Lookups used five samples of 4,096 operations. Mixed traffic used three samples of 1,024 operations, with one transaction updating two counters per eight requests and five-row snapshots for the rest. Each cell shows operations/s and p95 in microseconds. The mixed native harness counts logical single-statement operations through an observer, while the other paths count calls through the benchmark pool. All verify final bucket totals and pool release.

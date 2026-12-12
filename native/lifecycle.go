@@ -192,15 +192,7 @@ func (q Query[T]) record(ctx context.Context, row *T, op string) error {
 		if err != nil {
 			return err
 		}
-		if d.cfg.Dialect != SQLite {
-			scoped.lock = true
-		}
-		sqlText, args, err := scoped.selectSQL(ctx, d, "1", false)
-		if err != nil {
-			return err
-		}
-		var found int
-		if err = d.scanRow(ctx, &found, sqlText, args...); err != nil {
+		if err := scoped.lockRow(ctx, d); err != nil {
 			return err
 		}
 		hook := d.callback(*e)
@@ -211,7 +203,7 @@ func (q Query[T]) record(ctx context.Context, row *T, op string) error {
 			return err
 		}
 		fields := q.model.insertColumns()
-		args = make([]any, len(fields))
+		args := make([]any, len(fields))
 		q.model.Values(&pending, args)
 		if err := scoped.validateValues(args); err != nil {
 			return err
@@ -278,4 +270,15 @@ func (m *Model[T]) checkIdentity(row *T, want []any) error {
 		return errors.New("hook changed record identity")
 	}
 	return nil
+}
+
+// lockRow checks visibility under the same transaction as the subsequent write.
+func (q Query[T]) lockRow(ctx context.Context, d DB) error {
+	q.lock = d.cfg.Dialect != SQLite
+	text, args, err := q.selectSQL(ctx, d, "1", false)
+	if err != nil {
+		return err
+	}
+	var found int
+	return d.scanRow(ctx, &found, text, args...)
 }

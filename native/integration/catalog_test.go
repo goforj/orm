@@ -231,3 +231,28 @@ func TestAssignedKeys(t *testing.T) {
 		t.Fatal(n, err)
 	}
 }
+
+// TestScalarBinding prevents a missing compound key adapter from widening a write.
+func TestScalarBinding(t *testing.T) {
+	_, db := catalogDB(t)
+	ctx := t.Context()
+	row := catalog.Account{TenantID: 1, Name: "unchanged"}
+	if err := row.Query(db).Insert(ctx, &row); err != nil {
+		t.Fatal(err)
+	}
+	model := native.Model[catalog.Account]{Name: "accounts", Columns: []string{"id", "tenant_id", "name"}, Keys: []string{"id", "tenant_id"}}
+	wrap := func(b native.Bound[catalog.Account, int64, catalog.AccountQuery]) catalog.AccountQuery {
+		return catalog.AccountQuery{Bound: b}
+	}
+	q := native.Bind(db, &model, nil, wrap)
+	if err := q.UpdateOne(ctx, row.ID, catalog.AccountNameUpdate{Name: "incorrect"}); err == nil {
+		t.Fatal("accepted incomplete key")
+	}
+	model.Keys = []string{"id"}
+	if err := q.UpdateOne(ctx, row.ID, catalog.AccountNameUpdate{Name: "correct"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := row.Query(db).ByID(ctx, row.ID); err != nil || got.Name != "correct" {
+		t.Fatal(got, err)
+	}
+}

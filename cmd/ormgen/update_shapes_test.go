@@ -47,7 +47,7 @@ func TestUpdateShapes(t *testing.T) {
 			{Name: "Name", Kind: "scalar", Type: "string", SQL: "display_name"},
 			{Name: "Legs", Kind: "many"},
 		}}}
-		err = discoverUpdates(fset, file, models)
+		err = discoverUpdates(fset, file, models, "ORMColumns")
 		if tc.want == "" {
 			if err != nil || len(models[0].Updates) != 1 || models[0].Updates[0].Fields[0].SQL != "display_name" {
 				t.Fatal(tc.body, models, err)
@@ -70,7 +70,7 @@ type ThingEditUpdate struct{ Count int }
 		t.Fatal(err)
 	}
 	models := []model{{Name: "Thing", KeySQL: "id", Fields: []field{{Name: "Count", Kind: "scalar", SQL: "count", Type: "int"}}}}
-	if err := discoverUpdates(set, file, models); err != nil {
+	if err := discoverUpdates(set, file, models, "ORMColumns"); err != nil {
 		t.Fatal(err)
 	}
 	if got := models[0].Updates[0].Writer; got != "ormColumnsThingEditUpdate__" {

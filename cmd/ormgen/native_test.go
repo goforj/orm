@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -51,19 +52,29 @@ func (User) TableName() string {return "users"}
 	if err != nil || !bytes.Contains(before, []byte("native.Bound[Team")) || bytes.Contains(before, []byte("gorm.io/")) {
 		t.Fatal(err, string(before))
 	}
+	if bytes.Contains(before, []byte("InsertColumns:")) || bytes.Contains(before, []byte("func(k int64)")) {
+		t.Fatal("redundant bindings for generated scalar keys", string(before))
+	}
 	if err := runSync(db, dir, false, syncOutput{check: true}); err != nil {
 		t.Fatal(err)
 	}
-	custom := append(src, []byte("func (Team) Query() {}\n")...)
-	if err := os.WriteFile(path, custom, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := syncModels(db, dir); err == nil {
-		t.Fatal("overlapping query method accepted")
-	}
-	for file, want := range map[string][]byte{generated: before, path: custom} {
-		if got, err := os.ReadFile(file); err != nil || !bytes.Equal(got, want) {
-			t.Fatal(file, err)
+	for _, tc := range []struct{ decl, conflict string }{
+		{"func (Team) Query() {}", "Team.Query"},
+		{"type UserEditUpdate struct{TeamID int64}; func (*UserEditUpdate) Assignments() {}", "Assignments"},
+		{"type UserEditUpdate struct{Assignments int64}", "Assignments"},
+		{"type Assignments struct{TeamID int64};type UserEditUpdate struct{*Assignments}", "Assignments"},
+	} {
+		custom := append(bytes.Clone(src), []byte(tc.decl+"\n")...)
+		if err := os.WriteFile(path, custom, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := syncModels(db, dir); err == nil || !strings.Contains(err.Error(), tc.conflict) {
+			t.Fatal(tc.decl, err)
+		}
+		for file, want := range map[string][]byte{generated: before, path: custom} {
+			if got, err := os.ReadFile(file); err != nil || !bytes.Equal(got, want) {
+				t.Fatal(file, err)
+			}
 		}
 	}
 }

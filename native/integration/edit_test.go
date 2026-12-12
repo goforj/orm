@@ -43,9 +43,8 @@ func TestRevision(t *testing.T) {
 	if n, err := q.WhereIDs([]int64{a.ID, b.ID}).Add(ctx, "version", 2); n != 2 || err != nil {
 		t.Fatal(n, err)
 	}
-	type edit = native.Edit[int64, catalog.Account]
-	one := edit{ID: a.ID, Change: catalog.AccountNameUpdate{Name: "same"}}
-	two := edit{ID: b.ID, Change: one.Change}
+	one := q.Edit(a.ID, catalog.AccountNameUpdate{Name: "same"})
+	two := q.Edit(b.ID, one.Change)
 	if _, err := q.UpdateEach(ctx, one, one); err == nil {
 		t.Fatal("duplicate")
 	}
@@ -303,5 +302,78 @@ func TestCheckedBinding(t *testing.T) {
 	}
 	if got, err := (catalog.Account{}).Query(db).ByID(ctx, r.ID); err != nil || got.TenantID != 1 || r.Tenant.calls != 1 {
 		t.Fatal(got, err, r)
+	}
+}
+
+// TestMissingChanges rejects nil interfaces and typed nil pointers without calling their methods.
+func TestMissingChanges(t *testing.T) {
+	_, db := catalogDB(t)
+	q := catalog.Account{}.Query(db)
+	ctx := t.Context()
+	a := catalog.Account{TenantID: 1, Name: "original"}
+	if err := q.Insert(ctx, &a); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []native.Change[catalog.Account]{nil, (*catalog.AccountNameUpdate)(nil)} {
+		if _, err := q.WhereID(a.ID).Update(ctx, change); err == nil {
+			t.Fatal("update")
+		}
+		if err := q.UpdateOne(ctx, a.ID, change); err == nil {
+			t.Fatal("single")
+		}
+		if err := q.CompareAndSwap(ctx, a.ID, "version", 0, change); err == nil {
+			t.Fatal("revision")
+		}
+		if n, err := q.UpdateEach(ctx, q.Edit(a.ID, catalog.AccountNameUpdate{}), q.Edit(2, change)); err == nil || n != 0 {
+			t.Fatal(n, err)
+		}
+	}
+	if got, err := q.ByID(ctx, a.ID); err != nil || got.Name != a.Name {
+		t.Fatal(got, err)
+	}
+}
+
+// TestWriteRouting requires one writer selection for a complete batch or pivot edit.
+func TestWriteRouting(t *testing.T) {
+	pool, db := catalogDB(t)
+	ctx := t.Context()
+	a := catalog.Account{TenantID: 1, Name: "first"}
+	if err := a.Query(db).Insert(ctx, &a); err != nil {
+		t.Fatal(err)
+	}
+	tag := catalog.Tag{ID: "blue", TenantID: 1}
+	if err := tag.Query(db).Insert(ctx, &tag); err != nil {
+		t.Fatal(err)
+	}
+	var routes []native.Route
+	blocked := errors.New("writer unavailable")
+	cfg := native.Config{Dialect: native.SQLite, Policy: tenantPolicy, Resolve: func(_ context.Context, r native.Route) (*sql.DB, error) {
+		routes = append(routes, r)
+		if r.Shard == "2" {
+			return nil, blocked
+		}
+		return pool, nil
+	}}
+	routed := native.Open(nil, cfg).Shard("1")
+	q := a.Query(routed)
+	if n, err := q.UpdateEach(ctx, q.Edit(a.ID, catalog.AccountNameUpdate{Name: "updated"})); n != 1 || err != nil {
+		t.Fatal(n, err)
+	}
+	if err := a.EditTags(routed).Attach(ctx, tag.ID); err != nil {
+		t.Fatal(err)
+	}
+	want := native.Route{Table: "accounts", Shard: "1", Write: true}
+	if !reflect.DeepEqual(routes, []native.Route{want, want}) {
+		t.Fatal(routes)
+	}
+	if _, err := a.Query(routed.Shard("2")).UpdateEach(ctx, q.Edit(a.ID, catalog.AccountNameUpdate{})); !errors.Is(err, blocked) {
+		t.Fatal(err)
+	}
+	if err := a.EditTags(routed.Shard("2")).Clear(ctx); !errors.Is(err, blocked) {
+		t.Fatal(err)
+	}
+	got, err := a.Query(db).WithTags().ByID(ctx, a.ID)
+	if err != nil || got.Name != "updated" || len(got.Tags) != 1 {
+		t.Fatal(got, err)
 	}
 }

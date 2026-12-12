@@ -55,7 +55,7 @@ return db.TransactionWith(ctx, &sql.TxOptions{
 
 ## Route before querying
 
-Use `native.Replicas(primary, readerA, readerB)` for round-robin reads. A graph resolves one pool. A transaction resolves one writer and holds a single connection. Use `Primary()` for read-after-write. An unavailable reader returns the error to the application. The runtime performs no failover or callback retry.
+Use `native.Replicas(primary, readerA, readerB)` for round-robin reads. A graph resolves one pool. A transaction resolves one writer and holds a single connection. `UpdateEach` routes by the model table. Pivot edits route by the parent table. An explicit `db.Transaction` starts without a model, so its resolver receives an empty table name. Use `Primary()` for read-after-write. An unavailable reader returns the error to the application. The runtime performs no failover or callback retry.
 
 ```go
 pools := map[string]native.Resolver{
@@ -125,7 +125,7 @@ func (m *Monitor) BeforeCreate(_ context.Context, _ native.DB) error {
 | Save of an existing key | BeforeSave, BeforeUpdate, AfterUpdate, AfterSave |
 | DeleteRecord | BeforeDelete, AfterDelete |
 | Model page | AfterFind after the cursor closes and children attach |
-| Update, DeleteWhere, Restore, counters and pivot set writes | Operation callbacks only |
+| Update, UpdateOne, UpdateByID, UpdateEach, CompareAndSwap, DeleteWhere, Restore, counters and pivot set writes | Operation callbacks only |
 | No-ID import and upsert | Operation callbacks, models with create or save callbacks rejected |
 
 Cursor iteration does not run AfterFind. Use model pages for that callback. Projections and joins are separate read shapes. A before hook may normalize a pending value. Re-entry into the same table and operation through the supplied hook session fails with `ErrRecursion`. An after hook can still veto the transaction. Use an outbox for external effects. Pending records are shallow copies, so pointer mutations outside the row cannot be rolled back.

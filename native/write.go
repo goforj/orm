@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -35,11 +36,29 @@ func (q Query[T]) writable(filtered bool) error {
 
 // Update accepts only mapped non-key fields.
 func (q Query[T]) Update(ctx context.Context, change Change[T]) (int64, error) {
-	cols, args := change.Assignments(nil)
-	if len(cols) == 0 || len(args) != len(cols) {
-		return 0, errors.New("invalid change")
+	cols, args, err := assignments(change)
+	if err != nil {
+		return 0, err
 	}
 	return q.modify(ctx, "update", cols, args)
+}
+
+// missingChange catches typed nil pointers before invoking a generated value receiver.
+func missingChange[T any](change Change[T]) bool {
+	v := reflect.ValueOf(change)
+	return change == nil || v.Kind() == reflect.Pointer && v.IsNil()
+}
+
+// assignments validates the shape before a malformed update can reach a hook.
+func assignments[T any](change Change[T]) ([]string, []any, error) {
+	if missingChange(change) {
+		return nil, nil, errors.New("missing change")
+	}
+	cols, args := change.Assignments(nil)
+	if len(cols) == 0 || len(args) != len(cols) {
+		return nil, nil, errors.New("invalid change")
+	}
+	return cols, args, nil
 }
 
 // Delete requires an explicit filter.
@@ -52,18 +71,47 @@ func (q Query[T]) Delete(ctx context.Context) (int64, error) {
 
 // modify passes affected counts to policy hooks before committing.
 func (q Query[T]) modify(ctx context.Context, op string, cols []string, values []any) (int64, error) {
+	return q.modifyChecked(ctx, op, cols, values, countRows)
+}
+
+type writeExpectation uint8
+
+const (
+	countRows writeExpectation = iota
+	requireRow
+	requireRevision
+)
+
+// modifyChecked resolves missing keys and conflicts before success hooks or commit.
+func (q Query[T]) modifyChecked(ctx context.Context, op string, cols []string, values []any, expect writeExpectation) (int64, error) {
 	if err := q.writable(true); err != nil {
 		return 0, err
 	}
+	// MySQL reports changed rows. Lock the match first so an unchanged value
+	// cannot be mistaken for a missing row or a concurrent insert.
+	lock := expect == requireRow && q.db.cfg.Dialect == MySQL
 	var n int64
-	err := q.db.run(ctx, q.model.Name, op, true, false, func(ctx context.Context, d DB, e *Event) error {
+	err := q.db.run(ctx, q.model.Name, op, true, lock && q.db.tx == nil, func(ctx context.Context, d DB, e *Event) error {
 		q, err := q.secure(ctx, d, true)
 		if err != nil {
 			return err
 		}
-		err = q.executeChange(ctx, d, e, op, cols, values)
+		if lock {
+			if err := q.lockRow(ctx, d); err != nil {
+				return err
+			}
+		}
+		if err := q.executeChange(ctx, d, e, op, cols, values); err != nil {
+			return err
+		}
 		n = e.Rows
-		return err
+		if expect == requireRevision && n != 1 {
+			return ErrConflict
+		}
+		if expect == requireRow && n == 0 && !lock {
+			return sql.ErrNoRows
+		}
+		return nil
 	})
 	if err != nil {
 		return 0, err

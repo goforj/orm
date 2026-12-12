@@ -14,6 +14,7 @@ type Bound[T any, K comparable, Q any] struct {
 }
 
 // Bind joins a generated model, its typed key and its relationship methods.
+// A nil parts function binds a scalar key directly.
 func Bind[T any, K comparable, Q any](db DB, m *Model[T], parts func(K) []any, wrap func(Bound[T, K, Q]) Q) Q {
 	return wrap(Bound[T, K, Q]{m.Query(db), wrap, parts})
 }
@@ -43,6 +44,16 @@ func (b Bound[T, K, Q]) WhereID(id K) Q { return b.next(b.byKey(id)) }
 func (b Bound[T, K, Q]) byKey(id K) Query[T] {
 	q := b.Query
 	keys := q.model.keys()
+	if b.parts == nil {
+		if len(keys) != 1 {
+			q.err = errors.New("incomplete key")
+			return q
+		}
+		if len(q.model.Keys) == 0 {
+			return q.add(predicate{column: keys[0], op: "= ?", args: cloneArgs([]any{id})})
+		}
+		return q.Where(keys[0]+" = ?", id)
+	}
 	values := b.parts(id)
 	if len(keys) != len(values) {
 		q.err = errors.New("incomplete key")

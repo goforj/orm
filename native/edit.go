@@ -2,7 +2,6 @@ package native
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"maps"
 	"reflect"
@@ -27,15 +26,22 @@ func (b Bound[T, K, Q]) CompareAndSwap(ctx context.Context, key K, column string
 	if !b.model.numeric(column) {
 		return errors.New("expected numeric revision")
 	}
-	cols, values := change.Assignments(nil)
-	if len(cols) == 0 || len(cols) != len(values) {
-		return errors.New("invalid change")
+	cols, values, err := assignments(change)
+	if err != nil {
+		return err
 	}
 	q := b.byKey(key).Where(column+" = ?", revision)
-	n, err := q.modify(ctx, "update", append(slices.Clip(cols), column), append(slices.Clip(values), increment(1)))
-	if err == nil && n != 1 {
-		return ErrConflict
+	_, err = q.modifyChecked(ctx, "update", append(slices.Clip(cols), column), append(slices.Clip(values), increment(1)), requireRevision)
+	return err
+}
+
+// UpdateOne applies a typed change to a visible key, returning sql.ErrNoRows if it is missing.
+func (b Bound[T, K, Q]) UpdateOne(ctx context.Context, id K, change Change[T]) error {
+	cols, values, err := assignments(change)
+	if err != nil {
+		return err
 	}
+	_, err = b.byKey(id).modifyChecked(ctx, "update", cols, values, requireRow)
 	return err
 }
 
@@ -43,6 +49,11 @@ func (b Bound[T, K, Q]) CompareAndSwap(ctx context.Context, key K, column string
 type Edit[K comparable, T any] struct {
 	ID     K
 	Change Change[T]
+}
+
+// Edit pairs a key and change for UpdateEach without repeating the query's type arguments.
+func (b Bound[T, K, Q]) Edit(id K, change Change[T]) Edit[K, T] {
+	return Edit[K, T]{ID: id, Change: change}
 }
 
 // UpdateEach applies distinct edits in caller order and rolls back the batch on error.
@@ -53,13 +64,13 @@ func (b Bound[T, K, Q]) UpdateEach(ctx context.Context, edits ...Edit[K, T]) (in
 	}
 	seen := make(map[K]bool, len(edits))
 	for _, e := range edits {
-		if seen[e.ID] || e.Change == nil {
+		if seen[e.ID] || missingChange(e.Change) {
 			return 0, errors.New("duplicate key or missing edit")
 		}
 		seen[e.ID] = true
 	}
 	var total int64
-	err := b.db.Transaction(ctx, func(tx DB) error {
+	err := b.db.writeTransaction(ctx, b.model.Name, func(tx DB) error {
 		b.db = tx
 		for _, e := range edits {
 			n, err := b.byKey(e.ID).Update(ctx, e.Change)
@@ -108,17 +119,6 @@ func (b Bound[T, K, Q]) UpdateByID(ctx context.Context, id K, values map[string]
 	for i, k := range cols {
 		args[i] = values[k]
 	}
-	q := b.byKey(id)
-	n, err := q.modify(ctx, "update", cols, args)
-	if err != nil || n > 0 {
-		return err
-	}
-	if q.db.cfg.Dialect == MySQL {
-		q.db = q.db.Primary()
-		ok, err := q.Exists(ctx)
-		if err != nil || ok {
-			return err
-		}
-	}
-	return sql.ErrNoRows
+	_, err := b.byKey(id).modifyChecked(ctx, "update", cols, args, requireRow)
+	return err
 }

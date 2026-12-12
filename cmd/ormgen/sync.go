@@ -502,7 +502,11 @@ func planPackage(db *gorm.DB, dir string, p *packageSource, known map[string]str
 		}
 	}
 	if queries {
-		if err := discoverUpdates(p.fset, p.file, models); err != nil {
+		method := "ORMColumns"
+		if native {
+			method = "Assignments"
+		}
+		if err := discoverUpdates(p.fset, p.file, models, method); err != nil {
 			return nil, err
 		}
 	}

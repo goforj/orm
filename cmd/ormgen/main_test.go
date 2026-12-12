@@ -161,7 +161,7 @@ func TestLifecycleMarker(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := discoverUpdates(set, update, models); err == nil || !strings.Contains(err.Error(), "not a writable field") {
+			if err := discoverUpdates(set, update, models, "ORMColumns"); err == nil || !strings.Contains(err.Error(), "not a writable field") {
 				t.Fatal(err)
 			}
 		}

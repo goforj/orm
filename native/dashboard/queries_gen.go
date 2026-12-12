@@ -10,8 +10,8 @@ type CheckQuery struct {
 }
 
 var ormMappingCheck = native.Model[Check]{Name: "checks",
-	Columns:       []string{"id", "monitor_id", "status"},
-	InsertColumns: []string{"monitor_id", "status"}, ID: func(m *Check) *int64 { return (*int64)(&m.ID) },
+	Columns: []string{"id", "monitor_id", "status"},
+	ID:      func(m *Check) *int64 { return (*int64)(&m.ID) },
 	Bind: func(m *Check, d []any) {
 		d[0] = &m.ID
 		d[1] = &m.MonitorID
@@ -24,7 +24,7 @@ var ormMappingCheck = native.Model[Check]{Name: "checks",
 
 // Query binds the model to a pool or caller transaction.
 func (Check) Query(db native.DB) CheckQuery {
-	return native.Bind(db, &ormMappingCheck, func(k int64) []any { return []any{k} }, func(q native.Bound[Check, int64, CheckQuery]) CheckQuery { return CheckQuery{q} })
+	return native.Bind(db, &ormMappingCheck, nil, func(q native.Bound[Check, int64, CheckQuery]) CheckQuery { return CheckQuery{q} })
 }
 
 // WithMonitor selects the related rows and their descendants.
@@ -58,8 +58,9 @@ type MonitorQuery struct {
 }
 
 var ormMappingMonitor = native.Model[Monitor]{Name: "monitors",
-	Columns:       []string{"id", "name", "enabled", "last_status", "owner_id"},
-	InsertColumns: []string{"name", "enabled", "last_status", "owner_id"}, Defaults: []string{"enabled", "last_status"}, ID: func(m *Monitor) *int64 { return (*int64)(&m.ID) },
+	Columns:  []string{"id", "name", "enabled", "last_status", "owner_id"},
+	Defaults: []string{"enabled", "last_status"},
+	ID:       func(m *Monitor) *int64 { return (*int64)(&m.ID) },
 	Bind: func(m *Monitor, d []any) {
 		d[0] = &m.ID
 		d[1] = &m.Name
@@ -76,7 +77,7 @@ var ormMappingMonitor = native.Model[Monitor]{Name: "monitors",
 
 // Query binds the model to a pool or caller transaction.
 func (Monitor) Query(db native.DB) MonitorQuery {
-	return native.Bind(db, &ormMappingMonitor, func(k int64) []any { return []any{k} }, func(q native.Bound[Monitor, int64, MonitorQuery]) MonitorQuery { return MonitorQuery{q} })
+	return native.Bind(db, &ormMappingMonitor, nil, func(q native.Bound[Monitor, int64, MonitorQuery]) MonitorQuery { return MonitorQuery{q} })
 }
 
 // Assignments preserves explicit zero values and optional groups.
@@ -86,22 +87,16 @@ func (v MonitorEditUpdate) Assignments(_ *Monitor) (cols []string, values []any)
 		values = append(values, v.LastStatus)
 	}
 	if v := v.Assignment; v != nil {
-		cols = append(cols, "owner_id")
-		values = append(values, v.OwnerID)
-		cols = append(cols, "enabled")
-		values = append(values, v.Enabled)
+		cols = append(cols, "owner_id", "enabled")
+		values = append(values, v.OwnerID, v.Enabled)
 	}
 	return
 }
 
 // Assignments preserves explicit zero values and optional groups.
 func (v MonitorMaintenanceUpdate) Assignments(_ *Monitor) (cols []string, values []any) {
-	cols = append(cols, "last_status")
-	values = append(values, v.MonitorStatusUpdate.LastStatus)
-	cols = append(cols, "enabled")
-	values = append(values, v.Enabled)
-	cols = append(cols, "owner_id")
-	values = append(values, v.OwnerID)
+	cols = append(cols, "last_status", "enabled", "owner_id")
+	values = append(values, v.MonitorStatusUpdate.LastStatus, v.Enabled, v.OwnerID)
 	return
 }
 
@@ -138,8 +133,8 @@ type NoteQuery struct {
 }
 
 var ormMappingNote = native.Model[Note]{Name: "notes",
-	Columns:       []string{"id", "owner_id", "owner_kind", "body"},
-	InsertColumns: []string{"owner_id", "owner_kind", "body"}, ID: func(m *Note) *int64 { return (*int64)(&m.ID) },
+	Columns: []string{"id", "owner_id", "owner_kind", "body"},
+	ID:      func(m *Note) *int64 { return (*int64)(&m.ID) },
 	Bind: func(m *Note, d []any) {
 		d[0] = &m.ID
 		d[1] = &m.OwnerID
@@ -154,7 +149,7 @@ var ormMappingNote = native.Model[Note]{Name: "notes",
 
 // Query binds the model to a pool or caller transaction.
 func (Note) Query(db native.DB) NoteQuery {
-	return native.Bind(db, &ormMappingNote, func(k int64) []any { return []any{k} }, func(q native.Bound[Note, int64, NoteQuery]) NoteQuery { return NoteQuery{q} })
+	return native.Bind(db, &ormMappingNote, nil, func(q native.Bound[Note, int64, NoteQuery]) NoteQuery { return NoteQuery{q} })
 }
 
 // WithCheck selects the related rows and their descendants.

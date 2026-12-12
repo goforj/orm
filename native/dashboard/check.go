@@ -32,11 +32,6 @@ func RecordCheck(ctx context.Context, db native.DB, monitorID int64, status stri
 		if err := check.Query(tx).Insert(ctx, &check); err != nil {
 			return err
 		}
-		n, err := (Monitor{}).Query(tx).WhereID(monitorID).Update(ctx, MonitorStatusUpdate{LastStatus: status})
-		if err == nil && n == 0 {
-			// MySQL can report zero when the parent already has this status.
-			_, err = (Monitor{}).Query(tx).ByID(ctx, monitorID)
-		}
-		return err
+		return Monitor{}.Query(tx).UpdateOne(ctx, monitorID, MonitorStatusUpdate{LastStatus: status})
 	})
 }

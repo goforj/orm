@@ -83,6 +83,23 @@ func TestCompetingWriters(t *testing.T) {
 			if err := q.UpdateByID(ctx, 2, map[string]any{"name": "missing"}); !errors.Is(err, sql.ErrNoRows) {
 				t.Fatal(err)
 			}
+			change := catalog.AccountNameUpdate{Name: "won"}
+			if err := q.UpdateOne(ctx, 1, change); err != nil {
+				t.Fatal("unchanged", err)
+			}
+			if err := q.Where("version = ?", 0).UpdateOne(ctx, 1, change); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatal("predicate", err)
+			}
+			if err := (catalog.Account{}).Query(db.Shard("2")).UpdateOne(ctx, 1, change); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatal("tenant", err)
+			}
+			checkWriteHooks(t, pool, dialect, table)
+			if err := q.UpdateOne(ctx, 1, catalog.AccountNameUpdate{}); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := q.ByID(ctx, 1); err != nil || got.Name != "" {
+				t.Fatal(got, err)
+			}
 			if _, err := q.WhereID(1).Add(ctx, "name", 1); err == nil {
 				t.Fatal("text increment")
 			}
@@ -92,6 +109,59 @@ func TestCompetingWriters(t *testing.T) {
 			if _, err := q.WhereID(1).DeleteWhere(ctx); err != nil {
 				t.Fatal(err)
 			}
+			if err := q.UpdateOne(ctx, 1, change); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatal("deleted", err)
+			}
 		})
+	}
+}
+
+// checkWriteHooks makes a before-hook's side effect visible if a failed write commits.
+func checkWriteHooks(t *testing.T, pool *sql.DB, dialect native.Dialect, table string) {
+	t.Helper()
+	var after, observed, routed int
+	cfg := native.Config{Dialect: dialect, Table: func(string, string) (string, error) { return table, nil }, Policy: tenantPolicy}
+	cfg.Resolve = func(_ context.Context, r native.Route) (*sql.DB, error) {
+		routed++
+		if !r.Write || r.Table != "accounts" {
+			return nil, errors.New("unexpected read or second route")
+		}
+		return pool, nil
+	}
+	cfg.Hooks.Before = func(ctx context.Context, tx native.DB, e native.Event) error {
+		if e.Operation != "update" {
+			return nil
+		}
+		_, err := (catalog.Account{}).Query(tx).WhereID(1).Delete(ctx)
+		return err
+	}
+	cfg.Hooks.After = func(_ context.Context, _ native.DB, e native.Event) error {
+		if e.Operation == "update" {
+			after++
+		}
+		return nil
+	}
+	cfg.Hooks.Observe = func(e native.Event, _ time.Duration, err error) {
+		if e.Operation == "update" && (errors.Is(err, sql.ErrNoRows) || errors.Is(err, native.ErrConflict)) {
+			observed++
+		}
+	}
+	q := catalog.Account{}.Query(native.Open(nil, cfg).Shard("1"))
+	ctx := t.Context()
+	if err := q.UpdateOne(ctx, 2, catalog.AccountNameUpdate{}); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal(err)
+	}
+	if err := q.UpdateByID(ctx, 2, map[string]any{"name": "missing"}); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal(err)
+	}
+	if err := q.CompareAndSwap(ctx, 1, "version", 0, catalog.AccountNameUpdate{}); !errors.Is(err, native.ErrConflict) {
+		t.Fatal(err)
+	}
+	if after != 0 || observed != 3 || routed != 3 {
+		t.Fatal(after, observed, routed)
+	}
+	var n int
+	if err := pool.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table+" WHERE deleted_at IS NULL").Scan(&n); err != nil || n != 1 {
+		t.Fatal(n, err)
 	}
 }

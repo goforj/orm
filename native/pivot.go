@@ -33,7 +33,7 @@ func Membership[P, J, C any, A, B comparable](db DB, parent *Model[P], join *Mod
 		if owner == zero {
 			return errors.New("unset owner key")
 		}
-		return db.Transaction(ctx, func(tx DB) error {
+		return db.writeTransaction(ctx, parent.Name, func(tx DB) error {
 			root := parent.Query(tx).Where(parent.keys()[0]+" = ?", owner)
 			if tx.cfg.Dialect != SQLite {
 				root = root.ForUpdate()

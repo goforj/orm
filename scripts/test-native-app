@@ -57,10 +57,13 @@ func TestDomains(t *testing.T) {
     ctx := t.Context()
     a := catalog.Account{Name:"demo",TenantID:1}
     if err := a.Query(db).Insert(ctx,&a); err != nil { t.Fatal(err) }
+    accounts := a.Query(db)
+    if err := accounts.UpdateOne(ctx,a.ID,catalog.AccountNameUpdate{}); err != nil { t.Fatal(err) }
+    if n,err := accounts.UpdateEach(ctx,accounts.Edit(a.ID,catalog.AccountNameUpdate{Name:"renamed"})); err != nil || n != 1 { t.Fatal(n,err) }
     e := audit.Event{AccountID:a.ID,Title:"created"}
     if err := e.Query(db).Insert(ctx,&e); err != nil { t.Fatal(err) }
     pairs, err := native.Join(ctx,a.Query(db),"id",e.Query(db),"account_id")
-    if err != nil || len(pairs)!=1 || !pairs[0].Right.Custom() || pairs[0].Left.ID != a.ID { t.Fatal(pairs,err) }
+    if err != nil || len(pairs)!=1 || !pairs[0].Right.Custom() || pairs[0].Left.ID != a.ID || pairs[0].Left.Name != "renamed" { t.Fatal(pairs,err) }
 }
 GO
 go mod tidy

@@ -127,14 +127,18 @@ type MonitorStatusUpdate struct{ LastStatus string }
 ```go
 m := dashboard.Monitor{Name: "edge"}
 err := monitors.InsertWithDefaults(ctx, &m, "enabled", "last_status")
-n, err := monitors.WhereID(m.ID).Update(ctx, dashboard.MonitorStatusUpdate{})
-n, err = monitors.WhereIDs(ids).Update(ctx, dashboard.MonitorEditUpdate{
+err = monitors.UpdateOne(ctx, m.ID, dashboard.MonitorStatusUpdate{})
+n, err := monitors.WhereIDs(ids).Update(ctx, dashboard.MonitorEditUpdate{
     Assignment: &dashboard.Assignment{Enabled: false, OwnerID: nil},
 })
 err = monitors.UpdateByID(ctx, m.ID, map[string]any{"name": "edge-2"})
 ```
 
-`Insert` includes explicit zero values. Only named defaulted columns may be omitted. Reload to see database defaults. `Save` inserts when the generated ID is unset and otherwise replaces mutable fields on an existing row. A missing row returns `sql.ErrNoRows`. Set writes need a caller predicate. MySQL reports changed rows by default, so zero affected rows can also mean an unchanged value.
+`Insert` includes explicit zero values. Only named defaulted columns may be omitted. Reload to see database defaults. `Save` inserts when the generated ID is unset and otherwise replaces mutable fields on an existing row. A missing row returns `sql.ErrNoRows`.
+
+Use `UpdateOne` for a typed change to one key. Use `UpdateByID` when you only know the column names at runtime. Both keep earlier filters and return `sql.ErrNoRows` for missing, filtered or hidden rows. An unchanged value succeeds. On MySQL these calls lock the matching row with `SELECT ... FOR UPDATE` inside the writer transaction because the driver normally counts only changed rows.
+
+For a set of rows, supply a predicate and call `Update`. It returns the driver count, which can be zero for unchanged values on MySQL.
 
 ```go
 accounts := catalog.Account{}.Query(db)
@@ -142,12 +146,14 @@ err := accounts.CompareAndSwap(ctx, id, "version", expected,
     catalog.AccountNameUpdate{Name: "renamed"})
 n, err := accounts.WhereIDs(ids).Add(ctx, "version", 1)
 n, err = accounts.UpdateEach(ctx,
-    native.Edit[int64, catalog.Account]{ID: a, Change: catalog.AccountNameUpdate{Name: "first"}},
-    native.Edit[int64, catalog.Account]{ID: b, Change: catalog.AccountNameUpdate{Name: "second"}},
+    accounts.Edit(a, catalog.AccountNameUpdate{Name: "first"}),
+    accounts.Edit(b, catalog.AccountNameUpdate{Name: "second"}),
 )
 ```
 
-A stale, missing or invisible revision returns `native.ErrConflict`. Distinct edits run in order inside one transaction. Duplicate keys fail before execution. `UpdateEach` returns the sum of affected counts. For pessimistic locks, use `ForUpdate` in a PostgreSQL or MySQL transaction. SQLite rejects that lock.
+A stale, missing or invisible revision returns `native.ErrConflict`. A failed revision check or missing key in a single-row update skips the success hook and rolls back database writes made by the before hook.
+
+`UpdateEach` applies distinct edits in order inside one transaction. Duplicate keys and nil changes fail before execution. A missing key contributes zero to the affected count. To require every key to exist, call `UpdateOne` for each key inside a transaction and return the first error. For pessimistic locks, use `ForUpdate` in a PostgreSQL or MySQL transaction. SQLite rejects that lock.
 
 ```go
 err := monitors.InsertMany(ctx, batch)

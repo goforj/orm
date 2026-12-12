@@ -162,6 +162,15 @@ func (d DB) conn() executor {
 
 var sequence atomic.Uint64
 
+// writeTransaction routes multi-step model writes by their root before opening a transaction.
+func (d DB) writeTransaction(ctx context.Context, table string, fn func(DB) error) error {
+	pinned, err := d.pin(ctx, table, true)
+	if err != nil {
+		return err
+	}
+	return pinned.Transaction(ctx, fn)
+}
+
 // Transaction isolates nested failures with savepoints and never retries caller code.
 func (d DB) Transaction(ctx context.Context, fn func(DB) error) error {
 	return d.TransactionWith(ctx, nil, fn)

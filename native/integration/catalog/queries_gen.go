@@ -10,9 +10,11 @@ type AccountQuery struct {
 }
 
 var ormMappingAccount = native.Model[Account]{Name: "accounts",
-	Columns:       []string{"id", "tenant_id", "name", "version", "deleted_at"},
-	InsertColumns: []string{"tenant_id", "name", "version", "deleted_at"}, Defaults: []string{"version"}, ID: func(m *Account) *int64 { return (*int64)(&m.ID) },
-	Deleted: "deleted_at", Bind: func(m *Account, d []any) {
+	Columns:  []string{"id", "tenant_id", "name", "version", "deleted_at"},
+	Defaults: []string{"version"},
+	ID:       func(m *Account) *int64 { return (*int64)(&m.ID) },
+	Deleted:  "deleted_at",
+	Bind: func(m *Account, d []any) {
 		d[0] = &m.ID
 		d[1] = &m.TenantID
 		d[2] = &m.Name
@@ -28,7 +30,7 @@ var ormMappingAccount = native.Model[Account]{Name: "accounts",
 
 // Query binds the model to a pool or caller transaction.
 func (Account) Query(db native.DB) AccountQuery {
-	return native.Bind(db, &ormMappingAccount, func(k int64) []any { return []any{k} }, func(q native.Bound[Account, int64, AccountQuery]) AccountQuery { return AccountQuery{q} })
+	return native.Bind(db, &ormMappingAccount, nil, func(q native.Bound[Account, int64, AccountQuery]) AccountQuery { return AccountQuery{q} })
 }
 
 // Assignments preserves explicit zero values and optional groups.
@@ -82,7 +84,8 @@ type MembershipQuery struct {
 
 var ormMappingMembership = native.Model[Membership]{Name: "memberships",
 	Columns:       []string{"account_id", "tag_id"},
-	InsertColumns: []string{"account_id", "tag_id"}, Keys: []string{"account_id", "tag_id"}, Bind: func(m *Membership, d []any) {
+	InsertColumns: []string{"account_id", "tag_id"},
+	Keys:          []string{"account_id", "tag_id"}, Bind: func(m *Membership, d []any) {
 		d[0] = &m.AccountID
 		d[1] = &m.TagID
 	},
@@ -104,8 +107,8 @@ type ProfileQuery struct {
 }
 
 var ormMappingProfile = native.Model[Profile]{Name: "profiles",
-	Columns:       []string{"id", "account_id", "tenant_id", "description"},
-	InsertColumns: []string{"account_id", "tenant_id", "description"}, ID: func(m *Profile) *int64 { return (*int64)(&m.ID) },
+	Columns: []string{"id", "account_id", "tenant_id", "description"},
+	ID:      func(m *Profile) *int64 { return (*int64)(&m.ID) },
 	Bind: func(m *Profile, d []any) {
 		d[0] = &m.ID
 		d[1] = &m.AccountID
@@ -120,7 +123,7 @@ var ormMappingProfile = native.Model[Profile]{Name: "profiles",
 
 // Query binds the model to a pool or caller transaction.
 func (Profile) Query(db native.DB) ProfileQuery {
-	return native.Bind(db, &ormMappingProfile, func(k int64) []any { return []any{k} }, func(q native.Bound[Profile, int64, ProfileQuery]) ProfileQuery { return ProfileQuery{q} })
+	return native.Bind(db, &ormMappingProfile, nil, func(q native.Bound[Profile, int64, ProfileQuery]) ProfileQuery { return ProfileQuery{q} })
 }
 
 // WithAccount selects the related rows and their descendants.
@@ -145,7 +148,8 @@ type TagQuery struct {
 
 var ormMappingTag = native.Model[Tag]{Name: "tags",
 	Columns:       []string{"id", "tenant_id", "label"},
-	InsertColumns: []string{"id", "tenant_id", "label"}, Bind: func(m *Tag, d []any) {
+	InsertColumns: []string{"id", "tenant_id", "label"},
+	Bind: func(m *Tag, d []any) {
 		d[0] = &m.ID
 		d[1] = &m.TenantID
 		d[2] = &m.Label
@@ -158,5 +162,5 @@ var ormMappingTag = native.Model[Tag]{Name: "tags",
 
 // Query binds the model to a pool or caller transaction.
 func (Tag) Query(db native.DB) TagQuery {
-	return native.Bind(db, &ormMappingTag, func(k string) []any { return []any{k} }, func(q native.Bound[Tag, string, TagQuery]) TagQuery { return TagQuery{q} })
+	return native.Bind(db, &ormMappingTag, nil, func(q native.Bound[Tag, string, TagQuery]) TagQuery { return TagQuery{q} })
 }

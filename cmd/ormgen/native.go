@@ -27,15 +27,17 @@ func renderNative(pkg string, models []model) ([]byte, error) {
 		}
 		fmt.Fprintf(&b, "// %sQuery keeps the model's named paths on a filtered query.\ntype %sQuery struct{native.Bound[%s,%s,%sQuery]}\n", n, n, n, m.Key, n)
 		emitNativeModel(&b, m)
-		fmt.Fprintf(&b, "// Query binds the model to a pool or caller transaction.\nfunc(%s)Query(db native.DB)%sQuery{return native.Bind(db,&ormMapping%s,func(k %s)[]any{return []any{", n, n, n, m.Key)
+		fmt.Fprintf(&b, "// Query binds the model to a pool or caller transaction.\nfunc(%s)Query(db native.DB)%sQuery{return native.Bind(db,&ormMapping%s,", n, n, n)
 		if len(m.KeyParts) == 0 {
-			b.WriteString("k")
+			b.WriteString("nil,")
 		} else {
+			fmt.Fprintf(&b, "func(k %s)[]any{return []any{", m.Key)
 			for _, part := range m.KeyParts {
 				fmt.Fprintf(&b, "k.%s,", part.Name)
 			}
+			b.WriteString("}},")
 		}
-		fmt.Fprintf(&b, "}},func(q native.Bound[%s,%s,%sQuery])%sQuery{return %sQuery{q}})}\n", n, m.Key, n, n, n)
+		fmt.Fprintf(&b, "func(q native.Bound[%s,%s,%sQuery])%sQuery{return %sQuery{q}})}\n", n, m.Key, n, n, n)
 		for _, u := range m.Updates {
 			fmt.Fprintf(&b, "// Assignments preserves explicit zero values and optional groups.\nfunc(v %s)Assignments(_ *%s)(cols []string,values []any){\n", u.Name, n)
 			emitAssignments(&b, u)
@@ -71,11 +73,14 @@ func emitNativeModel(b *bytes.Buffer, m model) {
 	for _, f := range fields {
 		fmt.Fprintf(b, "%q,", f.SQL)
 	}
-	b.WriteString("},\nInsertColumns:[]string{")
-	for _, f := range writes {
-		fmt.Fprintf(b, "%q,", f.SQL)
+	b.WriteString("},\n")
+	if !generated || len(writes) != len(fields)-1 {
+		b.WriteString("InsertColumns:[]string{")
+		for _, f := range writes {
+			fmt.Fprintf(b, "%q,", f.SQL)
+		}
+		b.WriteString("},\n")
 	}
-	b.WriteString("},")
 	var defaults []string
 	for _, f := range writes {
 		if f.Mapper == "DefaultField" {
@@ -83,7 +88,7 @@ func emitNativeModel(b *bytes.Buffer, m model) {
 		}
 	}
 	if len(defaults) > 0 {
-		fmt.Fprintf(b, "Defaults:[]string{%s},", strings.Join(defaults, ","))
+		fmt.Fprintf(b, "Defaults:[]string{%s},\n", strings.Join(defaults, ","))
 	}
 	if generated {
 		fmt.Fprintf(b, "ID:func(m *%s)*int64{return (*int64)(&m.ID)},\n", m.Name)
@@ -97,7 +102,7 @@ func emitNativeModel(b *bytes.Buffer, m model) {
 	}
 	for _, f := range fields {
 		if f.Mapper == "SoftDeleteField" {
-			fmt.Fprintf(b, "Deleted:%q,", f.SQL)
+			fmt.Fprintf(b, "Deleted:%q,\n", f.SQL)
 		}
 	}
 	fmt.Fprintf(b, "Bind:func(m *%s,d []any){", m.Name)
@@ -113,8 +118,13 @@ func emitNativeModel(b *bytes.Buffer, m model) {
 
 // emitAssignments descends only into explicitly selected embedded pointer groups.
 func emitAssignments(b *bytes.Buffer, u updateShape) {
-	for _, f := range u.Fields {
-		fmt.Fprintf(b, "cols=append(cols,%q);values=append(values,v.%s)\n", f.SQL, f.Selector)
+	if len(u.Fields) > 0 {
+		var columns, values []string
+		for _, f := range u.Fields {
+			columns = append(columns, fmt.Sprintf("%q", f.SQL))
+			values = append(values, "v."+f.Selector)
+		}
+		fmt.Fprintf(b, "cols=append(cols,%s)\nvalues=append(values,%s)\n", strings.Join(columns, ","), strings.Join(values, ","))
 	}
 	for _, child := range u.Optional {
 		fmt.Fprintf(b, "if v:=v.%s;v!=nil{\n", child.Name)
