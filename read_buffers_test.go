@@ -303,3 +303,33 @@ func TestScanRowsBlocks(t *testing.T) {
 		t.Fatal(last, len(result), err)
 	}
 }
+
+// TestRelatedCollation keeps Go owner keys distinct when SQL equality is case insensitive.
+func TestRelatedCollation(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := db.Exec("CREATE TABLE entries (id INTEGER PRIMARY KEY, owner TEXT COLLATE NOCASE)").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO entries VALUES (1,'east'),(2,'East')").Error; err != nil {
+		t.Fatal(err)
+	}
+	type entry struct {
+		ID    int64
+		Owner string
+	}
+	parent := Model(db, "owners", "name", func(name *string) *string { return name })
+	entries := Model(db, "entries", "id", func(r *entry) *int64 { return &r.ID })
+	owner := Field(entries, "owner", func(r *entry) *string { return &r.Owner })
+	groups, err := Related(t.Context(), []string{"east"}, parent.Primary(), owner)
+	if err != nil || len(groups["east"]) != 1 || groups["east"][0].ID != 1 || len(groups["East"]) != 1 || groups["East"][0].ID != 2 {
+		t.Fatal(groups, err)
+	}
+}
