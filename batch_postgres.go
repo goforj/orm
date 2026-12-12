@@ -44,11 +44,19 @@ func postgresInsertSQL(size, width int) string {
 		insert = "INSERT INTO ? (" + params + ") VALUES (" + params + ")"
 	}
 	var sql strings.Builder
-	// Estimate the SQL size from the two fragments repeated for each input.
-	const cte = "r%d AS (%s RETURNING ? AS generated_id)"
-	const selector = " SELECT %d, generated_id FROM r%d"
+	const cte = "r%d AS (%s RETURNING ?)"
+	const selector = "(TABLE r%d)"
+	const keys = " SELECT n - 1, id FROM unnest(ARRAY["
+	const ordinality = "]) WITH ORDINALITY AS keys(id, n) WHERE id IS NOT NULL"
+	// Short unions avoid the array setup cost. Larger unions spend more time planning each branch.
+	const small = 32
+	const branch = " SELECT %d, * FROM r%d"
 	const union = " UNION ALL "
-	sql.Grow(size * (len(insert) + len(cte+", "+selector+union)))
+	resultSize := len(keys+ordinality) + size*len(selector+",")
+	if size <= small {
+		resultSize = size * len(branch+union)
+	}
+	sql.Grow(size*(len(insert)+len(cte+", ")) + resultSize)
 	sql.WriteString("WITH ")
 	// Box the repeated fragment once for the variadic formatter.
 	var fragment any = insert
@@ -58,12 +66,24 @@ func postgresInsertSQL(size, width int) string {
 		}
 		fmt.Fprintf(&sql, cte, i, fragment)
 	}
+	if size <= small {
+		for i := range size {
+			if i > 0 {
+				sql.WriteString(union)
+			}
+			fmt.Fprintf(&sql, branch, i, i)
+		}
+		return sql.String()
+	}
+	// A suppressed INSERT yields NULL. Keep its position until after ordinality is assigned.
+	sql.WriteString(keys)
 	for i := range size {
 		if i > 0 {
-			sql.WriteString(union)
+			sql.WriteByte(',')
 		}
-		fmt.Fprintf(&sql, selector, i, i)
+		fmt.Fprintf(&sql, selector, i)
 	}
+	sql.WriteString(ordinality)
 	return sql.String()
 }
 
@@ -82,7 +102,16 @@ func (t Table[M, K]) insertPostgresChunk(tx *gorm.DB, rows []M, ids []K, columns
 		}
 		args = append(args, key)
 	}
-	result, err := tx.Raw(statement, args...).Rows()
+	// Reserve space before GORM expands identifiers and numbered parameters.
+	query := tx.Raw("")
+	extra := len(t.layout.name) + len(t.key.name) + 2
+	for _, column := range t.layout.cols {
+		extra += len(column.name) + 4
+	}
+	query.Statement.SQL.Grow(len(statement) + len(rows)*extra)
+	query.Statement.Vars = make([]any, 0, len(rows)*len(columns))
+	clause.Expr{SQL: statement, Vars: args}.Build(query.Statement)
+	result, err := query.Rows()
 	if err != nil {
 		return err
 	}
