@@ -364,12 +364,16 @@ func (q Query[T]) batch(ctx context.Context, rows []T) error {
 			return errors.New("batch requires unset keys")
 		}
 	}
-	return q.db.run(ctx, q.model.Name, "create", true, true, func(ctx context.Context, d DB, e *Event) error {
+	size := min(128, 900/width, len(rows))
+	// A plain InnoDB insert fails as one statement. PostgreSQL needs a savepoint
+	// after a statement error and SQLite triggers can silently skip a row.
+	// DB.run still encloses any before or after hooks in a transaction.
+	atomic := q.db.cfg.Dialect != MySQL || len(rows) > size
+	return q.db.run(ctx, q.model.Name, "create", true, atomic, func(ctx context.Context, d DB, e *Event) error {
 		q, err := q.secure(ctx, d, true)
 		if err != nil {
 			return err
 		}
-		size := min(128, 900/width, len(rows))
 		args := make([]any, size*width)
 		query := ""
 		for chunk := range slices.Chunk(rows, size) {

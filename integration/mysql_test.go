@@ -153,3 +153,55 @@ func TestMySQLBatchSettings(t *testing.T) {
 		}
 	}
 }
+
+// TestMySQLBatchBoundary checks that one statement needs no savepoint while hooks and multiple chunks remain atomic.
+func TestMySQLBatchBoundary(t *testing.T) {
+	pool, table := mysqlWriter(t, false, false)
+	ctx := t.Context()
+	tx, err := pool.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	cfg := mysqlConfig(table)
+	q := dashboard.Monitor{}.Query(orm.Open(pool, cfg).BindTx(tx))
+	saves := func() int {
+		var name string
+		var n int
+		if err := tx.QueryRowContext(ctx, "SHOW SESSION STATUS LIKE 'Com_savepoint'").Scan(&name, &n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	start := saves()
+	first := dashboard.Monitor{Name: "first"}
+	if err := q.InsertManyWithoutIDs(ctx, []dashboard.Monitor{first}); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.InsertManyWithoutIDs(ctx, []dashboard.Monitor{{Name: "second"}, first}); err == nil {
+		t.Fatal("duplicate")
+	}
+	if n := saves(); n != start {
+		t.Fatal("unnecessary savepoints", n-start)
+	}
+	many := make([]dashboard.Monitor, 129)
+	for i := range many {
+		many[i].Name = fmt.Sprintf("row%d", i)
+	}
+	many[128] = first
+	if err := q.InsertManyWithoutIDs(ctx, many); err == nil {
+		t.Fatal("duplicate across chunks")
+	}
+	veto := errors.New("veto")
+	cfg.Hooks.After = func(context.Context, orm.DB, orm.Event) error { return veto }
+	hooked := first.Query(orm.Open(pool, cfg).BindTx(tx))
+	if err := hooked.InsertManyWithoutIDs(ctx, many[:1]); !errors.Is(err, veto) {
+		t.Fatal(err)
+	}
+	if n := saves(); n != start+2 {
+		t.Fatal("expected savepoints for chunks and hooks", n-start)
+	}
+	if n, err := q.Count(ctx); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+}
