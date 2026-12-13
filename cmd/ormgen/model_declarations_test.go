@@ -107,9 +107,9 @@ func TestRelationshipImports(t *testing.T) {
 		imports, parameter string
 		native             bool
 	}{
-		{`legacy "github.com/goforj/orm/gorm";"github.com/goforj/orm"`, "legacy.Relationships", false},
-		{`core "github.com/goforj/orm";"github.com/goforj/orm/gorm"`, "core.Relationships", true},
-		{`. "github.com/goforj/orm"`, "Relationships", true},
+		{`legacy "goforj.dev/orm/gorm";"goforj.dev/orm"`, "legacy.Relationships", false},
+		{`core "goforj.dev/orm";"goforj.dev/orm/gorm"`, "core.Relationships", true},
+		{`. "goforj.dev/orm"`, "Relationships", true},
 	} {
 		fset := token.NewFileSet()
 		file, err := parser.ParseFile(fset, "monitor.go", "package uptime\nimport ("+tc.imports+")\nfunc (Monitor) Relationships(r "+tc.parameter+"){r.HasMany(Check{}.MonitorID)}", 0)

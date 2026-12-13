@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	"github.com/glebarez/sqlite"
-	"github.com/goforj/orm/gorm"
-	"github.com/goforj/orm/gorm/examples/dashboard/uptime"
+	"goforj.dev/orm/gorm"
+	"goforj.dev/orm/gorm/examples/dashboard/uptime"
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"

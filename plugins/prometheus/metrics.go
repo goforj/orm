@@ -5,8 +5,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/goforj/orm"
 	"github.com/prometheus/client_golang/prometheus"
+	"goforj.dev/orm"
 )
 
 // Register returns a duration histogram whose counts include failures.

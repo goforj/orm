@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/goforj/orm/gorm"
+	"goforj.dev/orm/gorm"
 	"gorm.io/gorm"
 )
 

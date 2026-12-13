@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/goforj/orm/integration/catalog"
-	"github.com/goforj/orm/integration/sqlc/reports"
+	"goforj.dev/orm/integration/catalog"
+	"goforj.dev/orm/integration/sqlc/reports"
 )
 
 // TestSharedTransaction verifies that the application owns commit and rollback for both clients.

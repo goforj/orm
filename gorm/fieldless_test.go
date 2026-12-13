@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/goforj/orm/gorm/examples/fieldless"
+	"goforj.dev/orm/gorm/examples/fieldless"
 	"gorm.io/gorm"
 )
 

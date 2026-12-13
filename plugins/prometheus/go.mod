@@ -1,10 +1,10 @@
-module github.com/goforj/orm/plugins/prometheus
+module goforj.dev/orm/plugins/prometheus
 
 go 1.25.0
 
 require (
-	github.com/goforj/orm v0.0.0
 	github.com/prometheus/client_golang v1.23.2
+	goforj.dev/orm v0.0.0
 )
 
 require (
@@ -20,4 +20,4 @@ require (
 	google.golang.org/protobuf v1.36.8 // indirect
 )
 
-replace github.com/goforj/orm => ../..
+replace goforj.dev/orm => ../..

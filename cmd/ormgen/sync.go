@@ -332,7 +332,7 @@ func readPackage(dir string) (*packageSource, error) {
 		pkg = p
 	}
 	p := &packageSource{fset: fset, name: pkg.Name, sites: map[string]modelSite{}, input: map[string][]byte{}, inlineFiles: map[string]bool{}}
-	var previewImport bool
+	var previousImport string
 	for path, f := range pkg.Files {
 		decls, err := modelDeclarations(fset, f)
 		if err != nil {
@@ -341,8 +341,8 @@ func readPackage(dir string) (*packageSource, error) {
 		for _, spec := range f.Imports {
 			path, _ := strconv.Unquote(spec.Path.Value)
 			switch path {
-			case ormImport + "/native":
-				previewImport = true
+			case ormImport + "/native", "github.com/goforj/orm/native", "github.com/goforj/orm", "github.com/goforj/orm/gorm":
+				previousImport = path
 			case compatImport, gormImport:
 				p.legacyImports = true
 			}
@@ -404,8 +404,11 @@ func readPackage(dir string) (*packageSource, error) {
 	if len(tables) == 0 && len(p.inlineFiles) == 0 {
 		return nil, nil
 	}
-	if previewImport {
-		return nil, fmt.Errorf("%s: replace %s/native with %s and update native. references to orm. before sync", dir, ormImport, ormImport)
+	if previousImport != "" {
+		if strings.HasSuffix(previousImport, "/native") {
+			return nil, fmt.Errorf("%s: replace %s with %s and update native. references to orm. before sync", dir, previousImport, ormImport)
+		}
+		return nil, fmt.Errorf("%s: update %s before sync. Use %s for database/sql or %s for GORM", dir, previousImport, ormImport, compatImport)
 	}
 	for _, d := range p.file.Decls {
 		gd, ok := d.(*ast.GenDecl)

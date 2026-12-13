@@ -55,7 +55,7 @@ func queryRegion(file *ast.File, loc *token.File, src []byte) (modelSite, bool, 
 	return site, found, nil
 }
 
-const compatImport = "github.com/goforj/orm/gorm"
+const compatImport = "goforj.dev/orm/gorm"
 const gormImport = "gorm.io/gorm"
 
 // importName resolves the two runtimes that share the package name orm.

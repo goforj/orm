@@ -1,7 +1,7 @@
 // Package dashboard owns monitors and their check histories.
 package dashboard
 
-import "github.com/goforj/orm"
+import "goforj.dev/orm"
 
 // Monitor describes an endpoint and its optional owner.
 type Monitor struct {

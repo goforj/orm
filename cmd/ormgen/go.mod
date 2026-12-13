@@ -1,4 +1,4 @@
-module github.com/goforj/orm/cmd/ormgen
+module goforj.dev/orm/cmd/ormgen
 
 go 1.25.0
 

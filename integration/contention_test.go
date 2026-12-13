@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
-	"github.com/goforj/orm"
-	"github.com/goforj/orm/integration/catalog"
-	"github.com/goforj/orm/plugins/dberrors"
+	"goforj.dev/orm"
+	"goforj.dev/orm/integration/catalog"
+	"goforj.dev/orm/plugins/dberrors"
 )
 
 // TestCompetingWriters exercises independent live connections and one winning revision.

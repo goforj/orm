@@ -6,7 +6,7 @@ import (
 
 	"example.com/ormdemo/internal/audit"
 	"example.com/ormdemo/internal/resources/database"
-	"github.com/goforj/orm"
+	"goforj.dev/orm"
 )
 
 // TestNativePool verifies a migrated package can reuse the framework's pool outside transactions.

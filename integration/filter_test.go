@@ -4,9 +4,9 @@ import (
 	"database/sql"
 	"testing"
 
-	"github.com/goforj/orm"
-	"github.com/goforj/orm/dashboard"
-	"github.com/goforj/orm/integration/catalog"
+	"goforj.dev/orm"
+	"goforj.dev/orm/dashboard"
+	"goforj.dev/orm/integration/catalog"
 )
 
 // TestEmptyExclusion preserves outer filters without treating an unrestricted OR as a write guard.

@@ -3,7 +3,7 @@ package fieldless
 
 import (
 	"context"
-	"github.com/goforj/orm/gorm"
+	"goforj.dev/orm/gorm"
 	"gorm.io/gorm"
 )
 

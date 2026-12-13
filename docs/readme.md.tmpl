@@ -2,7 +2,7 @@
 <h1 align="center">GoForj ORM</h1>
 <p align="center"><img src="../docs/assets/logo.png" alt="GoForj ORM" width="250"></p>
 
-Use `github.com/goforj/orm/gorm` for model queries on a GORM connection or transaction. The package name remains `orm`. For new applications using `database/sql`, see the [root package](../README.md).
+Use `goforj.dev/orm/gorm` for model queries on a GORM connection or transaction. The package name remains `orm`. For new applications using `database/sql`, see the [root package](../README.md).
 
 ## GORM quick start
 
@@ -620,7 +620,7 @@ Run the generator from the checkout against an app's migrated SQLite database:
 ORM_DATABASE=/path/to/app.db go -C ../cmd/ormgen run . sync -model-queries -dir /path/to/app
 ```
 
-For PostgreSQL or MySQL, set `ORM_DATABASE` to the DSN and pass `-driver postgres` or `-driver mysql` to both generator commands. Use `parseTime=true` in the MySQL DSN for timestamp fields. Each model package gets one `queries_gen.go`. Shared query execution lives in `github.com/goforj/orm/gorm`.
+For PostgreSQL or MySQL, set `ORM_DATABASE` to the DSN and pass `-driver postgres` or `-driver mysql` to both generator commands. Use `parseTime=true` in the MySQL DSN for timestamp fields. Each model package gets one `queries_gen.go`. Shared query execution lives in `goforj.dev/orm/gorm`.
 
 ### Check generated bindings in CI
 

@@ -2,7 +2,7 @@
 // ormgen: schema sync
 package dashboard
 
-import "github.com/goforj/orm"
+import "goforj.dev/orm"
 
 // CheckQuery builds queries for checks.
 type CheckQuery struct {

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/goforj/orm"
+	"goforj.dev/orm"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 )

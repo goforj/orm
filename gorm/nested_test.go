@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/goforj/orm/gorm/internal/testapp/models"
+	"goforj.dev/orm/gorm/internal/testapp/models"
 	"gorm.io/gorm"
 )
 

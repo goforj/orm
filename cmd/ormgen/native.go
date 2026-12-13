@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-const ormImport = "github.com/goforj/orm"
+const ormImport = "goforj.dev/orm"
 
 // renderNative shares schema validation with GORM while binding queries to the root SQL runtime.
 func renderNative(pkg string, models []model) ([]byte, error) {

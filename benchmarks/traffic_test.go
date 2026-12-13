@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/orm"
+	"goforj.dev/orm"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )

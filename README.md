@@ -1,7 +1,7 @@
 <h1 align="center">GoForj ORM</h1>
 <p align="center"><img src="docs/assets/logo.png" alt="GoForj ORM" width="250"></p>
 
-Import `github.com/goforj/orm` to query Go models through `database/sql`. Your application owns the pool and chooses the driver. The runtime uses only the Go standard library.
+Import `goforj.dev/orm` to query Go models through `database/sql`. Your application owns the pool and chooses the driver. The runtime uses only the Go standard library.
 
 With the [dashboard models](dashboard) and an open PostgreSQL pool, load monitors and their checks in batches.
 
@@ -29,8 +29,8 @@ Build the generator from this checkout. Both the generator and native applicatio
 repo=/path/to/orm
 bin=$(mktemp -d)
 go -C "$repo/cmd/ormgen" build -o "$bin/ormgen" .
-go mod edit -require=github.com/goforj/orm@v0.0.0 \
-  -replace="github.com/goforj/orm=$repo"
+go mod edit -require=goforj.dev/orm@v0.0.0 \
+  -replace="goforj.dev/orm=$repo"
 export ORM_DATABASE=/path/to/app.sqlite
 "$bin/ormgen" make:model -dir internal/uptime -table monitors
 "$bin/ormgen" make:model -dir internal/uptime -table checks
@@ -48,14 +48,15 @@ Run `sync -check` in CI against a database with your migrations applied. Models 
 
 ### Existing applications
 
-The root import changed before the first release. Choose the row that matches your current code. Update handwritten files first, then regenerate the bindings with the matching generator.
+The module path changed before the first release. Replace the prefix `github.com/goforj/orm` with `goforj.dev/orm` in application imports, module requirements, replacements and generator commands. Keep suffixes such as `/plugins/gormbridge`. Choose the row that matches your current code. Update handwritten files first, then regenerate the bindings with the matching generator.
 
 | Current code | Import and generation |
 |---|---|
-| GoForj queries on `*gorm.DB` | Change `github.com/goforj/orm` to `github.com/goforj/orm/gorm`. Keep `orm.` calls. Run `sync -model-queries` for query packages or `sync -store` for schema-generated stores. Rerun `go generate` for stores created with `-model`. |
-| Preview queries on `*sql.DB` | Replace `github.com/goforj/orm/native` with `github.com/goforj/orm` and `native.` with `orm.`. Move provider imports from `/native/plugins/` to `/plugins/`. Run `sync`. |
+| Native queries on `*sql.DB` | Import `goforj.dev/orm` and run `sync` to refresh generated imports. |
+| GoForj queries on `*gorm.DB` | Use `goforj.dev/orm/gorm` for the compatibility package. Keep `orm.` calls. Run `sync -model-queries` for query packages or `sync -store` for schema-generated stores. Rerun `go generate` for stores created with `-model`. |
+| Preview queries on `*sql.DB` | Replace `github.com/goforj/orm/native` with `goforj.dev/orm` and `native.` with `orm.`. Move provider imports from `/native/plugins/` to `/plugins/`. Run `sync`. |
 
-During local development, require and replace the compatibility module separately with `go mod edit -require=github.com/goforj/orm/gorm@v0.0.0 -replace="github.com/goforj/orm/gorm=$repo/gorm"`. Remove obsolete module pins and replacements after migrating their callers. Run `go mod tidy` and test the application. No schema or data change is required.
+During local development, require and replace the compatibility module separately with `go mod edit -require=goforj.dev/orm/gorm@v0.0.0 -replace="goforj.dev/orm/gorm=$repo/gorm"`. Remove obsolete module pins and replacements after migrating their callers. Run `go mod tidy` and test the application. No schema or data change is required.
 
 Plain `sync` remembers an existing generated backend. If your build discards generated files, pin the mode in the generation command. To switch a GORM package to SQL, preview `ormgen sync -native -diff -dir internal/uptime`, then repeat without `-diff`. Move callers, relationship declarations and hooks together. Pass an ORM session to `Query` and check for `sql.ErrNoRows`. Restore the package and its callers together to roll back.
 

@@ -33,7 +33,7 @@ The [integration test](integration/sqlc_test.go) checks both directions, tenant 
 
 ## Migrate one GORM operation
 
-Import `github.com/goforj/orm/plugins/gormbridge` in the application that still calls GORM. The bridge uses the application's driver. The root ORM module has no GORM dependency.
+Import `goforj.dev/orm/plugins/gormbridge` in the application that still calls GORM. The bridge uses the application's driver. The root ORM module has no GORM dependency.
 
 Keep the transaction in the existing service. Pass the transaction to `Borrow` before adding query conditions. Both writes below roll back if either fails.
 

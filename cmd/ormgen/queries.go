@@ -51,7 +51,7 @@ package {{.Package}}
 
 import (
  {{if .UsesTime}}"time"{{end}}
-	"github.com/goforj/orm/gorm"
+	"goforj.dev/orm/gorm"
 	"gorm.io/gorm"
 )
 

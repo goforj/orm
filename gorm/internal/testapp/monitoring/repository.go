@@ -4,7 +4,7 @@ package monitoring
 import (
 	"context"
 
-	"github.com/goforj/orm/gorm/internal/testapp/models"
+	"goforj.dev/orm/gorm/internal/testapp/models"
 )
 
 // Repository owns the workflow for recording failed probes.

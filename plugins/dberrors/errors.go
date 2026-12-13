@@ -5,7 +5,7 @@ import (
 	"errors"
 
 	"github.com/go-sql-driver/mysql"
-	"github.com/goforj/orm"
+	"goforj.dev/orm"
 )
 
 // Kind groups failures by the decision an application needs to make.

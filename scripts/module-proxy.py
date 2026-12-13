@@ -8,7 +8,7 @@ root = Path(__file__).resolve().parents[1]
 proxy = Path(sys.argv[1])
 for suffix in ("", "cmd/ormgen", "gorm", "plugins/dberrors", "plugins/gormbridge", "plugins/otel", "plugins/prometheus"):
     directory = root / suffix
-    module = "github.com/goforj/orm" + ("/" + suffix if suffix else "")
+    module = "goforj.dev/orm" + ("/" + suffix if suffix else "")
     manifest = (directory / "go.mod").read_text()
     if not manifest.startswith("module " + module + "\n"):
         raise SystemExit("unexpected module path in " + suffix)

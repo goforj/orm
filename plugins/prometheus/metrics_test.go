@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/orm"
 	"github.com/prometheus/client_golang/prometheus"
+	"goforj.dev/orm"
 )
 
 // TestRegistry verifies bounded labels and explicit duplicate registration errors.

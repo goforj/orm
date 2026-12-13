@@ -9,8 +9,8 @@ import (
 
 	_ "github.com/glebarez/go-sqlite"
 	_ "github.com/go-sql-driver/mysql"
-	"github.com/goforj/orm"
 	_ "github.com/jackc/pgx/v5/stdlib"
+	"goforj.dev/orm"
 )
 
 // TestRoundTrip checks that literal defaults and generated identities do not overwrite each other.

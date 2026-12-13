@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/goforj/orm/gorm"
+	"goforj.dev/orm/gorm"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
