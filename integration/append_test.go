@@ -81,6 +81,10 @@ func TestAppendOnly(t *testing.T) {
 	if n, err := q.Count(ctx); n != 2 || err != nil {
 		t.Fatal(n, err)
 	}
+	counts, err := q.GroupBy(orm.BindColumn[logEntry, *string](&m, 0)).Count(ctx)
+	if err != nil || len(counts) != 1 || counts[0].Key.Source != nil || counts[0].Count != 2 {
+		t.Fatal(counts, err)
+	}
 	if rows, err := q.OrderBy("message").All(ctx); !errors.Is(err, rejectEntry) || len(rows) != 0 {
 		t.Fatal(rows, err)
 	}

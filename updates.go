@@ -1,6 +1,9 @@
 package orm
 
-import "slices"
+import (
+	"context"
+	"slices"
+)
 
 // Assignment binds a single replacement to its model. It is a Change just like a generated update.
 type Assignment[T any] struct {
@@ -39,4 +42,38 @@ func (fields changes[T]) Assignments(_ *T) ([]string, []any) {
 		names[i], values[i] = field.name, field
 	}
 	return names, values
+}
+
+// Selection restricts a model update to an explicit set of columns.
+type Selection[T any] struct {
+	source  Query[T]
+	columns []string
+}
+
+// Select chooses the only fields Update may write, including their zero values.
+func (q Query[T]) Select(first column[T], more ...column[T]) Selection[T] {
+	return Selection[T]{q, q.columnNames(first, more)}
+}
+
+// Update takes values from the model in selection order. An omitted selected field writes its zero value.
+func (s Selection[T]) Update(ctx context.Context, row T) (int64, error) {
+	q := s.source
+	if err := q.writable(true); err != nil {
+		return 0, err
+	}
+	if q.model == nil || len(q.model.Columns) == 0 || q.model.Values == nil {
+		return 0, errColumn
+	}
+	fields := q.model.insertColumns()
+	values := make([]any, len(fields))
+	q.model.Values(&row, values)
+	args := make([]any, len(s.columns))
+	for i, name := range s.columns {
+		pos := slices.Index(fields, name)
+		if pos < 0 {
+			return 0, errColumn
+		}
+		args[i] = values[pos]
+	}
+	return q.modify(ctx, "update", s.columns, args)
 }

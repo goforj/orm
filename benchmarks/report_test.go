@@ -59,11 +59,34 @@ func BenchmarkGroupedReport(b *testing.B) {
 		Total     int64
 	}
 	for _, d := range databaseDialects() {
-		for _, api := range []string{"sql", "gorm", "native"} {
+		for _, api := range []string{"sql", "gorm", "native", "model"} {
 			b.Run(d.Name()+"/"+api, func(b *testing.B) {
 				tx := writeFixture(b, d)
 				db := nativeSession(tx)
 				ctx := b.Context()
+				if api == "model" {
+					read := func() ([]orm.Group[dashboard.Check], error) {
+						c := dashboard.Check{}.Columns()
+						return dashboard.Check{}.Query(db).Filter(c.Status.Eq("ok")).
+							GroupBy(c.MonitorID).HavingAtLeast(2).Limit(32).Count(ctx)
+					}
+					got, err := read()
+					if err != nil || len(got) != 32 {
+						b.Fatal(got, err)
+					}
+					for i, r := range got {
+						if r.Key.MonitorID != int64(i+1) || r.Count != checksPerMonitor {
+							b.Fatal(i, r)
+						}
+					}
+					b.ReportAllocs()
+					for b.Loop() {
+						if _, err := read(); err != nil {
+							b.Fatal(err)
+						}
+					}
+					return
+				}
 				text := "SELECT monitor_id,COUNT(*) FROM checks WHERE status=? GROUP BY monitor_id HAVING COUNT(*)>=? ORDER BY monitor_id LIMIT 32"
 				if d.Name() == "postgres" {
 					text = "SELECT monitor_id,COUNT(*) FROM checks WHERE status=$1 GROUP BY monitor_id HAVING COUNT(*)>=$2 ORDER BY monitor_id LIMIT 32"

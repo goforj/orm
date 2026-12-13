@@ -19,6 +19,9 @@ func invalidQueries(ctx context.Context, db orm.DB) {
 	q.Update(ctx, c.Status.Set("up"))                        // reject
 	orm.OnConflict(m.ID).Replace(c.Status)                   // reject
 	orm.InQuery(m.ID, dashboard.Check{}.Query(db), c.Status) // reject
+	q.Select(c.Status)                                       // reject
+	q.Select(m.Enabled).Update(ctx, dashboard.Check{})       // reject
+	q.GroupBy(c.MonitorID)                                   // reject
 	var r struct{ Total int64 }
 	orm.GroupBy(q, &r).Max(c.ID)      // reject
 	orm.GroupBy(q, &r).Count("Total") // reject

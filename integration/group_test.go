@@ -46,6 +46,24 @@ func TestGroupedReport(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(got, want) || len(events) != 1 || events[0].Rows != 2 || events[0].Operation != "aggregate" {
 				t.Fatal(got, err, events)
 			}
+			byStatus := q.GroupBy(c.Enabled, c.LastStatus)
+			ranked := byStatus.HavingAtLeast(2).OrderByCountDesc()
+			counts, err := ranked.Limit(1).Offset(1).Count(ctx)
+			if err != nil || len(counts) != 1 || counts[0].Count != 2 || !counts[0].Key.Enabled || counts[0].Key.LastStatus != "up" || counts[0].Key.ID != 0 || len(events) != 2 || events[1].Rows != 1 {
+				t.Fatal(counts, err, events)
+			}
+			all, err := byStatus.Count(ctx)
+			if err != nil || len(all) != 3 || all[0].Count != 1 || all[0].Key.Enabled {
+				t.Fatal(all, err)
+			}
+			top, err := q.GroupBy(c.LastStatus).OrderByCountDesc().Limit(1).Count(ctx)
+			if err != nil || len(top) != 1 || top[0].Count != 3 || top[0].Key.LastStatus != "up" {
+				t.Fatal(top, err)
+			}
+			none, err := ranked.HavingAtLeast(3).Count(ctx)
+			if err != nil || none == nil || len(none) != 0 {
+				t.Fatal(none, err)
+			}
 			page, err := groups.Limit(1).Offset(1).All(ctx)
 			if err != nil || !reflect.DeepEqual(page, want[1:]) {
 				t.Fatal(page, err)
@@ -82,6 +100,19 @@ func TestGroupedVisibility(t *testing.T) {
 	q := catalog.Account{}.Query(db)
 	var r latest
 	c := catalog.Account{}.Columns()
+	byTenant := q.GroupBy(c.TenantID)
+	counts, err := byTenant.Count(ctx)
+	if err != nil || len(counts) != 1 || counts[0].Key.TenantID != 1 || counts[0].Count != 2 {
+		t.Fatal(counts, err)
+	}
+	for _, invalid := range []orm.Groups[catalog.Account]{
+		{}, q.GroupBy(nil), q.GroupBy(c.ID, c.ID), q.GroupBy(c.Version, orm.Column[catalog.Account, int64]{}),
+		q.Limit(1).GroupBy(c.ID), byTenant.Limit(-1), byTenant.Offset(-1),
+	} {
+		if got, err := invalid.Count(ctx); err == nil || got != nil {
+			t.Fatal(got, err)
+		}
+	}
 	report := orm.GroupBy(q.Filter(c.Version.Gt(0)), &r).Max(c.Version).Having(orm.Gte(&r.Version, 1))
 	got, err := report.All(ctx)
 	if err != nil || !reflect.DeepEqual(got, []latest{{1, 2}}) {
@@ -155,5 +186,36 @@ func TestAmbiguousGroup(t *testing.T) {
 	c := catalog.Account{}.Columns()
 	if _, err := orm.GroupBy(q, &r).Max(c.ID).Min(c.Version).All(t.Context()); err == nil {
 		t.Fatal("ambiguous projection")
+	}
+}
+
+// TestGroupedBindings rejects selectors from a second binding even if both mappings name the same table.
+func TestGroupedBindings(t *testing.T) {
+	ctx := t.Context()
+	db := orm.Open(poolFor(t, orm.SQLite), orm.Config{Dialect: orm.SQLite})
+	type record struct {
+		ID   int64
+		Name string
+	}
+	model := orm.Model[record]{Name: "monitors", Columns: []string{"id", "name"}}
+	name := orm.BindColumn[record, string](&model, 1)
+	if _, err := model.Query(db).GroupBy(name).Count(ctx); err == nil {
+		t.Fatal("missing scan binding")
+	}
+	if _, err := model.Query(db).Where("id = ?", 1).Select(name).Update(ctx, record{}); err == nil {
+		t.Fatal("missing value binding")
+	}
+	model.Bind = func(r *record, d []any) { d[0], d[1] = &r.ID, &r.Name }
+	model.Values = func(r *record, d []any) { d[0] = r.Name }
+	other := model
+	if _, err := other.Query(db).GroupBy(name).Count(ctx); err == nil {
+		t.Fatal("foreign group binding")
+	}
+	if _, err := other.Query(db).Where("id = ?", 1).Select(name).Update(ctx, record{}); err == nil {
+		t.Fatal("foreign update binding")
+	}
+	model.Columns = []string{"id", "name desc"}
+	if _, err := model.Query(db).GroupBy(orm.BindColumn[record, string](&model, 1)).Count(ctx); err == nil {
+		t.Fatal("invalid group identifier")
 	}
 }

@@ -25,7 +25,7 @@ func TestUpdatesExplicitValues(t *testing.T) {
 			}
 			m := dashboard.Monitor{}.Columns()
 			ids := []int64{rows[0].ID, rows[1].ID}
-			if n, err := q.WhereIDs(ids).Update(t.Context(), dashboard.MonitorUpdate{Enabled: false, OwnerID: nil}); err != nil || n != 2 {
+			if n, err := q.WhereIDs(ids).Select(m.Enabled, m.OwnerID).Update(t.Context(), dashboard.Monitor{Enabled: false, OwnerID: nil}); err != nil || n != 2 {
 				t.Fatal(n, err)
 			}
 			for _, original := range rows {
@@ -71,12 +71,23 @@ func TestUpdatesGuardrails(t *testing.T) {
 	}
 	filtered := q.WhereID(row.ID)
 	m := row.Columns()
+	for _, selected := range []orm.Selection[dashboard.Monitor]{
+		{}, filtered.Select(nil), filtered.Select(m.ID), filtered.Select(m.Name, m.Name),
+		filtered.Select(m.Enabled, orm.Column[dashboard.Monitor, string]{}),
+	} {
+		if n, err := selected.Update(t.Context(), dashboard.Monitor{}); err == nil || n != 0 {
+			t.Fatal(n, err)
+		}
+	}
 	for _, changes := range [][]orm.Assignment[dashboard.Monitor]{nil, {{}}, {m.ID.Set(2)}, {m.Name.Set("a"), m.Name.Set("b")}, {m.LastStatus.Set("bad"), m.Name.Add(1)}, {m.Enabled.Add(1)}} {
 		if n, err := filtered.Update(t.Context(), orm.Changes(changes...)); err == nil || n != 0 {
 			t.Fatal(n, err)
 		}
 	}
 	for _, unsafe := range []dashboard.MonitorQuery{q, filtered.Limit(1), filtered.Offset(1), filtered.OrderBy("name"), filtered.ForUpdate(), filtered.WithChecks(), filtered.Where("missing = ?", 1)} {
+		if n, err := unsafe.Select(m.LastStatus).Update(t.Context(), dashboard.Monitor{}); err == nil || n != 0 {
+			t.Fatal(n, err)
+		}
 		if n, err := unsafe.Update(t.Context(), m.LastStatus.Set("bad")); err == nil || n != 0 {
 			t.Fatal(n, err)
 		}
@@ -100,6 +111,17 @@ func TestUpdatesVisibility(t *testing.T) {
 			t.Fatal("protected assignment accepted")
 		}
 	}
+	for _, selected := range []orm.Selection[catalog.Account]{q.WhereID(1).Select(m.TenantID), q.WhereID(1).Select(m.DeletedAt)} {
+		if _, err := selected.Update(t.Context(), catalog.Account{}); err == nil {
+			t.Fatal("protected selection accepted")
+		}
+	}
+	if n, err := q.WhereIDs([]int64{1, 2, 3}).Select(m.Version, m.Name).Update(t.Context(), catalog.Account{Name: "selected", ID: 9, TenantID: 2}); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	if got, err := q.ByID(t.Context(), 1); err != nil || got.Version != 0 || got.Name != "selected" || got.TenantID != 1 {
+		t.Fatal(got, err)
+	}
 	if _, err := q.OnlyDeleted().WhereID(3).Update(t.Context(), m.Name.Set("bad")); err == nil {
 		t.Fatal("deleted-only write accepted")
 	}
@@ -114,7 +136,7 @@ func TestUpdatesVisibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := q.ByID(t.Context(), 1)
-	if err != nil || got.Name != "updated" || got.Version != 4 || hidden != "hidden" || deleted != "deleted" {
+	if err != nil || got.Name != "updated" || got.Version != 2 || hidden != "hidden" || deleted != "deleted" {
 		t.Fatal(got, hidden, deleted, err)
 	}
 }
@@ -139,11 +161,14 @@ func TestUpdatesHookRollback(t *testing.T) {
 	if err := q.Insert(t.Context(), &row); err != nil {
 		t.Fatal(err)
 	}
+	if n, err := q.WhereID(row.ID).Select(row.Columns().LastStatus, row.Columns().Enabled).Update(t.Context(), dashboard.Monitor{LastStatus: "changed"}); n != 0 || !errors.Is(err, rejected) {
+		t.Fatal(n, err)
+	}
 	if n, err := q.WhereID(row.ID).Update(t.Context(), orm.Changes(row.Columns().Enabled.Set(false), row.Columns().LastStatus.Set("changed"))); n != 0 || !errors.Is(err, rejected) {
 		t.Fatal(n, err)
 	}
 	got, err := q.ByID(t.Context(), row.ID)
-	if err != nil || !got.Enabled || got.LastStatus != "up" || after != 1 {
+	if err != nil || !got.Enabled || got.LastStatus != "up" || after != 2 {
 		t.Fatal(got, after, err)
 	}
 }

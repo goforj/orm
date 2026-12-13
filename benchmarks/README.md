@@ -78,15 +78,19 @@ To include PostgreSQL in a temporary Docker container, use the repository's test
 ./scripts/test-postgres -run '^$' -bench BenchmarkDatabase -benchmem -benchtime=160x -count=9 -cpu=1 ./benchmarks
 ```
 
-### Grouped reports
+### Grouped reports and selected updates
 
 Run the same report with raw SQL, GORM, and the native ORM. Each query counts matching checks per monitor, filters the groups with `HAVING`, and returns the first 32 monitors in ID order. The benchmark verifies every count before timing the query and scan.
 
 ```sh
-go -C benchmarks test -run '^$' -bench '^BenchmarkGroupedReport$' -benchmem -count=6 -cpu=4 .
+go -C benchmarks test -run '^TestQueryShapes$' -bench '^Benchmark(GroupedReport|SelectedUpdate)$' -benchmem -count=6 -cpu=4 .
 ```
 
-The [benchmark](report_test.go) uses the same indexed fixture for all three clients. The reported time includes SQLite execution. Use `make bench-compare` to isolate changes to client overhead on the existing read, graph, and write paths.
+The [report benchmark](report_test.go) compares the native model query (`model`) and the custom projection (`native`) on the same indexed fixture. The model query stores a model-sized key per result. The projection stores only the two selected values.
+
+The [update benchmark](shapes_test.go) selects the same two fields in GoForj and GORM. Each iteration toggles the enabled flag on 32 monitors and clears their owner IDs. It checks the affected count on every write and reads the stored values after timing.
+
+The reported time includes SQLite execution. Use `make bench-compare` to isolate changes to client overhead on the existing read, graph, and write paths.
 
 ## Atomic ingestion and sparse edits
 

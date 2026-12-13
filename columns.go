@@ -69,3 +69,13 @@ func (r Replacement[T]) resolve(m *Model[T]) Conflict {
 
 // errColumn indicates a selector outside the current mapping.
 var errColumn = errors.New("expected a column from this model")
+
+// columnNames snapshots selectors before callers can reuse their argument buffers.
+func (q Query[T]) columnNames(first column[T], more []column[T]) []string {
+	names := make([]string, 1+len(more))
+	names[0] = columnName(q.model, first)
+	for i, c := range more {
+		names[i+1] = columnName(q.model, c)
+	}
+	return names
+}

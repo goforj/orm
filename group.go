@@ -82,11 +82,19 @@ type Grouped[R, T any] struct {
 // Use field addresses from the same report variable for aggregates, filters and ordering.
 // The report supplies field identities only. All scans go into new rows.
 func GroupBy[R, T any](source querySource[T], result *R) Grouped[R, T] {
-	q := source.queryHandle()
-	if q.err == nil && (result == nil || q.model == nil || q.order != "" || q.limit >= 0 || q.offset != 0 || q.lock || len(q.loads) != 0) {
-		q.err = errors.New("expected a report, measures and an unordered source without loads, locks or paging")
+	q := source.queryHandle().groupSource()
+	if q.err == nil && result == nil {
+		q.err = errors.New("expected a report destination")
 	}
 	return Grouped[R, T]{source: q, result: result}
+}
+
+// groupSource prevents row-level paging or locks from silently changing group semantics.
+func (q Query[T]) groupSource() Query[T] {
+	if q.err == nil && (q.model == nil || q.order != "" || q.limit >= 0 || q.offset != 0 || q.lock || len(q.loads) != 0) {
+		q.err = errors.New("expected a report, measures and an unordered source without loads, locks or paging")
+	}
+	return q
 }
 
 // comparison binds a condition to an aggregate field.
@@ -313,9 +321,20 @@ func (g Grouped[R, T]) All(ctx context.Context) ([]R, error) {
 	if q.model == nil || len(g.measures) == 0 {
 		return nil, errors.New("expected a group source and at least one measure")
 	}
+	return g.read(ctx, g.plan, func(row *R, indexes []int, dest []any) {
+		v := reflect.ValueOf(row).Elem()
+		for i, field := range indexes {
+			dest[i] = v.Field(field).Addr().Interface()
+		}
+	})
+}
+
+// read shares policy, routing, argument binding and cursor handling across result shapes.
+func (g Grouped[R, T]) read(ctx context.Context, plan func(DB) (groupPlan, error), bind func(*R, []int, []any)) ([]R, error) {
+	q := g.source
 	var out []R
 	err := q.db.run(ctx, q.model.Name, "aggregate", false, false, func(ctx context.Context, d DB, e *Event) error {
-		p, err := g.plan(d)
+		p, err := plan(d)
 		if err != nil {
 			return err
 		}
@@ -329,14 +348,11 @@ func (g Grouped[R, T]) All(ctx context.Context) ([]R, error) {
 		}
 		defer rows.Close()
 		out = make([]R, 0, min(256, max(0, q.limit)))
-		dest := make([]any, len(p.indexes))
+		dest := make([]any, len(p.expressions))
 		for rows.Next() {
 			var zero R
 			out = append(out, zero)
-			v := reflect.ValueOf(&out[len(out)-1]).Elem()
-			for i, field := range p.indexes {
-				dest[i] = v.Field(field).Addr().Interface()
-			}
+			bind(&out[len(out)-1], p.indexes, dest)
 			if err := rows.Scan(dest...); err != nil {
 				return err
 			}

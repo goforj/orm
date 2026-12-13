@@ -167,12 +167,6 @@ func (v MonitorStatusUpdate) Assignments(_ *Monitor) ([]string, []any) {
 		[]any{v.LastStatus}
 }
 
-// Assignments includes explicit zero values when updating Monitor.
-func (v MonitorUpdate) Assignments(_ *Monitor) ([]string, []any) {
-	return []string{"enabled", "owner_id"},
-		[]any{v.Enabled, v.OwnerID}
-}
-
 var ormPathMonitor_Checks = orm.Related(
 	&ormMappingCheck, "monitor_id",
 	func(p *Monitor) *int64 { return &p.ID },

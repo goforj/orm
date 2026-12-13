@@ -43,12 +43,6 @@ type Assignment struct {
 	Enabled bool
 }
 
-// MonitorUpdate assigns an owner and enabled state together, including nil and false.
-type MonitorUpdate struct {
-	Enabled bool
-	OwnerID *int64
-}
-
 // MonitorEditUpdate lets callers edit status, assignment or both in one statement.
 type MonitorEditUpdate struct {
 	*MonitorStatusUpdate

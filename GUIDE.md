@@ -220,27 +220,43 @@ Use `Exists("HasFailures")` for a boolean. For `Sum`, `Avg`, `Min` and `Max`, pa
 
 ### Group checks by monitor
 
-To rank all monitors by failures, filter the checks first. Applying the limit to a page of monitors before counting could exclude the monitor with the most failures. `GroupBy` groups by each exported result field that is not a measure. Here `MonitorID` selects `monitor_id`, and `Total` holds the count. `Having` and the sort methods refer to Go result fields.
+Use `failed.Count(ctx)` for one total or `failed.GroupBy(c.MonitorID).Count(ctx)` for a count per monitor. To rank monitors by failures, filter the checks first. Applying the limit to a page of monitors before counting could exclude the monitor with the most failures.
 
 ```go
-type FailureCount struct {
-	MonitorID int64
-	Total     int64
-}
-
-var r FailureCount
 c := dashboard.Check{}.Columns()
 failed := dashboard.Check{}.Query(db).Filter(c.Status.Eq("down"))
+rows, err := failed.GroupBy(c.MonitorID).
+	HavingAtLeast(2).
+	OrderByCountDesc().
+	Limit(32).
+	Count(ctx)
+```
+
+Each row holds the monitor ID in `row.Key.MonitorID` and the number of failures in `row.Count`. Ties sort by monitor ID. Only the grouping fields in `Key` are populated. Other fields keep their Go zero values.
+
+Pass several columns to count distinct combinations. For example, `checks.GroupBy(c.MonitorID, c.Status).Count(ctx)` returns one count for each monitor and status. By default, groups sort by the columns in the order you pass them.
+
+### Combine several measures
+
+Use a report struct when you need several measures or a different result type. The following query adds the highest failing check ID to each count. The ORM groups by the remaining field, `MonitorID`.
+
+```go
+type FailureSummary struct {
+	MonitorID int64
+	Total     int64
+	LastID    int64
+}
+
+var r FailureSummary
 rows, err := orm.GroupBy(failed, &r).
 	Count(&r.Total).
+	Max(orm.As(c.ID, &r.LastID)).
 	Having(orm.Gte(&r.Total, 2)).
 	Sort(orm.Desc(&r.Total), orm.Asc(&r.MonitorID)).
 	Limit(32).All(ctx)
 ```
 
-The database returns one row per qualifying monitor in one statement. Use addresses from the same variable throughout the query. The ORM checks that each destination belongs to the report. It scans each result into a new row and leaves `r` untouched.
-
-Use `failed.Count(ctx)` for one total. On a grouped query, `Count(&r.Total)` assigns the count to the report. For a distinct count, use `CountDistinct(c.Status, &r.Total)`. On a relationship path, `Count("Failures")` still names a field for `ProjectWith`.
+Use field addresses from the same variable throughout the query. The ORM scans each result into a new row and leaves `r` untouched. For a distinct count, use `CountDistinct(c.Status, &r.Total)`.
 
 `Sum`, `Avg`, `Min` and `Max` use the matching report field. For example, a report with `MonitorID` and `ID` can call `Max(c.ID)` to select the largest check ID for each monitor. If the result field is named `LastID`, use `Max(orm.As(c.ID, &r.LastID))`. Use pointers for nullable results. Mark application-only fields with `db:"-"`. See the [grouped report tests](integration/group_test.go).
 
@@ -313,7 +329,7 @@ Start with a generated model query. `Filter` and `Sort` take typed selectors. Ex
 | Selected fields, a distinct column, or aggregates per parent | `ProjectWith`, `DistinctValues`, `RelatedAggregate` | [Reports](integration/report_test.go) |
 | Equality joins on two filtered inputs | `Join`, `JoinAs`, `LeftJoinAs` | [Outer joins](integration/left_join_test.go) |
 | Insert, ignore duplicates, replace conflicts, or retrieve the stored row | `InsertMany`, `InsertOrIgnore`, `Upsert`, `UpsertReturning`, `FindOrCreate` | [Conflicts](integration/conflict_batch_test.go) |
-| Set zero values, increment counters, or edit different rows together | `Update`, `UpdateOne`, `UpdateEach`, `CompareAndSwap` | [Typed changes](integration/updates_test.go) |
+| Set zero values, increment counters, or edit different rows together | `Select`, `Update`, `UpdateOne`, `UpdateEach`, `CompareAndSwap` | [Typed changes](integration/updates_test.go) |
 | Row locks, savepoints, or a shared transaction | `ForUpdate`, `SkipLocked`, `NoWait`, nested `Transaction`, `BindTx` | [Sessions](SESSIONS.md) |
 
 For arbitrary join conditions, derived tables, multi-column DISTINCT, unions, window functions or dialect-specific clauses, use an application-owned statement. [The window report](benchmarks/shapes_test.go) combines a common table expression, tuple membership and a window function with a typed Go result. It uses explicit SQL. `DB.Raw` rejects sessions with a policy, table router, resolver or shard. For scoped SQL, supply the visibility predicates and choose the connection explicitly. [Sharing a transaction with sqlc](SESSIONS.md#share-a-transaction-with-sqlc) shows how.
@@ -379,24 +395,22 @@ Use `UpdateOne` for a typed change to one key. It keeps earlier filters and retu
 
 Use `WhereIDs` with a slice of IDs or generated compound keys. Each compound key matches one complete pair. An empty ID list matches no rows. An empty `WhereNotIn` list leaves the query unchanged, so it cannot authorize a bulk update or delete by itself. In an `OR` group, an empty exclusion makes the whole group true. Other filters and the application's visibility policy still apply.
 
-Use `Update` with a struct that lists exactly the fields this operation writes. In [monitor.go](dashboard/monitor.go), the application defines the change beside its model. Run `ormgen sync -native` to generate the binding.
+To disable the selected monitors and clear their owners, choose the columns with `Select` and pass a regular model to `Update`.
 
 ```go
-type MonitorUpdate struct {
-	Enabled bool
-	OwnerID *int64
-}
-```
-
-This query disables the selected monitors and clears their owners in one statement. It leaves their names and statuses untouched. Every field in the change struct is written, including zero values. Use a smaller change struct when you need to omit a field.
-
-```go
+m := dashboard.Monitor{}.Columns()
 monitors := dashboard.Monitor{}.Query(db)
-n, err := monitors.WhereIDs(ids).Update(ctx, dashboard.MonitorUpdate{
-	Enabled: false,
-	OwnerID: nil,
-})
+n, err := monitors.WhereIDs(ids).
+	Select(m.Enabled, m.OwnerID).
+	Update(ctx, dashboard.Monitor{
+		Enabled: false,
+		OwnerID: nil,
+	})
 ```
+
+The database writes `false` and SQL `NULL` in one statement. Names and statuses stay intact. If you omit a selected field from the literal, Go supplies its zero value and the ORM writes it. Leave a column out of `Select` to preserve its stored value.
+
+For an operation you reuse across queries, you can still define a change struct beside the model and run `ormgen sync -native`. See [MonitorStatusUpdate](dashboard/monitor.go).
 
 For one field, pass a single assignment to `Update`. Use `orm.Changes` when the set of fields varies at runtime or you want to combine assignments with an atomic increment.
 

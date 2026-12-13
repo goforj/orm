@@ -40,6 +40,16 @@ func TestQueryShapes(t *testing.T) {
 				t.Fatal(got, want, err)
 			}
 
+			ranked, err := failed.GroupBy(c.MonitorID).HavingAtLeast(2).OrderByCountDesc().Limit(3).Count(ctx)
+			if err != nil || len(ranked) != len(want) {
+				t.Fatal(ranked, err)
+			}
+			for i, row := range ranked {
+				if row.Key.MonitorID != want[i].MonitorID || row.Count != want[i].Total {
+					t.Fatal(row, want[i])
+				}
+			}
+
 			// Each branch starts from the unmodified query. The common predicates apply to both.
 			var ids []int64
 			sub := tx.Table("checks").Select("monitor_id").Where("status = ?", "down")
@@ -159,6 +169,45 @@ func BenchmarkTypedWorkloads(b *testing.B) {
 					}
 				})
 			}
+		}
+	}
+}
+
+// BenchmarkSelectedUpdate changes the same 32 rows on every iteration, including on MySQL.
+func BenchmarkSelectedUpdate(b *testing.B) {
+	for _, d := range databaseDialects() {
+		for _, api := range []string{"native", "gorm"} {
+			b.Run(d.Name()+"/"+api, func(b *testing.B) {
+				tx := writeFixture(b, d)
+				ctx, db := b.Context(), nativeSession(tx)
+				ids := make([]int64, 32)
+				for i := range ids {
+					ids[i] = int64(i + 1)
+				}
+				enabled := true
+				b.ReportAllocs()
+				for b.Loop() {
+					enabled = !enabled
+					var n int64
+					var err error
+					if api == "native" {
+						m := dashboard.Monitor{}.Columns()
+						n, err = dashboard.Monitor{}.Query(db).WhereIDs(ids).
+							Select(m.Enabled, m.OwnerID).Update(ctx, dashboard.Monitor{Enabled: enabled, OwnerID: nil})
+					} else {
+						result := tx.WithContext(ctx).Where("id IN ?", ids).Select("enabled", "owner_id").
+							Updates(monitor{Enabled: enabled, OwnerID: nil})
+						n, err = result.RowsAffected, result.Error
+					}
+					if err != nil || n != int64(len(ids)) {
+						b.Fatal(n, err)
+					}
+				}
+				var matched int
+				if err := tx.Table("monitors").Select("COUNT(*)").Where("id IN ? AND enabled = ? AND owner_id IS NULL", ids, enabled).Row().Scan(&matched); err != nil || matched != len(ids) {
+					b.Fatal(matched, err)
+				}
+			})
 		}
 	}
 }

@@ -60,7 +60,7 @@ test "$(sqlite3 "$ORM_DATABASE" "SELECT count(*) FROM monitors WHERE last_status
 
 # Check each marked expression so a missing import cannot make the negative test pass.
 cp "$root/testdata/nativeapp/invalid.go.txt" invalid_test.go
-if go test -run '^$' . > "$tmp/invalid.log" 2>&1; then
+if go test -gcflags=-e -run '^$' . > "$tmp/invalid.log" 2>&1; then
     echo 'invalid queries compiled' >&2
     exit 1
 fi
