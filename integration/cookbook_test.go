@@ -242,7 +242,7 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	// readme:begin inner
 	type Service struct{ Name string }
 	type Failure struct{ Status string }
-	pairs, err := orm.JoinAs[Service, Failure](ctx, active, "id", failed, "monitor_id")
+	pairs, err := orm.InnerJoinAs[Service, Failure](ctx, active, m.ID, failed, c.MonitorID)
 	// readme:end inner
 	if err != nil || len(pairs) != 2 || pairs[0].Left.Name != "Checkout" || pairs[0].Right.Status != "down" {
 		t.Fatalf("inner failed, error %v", err)
@@ -489,8 +489,8 @@ func cookbookWrites(t *testing.T, dialect orm.Dialect) {
 	}
 
 	// readme:begin findcreate
-	service, err := monitors.FindOrCreate(ctx,
-		dashboard.Monitor{Name: "Checkout", Enabled: false}, "name")
+	service, err := monitors.OnConflict(m.Name).FindOrCreate(ctx,
+		dashboard.Monitor{Name: "Checkout", Enabled: false})
 	// readme:end findcreate
 	if err != nil || service.ID != ids[0] || !service.Enabled {
 		t.Fatalf("findcreate failed, error %v", err)
@@ -498,7 +498,7 @@ func cookbookWrites(t *testing.T, dialect orm.Dialect) {
 
 	// readme:begin ignore
 	incoming := []dashboard.Monitor{{Name: "Checkout"}, {Name: "Worker"}}
-	err = monitors.InsertOrIgnore(ctx, incoming, "name")
+	err = monitors.OnConflict(m.Name).InsertOrIgnore(ctx, incoming)
 	// readme:end ignore
 	if err != nil {
 		t.Fatalf("ignore failed, error %v", err)

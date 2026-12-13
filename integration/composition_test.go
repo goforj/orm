@@ -194,3 +194,58 @@ func TestRoutedComposition(t *testing.T) {
 		t.Fatal(routes, events)
 	}
 }
+
+// TestScopedGraphMatrix checks that neither parent nor child paging consumes a hidden row.
+func TestScopedGraphMatrix(t *testing.T) {
+	pool, db := catalogDB(t)
+	for _, stmt := range []string{
+		"INSERT INTO accounts VALUES (1,2,'foreign',1,NULL),(2,1,'old',1,'2026-01-01'),(3,1,'first',1,NULL),(4,1,'second',1,NULL)",
+		"INSERT INTO tags VALUES ('a',2,'visible'),('b',1,'other'),('c',1,'visible'),('d',1,'visible')",
+		"INSERT INTO memberships VALUES (1,'c'),(2,'c'),(3,'a'),(3,'b'),(3,'c'),(3,'d'),(4,'a'),(4,'d')",
+	} {
+		if _, err := pool.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, tag := catalog.Account{}.Columns(), catalog.Tag{}.Columns()
+	for mask := 0; mask < 16; mask++ {
+		deleted, page, filter, limit := mask&1 != 0, mask&2 != 0, mask&4 != 0, mask&8 != 0
+		q := catalog.Account{}.Query(db)
+		ids := []int64{3, 4}
+		if deleted {
+			q = q.OnlyDeleted()
+			ids = []int64{2}
+		}
+		if page {
+			q = q.Limit(1)
+			ids = ids[:1]
+		}
+		path := catalog.Account{}.WithTags().Sort(tag.ID.Asc())
+		if filter {
+			path = path.Filter(tag.Label.Eq("visible"))
+		}
+		if limit {
+			path = path.Limit(1)
+		}
+		rows, err := q.With(path).Sort(a.ID.Asc()).All(t.Context())
+		if err != nil || len(rows) != len(ids) {
+			t.Fatalf("case %04b returned %v, error %v", mask, rows, err)
+		}
+		for i, row := range rows {
+			want := map[int64]string{2: "c", 3: "bcd", 4: "d"}[ids[i]]
+			if filter && ids[i] == 3 {
+				want = "cd"
+			}
+			if limit {
+				want = want[:1]
+			}
+			var got string
+			for _, child := range row.Tags {
+				got += child.ID
+			}
+			if row.ID != ids[i] || got != want {
+				t.Fatalf("case %04b got owner %d with %s, want %d with %s", mask, row.ID, got, ids[i], want)
+			}
+		}
+	}
+}

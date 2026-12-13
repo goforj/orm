@@ -1,4 +1,5 @@
 """Flag changes to the traditional GORM API that need a migration guide review."""
+import csv
 import json
 from pathlib import Path
 import re
@@ -27,3 +28,8 @@ for line in guide.splitlines():
 
 if not methods or methods != listed:
     raise SystemExit(f"Review GORM query methods. Missing {sorted(methods - listed)}, stale {sorted(listed - methods)}")
+
+with (root / "docs/capabilities.csv").open(newline="") as inventory:
+    classified = {name for row in csv.DictReader(inventory) for name in row["gorm"].split()}
+if classified != methods:
+    raise SystemExit(f"Review capability mapping. Missing {sorted(methods - classified)}, stale {sorted(classified - methods)}")

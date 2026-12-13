@@ -279,9 +279,197 @@ func TestQuerySemantics(t *testing.T) {
 			if err := tx.Table("monitors").Distinct("owner_id").Count(&distinct).Error; err != nil {
 				t.Fatal(err)
 			}
-			owners, err := orm.DistinctValues[int64](ctx, q.Filter(m.OwnerID.IsNotNull()), "owner_id")
+			type totals struct{ Owners int64 }
+			var r totals
+			report, err := orm.GroupBy(q, &r).CountDistinct(m.OwnerID, &r.Owners).All(ctx)
+			if err != nil || len(report) != 1 || report[0].Owners != distinct {
+				t.Fatal(report, distinct, err)
+			}
+			owners, err := m.OwnerID.From(q.Filter(m.OwnerID.IsNotNull())).Distinct(ctx)
 			if err != nil || int64(len(owners)) != distinct || distinct != seedRows-4 {
 				t.Fatal(distinct, len(owners), err)
+			}
+		})
+	}
+}
+
+// TestJoinVisibility checks multiplicity and unmatched parents against a filtered GORM join.
+func TestJoinVisibility(t *testing.T) {
+	for _, d := range databaseDialects() {
+		t.Run(d.Name(), func(t *testing.T) {
+			tx := writeFixture(t, d)
+			ctx, db := t.Context(), nativeSession(tx)
+			if err := tx.Exec("UPDATE checks SET status = 'down' WHERE monitor_id = 1").Error; err != nil {
+				t.Fatal(err)
+			}
+			type parent struct{ ID int64 }
+			type match struct{ MonitorID *int64 }
+			m, c := dashboard.Monitor{}.Columns(), dashboard.Check{}.Columns()
+			left := dashboard.Monitor{}.Query(db).Filter(m.ID.In(1, 2))
+			right := dashboard.Check{}.Query(db).Filter(c.Status.Eq("down"))
+			for _, kind := range []string{"INNER", "LEFT"} {
+				var want []int64
+				err := tx.Table("monitors").Joins(kind+" JOIN checks ON checks.monitor_id = monitors.id AND checks.status = ?", "down").
+					Where("monitors.id IN ?", []int64{1, 2}).Order("monitors.id").Pluck("monitors.id", &want).Error
+				if err != nil {
+					t.Fatal(err)
+				}
+				var rows []orm.Joined[parent, match]
+				if kind == "LEFT" {
+					rows, err = orm.LeftJoinAs[parent, match](ctx, left, m.ID, right, c.MonitorID)
+				} else {
+					rows, err = orm.InnerJoinAs[parent, match](ctx, left, m.ID, right, c.MonitorID)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got []int64
+				for _, row := range rows {
+					if row.Left.ID == 2 && row.Right.MonitorID != nil || row.Left.ID == 1 && (row.Right.MonitorID == nil || *row.Right.MonitorID != 1) {
+						t.Fatal(row)
+					}
+					got = append(got, row.Left.ID)
+				}
+				slices.Sort(got)
+				expected := []int64{1, 1, 1}
+				if kind == "LEFT" {
+					expected = append(expected, 2)
+				}
+				if !slices.Equal(got, expected) || !slices.Equal(got, want) {
+					t.Fatal(kind, got, want)
+				}
+			}
+		})
+	}
+}
+
+// TestColumnReads compares projected values and page boundaries inside the same transaction.
+func TestColumnReads(t *testing.T) {
+	for _, d := range databaseDialects() {
+		t.Run(d.Name(), func(t *testing.T) {
+			tx := writeFixture(t, d)
+			ctx := t.Context()
+			if err := tx.Exec("UPDATE monitors SET name='edge' WHERE id IN (2,4)").Error; err != nil {
+				t.Fatal(err)
+			}
+			m := dashboard.Monitor{}.Columns()
+			q := dashboard.Monitor{}.Query(nativeSession(tx)).Filter(m.ID.Between(1, 4))
+			base := tx.Model(&monitor{}).Where("id BETWEEN ? AND ?", 1, 4).Session(&gorm.Session{})
+			var names []string
+			if err := base.Order("id").Pluck("name", &names).Error; err != nil {
+				t.Fatal(err)
+			}
+			got, err := m.Name.From(q.Sort(m.ID.Asc())).All(ctx)
+			if err != nil || !slices.Equal(got, names) || !slices.Equal(names, []string{"seed", "edge", "seed", "edge"}) {
+				t.Fatal(got, names, err)
+			}
+			var unique []string
+			if err := base.Distinct("name").Order("name").Pluck("name", &unique).Error; err != nil {
+				t.Fatal(err)
+			}
+			distinct, err := m.Name.From(q.Sort(m.Name.Asc())).Distinct(ctx)
+			if err != nil || !slices.Equal(distinct, unique) || len(unique) != 2 {
+				t.Fatal(distinct, unique, err)
+			}
+			var total int64
+			if err := base.Count(&total).Error; err != nil {
+				t.Fatal(err)
+			}
+			count, err := q.Count(ctx)
+			if err != nil || count != 4 || count != total {
+				t.Fatal(count, total, err)
+			}
+			var page []monitor
+			if err := base.Order("id DESC").Offset(1).Limit(2).Preload("Checks", "status = ?", "ok").Find(&page).Error; err != nil {
+				t.Fatal(err)
+			}
+			c := dashboard.Check{}.Columns()
+			path := dashboard.Monitor{}.WithChecks().Filter(c.Status.Eq("ok"))
+			rows, n, err := q.With(path).Sort(m.ID.Desc()).Offset(1).Limit(2).AllWithCount(ctx)
+			if err != nil || n != total || len(rows) != 2 || len(page) != 2 {
+				t.Fatal(rows, page, n, err)
+			}
+			for i, row := range rows {
+				if row.ID != int64(3-i) || row.ID != page[i].ID || len(row.Checks) != checksPerMonitor || len(page[i].Checks) != len(row.Checks) {
+					t.Fatal(row, page[i])
+				}
+			}
+			var one monitor
+			if err := base.Where("id = ?", 2).Take(&one).Error; err != nil {
+				t.Fatal(err)
+			}
+			byID, err := q.ByID(ctx, 2)
+			if err != nil || byID.ID != one.ID || byID.Name != one.Name || one.Name != "edge" {
+				t.Fatal(byID, one, err)
+			}
+			name, err := m.Name.From(q.WhereID(2)).First(ctx)
+			if err != nil || name != one.Name {
+				t.Fatal(name, err)
+			}
+			var maxID int64
+			if err := base.Select("MAX(id)").Scan(&maxID).Error; err != nil {
+				t.Fatal(err)
+			}
+			maximum, err := m.ID.From(q).Max(ctx)
+			if err != nil || maximum == nil || *maximum != maxID || maxID != 4 {
+				t.Fatal(maximum, maxID, err)
+			}
+		})
+	}
+}
+
+// TestWriteParity uses disjoint generated keys and checks stored values after each operation.
+func TestWriteParity(t *testing.T) {
+	for _, d := range databaseDialects() {
+		t.Run(d.Name(), func(t *testing.T) {
+			tx := writeFixture(t, d)
+			ctx := t.Context()
+			q := dashboard.Monitor{}.Query(nativeSession(tx))
+			m := dashboard.Monitor{}.Columns()
+			a := []dashboard.Monitor{{Name: "edge", Enabled: true}, {Name: "worker"}}
+			b := []monitor{{Name: "edge", Enabled: true}, {Name: "worker"}}
+			if err := q.InsertMany(ctx, a); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.CreateInBatches(&b, 2).Error; err != nil {
+				t.Fatal(err)
+			}
+			for i := range a {
+				if a[i].ID <= seedRows || b[i].ID <= seedRows || a[i].ID == b[i].ID {
+					t.Fatal(a, b)
+				}
+				if err := q.UpdateOne(ctx, a[i].ID, m.LastStatus.Set("down")); err != nil {
+					t.Fatal(err)
+				}
+				if err := tx.Model(&b[i]).Update("last_status", "down").Error; err != nil {
+					t.Fatal(err)
+				}
+				got, err := q.ByID(ctx, a[i].ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var want monitor
+				if err := tx.First(&want, b[i].ID).Error; err != nil {
+					t.Fatal(err)
+				}
+				if got.Name != want.Name || got.Name != a[i].Name || got.Enabled != want.Enabled || got.LastStatus != want.LastStatus || got.LastStatus != "down" {
+					t.Fatal(got, want)
+				}
+			}
+			deleted, err := q.WhereID(a[0].ID).Delete(ctx)
+			result := tx.Delete(&b[0])
+			if err != nil || result.Error != nil || deleted != 1 || deleted != result.RowsAffected {
+				t.Fatal(deleted, err, result.Error)
+			}
+			for i := range a {
+				found, err := q.WhereID(a[i].ID).Exists(ctx)
+				var n int64
+				if e := tx.Model(&monitor{}).Where("id = ?", b[i].ID).Count(&n).Error; e != nil {
+					t.Fatal(e)
+				}
+				if err != nil || found != (n == 1) || found != (i == 1) {
+					t.Fatal(i, found, n, err)
+				}
 			}
 		})
 	}

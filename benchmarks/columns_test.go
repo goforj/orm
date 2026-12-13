@@ -3,6 +3,7 @@ package benchmarks
 import (
 	"context"
 	"database/sql"
+	"runtime"
 	"testing"
 
 	"goforj.dev/orm"
@@ -57,5 +58,52 @@ func BenchmarkFilterSyntax(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+// typedGraph includes path construction and the SQL compiler in the allocation budget.
+func typedGraph(ctx context.Context, db orm.DB) (string, int, error) {
+	m, c := dashboard.Monitor{}.Columns(), dashboard.Check{}.Columns()
+	active := dashboard.Monitor{}.Query(db).Filter(m.Enabled.Eq(true))
+	down := dashboard.Monitor{}.WithChecks().Filter(c.Status.Eq("down"))
+	public := active.Filter(m.Name.NotLike("internal-%"))
+	return public.WhereHas(down).Sort(m.ID.Desc()).Limit(32).WithChecks().Inspect(ctx)
+}
+
+// TestTypedGraphBudget guards the whole consumer expression, including the child filter.
+func TestTypedGraphBudget(t *testing.T) {
+	db := orm.Open(new(sql.DB), orm.Config{Dialect: orm.Postgres})
+	n := testing.AllocsPerRun(100, func() {
+		query, args, err := typedGraph(t.Context(), db)
+		if err != nil || query == "" || args != 3 {
+			t.Fatal(query, args, err)
+		}
+	})
+	// The race detector adds three allocations to the 24 in an ordinary build.
+	if n > 27 {
+		t.Fatalf("typed relationship query used %.0f allocations, budget 27", n)
+	}
+}
+
+// BenchmarkTypedGraph isolates the cost of building and inspecting a relationship query.
+func BenchmarkTypedGraph(b *testing.B) {
+	db := orm.Open(new(sql.DB), orm.Config{Dialect: orm.Postgres})
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, n, err := typedGraph(b.Context(), db); err != nil || n != 3 {
+			b.Fatal(n, err)
+		}
+	}
+}
+
+// TestRelationshipAllocations keeps the preload budget on this revision, separate from the historical harness.
+func TestRelationshipAllocations(t *testing.T) {
+	db := orm.Open(new(sql.DB), orm.Config{Dialect: orm.Postgres})
+	n := testing.AllocsPerRun(100, func() {
+		q := dashboard.Monitor{}.Query(db).WithChecks(dashboard.Check{}.WithNotes())
+		runtime.KeepAlive(q)
+	})
+	if n > 3 {
+		t.Fatalf("nested preload used %.0f allocations, budget 3", n)
 	}
 }

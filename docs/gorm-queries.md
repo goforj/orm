@@ -11,18 +11,13 @@ A method name can hide several behaviors. In particular, check the result type o
 | Do both clients return the same ranked groups and break ties the same way? | [TestQueryShapes](../benchmarks/shapes_test.go) compares the model query and a report with a GORM projection, including a winner outside the first page of parents. |
 | Can a filtered subquery keep an eager load? | [TestQueryShapes](../benchmarks/shapes_test.go) compares ordered IDs after AND, OR, IN, offset, and limit. It checks the child count separately. |
 | What do grouped counts, nullable distinct counts, first and last rows, and selected zero values mean? | [TestQuerySemantics](../benchmarks/shapes_test.go) runs both clients in the same transaction and checks stored rows. |
+| Do typed joins preserve duplicate matches and unmatched parents? | [TestJoinVisibility](../benchmarks/shapes_test.go) checks inner and left joins on the same filtered check rows. |
+| Do typed reads return the same values? | [TestColumnReads](../benchmarks/shapes_test.go) checks ordered columns, distinct values, totals, page boundaries, and children. |
+| Do batch inserts, keyed edits, and deletes have the same effects? | [TestWriteParity](../benchmarks/shapes_test.go) checks stored values and remaining identities on separate sets of records. |
 | Can a window query return the same results? | [TestWindowReport](../benchmarks/shapes_test.go) compares two executions of explicit SQL. Neither execution builds the window through typed methods. |
 | Which examples run without GORM? | [Cookbook tests](../integration/cookbook_test.go) check native results against known fixtures. The [compile checks](../testdata/nativeapp/invalid.go.txt) exercise invalid model and column combinations. |
 
-Run `make check-generated` to check the method inventory against the pinned GORM source. This catches missing names and version changes. The behavior checks below run separately. The SQLite tests use an in-memory database. The other commands start disposable servers with Docker and run the same tests against each server.
-
-```sh
-tests='TestQueryShapes|TestQuerySemantics|TestWindowReport'
-go -C benchmarks test -run "$tests" -count=1 .
-./scripts/test-postgres ./benchmarks -run "$tests" -count=1
-./scripts/test-mysql ./benchmarks -run "$tests" -count=1
-./scripts/test-mysql --mariadb ./benchmarks -run "$tests" -count=1
-```
+Run `make check-generated` to check the guide and [capability inventory](coverage.md) against the pinned GORM source. Run `make parity` with Docker available to compare results on SQLite, PostgreSQL, MySQL, and MariaDB.
 
 The remaining rows map capabilities and limits. A native test checks the specified behavior against its fixture. Matching one example does not establish equivalence for other combinations of scopes, callbacks, or dialects.
 
@@ -39,7 +34,7 @@ The remaining rows map capabilities and limits. A native test checks the specifi
 | `Select`, `Omit`, `MapColumns` | [ProjectWith, SelectAs, OrDefault](../README.md#select-fields-and-values) | Read into an explicit result. GoForj Select chooses fields for Update. There is no arbitrary runtime exclusion list for reads. |
 | `Pluck`, `Distinct` | [From, All, First, Distinct](../README.md#select-fields-and-values) | Select a single mapped column with From. A distinct list can include NULL. COUNT(DISTINCT column) excludes NULL. Use SQL for distinct tuples. |
 | `Group`, `Having`, `Count` | [GroupBy and aggregate reports](../README.md#aggregate-and-rank) | GORM Group followed by Count returns a scalar number of groups. GoForj GroupBy followed by Count returns one key and count per group. For a scalar group total without loading all groups, count a derived table in SQL. |
-| `Joins`, `InnerJoins` | [Join, JoinAs, LeftJoinAs](../README.md#subqueries-and-joins) | Two sources and one equality key. A pair per match differs from hydrating a graph. Use SQL for multiple joins, compound keys in ON, non-equality predicates, or a derived input. |
+| `Joins`, `InnerJoins` | [Join, InnerJoinAs, LeftJoinAs](../README.md#subqueries-and-joins) | Two sources and one equality key. A pair per match differs from hydrating a graph. Use SQL for multiple joins, compound keys in ON, non-equality predicates, or a derived input. |
 | `Preload` | [Nested paths and filtered loads](../README.md#load-relationships) | A path limit applies per parent. Filtering a path does not remove parents. Use WhereHas when a match is required. |
 | `Clauses` | [Locks](../README.md#transactions-and-locks), [conflict targets](../README.md#handle-conflicts) | Supported clauses have specific methods. Use SQL for arbitrary clause injection, optimizer hints, and dialect-specific expressions. |
 | `Row`, `Rows`, `Scan`, `ScanRows` | [Stream](../README.md#page-and-stream), [project](../README.md#select-fields-and-values), or [scan SQL](../README.md#use-explicit-sql) | Each owns the cursor. Use database/sql if the caller must own it or inspect arbitrary columns. |

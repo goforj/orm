@@ -1,0 +1,156 @@
+domain,support,behavior,example,test,gorm,comparison,benchmark
+Models,native,Start a typed model query,models,ColumnOptIn,Model,,
+Models,native,Resolve a table through the session,,Routes,Table,,
+Models,native,Generate integer identities from schema metadata,,NativeKeys,,,
+Models,native,Retain caller assigned keys,,AssignedKeys,,,
+Models,native,Look up a compound primary key,composite,ScalarBinding,,,
+Models,native,Map existing fields and local scalar types,,ExistingModels,,,
+Models,native,Preserve a named string key through generation,,StringKeys,,,
+Models,native,Append records without inventing an identity,appendonly,AppendOnly,,,
+Models,native,Remove matching duplicates with a keyless mapping,cleanup,KeylessCleanup,,,
+Models,partial,Use flat mapped fields for embedded application data,,ExistingScalarValidation,,,
+Predicates,native,Reuse a scoped query without changing its parent,scope,ScopeIsolation,Scopes,,
+Predicates,native,Combine AND and OR with ranges and patterns,predicates,QueryShapes,Where Or,QueryShapes,FilterSyntax
+Predicates,native,Negate a group without escaping its scope,,WhereNot,Not,,
+Predicates,native,Exclude text patterns before loading a graph,public,TypedGraphBudget,Where Preload,,TypedGraph
+Predicates,native,Compare columns and normalize text,expressions,MappedExpressions,,,
+Predicates,native,Bind values separately from mapped expressions,,ScalarExpressions,,,
+Predicates,native,Keep empty exclusion lists from authorizing writes,,EmptyExclusion,,,
+Predicates,native,Filter by pairs of keys,,KeyPairs,,,NativeKeyLists
+Predicates,native,Reject a foreign model or session in a subquery,,TypedMembership,,,
+Retrieval,native,Read a record by key,key,ColumnReads,Take,ColumnReads,Dispatch
+Retrieval,native,Choose the first or last record by explicit ordering,first,QuerySemantics,First Last,QuerySemantics,
+Retrieval,native,Fetch a sorted set of IDs,ids,KeyListValidation,Find,,NativeKeyLists
+Retrieval,native,Test existence without returning a record,exists,,,WriteParity,
+Retrieval,native,Stream one row at a time,each,EachBindingOwnership,Rows,,
+Retrieval,native,Read bounded batches,batches,NativeCursors,FindInBatches,,NativeBatches
+Retrieval,native,Read one typed value,value,ColumnReads,Row,ColumnReads,
+Retrieval,native,Read a single column,pluck,ColumnReads,Pluck,ColumnReads,
+Retrieval,native,Remove duplicate values,distinct,ColumnReads,Distinct,ColumnReads,
+Selection,native,Project a subset into a report,project,ProjectedPages,Select Scan,,Projection
+Selection,native,Alias a computed field and bind a fallback,alias,ComputedFields,MapColumns,,
+Selection,partial,Use an explicit result instead of a dynamic exclusion list,,Reports,Omit,,
+Selection,partial,Use a scan callback for caller controlled cursor access,,EachBindingOwnership,ScanRows,,
+Ordering,native,Order by fallback values and break ties,nullorder,ComputedFields,Order,,
+Ordering,native,Set null placement across dialects,,ScalarExpressions,,,
+Pagination,native,Page by offset with a total count,page,Pages,Limit Offset,ColumnReads,
+Pagination,native,Continue by the last visible key,cursor,NativeCursors,,,NativeBatches
+Pagination,native,Continue with compound keys,,CompoundCursor,,,
+Pagination,native,Keep policy constraints outside cursor alternatives,,ScopedPages,,,
+Aggregation,native,Count rows without loading them,count,QuerySemantics,Count,ColumnReads,
+Aggregation,native,Read a nullable minimum or maximum,scalar,ComputedFields,,ColumnReads,
+Aggregation,native,Count distinct non-null owners,nullagg,QuerySemantics,Distinct Count,QuerySemantics,
+Aggregation,native,Rank groups and filter by count,rank,QueryShapes,Group Having Count,QueryShapes,GroupedReport
+Aggregation,native,Group by more than one field,multiple,GroupedReport,,,
+Aggregation,native,Count duplicate keyless rows,duplicates,AppendReports,,,
+Aggregation,partial,Use report field helpers for custom grouped filters and ordering,summary,GroupedReport,,QueryShapes,GroupedReport
+Aggregation,native,Compute a sum and a fractional average,averages,GroupedReport,,,
+Aggregation,partial,Name the result field for a count per parent,parent,Reports,,,FailureReport
+Aggregation,partial,Name the result field for related existence,presence,Reports,,,
+Aggregation,partial,Supply mapped keys and a function for a related maximum,relatedagg,Reports,,,
+Aggregation,native,Exclude hidden rows from grouped results,,GroupedVisibility,,,
+Subqueries,native,Select by a filtered column and keep eager loads,membership,QueryShapes,Where,QueryShapes,TypedWorkloads
+Subqueries,native,Filter by the absence of a relationship,missing,RelationshipFilters,,,
+Subqueries,native,Filter by the number of related rows,has,RelationshipFilters,,,
+Subqueries,native,Require a matching grandchild,hasnested,ChildPredicates,,,
+Subqueries,sql,Count groups from a derived table,derived,,,,
+Subqueries,missing,Compose arbitrary correlated scalar subqueries,,,,,
+Joins,native,Pair matching reports on typed keys,inner,JoinVisibility,Joins InnerJoins,JoinVisibility,
+Joins,native,Preserve unmatched and nullable right rows,left,LeftJoinAs,Joins,JoinVisibility,
+Joins,native,Scope both inputs and exclude deleted rows,,LeftJoinScopes,,,
+Joins,sql,Join a table twice with a non-equality condition,compound,,,,
+Joins,sql,Select distinct tuples,tuples,,,,
+Joins,missing,Build a full outer join with typed projections,,,,,
+Advanced SQL,sql,Rank rows in a common table expression,window,WindowReport,,WindowReport,
+Advanced SQL,sql,Combine results with a union,union,,,,
+Advanced SQL,missing,Build a recursive common table expression,,,,,
+Advanced SQL,excluded,Keep free-form clause injection outside the typed builder,,,Clauses,,
+Advanced SQL,sql,Execute bound application SQL in a shared transaction,,SharedTransaction,Raw Exec,,
+Relationships,native,Declare a one-to-one relationship and its inverse,inverse,BelongsTo,,,References
+Relationships,native,Traverse a self-reference to a finite depth,,Tree,,,Tree
+Relationships,native,Resolve polymorphic owners with discriminator checks,,RelatedKeys,,,
+Relationships,native,Map a many-to-many pivot with attributes,,LabelPaths,,,Memberships
+Eager loading,native,Load nested and sibling relationships,graph,GraphPages,Preload,,Read
+Eager loading,native,Limit filtered children per parent,preload,ChildOrder,Preload,,LimitedTags
+Eager loading,native,Load relationships on existing owners,,LoadMemberships,,,Memberships
+Eager loading,native,Bound statements across owner batches,,BatchedPaths,,,MembershipScopes
+Eager loading,native,Keep reusable graph branches independent,,PathBranches,,,
+Eager loading,native,Combine visibility and paging with constrained eager loads,,ScopedGraphMatrix,,,
+Relationship writes,native,Create a child through its parent,child,RelatedCreate,,,
+Relationship writes,native,Create a single related profile,profile,OwnerWritePolicy,,,
+Relationship writes,native,Attach pivot keys,attach,Visibility,,,
+Relationship writes,native,Replace the visible link set,pivot,SingleOwnerTags,,,
+Relationship writes,native,Detach and clear links,detach,Visibility,,,
+Relationship writes,partial,Set a foreign key through an explicit model update,,UpdatesExplicitValues,,,
+Relationship writes,excluded,Require explicit graph writes to avoid implicit cascades,,,,,
+Inserts,native,Insert rows and publish generated IDs,many,WriteParity,Create CreateInBatches,WriteParity,Database
+Inserts,native,Skip ID readback for ingestion,noids,AtomicIngestion,,,AtomicIngestion
+Inserts,partial,Choose database defaults by mapped name,defaults,ExplicitDefaults,,,
+Inserts,native,Read back trigger effects inside the writer transaction,,StoredKeys,,,
+Inserts,native,Roll back a later chunk without publishing earlier IDs,,MySQLBatchRollback,,,
+Inserts,native,Abort a batch on a failing trigger,,SQLiteBatchTrigger,,,
+Updates,native,Write only selected fields including zero and NULL,selected,UpdatesExplicitValues,Updates UpdateColumns,QuerySemantics,SelectedUpdate
+Updates,native,Change one row by identity,one,WriteParity,Update UpdateColumn,WriteParity,
+Updates,native,Apply different changes to a batch,eachupdate,ReusableChanges,,,UpdateEach
+Updates,native,Combine a replacement with an atomic increment,increment,UpdatesExplicitValues,,,TypedWorkloads
+Updates,native,Save a complete record without an implicit insert,save,TypedHooks,Save,,
+Updates,partial,Check a named revision column for stale edits,cas,Revision,,,
+Updates,native,Roll back changes when a hook vetoes the operation,,UpdatesHookRollback,,,
+Conflicts,native,Find a visible winner or insert defaults,findcreate,FindOrCreate,FirstOrCreate,,
+Conflicts,partial,Initialize an absent record in Go and explicitly choose when to write,,FindOrCreate,FirstOrInit Attrs Assign,,
+Conflicts,native,Keep the first row for a unique key,ignore,ConflictBatches,,,
+Conflicts,native,Replace selected fields in a batch,upsert,ConflictBatches,,,Upsert
+Conflicts,native,Read the stored row after either branch,readback,UpsertReturning,,,
+Conflicts,native,Reject competing unique indexes atomically,,CompetingIndexes,,,
+Conflicts,native,Keep hidden winners out of insert and readback results,,UpsertReturningVisibility,,,
+Conflicts,native,Protect duplicate inserts from hidden rows,,IgnoreVisibility,,,
+Conflicts,native,Check competing writers on the same key,,CompetingWriters,,,
+Conflicts,native,Preserve trigger behavior on MySQL,,MySQLConflictTriggers,,,
+Deletion,native,Delete a filtered record without soft deletion,harddelete,WriteParity,Delete,WriteParity,
+Deletion,native,Soft delete a visible row,delete,DeletedReads,,,
+Deletion,native,Read deleted rows under the tenant policy,trash,DeletedReads,,,
+Deletion,native,Restore selected rows,restore,DeletedReads,,,
+Deletion,excluded,Keep blanket policy bypass out of unscoped reads,,,Unscoped,,
+Transactions,native,Roll back a nested callback with a savepoint,savepoint,NativeContracts,Transaction SavePoint RollbackTo,,
+Transactions,native,Bind a caller-owned transaction,bind,SharedTransaction,Begin Commit Rollback,,
+Transactions,native,Keep a prepared session inside its lifetime,prepared,PreparedLifetime,,,
+Transactions,native,Cancel a wait for a prepared statement,,PrepareFailure,,,
+Transactions,partial,Use database/sql to pin an individual connection outside a transaction,,PoolPrepared,Connection,,
+Concurrency,native,Lock a queue page and skip locked rows,lock,LockOwnership,,,
+Concurrency,native,Keep a lock until its caller transaction ends,,LockOwnership,,,
+Concurrency,native,Partition work across a shared pool,,MonitorTraffic,,,MonitorTraffic
+Lifecycle,native,Run typed callbacks in order and roll back vetoes,,TypedHooks,,,
+Lifecycle,native,Prevent readback callbacks from publishing rejected rows,,ReturningHooks,,,
+Lifecycle,native,Round-trip a custom stored representation through generated bindings,,StringKeys,,,
+Lifecycle,native,Bind policy-sensitive values once,,CheckedBinding,,,
+Lifecycle,excluded,Leave key management and compression formats to application codecs,,,,,
+Security,native,Reject unsafe writes and incomplete conditions,,ReadGuards,,,
+Security,native,Protect tenant boundaries during bulk updates,,UpdatesVisibility,,,
+Security,native,Reject malformed relationship filters before writes,,InvalidRelationshipFilters,,,
+Security,native,Reject missing and mutable binary scope inputs,,BinaryScope,,,
+Security,native,Reject a disallowed route without fallback,,RejectedRoute,,,
+Infrastructure,native,Route reads to replicas and pin writer reads,route,Routes,,,
+Infrastructure,native,Pin a graph to one resolved reader,,RoutedComposition,,,
+Infrastructure,native,Resolve a shard and physical table,,LeftJoinScopes,,,
+Infrastructure,native,Handle stale and unavailable PostgreSQL replicas,,ReplicaEndpoints,,,
+Infrastructure,native,Resolve writes once per batch,,WriteRouting,,,
+Observability,native,Inspect a query without execution,inspect,TypedFilter,,,FilterSyntax
+Observability,native,Isolate observer failures,,ObserverPanic,,,
+Observability,native,Export traces through the optional adapter,,Observe,,,
+Observability,native,Register metrics without global state,,Registry,,,
+Interoperability,native,Share commit and rollback with sqlc,,SharedTransaction,,,
+Interoperability,native,Borrow a GORM transaction through the optional bridge,,BorrowTransaction,,,
+Interoperability,native,Classify driver errors through the optional adapter,,Classify,,,
+Generation,native,Detect declarations without overwriting user code,,NativeDiscovery,,,
+Generation,native,Preview changes and fail on drift,,SyncCheck,,,
+Generation,native,Retire obsolete generated methods on migration,,RemoveInlineQueries,,,
+Generation,native,Generate typed selectors only for opted-in models,,ColumnOptIn,,,
+Generation,native,Keep named string and nullable selector types,,ColumnBinding,,,
+Generation,native,Inspect nullable database metadata and text families,,MySQLSchema,,,
+Generation,native,Preserve edits while removing obsolete reverse fields,,OwnerMigration,,,
+Performance,native,Bound allocations for ordinary typed filters,,TypedFilter,,,FilterSyntax
+Performance,native,Bound statement counts for nested loads,,Reads,,,Read
+Performance,native,Bound construction costs for nested preloads,,RelationshipAllocations,,,Build
+Performance,native,Check results and statement budgets for mixed workflows,,Workload,,,Workload
+Performance,native,Compare dispatch through a deterministic driver,,Dispatch,,,Dispatch
+Performance,native,Measure parallel reads and garbage collection,,MonitorTraffic,,,Parallel

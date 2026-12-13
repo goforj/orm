@@ -326,3 +326,15 @@ The default database is in-memory SQLite. To check the results against disposabl
 ```
 
 `TestWindowReport` compares explicit SQL in both clients. It does not measure the typed builder. Run timing comparisons without race instrumentation on an idle machine. Compare repeated samples and allocation counts before drawing conclusions.
+
+## Historical regression checks
+
+Run `make bench-regression BASE=origin/main` from the repository root on an idle machine. The runner builds the same isolated harness against the working tree and a local Git revision. Set `CURRENT` to compare two commits. It alternates their execution order and prints the report location before applying the budgets. Each run saves the raw samples, environment, CSV, Markdown summary, and HTML report.
+
+The default is ten pairs at 250 ms per benchmark. Use at least ten pairs and a timed duration. For example, run `make bench-regression BASE=v0.1.0 SAMPLES=16 BENCHTIME=500ms` to collect more samples.
+
+- For each native workload, the runner counts pairs where elapsed time grew by more than 10%. It uses a one-sided sign test with a 5% threshold divided by the number of workloads. With 19 workloads and ten pairs, all ten must exceed the threshold to fail that workload.
+- For sequential workloads, median allocations may grow by at most 2%. The byte allowance is the larger of 16 bytes and 2%. Parallel memory measurements remain visible in the report because scheduling affects them.
+- Tests also bound the cost of ordinary filters, a nested preload, and a filtered relationship query. Run `go -C benchmarks test -run '^TestTypedGraphBudget$' -bench '^BenchmarkTypedGraph$' -benchmem -count=6 .` for the complete query construction example.
+
+The isolated driver excludes server execution. Review [real database results](#compare-typed-queries-with-gorm) separately. A passing timing check can miss smaller regressions. Inspect the ranges and repeat on an idle host if results vary widely.

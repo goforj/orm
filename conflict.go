@@ -15,6 +15,19 @@ type Conflict struct {
 	Update  []string
 }
 
+// FindOrCreate keeps the visible row that owns the selected unique key.
+func (c ConflictTarget[T]) FindOrCreate(ctx context.Context, defaults T) (T, error) {
+	return c.source.FindOrCreate(ctx, defaults, c.keys...)
+}
+
+// InsertOrIgnore keeps the first row for each selected unique key without replacing existing values.
+func (c ConflictTarget[T]) InsertOrIgnore(ctx context.Context, rows []T) error {
+	if len(c.keys) == 0 {
+		return errColumn
+	}
+	return c.source.InsertOrIgnore(ctx, rows, c.keys...)
+}
+
 // UpsertMany handles a single conflict column and one replacement field.
 func (q Query[T]) UpsertMany(ctx context.Context, rows []T, target, update string) error {
 	return q.Upsert(ctx, rows, Conflict{Columns: []string{target}, Update: []string{update}})

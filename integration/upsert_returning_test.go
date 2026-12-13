@@ -35,6 +35,14 @@ func TestUpsertReturning(t *testing.T) {
 					t.Fatal("invalid replacement accepted")
 				}
 			}
+			for _, target := range []orm.ConflictTarget[dashboard.Monitor]{{}, q.OnConflict(nil), q.WhereID(1).OnConflict(m.Name)} {
+				if err := target.InsertOrIgnore(ctx, []dashboard.Monitor{row}); err == nil {
+					t.Fatal("accepted invalid insert target")
+				}
+				if _, err := target.FindOrCreate(ctx, row); err == nil {
+					t.Fatal("accepted invalid lookup target")
+				}
+			}
 			write := q.OnConflict(m.Name).Replace(m.Enabled)
 			first, err := write.UpsertReturning(ctx, row)
 			if err != nil || first.ID == 0 || !first.Enabled || calls != 1 {

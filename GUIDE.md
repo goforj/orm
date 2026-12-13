@@ -273,13 +273,13 @@ rows, err := matching.Sort(m.ID.Asc()).WithChecks().All(ctx)
 
 Here the subquery selects monitors with at least one failure. The eager load returns all visible checks for those monitors. To return just the matches, pass a filtered path to `With`.
 
-Use `JoinAs` when a report needs a few fields from each table. Both inputs can filter on columns omitted from the results. The join keys stay in SQL unless the result types include them.
+Use `InnerJoinAs` when a report needs a few fields from each table. Both inputs can filter on columns omitted from the results. The join keys stay in SQL unless the result types include them.
 
 ```go
 type Owner struct{ Name string }
 type Failure struct{ Status string }
 
-pairs, err := orm.JoinAs[Owner, Failure](ctx, active, "id", checks, "monitor_id")
+pairs, err := orm.InnerJoinAs[Owner, Failure](ctx, active, m.ID, checks, c.MonitorID)
 if err != nil {
     return err
 }
@@ -327,7 +327,7 @@ Start with a generated model query. `Filter` and `Sort` take typed selectors. Ex
 | Nested eager loads, missing children, or a minimum count | `With`, `WhereHas`, `WhereMissing`, `WhereHasAtLeast` | [Relationship filters](integration/relationship_filter_test.go) |
 | Subquery membership, grouped reports, or ties at a page boundary | `InQuery`, `GroupBy`, `Having`, `Sort`, `Limit`, `Offset` | [Comparison with GORM](benchmarks/shapes_test.go) |
 | Selected fields, a distinct column, or aggregates per parent | `ProjectWith`, `DistinctValues`, `RelatedAggregate` | [Reports](integration/report_test.go) |
-| Equality joins on two filtered inputs | `Join`, `JoinAs`, `LeftJoinAs` | [Outer joins](integration/left_join_test.go) |
+| Equality joins on two filtered inputs | `Join`, `InnerJoinAs`, `LeftJoinAs` | [Outer joins](integration/left_join_test.go) |
 | Insert, ignore duplicates, replace conflicts, or retrieve the stored row | `InsertMany`, `InsertOrIgnore`, `Upsert`, `UpsertReturning`, `FindOrCreate` | [Conflicts](integration/conflict_batch_test.go) |
 | Set zero values, increment counters, or edit different rows together | `Select`, `Update`, `UpdateOne`, `UpdateEach`, `CompareAndSwap` | [Typed changes](integration/updates_test.go) |
 | Row locks, savepoints, or a shared transaction | `ForUpdate`, `SkipLocked`, `NoWait`, nested `Transaction`, `BindTx` | [Sessions](SESSIONS.md) |
@@ -468,9 +468,10 @@ Use `FindOrCreate` when the existing row should win. Here the database has a uni
 
 ```go
 accounts := catalog.Account{}.Query(db)
-saved, err := accounts.FindOrCreate(ctx, catalog.Account{
+a := catalog.Account{}.Columns()
+saved, err := accounts.OnConflict(a.TenantID, a.Name).FindOrCreate(ctx, catalog.Account{
     TenantID: 1, Name: "edge", Version: 1,
-}, "tenant_id", "name")
+})
 ```
 
 Pass an unfiltered query, non-null key values and an unset generated ID. The writer transaction checks both read and write policies and returns the stored row after `AfterFind`. A hidden or soft-deleted winner causes an error. Models with create or save hooks require an explicit insert. On MySQL, competing inserts can return a duplicate-key or deadlock error.

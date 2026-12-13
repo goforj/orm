@@ -220,6 +220,8 @@ For multiple rows, see [bulk inserts, upserts, and updates](GUIDE.md#write-recor
 
 ## Query cookbook
 
+Check the [capability report](docs/coverage.md) for examples, tests, and gaps. The [GORM comparison](docs/gorm-queries.md) explains differences in results and write behavior.
+
 Add `//orm:columns` above each model that needs typed selectors, as in [monitor.go](dashboard/monitor.go). Run `ormgen sync -native` with the matching generator. The selectors share the model mapping. Selecting a column from the wrong model [fails to compile](testdata/nativeapp/invalid.go.txt).
 
 The examples share query variables within each section. Each snippet shows the operation and its result variables. Check `err` before using a result or continuing to the next operation. The linked tests include the setup, error checks, and expected rows.
@@ -419,10 +421,10 @@ Return a pair for each matching check. An inner join can repeat a monitor. Use a
 ```go
 type Service struct{ Name string }
 type Failure struct{ Status string }
-pairs, err := orm.JoinAs[Service, Failure](ctx, active, "id", failed, "monitor_id")
+pairs, err := orm.InnerJoinAs[Service, Failure](ctx, active, m.ID, failed, c.MonitorID)
 ```
 
-Use `orm.Join(ctx, active, "id", failed, "monitor_id")` for complete models. The inner join API still takes mapped key names.
+Both join keys must belong to their source models and share a Go value type. For complete models, the existing `Join` function accepts mapped column names.
 
 Keep unmatched parents with a left join. A nil child ID distinguishes an absent row from a nullable value on an existing row.
 
@@ -633,15 +635,15 @@ Filtered updates require a predicate. They return the driver's affected count. M
 Find a monitor by a unique name. Defaults apply only when creating the row.
 
 ```go
-service, err := monitors.FindOrCreate(ctx,
-	dashboard.Monitor{Name: "Checkout", Enabled: false}, "name")
+service, err := monitors.OnConflict(m.Name).FindOrCreate(ctx,
+	dashboard.Monitor{Name: "Checkout", Enabled: false})
 ```
 
 Ignore a duplicate on the named key and insert the missing monitor.
 
 ```go
 incoming := []dashboard.Monitor{{Name: "Checkout"}, {Name: "Worker"}}
-err = monitors.InsertOrIgnore(ctx, incoming, "name")
+err = monitors.OnConflict(m.Name).InsertOrIgnore(ctx, incoming)
 ```
 
 Replace only the named fields on a conflict. For a compound unique index, include every key column in index order.

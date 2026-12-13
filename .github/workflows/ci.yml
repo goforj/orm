@@ -39,4 +39,4 @@ jobs:
       - if: matrix.go == 'stable'
         run: make check-generated test-postgres test-mysql
       - if: matrix.go == 'stable'
-        run: ./scripts/test-mysql --mariadb ./cmd/ormgen -run 'TestNativeKeys|TestMySQLSchema'
+        run: make test-mariadb parity

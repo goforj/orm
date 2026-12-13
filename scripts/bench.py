@@ -2,6 +2,7 @@
 import argparse
 import csv
 import html
+import math
 import os
 from pathlib import Path
 import re
@@ -84,10 +85,45 @@ def parse(log):
     return rows
 
 
+def regressions(runs):
+    """Flag sustained changes in paired native runs, independent of GORM's timing."""
+    base, current = runs["base"], runs["current"]
+    n = len(base)
+    if n < 10 or n != len(current):
+        raise ValueError("Need at least ten complete pairs")
+    keys = [name for name in base[0] if name.endswith("/native")]
+    if not keys:
+        raise ValueError("No native measurements")
+    failures = []
+    for key in keys:
+        old = [sample[key] for sample in base]
+        new = [sample[key] for sample in current]
+        for metric in METRICS[:3]:
+            values = [row[metric] for row in old + new]
+            if any(not math.isfinite(v) or v < 0 for v in values):
+                raise ValueError(f"Invalid {metric} in {key}")
+        # A one-sided sign test checks how often the slowdown exceeds 10%.
+        # Correct for the number of native cases in the complete suite.
+        slow = sum(b["ns/op"] > 1.10 * a["ns/op"] for a, b in zip(old, new))
+        probability = sum(math.comb(n, k) for k in range(slow, n + 1)) / 2**n
+        if probability <= 0.05 / len(keys):
+            failures.append(f"{key} exceeded the time budget in {slow}/{n} pairs")
+        # Worker scheduling and GC affect accounting on the parallel cases.
+        if key.startswith("Parallel/"):
+            continue
+        for metric, allowance in (("allocs/op", 0), ("B/op", 16)):
+            a = statistics.median(row[metric] for row in old)
+            b = statistics.median(row[metric] for row in new)
+            if b > a + max(allowance, a * 0.02):
+                failures.append(f"{key} grew from {a:g} to {b:g} {metric}")
+    return failures
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base")
     parser.add_argument("--current")
+    parser.add_argument("--check", action="store_true", help="fail on sustained native regressions")
     args = parser.parse_args()
     if args.current and not args.base:
         parser.error("--current requires --base")
@@ -97,10 +133,14 @@ def main():
     cpu = int(os.getenv("BENCHCPU", "4"))
     if min(count, cpu) < 1:
         parser.error("SAMPLES and BENCHCPU must be positive")
+    if args.check and (not args.base or count < 10 or duration.endswith("x")):
+        parser.error("--check requires --base, SAMPLES >= 10 and a timed BENCHTIME")
     refs = {"current": None}
     for label, revision in (("current", args.current), ("base", args.base)):
         if revision:
             refs[label] = output("git", "rev-parse", "--verify", "--end-of-options", revision + "^{commit}")
+    if args.check and refs.get("base") == refs["current"]:
+        parser.error("Choose different commits for the historical check")
     dest = Path(tempfile.mkdtemp(prefix="orm-bench.", dir="/tmp"))
     print("Results", dest, flush=True)
     head = output("git", "rev-parse", "HEAD")
@@ -136,6 +176,11 @@ def main():
     (dest / "environment.txt").write_text("\n".join(metadata) + "\n")
     report(dest, metadata, runs)
     print((dest / "index.html").as_uri())
+    if args.check:
+        failures = regressions(runs)
+        if failures:
+            raise SystemExit("\n".join(failures))
+        print("Native regression checks passed")
 
 
 def report(dest, metadata, runs):
