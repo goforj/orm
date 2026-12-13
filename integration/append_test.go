@@ -111,11 +111,13 @@ func TestAppendReports(t *testing.T) {
 		t.Fatal("append-only subquery escaped its scope", err)
 	}
 	var r summary
-	groups, err := orm.GroupBy(q, &r).Count(&r.Total).All(ctx)
+	var groups []summary
+	err := q.Report(&r).Count(&r.Total).Scan(ctx, &groups)
 	if err != nil || !reflect.DeepEqual(groups, []summary{{"a", 2}}) {
 		t.Fatal(groups, err)
 	}
-	if rows, err := orm.ProjectWith[entry](ctx, q); err != nil || !reflect.DeepEqual(rows, []entry{{"a", "first"}, {"a", "first"}}) {
+	var rows []entry
+	if err := q.Scan(ctx, &rows); err != nil || !reflect.DeepEqual(rows, []entry{{"a", "first"}, {"a", "first"}}) {
 		t.Fatal(rows, err)
 	}
 	if v, err := orm.DistinctValues[string](ctx, q, "message"); err != nil || !reflect.DeepEqual(v, []string{"first"}) {

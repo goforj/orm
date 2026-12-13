@@ -27,7 +27,9 @@ Retrieval,native,Read bounded batches,batches,NativeCursors,FindInBatches,,Nativ
 Retrieval,native,Read one typed value,value,ColumnReads,Row,ColumnReads,
 Retrieval,native,Read a single column,pluck,ColumnReads,Pluck,ColumnReads,
 Retrieval,native,Remove duplicate values,distinct,ColumnReads,Distinct,ColumnReads,
-Selection,native,Project a subset into a report,project,ProjectedPages,Select Scan,,Projection
+Selection,native,Project a subset into a report,project,CookbookReads,Select Scan,,ProjectionScan
+Selection,native,Preserve the destination on conversion or callback failure,,ScanAtomic,,,
+Selection,native,Reject invalid aliases and mismatched report types,,ScanErrors,,,
 Selection,native,Alias a computed field and bind a fallback,alias,ComputedFields,MapColumns,,
 Selection,partial,Use an explicit result instead of a dynamic exclusion list,,Reports,Omit,,
 Selection,partial,Use a scan callback for caller controlled cursor access,,EachBindingOwnership,ScanRows,,
@@ -45,9 +47,13 @@ Aggregation,native,Group by more than one field,multiple,GroupedReport,,,
 Aggregation,native,Count duplicate keyless rows,duplicates,AppendReports,,,
 Aggregation,partial,Use report field helpers for custom grouped filters and ordering,summary,GroupedReport,,QueryShapes,GroupedReport
 Aggregation,native,Compute a sum and a fractional average,averages,GroupedReport,,,
-Aggregation,partial,Name the result field for a count per parent,parent,Reports,,,FailureReport
-Aggregation,partial,Name the result field for related existence,presence,Reports,,,
-Aggregation,partial,Supply mapped keys and a function for a related maximum,relatedagg,Reports,,,
+Aggregation,native,Infer the count field from a filtered path,countpath,ScanReport,,,
+Aggregation,native,Count two subsets of one path under separate aliases,parent,CookbookReads,,,FailureReport
+Aggregation,native,Test related existence without loading children,presence,ScanReport,,,
+Aggregation,native,Select a nullable maximum from a filtered path,relatedagg,ScanReport,,,
+Aggregation,native,Compute a nullable sum from a filtered path,,ScanReport,,,
+Aggregation,native,Compute a nullable average from a filtered path,,ScanReport,,,
+Aggregation,native,Select a nullable minimum from a filtered path,,ScanReport,,,
 Aggregation,native,Exclude hidden rows from grouped results,,GroupedVisibility,,,
 Subqueries,native,Select by a filtered column and keep eager loads,membership,QueryShapes,Where,QueryShapes,TypedWorkloads
 Subqueries,native,Filter by the absence of a relationship,missing,RelationshipFilters,,,

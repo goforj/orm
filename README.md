@@ -438,15 +438,18 @@ allPairs, err := orm.LeftJoinAs[Service, OptionalCheck](ctx, active, m.ID, faile
 
 ### Select fields and values
 
-Return a smaller Go type. Only mapped result fields are selected.
+Pass a pointer to a slice of structs to `Scan`. The database returns only the columns that match exported fields. For example, a card with `ID` and `Name` reads two columns.
 
 ```go
 type Card struct {
 	ID   int64
 	Name string
 }
-cards, err := orm.ProjectWith[Card](ctx, active.Sort(m.ID.Asc()))
+var cards []Card
+err = active.Sort(m.ID.Asc()).Scan(ctx, &cards)
 ```
+
+`Scan` replaces the slice after the query and callbacks succeed. A successful empty query gives you an empty slice. On error the previous contents stay intact. Use `All` for full models and eager loads.
 
 Rename a result, transform a column, and supply a fallback for SQL NULL. Use addresses from one result variable.
 
@@ -456,7 +459,8 @@ type Label struct {
 	Owner int64
 }
 var label Label
-labels, err := orm.ProjectWith[Label](ctx, active.Sort(m.ID.Asc()),
+var labels []Label
+err = active.Sort(m.ID.Asc()).Scan(ctx, &labels,
 	m.Name.Upper().SelectAs(&label, &label.Title),
 	m.OwnerID.OrDefault(int64(0), &label, &label.Owner))
 ```
@@ -492,27 +496,46 @@ Count distinct owners without transferring their IDs. With no grouping fields, t
 ```go
 type Distinct struct{ Owners int64 }
 var result Distinct
-distinct, err := orm.GroupBy(active, &result).CountDistinct(m.OwnerID, &result.Owners).All(ctx)
+var distinct []Distinct
+err = active.Report(&result).CountDistinct(m.OwnerID, &result.Owners).Scan(ctx, &distinct)
 ```
 
-Add counts to a root page without loading children. Search stays in the result with zero failures.
+Count failed checks without loading any checks. The `down` filter changes which checks count. The relationship name supplies the field name, so `Checks` maps to `ChecksCount`. Search stays in the result with a count of zero.
+
+```go
+type Overview struct {
+	Name        string
+	ChecksCount int64
+}
+var overview []Overview
+err = active.Sort(m.ID.Asc()).WithCount(down).Scan(ctx, &overview)
+```
+
+To count two subsets of the same relationship, give each count its own field. `Report(&h)` identifies the fields. `Scan` writes the results into `health` and leaves `h` alone.
 
 ```go
 type Health struct {
-	Name     string
-	Failures int64
+	Name                string
+	Failures, Successes int64
 }
-health, err := orm.ProjectWith[Health](ctx, active.Sort(m.ID.Asc()), down.Count("Failures"))
+up := dashboard.Monitor{}.WithChecks().Filter(c.Status.Eq("up"))
+var h Health
+var health []Health
+err = active.Sort(m.ID.Asc()).Report(&h).
+	WithCount(down, &h.Failures).
+	WithCount(up, &h.Successes).
+	Scan(ctx, &health)
 ```
 
 If the page only needs a yes or no answer, use an existence check instead of counting every failure.
 
 ```go
 type Alert struct {
-	Name        string
-	HasFailures bool
+	Name         string
+	ChecksExists bool
 }
-alerts, err := orm.ProjectWith[Alert](ctx, active.Sort(m.ID.Asc()), down.Exists("HasFailures"))
+var alerts []Alert
+err = active.Sort(m.ID.Asc()).WithExists(down).Scan(ctx, &alerts)
 ```
 
 Rank all matching groups before limiting the result. This returns one row per monitor with at least two failures.
@@ -533,7 +556,7 @@ Group by several columns. Here the database returns three combinations across th
 totals, err := checks.GroupBy(c.MonitorID, c.Status).Count(ctx)
 ```
 
-Use a report for several measures or a different sort. Unassigned exported fields form the group key.
+Use a report for several measures or a different sort. `GroupBy` checks that the keys match the fields left after assigning measures. Omit it to infer the keys from those fields.
 
 ```go
 type Summary struct {
@@ -541,24 +564,31 @@ type Summary struct {
 	Total, States, FirstID, LastID int64
 }
 var r Summary
-report, err := orm.GroupBy(checks, &r).
+var report []Summary
+err = checks.Report(&r).GroupBy(c.MonitorID).
 	Count(&r.Total).
 	CountDistinct(c.Status, &r.States).
 	Min(c.ID.As(&r.FirstID)).
 	Max(c.ID.As(&r.LastID)).
 	Having(orm.Gte(&r.Total, 2)).
 	Sort(orm.Desc(&r.Total), orm.Asc(&r.MonitorID)).
-	All(ctx)
+	Scan(ctx, &report)
 ```
 
 Use the same result variable throughout. The [aggregate tests](integration/group_test.go) also exercise sums, averages, nullable results, empty inputs, and grouped pagination.
 
-Get a map keyed by the parent ID. Parents without matching children have no entry.
+Get the largest matching check ID for each monitor. A monitor without failures has a nil `ChecksMax`. The same pattern works for `WithMin`, `WithSum` and `WithAvg`. Use a nullable field for each result.
 
 ```go
-lastFailures, err := orm.RelatedAggregate[int64, int64](ctx,
-	active, "id", failed, "monitor_id", "MAX", "id")
+type Latest struct {
+	ID        int64
+	ChecksMax *int64
+}
+var lastFailures []Latest
+err = active.Sort(m.ID.Asc()).WithMax(down, c.ID).Scan(ctx, &lastFailures)
 ```
+
+The generated path supplies the field name. If your bindings predate this feature, run `ormgen sync -native` with the matching generator, or use an explicit alias such as `Report(&h).WithCount(down, &h.Failures)`. The query checks the child column against the relationship mapping before execution.
 
 ### Insert rows and children
 
@@ -704,10 +734,11 @@ type Versions struct {
 	Version  float64
 }
 var versions Versions
-stats, err := orm.GroupBy(accounts, &versions).
+var stats []Versions
+err = accounts.Report(&versions).GroupBy(a.TenantID).
 	Sum(a.Version.As(&versions.Total)).
 	Avg(a.Version).
-	All(ctx)
+	Scan(ctx, &stats)
 ```
 
 ### Edit relationships and composite keys

@@ -59,7 +59,7 @@ var ormPathCheck_Monitor = orm.Related(
 			p.Monitor = &v[0]
 		}
 	},
-).OnOwner("monitor_id", "", "")
+).Named("Monitor").OnOwner("monitor_id", "", "")
 
 // WithMonitor describes the Check.Monitor path for nested loads.
 func (Check) WithMonitor(paths ...orm.Load[Monitor]) orm.Path[Check, Monitor] {
@@ -76,7 +76,7 @@ var ormPathCheck_Notes = orm.Related(
 	func(p *Check) *int64 { return &p.ID },
 	func(c *Note) *int64 { return &c.OwnerID },
 	func(p *Check, v []Note) { p.Notes = v },
-).Where("owner_kind = ?", "check")
+).Named("Notes").Where("owner_kind = ?", "check")
 
 // WithNotes describes the Check.Notes path for nested loads.
 func (Check) WithNotes(paths ...orm.Load[Note]) orm.Path[Check, Note] {
@@ -172,7 +172,7 @@ var ormPathMonitor_Checks = orm.Related(
 	func(p *Monitor) *int64 { return &p.ID },
 	func(c *Check) *int64 { return &c.MonitorID },
 	func(p *Monitor, v []Check) { p.Checks = v },
-)
+).Named("Checks")
 
 // WithChecks describes the Monitor.Checks path for nested loads.
 func (Monitor) WithChecks(paths ...orm.Load[Check]) orm.Path[Monitor, Check] {
@@ -189,7 +189,7 @@ var ormPathMonitor_Notes = orm.Related(
 	func(p *Monitor) *int64 { return &p.ID },
 	func(c *Note) *int64 { return &c.OwnerID },
 	func(p *Monitor, v []Note) { p.Notes = v },
-).Where("owner_kind = ?", "monitor")
+).Named("Notes").Where("owner_kind = ?", "monitor")
 
 // WithNotes describes the Monitor.Notes path for nested loads.
 func (Monitor) WithNotes(paths ...orm.Load[Note]) orm.Path[Monitor, Note] {
@@ -247,7 +247,7 @@ var ormPathNote_Check = orm.Related(
 			p.Check = &v[0]
 		}
 	},
-).OnOwner("owner_id", "owner_kind", "check")
+).Named("Check").OnOwner("owner_id", "owner_kind", "check")
 
 // WithCheck describes the Note.Check path for nested loads.
 func (Note) WithCheck(paths ...orm.Load[Check]) orm.Path[Note, Check] {
@@ -274,7 +274,7 @@ var ormPathNote_Monitor = orm.Related(
 			p.Monitor = &v[0]
 		}
 	},
-).OnOwner("owner_id", "owner_kind", "monitor")
+).Named("Monitor").OnOwner("owner_id", "owner_kind", "monitor")
 
 // WithMonitor describes the Note.Monitor path for nested loads.
 func (Note) WithMonitor(paths ...orm.Load[Monitor]) orm.Path[Note, Monitor] {

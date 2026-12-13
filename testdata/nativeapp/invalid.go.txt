@@ -38,6 +38,13 @@ func invalidQueries(ctx context.Context, db orm.DB) {
 	q.OnConflict(m.Name).FindOrCreate(ctx, dashboard.Check{})                                                    // reject
 	q.OnConflict(m.Name).InsertOrIgnore(ctx, []dashboard.Check{})                                                // reject
 	var r struct{ Total int64 }
-	orm.GroupBy(q, &r).Max(c.ID)      // reject
-	orm.GroupBy(q, &r).Count("Total") // reject
+	q.Report(&r).Max(c.ID)                                              // reject
+	q.Report(&r).Count("Total")                                         // reject
+	q.Report(&r).GroupBy(c.MonitorID)                                   // reject
+	q.WithCount(dashboard.Check{}.WithMonitor())                        // reject
+	q.WithCount("Checks")                                               // reject
+	q.Report(&r).WithCount(dashboard.Monitor{}.WithChecks(), "Total")   // reject
+	q.Report(&r).WithCount(dashboard.Monitor{}.WithChecks(), new(bool)) // reject
+	q.Report(&r).WithExists(dashboard.Monitor{}.WithChecks(), &r.Total) // reject
+	q.WithSum(dashboard.Monitor{}.WithChecks(), "id")                   // reject
 }

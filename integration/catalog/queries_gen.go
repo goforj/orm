@@ -75,7 +75,7 @@ var ormPathAccount_Profile = orm.Related(
 			p.Profile = &v[0]
 		}
 	},
-)
+).Named("Profile")
 
 // WithProfile describes the Account.Profile path for nested loads.
 func (Account) WithProfile(paths ...orm.Load[Profile]) orm.Path[Account, Profile] {
@@ -95,7 +95,7 @@ var ormPathAccount_Tags = orm.Through(
 	func(j *Membership) string { return j.TagID },
 	func(c *Tag) string { return c.ID },
 	func(p *Account, v []Tag) { p.Tags = v },
-)
+).Named("Tags")
 
 // WithTags describes the Account.Tags path for nested loads.
 func (Account) WithTags(paths ...orm.Load[Tag]) orm.Path[Account, Tag] {
@@ -213,7 +213,7 @@ var ormPathProfile_Account = orm.Related(
 			p.Account = &v[0]
 		}
 	},
-).OnOwner("account_id", "", "")
+).Named("Account").OnOwner("account_id", "", "")
 
 // WithAccount describes the Profile.Account path for nested loads.
 func (Profile) WithAccount(paths ...orm.Load[Account]) orm.Path[Profile, Account] {

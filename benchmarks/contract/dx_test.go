@@ -17,11 +17,11 @@ func TestPackageFunctions(t *testing.T) {
 		// Session construction and generated bindings.
 		"Open Bind AppendOnly Keyless BindColumn BindTextColumn BindNullableColumn Chain Logging Replicas MySQLBatchConnector",
 		// Operations spanning models or introducing a new result type.
-		"InnerJoinAs LeftJoinAs GroupBy ProjectWith InsertRelated",
+		"InnerJoinAs LeftJoinAs InsertRelated",
 		// Ordinary Go struct fields cannot implement methods. Changes accepts a dynamic slice.
 		"Eq Ne Gt Gte Lt Lte Asc Desc As Changes",
 		// Released functions retained for existing callers and generated models.
-		"Aggregate Value DistinctValues Related Through WhereSubquery Join JoinAs RelatedAggregate Project Pluck Membership",
+		"ProjectWith Aggregate Value DistinctValues Related Through WhereSubquery Join JoinAs RelatedAggregate Project Pluck Membership",
 	}
 	want := strings.Fields(strings.Join(classes, " "))
 	var got []string
@@ -55,12 +55,8 @@ func TestPackageFunctions(t *testing.T) {
 // reviewed records exceptions by exact recipe so they cannot spread to other examples.
 var reviewed = map[string]string{
 	"inner": "InnerJoinAs", "left": "LeftJoinAs",
-	"project": "ProjectWith", "alias": "ProjectWith",
-	"nullagg": "GroupBy", "averages": "GroupBy",
-	"parent": "ProjectWith Count:string", "presence": "ProjectWith Exists:string",
-	"summary":    "GroupBy Gte Desc Asc",
-	"relatedagg": "RelatedAggregate",
-	"child":      "InsertRelated", "profile": "InsertRelated",
+	"summary": "Gte Desc Asc",
+	"child":   "InsertRelated", "profile": "InsertRelated",
 	"appendonly": "AppendOnly", "cleanup": "Keyless", "route": "Open Replicas",
 	"cas": "CompareAndSwap:string", "defaults": "InsertReturning:string",
 }

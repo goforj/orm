@@ -242,13 +242,21 @@ func (c NullableColumn[T, V]) OrDefault(value V, report any, field *V) Calculati
 
 // selectField resolves a report destination by identity without reading its contents.
 func selectField[T, V any](model *Model[T], expr string, report any, field *V, args ...any) Calculation[T] {
+	if name := reportFieldName(report, field); name != "" {
+		return model.selectAs(expr, name, args...)
+	}
+	return Calculation[T]{}
+}
+
+// reportFieldName checks pointer identity so a similarly shaped struct cannot supply an alias.
+func reportFieldName(report, field any) string {
 	if v := reflect.ValueOf(report); v.Kind() == reflect.Pointer && !v.IsNil() && v.Elem().Kind() == reflect.Struct {
 		v = v.Elem()
 		for i := range v.NumField() {
 			if v.Type().Field(i).IsExported() && v.Field(i).Addr().Interface() == field {
-				return model.selectAs(expr, v.Type().Field(i).Name, args...)
+				return v.Type().Field(i).Name
 			}
 		}
 	}
-	return Calculation[T]{}
+	return ""
 }

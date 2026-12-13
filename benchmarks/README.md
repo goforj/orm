@@ -83,8 +83,12 @@ To include PostgreSQL in a temporary Docker container, use the repository's test
 Run the same report with raw SQL, GORM, and the native ORM. Each query counts matching checks per monitor, filters the groups with `HAVING`, and returns the first 32 monitors in ID order. The benchmark verifies every count before timing the query and scan.
 
 ```sh
-go -C benchmarks test -run '^TestQueryShapes$' -bench '^Benchmark(GroupedReport|SelectedUpdate)$' -benchmem -count=6 -cpu=4 .
+go -C benchmarks test -run '^TestQueryShapes$' -bench '^Benchmark(ProjectionScan|FailureReport|GroupedReport|SelectedUpdate)$' -benchmem -count=6 -cpu=4 .
 ```
+
+`BenchmarkProjectionScan` selects the ID and name of 32 monitors with `ProjectWith` and `Scan`.
+
+`BenchmarkFailureReport` counts filtered checks for 32 monitors. Compare `scan` (the receiver API) with `native` (the released `ProjectWith` function) and `goforj` (the GORM adapter). All three use the same root filter, order, limit and relationship predicate.
 
 The [report benchmark](report_test.go) compares the native model query (`model`) and the custom projection (`native`) on the same indexed fixture. The model query stores a model-sized key per result. The projection stores only the two selected values.
 

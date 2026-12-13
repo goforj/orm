@@ -26,12 +26,12 @@ type pathState[P, C any] struct {
 // pathData holds the mapping and scoped options shared by copies of a path.
 // The session and nested loads are attached only to a local query at execution.
 type pathData[P, C any] struct {
-	child            Query[C]
-	match            func(Query[P], Query[C], int) Query[P]
-	parentKind, kind string
-	local, remote    string
-	through          func(context.Context, DB, string, []any) (string, []any, error)
-	link             func(context.Context, DB, []P, Query[C], int) error
+	child               Query[C]
+	match               func(Query[P], Query[C], int) Query[P]
+	parentKind, kind    string
+	name, local, remote string
+	through             func(context.Context, DB, string, []any) (string, []any, error)
+	link                func(context.Context, DB, []P, Query[C], int) error
 }
 
 // newPath builds a session-free template shared by generated helpers.
@@ -50,6 +50,13 @@ func (p Path[P, C]) scoped() Path[P, C] {
 	}
 	state.pathData = &data
 	return Path[P, C]{&state}
+}
+
+// Named records the relationship field once so reports can infer destination names.
+func (p Path[P, C]) Named(name string) Path[P, C] {
+	p = p.scoped()
+	p.name = name
+	return p
 }
 
 // With appends nested relationships without retaining the caller's slice.

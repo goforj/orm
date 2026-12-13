@@ -331,11 +331,13 @@ Keep unmatched parents with a left join. A nil child ID distinguishes an absent 
 
 ### Select fields and values
 
-Return a smaller Go type. Only mapped result fields are selected.
+Pass a pointer to a slice of structs to `Scan`. The database returns only the columns that match exported fields. For example, a card with `ID` and `Name` reads two columns.
 
 ```go
 {{project}}
 ```
+
+`Scan` replaces the slice after the query and callbacks succeed. A successful empty query gives you an empty slice. On error the previous contents stay intact. Use `All` for full models and eager loads.
 
 Rename a result, transform a column, and supply a fallback for SQL NULL. Use addresses from one result variable.
 
@@ -375,7 +377,13 @@ Count distinct owners without transferring their IDs. With no grouping fields, t
 {{nullagg}}
 ```
 
-Add counts to a root page without loading children. Search stays in the result with zero failures.
+Count failed checks without loading any checks. The `down` filter changes which checks count. The relationship name supplies the field name, so `Checks` maps to `ChecksCount`. Search stays in the result with a count of zero.
+
+```go
+{{countpath}}
+```
+
+To count two subsets of the same relationship, give each count its own field. `Report(&h)` identifies the fields. `Scan` writes the results into `health` and leaves `h` alone.
 
 ```go
 {{parent}}
@@ -401,7 +409,7 @@ Group by several columns. Here the database returns three combinations across th
 {{multiple}}
 ```
 
-Use a report for several measures or a different sort. Unassigned exported fields form the group key.
+Use a report for several measures or a different sort. `GroupBy` checks that the keys match the fields left after assigning measures. Omit it to infer the keys from those fields.
 
 ```go
 {{summary}}
@@ -409,11 +417,13 @@ Use a report for several measures or a different sort. Unassigned exported field
 
 Use the same result variable throughout. The [aggregate tests](integration/group_test.go) also exercise sums, averages, nullable results, empty inputs, and grouped pagination.
 
-Get a map keyed by the parent ID. Parents without matching children have no entry.
+Get the largest matching check ID for each monitor. A monitor without failures has a nil `ChecksMax`. The same pattern works for `WithMin`, `WithSum` and `WithAvg`. Use a nullable field for each result.
 
 ```go
 {{relatedagg}}
 ```
+
+The generated path supplies the field name. If your bindings predate this feature, run `ormgen sync -native` with the matching generator, or use an explicit alias such as `Report(&h).WithCount(down, &h.Failures)`. The query checks the child column against the relationship mapping before execution.
 
 ### Insert rows and children
 

@@ -34,8 +34,9 @@ func TestQueryShapes(t *testing.T) {
 			}
 			var r result
 			failed := checks.Filter(c.Status.Eq("down"))
-			got, err := orm.GroupBy(failed, &r).Count(&r.Total).Having(orm.Gte(&r.Total, 2)).
-				Sort(orm.Desc(&r.Total), orm.Asc(&r.MonitorID)).Limit(3).All(ctx)
+			var got []result
+			err := failed.Report(&r).GroupBy(c.MonitorID).Count(&r.Total).Having(orm.Gte(&r.Total, 2)).
+				Sort(orm.Desc(&r.Total), orm.Asc(&r.MonitorID)).Limit(3).Scan(ctx, &got)
 			if err != nil || !slices.Equal(got, want) || !slices.Equal(got, []result{{33, 4}, {2, 3}, {3, 3}}) {
 				t.Fatal(got, want, err)
 			}
@@ -281,7 +282,8 @@ func TestQuerySemantics(t *testing.T) {
 			}
 			type totals struct{ Owners int64 }
 			var r totals
-			report, err := orm.GroupBy(q, &r).CountDistinct(m.OwnerID, &r.Owners).All(ctx)
+			var report []totals
+			err = q.Report(&r).CountDistinct(m.OwnerID, &r.Owners).Scan(ctx, &report)
 			if err != nil || len(report) != 1 || report[0].Owners != distinct {
 				t.Fatal(report, distinct, err)
 			}

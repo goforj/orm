@@ -72,7 +72,7 @@ latest, err := entries.Where("source = ?", sourceID).
     OrderByDesc("recorded_at").First(ctx)
 ```
 
-Use `ProjectWith`, `GroupBy`, or `Pluck` to report on entries without inventing a key. An append-only query has no identity lookup, update, or delete methods. A parent can load these rows with `HasMany`. Supply an explicit order before limiting each collection. If two timestamps match, either row can come first. Add a unique key in the database if the application needs to address one specific entry.
+Use `Scan`, `GroupBy`, or `Pluck` to report on entries without inventing a key. An append-only query has no identity lookup, update, or delete methods. A parent can load these rows with `HasMany`. Supply an explicit order before limiting each collection. If two timestamps match, either row can come first. Add a unique key in the database if the application needs to address one specific entry.
 
 For a table that needs retention cleanup, opt in with `ormgen make:model -table entries -dir internal/logs -keyless` or put `//orm:keyless` above an existing model. Use a matching runtime and generator, then run `ormgen sync`. This mode generates column selectors and allows filtered deletion. For example, `entries.Filter(Entry{}.Columns().Source.Eq(sourceID)).Delete(ctx)` removes every visible match, including duplicates. An unfiltered delete fails. Neither mode allows a key lookup, an update, or an upsert.
 
@@ -133,7 +133,7 @@ annotated := monitor.WithChecks().Where("status = ?", "down").
 flagged, err := active.WhereHasAtLeast(annotated, 2).With(annotated).All(ctx)
 ```
 
-Use `annotated.Count("Failures")` in `ProjectWith` to count the same checks. To also fetch notes, pass `annotated.With(dashboard.Check{}.WithNotes())` to the query’s `With` method. The original `annotated` path stays available for counts. A nested load by itself preserves checks without notes. Keep nested loads out of calculations.
+Use `WithCount(annotated)` with a `ChecksCount` field to count the same checks. To also fetch notes, pass `annotated.With(dashboard.Check{}.WithNotes())` to the query’s `With` method. The original `annotated` path stays available for counts. A nested load by itself preserves checks without notes. Keep nested loads out of calculations.
 
 Use `active.WhereMissing(annotated)` to find monitors with no such check. A missing or null reference also qualifies. Every nested path must match the same immediate child. Many-to-many filters count distinct visible targets. Keep ordering and limits on the separate load path.
 
@@ -189,7 +189,8 @@ type Label struct {
 }
 
 var label Label
-labels, err := orm.ProjectWith[Label](ctx, active,
+var labels []Label
+err := active.Scan(ctx, &labels,
 	m.Name.Trim().SelectAs(&label, &label.DisplayName),
 	m.OwnerID.OrDefault(0, &label, &label.DisplayOwner),
 )
@@ -197,26 +198,40 @@ labels, err := orm.ProjectWith[Label](ctx, active,
 
 ### Count failures on a page
 
-Use `ProjectWith` when you need a summary for each monitor. Define the result in the caller. The following query reads the first 32 enabled monitors and counts their failed checks in one statement.
+Read the first 32 enabled monitors and count their failed checks in one statement. A monitor with no failures has a count of zero.
 
 ```go
 type Summary struct {
-	ID       int64
+	ID          int64
+	Name        string
+	ChecksCount int64
+}
+
+m := dashboard.Monitor{}.Columns()
+c := dashboard.Check{}.Columns()
+page := dashboard.Monitor{}.Query(db).Filter(m.Enabled.Eq(true)).Sort(m.ID.Asc()).Limit(32)
+failed := dashboard.Monitor{}.WithChecks().Filter(c.Status.Eq("down"))
+var rows []Summary
+err := page.WithCount(failed).Scan(ctx, &rows)
+```
+
+The field name comes from the generated relationship. Regenerate older bindings with `ormgen sync -native` to use inferred names. To keep a result field called `Failures`, bind it directly. This works with older bindings too.
+
+```go
+type Health struct {
 	Name     string
 	Failures int64
 }
-
-m := dashboard.Monitor{}
-page := m.Query(db).Where("enabled = ?", true).OrderBy("id").Limit(32)
-failed := m.WithChecks().Where("status = ?", "down")
-rows, err := orm.ProjectWith[Summary](ctx, page, failed.Count("Failures"))
+var h Health
+var health []Health
+err := page.Report(&h).WithCount(failed, &h.Failures).Scan(ctx, &health)
 ```
 
-A monitor with no failures has a count of zero. The query reads no check models. The result struct owns `Failures`, so the stored model and generated bindings stay unchanged. An index on `checks(monitor_id, status)` supports this lookup.
+`Scan` reads only the selected fields and leaves the destination intact on error. For a plain projection, omit `WithCount` and pass a slice of structs containing just the mapped fields. The released `ProjectWith` function remains available.
 
-Root fields match mapped columns without regard to case or underscores. For example, `LastStatus` selects `last_status`. Each calculation names an exported destination field. Unknown fields, duplicate destinations and attempts to replace a root column return an error. You can omit calculations to select just the root fields.
+Root fields match mapped columns without regard to case or underscores. For example, `LastStatus` selects `last_status`. Unknown fields, duplicate destinations and attempts to replace a root column return an error. An index on `checks(monitor_id, status)` supports this lookup.
 
-Use `Exists("HasFailures")` for a boolean. For `Sum`, `Avg`, `Min` and `Max`, pass the child column and destination field. For example, `failed.Max("id", "LastFailureID")` needs a nullable destination such as `*int64` when a monitor has no failures. Apply ordering and pagination to the root. A calculation accepts filtered relationships and rejects child ordering, limits and nested loads. The [report tests](integration/report_test.go) cover scoped pivots and polymorphic owners.
+Use `page.WithExists(failed)` with a `ChecksExists bool` field. For a child value, pass its column to `WithSum`, `WithAvg`, `WithMin` or `WithMax`. For example, `page.WithMax(failed, c.ID)` needs a nullable field such as `ChecksMax *int64` when a monitor has no failures. Apply ordering and pagination to the root. A calculation accepts filtered relationships and rejects child ordering, limits and nested loads. The [report tests](integration/report_test.go) cover scoped pivots and polymorphic owners.
 
 ### Group checks by monitor
 
@@ -248,12 +263,13 @@ type FailureSummary struct {
 }
 
 var r FailureSummary
-rows, err := orm.GroupBy(failed, &r).
+var rows []FailureSummary
+err := failed.Report(&r).GroupBy(c.MonitorID).
 	Count(&r.Total).
 	Max(c.ID.As(&r.LastID)).
 	Having(orm.Gte(&r.Total, 2)).
 	Sort(orm.Desc(&r.Total), orm.Asc(&r.MonitorID)).
-	Limit(32).All(ctx)
+	Limit(32).Scan(ctx, &rows)
 ```
 
 Use field addresses from the same variable throughout the query. The ORM scans each result into a new row and leaves `r` untouched. For a distinct count, use `CountDistinct(c.Status, &r.Total)`.
@@ -326,7 +342,7 @@ Start with a generated model query. `Filter` and `Sort` take typed selectors. Ex
 | Grouped conditions and composite keys | `Filter` for AND, `WhereAny` for OR, `WhereNot` for NOT, `WhereIDs` for whole keys | [Predicates](integration/filter_test.go) |
 | Nested eager loads, missing children, or a minimum count | `With`, `WhereHas`, `WhereMissing`, `WhereHasAtLeast` | [Relationship filters](integration/relationship_filter_test.go) |
 | Subquery membership, grouped reports, or ties at a page boundary | `InQuery`, `GroupBy`, `Having`, `Sort`, `Limit`, `Offset` | [Comparison with GORM](benchmarks/shapes_test.go) |
-| Selected fields, a distinct column, or aggregates per parent | `ProjectWith`, `DistinctValues`, `RelatedAggregate` | [Reports](integration/report_test.go) |
+| Selected fields, a distinct column, or aggregates per parent | `Scan`, `Distinct`, `WithCount`, `WithMax` | [Reports](integration/report_test.go) |
 | Equality joins on two filtered inputs | `Join`, `InnerJoinAs`, `LeftJoinAs` | [Outer joins](integration/left_join_test.go) |
 | Insert, ignore duplicates, replace conflicts, or retrieve the stored row | `InsertMany`, `InsertOrIgnore`, `Upsert`, `UpsertReturning`, `FindOrCreate` | [Conflicts](integration/conflict_batch_test.go) |
 | Set zero values, increment counters, or edit different rows together | `Select`, `Update`, `UpdateOne`, `UpdateEach`, `CompareAndSwap` | [Typed changes](integration/updates_test.go) |

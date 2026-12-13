@@ -13,14 +13,14 @@ type Group[T any] struct {
 
 // Groups counts visible rows by one or more model columns.
 type Groups[T any] struct {
-	report     Grouped[Group[T], T]
+	report     Report[T]
 	keys       []string
 	descending bool
 }
 
 // GroupBy groups matching rows before applying group filters and pagination.
 func (q Query[T]) GroupBy(first column[T], more ...column[T]) Groups[T] {
-	return Groups[T]{report: Grouped[Group[T], T]{source: q.groupSource()}, keys: q.columnNames(first, more)}
+	return Groups[T]{report: Report[T]{source: q.groupSource()}, keys: q.columnNames(first, more)}
 }
 
 // GroupBy counts duplicate entries even when the model has no identity.
@@ -69,13 +69,42 @@ func (g Groups[T]) Count(ctx context.Context) ([]Group[T], error) {
 		g.report.order = append(g.report.order, reportOrder{field: i + 1})
 	}
 	fields := make([]any, len(q.model.Columns))
-	return g.report.read(ctx, g.plan, func(row *Group[T], indexes []int, dest []any) {
-		q.model.Bind(&row.Key, fields)
-		dest[0] = &row.Count
-		for i, pos := range indexes {
-			dest[i+1] = fields[pos]
+	var out []Group[T]
+	err := q.db.run(ctx, q.model.Name, "aggregate", false, false, func(ctx context.Context, d DB, e *Event) error {
+		p, err := g.plan(d)
+		if err != nil {
+			return err
 		}
+		text, args, err := g.report.statement(ctx, d, p)
+		if err != nil {
+			return err
+		}
+		rows, err := d.conn().QueryContext(ctx, text, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		out = make([]Group[T], 0, min(256, max(0, q.limit)))
+		dest := make([]any, len(p.expressions))
+		for rows.Next() {
+			out = append(out, Group[T]{})
+			row := &out[len(out)-1]
+			q.model.Bind(&row.Key, fields)
+			dest[0] = &row.Count
+			for i, pos := range p.indexes {
+				dest[i+1] = fields[pos]
+			}
+			if err := rows.Scan(dest...); err != nil {
+				return err
+			}
+		}
+		e.Rows = int64(len(out))
+		return rows.Err()
 	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // plan reserves position zero for the count and binds each key in declaration order.

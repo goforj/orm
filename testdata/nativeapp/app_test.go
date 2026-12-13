@@ -107,6 +107,12 @@ func TestMonitorHistory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	c := dashboard.Check{}.Columns()
+	down := dashboard.Monitor{}.WithChecks().Filter(c.Status.Eq("down"))
+	var counts []struct{ ChecksCount int64 }
+	if err := q.WithCount(down).Scan(ctx, &counts); err != nil || len(counts) != 2 || counts[0].ChecksCount != 1 || counts[1].ChecksCount != 1 {
+		t.Fatal(counts, err)
+	}
 	history := q.OrderBy("id").Limit(1).WithChecks(dashboard.Check{}.WithNotes())
 	var last *dashboard.Monitor
 	for i, name := range []string{"api", "web"} {

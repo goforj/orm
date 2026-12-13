@@ -154,13 +154,29 @@ type projection[R any] struct {
 
 // reportFields resolves names once for a projection or one side of a join.
 func reportFields[R, T any](q Query[T], calculations []Calculation[T]) (projection[R], error) {
-	var empty projection[R]
-	if q.err != nil {
-		return empty, q.err
+	cols, indexes, err := q.reportLayout(reflect.TypeFor[R](), calculations)
+	if err != nil {
+		return projection[R]{}, err
 	}
-	typ := reflect.TypeFor[R]()
-	if typ.Kind() != reflect.Struct || len(q.loads) > 0 {
-		return empty, errors.New("expected a report struct and a query without eager loads")
+	return projection[R]{cols, func(r *R, dest []any) {
+		bindReport(reflect.ValueOf(r).Elem(), indexes, dest)
+	}}, nil
+}
+
+// bindReport uses SQL order even when computed fields appear first in the struct.
+func bindReport(row reflect.Value, indexes []int, dest []any) {
+	for i, field := range indexes {
+		dest[i] = row.Field(field).Addr().Interface()
+	}
+}
+
+// reportLayout shares column resolution between named projections, joins and receiver scans.
+func (q Query[T]) reportLayout(typ reflect.Type, calculations []Calculation[T]) ([]string, []int, error) {
+	if q.err != nil {
+		return nil, nil, q.err
+	}
+	if typ.Kind() != reflect.Struct || q.model == nil || len(q.loads) > 0 {
+		return nil, nil, errors.New("expected a report struct and a query without eager loads")
 	}
 	cols := make([]string, 0, typ.NumField())
 	indexes := make([]int, 0, typ.NumField())
@@ -168,7 +184,7 @@ func reportFields[R, T any](q Query[T], calculations []Calculation[T]) (projecti
 	for i, c := range calculations {
 		f, ok := typ.FieldByName(c.field)
 		if !ok || !f.IsExported() || len(f.Index) != 1 || c.compile == nil || slices.Contains(targets[:i], f.Index[0]) {
-			return empty, fmt.Errorf("invalid calculation field %q", c.field)
+			return nil, nil, fmt.Errorf("invalid calculation field %q", c.field)
 		}
 		targets[i] = f.Index[0]
 	}
@@ -179,30 +195,25 @@ func reportFields[R, T any](q Query[T], calculations []Calculation[T]) (projecti
 		}
 		column, err := mappedReportColumn(f.Name, q.model.Columns)
 		if err != nil {
-			return empty, err
+			return nil, nil, err
 		}
 		if slices.Contains(targets, i) {
 			if column != "" {
-				return empty, fmt.Errorf("calculation would replace %q", column)
+				return nil, nil, fmt.Errorf("calculation would replace %q", column)
 			}
 			continue
 		}
 		if column == "" {
-			return empty, fmt.Errorf("unknown report field %q", f.Name)
+			return nil, nil, fmt.Errorf("unknown report field %q", f.Name)
 		}
 		cols = append(cols, column)
 		indexes = append(indexes, i)
 	}
 	indexes = append(indexes, targets...)
 	if len(indexes) == 0 {
-		return empty, errors.New("empty report")
+		return nil, nil, errors.New("empty report")
 	}
-	return projection[R]{cols, func(r *R, dest []any) {
-		v := reflect.ValueOf(r).Elem()
-		for i, field := range indexes {
-			dest[i] = v.Field(field).Addr().Interface()
-		}
-	}}, nil
+	return cols, indexes, nil
 }
 
 // reportColumn compares a field stripped of underscores to a mapped column without

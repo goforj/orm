@@ -85,3 +85,11 @@ func (k KeylessQuery[T]) Delete(ctx context.Context) (int64, error) {
 	}
 	return k.q.Delete(ctx)
 }
+
+// Report binds aggregate fields without exposing writes on a keyless table.
+func (a AppendQuery[T]) Report(sample any) Report[T] { return a.q.Report(sample) }
+
+// Scan projects append-only rows without imposing an identity or dropping duplicates.
+func (a AppendQuery[T]) Scan(ctx context.Context, dest any, calculations ...Calculation[T]) error {
+	return a.q.Scan(ctx, dest, calculations...)
+}

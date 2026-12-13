@@ -273,7 +273,8 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 		ID   int64
 		Name string
 	}
-	cards, err := orm.ProjectWith[Card](ctx, active.Sort(m.ID.Asc()))
+	var cards []Card
+	err = active.Sort(m.ID.Asc()).Scan(ctx, &cards)
 	// readme:end project
 	if err != nil || len(cards) != 2 || cards[0].Name != "Checkout" {
 		t.Fatalf("project failed, error %v", err)
@@ -285,7 +286,8 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 		Owner int64
 	}
 	var label Label
-	labels, err := orm.ProjectWith[Label](ctx, active.Sort(m.ID.Asc()),
+	var labels []Label
+	err = active.Sort(m.ID.Asc()).Scan(ctx, &labels,
 		m.Name.Upper().SelectAs(&label, &label.Title),
 		m.OwnerID.OrDefault(int64(0), &label, &label.Owner))
 	// readme:end alias
@@ -324,31 +326,51 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	// readme:begin nullagg
 	type Distinct struct{ Owners int64 }
 	var result Distinct
-	distinct, err := orm.GroupBy(active, &result).CountDistinct(m.OwnerID, &result.Owners).All(ctx)
+	var distinct []Distinct
+	err = active.Report(&result).CountDistinct(m.OwnerID, &result.Owners).Scan(ctx, &distinct)
 	// readme:end nullagg
 	if err != nil || len(distinct) != 1 || distinct[0].Owners != 1 {
 		t.Fatal(distinct, err)
 	}
 
+	// readme:begin countpath
+	type Overview struct {
+		Name        string
+		ChecksCount int64
+	}
+	var overview []Overview
+	err = active.Sort(m.ID.Asc()).WithCount(down).Scan(ctx, &overview)
+	// readme:end countpath
+	if err != nil || len(overview) != 2 || overview[0].ChecksCount != 2 || overview[1].ChecksCount != 0 {
+		t.Fatal(overview, err)
+	}
+
 	// readme:begin parent
 	type Health struct {
-		Name     string
-		Failures int64
+		Name                string
+		Failures, Successes int64
 	}
-	health, err := orm.ProjectWith[Health](ctx, active.Sort(m.ID.Asc()), down.Count("Failures"))
+	up := dashboard.Monitor{}.WithChecks().Filter(c.Status.Eq("up"))
+	var h Health
+	var health []Health
+	err = active.Sort(m.ID.Asc()).Report(&h).
+		WithCount(down, &h.Failures).
+		WithCount(up, &h.Successes).
+		Scan(ctx, &health)
 	// readme:end parent
-	if err != nil || len(health) != 2 || health[0].Failures != 2 || health[1].Failures != 0 {
+	if err != nil || len(health) != 2 || health[0].Failures != 2 || health[1].Failures != 0 || health[0].Successes != 1 || health[1].Successes != 1 {
 		t.Fatal(health, err)
 	}
 
 	// readme:begin presence
 	type Alert struct {
-		Name        string
-		HasFailures bool
+		Name         string
+		ChecksExists bool
 	}
-	alerts, err := orm.ProjectWith[Alert](ctx, active.Sort(m.ID.Asc()), down.Exists("HasFailures"))
+	var alerts []Alert
+	err = active.Sort(m.ID.Asc()).WithExists(down).Scan(ctx, &alerts)
 	// readme:end presence
-	if err != nil || len(alerts) != 2 || !alerts[0].HasFailures || alerts[1].HasFailures {
+	if err != nil || len(alerts) != 2 || !alerts[0].ChecksExists || alerts[1].ChecksExists {
 		t.Fatal(alerts, err)
 	}
 
@@ -376,24 +398,29 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 		Total, States, FirstID, LastID int64
 	}
 	var r Summary
-	report, err := orm.GroupBy(checks, &r).
+	var report []Summary
+	err = checks.Report(&r).GroupBy(c.MonitorID).
 		Count(&r.Total).
 		CountDistinct(c.Status, &r.States).
 		Min(c.ID.As(&r.FirstID)).
 		Max(c.ID.As(&r.LastID)).
 		Having(orm.Gte(&r.Total, 2)).
 		Sort(orm.Desc(&r.Total), orm.Asc(&r.MonitorID)).
-		All(ctx)
+		Scan(ctx, &report)
 	// readme:end summary
 	if err != nil || len(report) != 1 || report[0] != (Summary{1, 3, 2, 1, 3}) {
 		t.Fatalf("summary failed, error %v", err)
 	}
 
 	// readme:begin relatedagg
-	lastFailures, err := orm.RelatedAggregate[int64, int64](ctx,
-		active, "id", failed, "monitor_id", "MAX", "id")
+	type Latest struct {
+		ID        int64
+		ChecksMax *int64
+	}
+	var lastFailures []Latest
+	err = active.Sort(m.ID.Asc()).WithMax(down, c.ID).Scan(ctx, &lastFailures)
 	// readme:end relatedagg
-	if err != nil || len(lastFailures) != 1 || lastFailures[1] == nil || *lastFailures[1] != 3 {
+	if err != nil || len(lastFailures) != 2 || lastFailures[0].ChecksMax == nil || *lastFailures[0].ChecksMax != 3 || lastFailures[1].ChecksMax != nil {
 		t.Fatalf("relatedagg failed, error %v", err)
 	}
 }
@@ -572,10 +599,11 @@ func TestCookbookCatalog(t *testing.T) {
 		Version  float64
 	}
 	var versions Versions
-	stats, err := orm.GroupBy(accounts, &versions).
+	var stats []Versions
+	err = accounts.Report(&versions).GroupBy(a.TenantID).
 		Sum(a.Version.As(&versions.Total)).
 		Avg(a.Version).
-		All(ctx)
+		Scan(ctx, &stats)
 	// readme:end averages
 	if err != nil || len(stats) != 1 || stats[0].Total != 3 || stats[0].Version != 3 {
 		t.Fatalf("averages failed, error %v", err)
