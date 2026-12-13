@@ -216,6 +216,7 @@ func runGeneratedApp(t *testing.T, root, driver string) {
 		t.Fatal(err)
 	}
 	mod := fmt.Sprintf("module example.com/app\n\ngo 1.25.0\n\nrequire github.com/goforj/orm/gorm v0.0.0\nreplace github.com/goforj/orm/gorm => %s\n", filepath.ToSlash(filepath.Join(wd, "../../gorm")))
+	mod += fmt.Sprintf("replace github.com/goforj/orm => %s\n", filepath.ToSlash(filepath.Join(wd, "../..")))
 	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte(mod), 0644); err != nil {
 		t.Fatal(err)
 	}

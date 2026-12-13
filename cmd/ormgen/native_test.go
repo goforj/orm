@@ -186,3 +186,30 @@ func TestSyncBackendSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestSQLiteRowID checks that only an actual rowid alias can receive last_insert_rowid().
+func TestSQLiteRowID(t *testing.T) {
+	pool, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	cat := &catalog{dialect: "sqlite", query: pool.Query}
+	for _, tc := range []struct {
+		table, ddl string
+		assigned   bool
+	}{
+		{"normal", "(id INTEGER PRIMARY KEY)", false},
+		{"explicit", "(id INTEGER PRIMARY KEY DEFAULT 12) WITHOUT ROWID", true},
+		{"descending", "(id INTEGER PRIMARY KEY DESC)", true},
+		{"manual", "(id INT PRIMARY KEY)", true},
+	} {
+		if _, err := pool.Exec("CREATE TABLE " + tc.table + tc.ddl); err != nil {
+			t.Fatal(err)
+		}
+		m := model{Name: "Item", SQL: tc.table, KeySQL: "id", Fields: []field{{Name: "ID", Kind: "scalar", SQL: "id"}}}
+		if err := mapColumnBehavior(cat, &m); err != nil || m.AssignedID != tc.assigned {
+			t.Errorf("%s assigned=%v: %v", tc.table, m.AssignedID, err)
+		}
+	}
+}

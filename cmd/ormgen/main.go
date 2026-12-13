@@ -34,6 +34,7 @@ type field struct {
 
 // model describes a generated table and its key type.
 type model struct {
+	AssignedID             bool
 	KeyParts               []field
 	keyBases               map[string]string
 	HasRelationships       bool

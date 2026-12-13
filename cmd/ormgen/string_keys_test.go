@@ -251,6 +251,7 @@ func TestLifecycleColumn(t *testing.T) {
 	for _, tc := range []struct{ ddl, want string }{
 		{"other TIMESTAMP", "nullable timestamp"},
 		{"retired TEXT", "nullable timestamp"},
+		{"retired DATE", "nullable timestamp"},
 		{"retired TIMESTAMP NOT NULL", "nullable timestamp"},
 		{"retired TIMESTAMP GENERATED ALWAYS AS (NULL) STORED", "writable timestamp"},
 	} {

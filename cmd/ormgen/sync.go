@@ -99,7 +99,7 @@ func schemaCommandTo(command string, args []string, out io.Writer) error {
 // textKeyColumn restricts string identities to columns with text or UUID equality semantics.
 func textKeyColumn(col catalogColumn) bool {
 	switch col.baseType() {
-	case "UUID", "TEXT", "VARCHAR", "CHAR", "CHARACTER VARYING":
+	case "UUID", "TINYTEXT", "MEDIUMTEXT", "LONGTEXT", "TEXT", "VARCHAR", "CHAR", "CHARACTER VARYING":
 		return true
 	}
 	return false
@@ -111,12 +111,12 @@ func scalarType(col catalogColumn) (string, error) {
 	switch col.baseType() {
 	case "TINYINT", "MEDIUMINT", "SMALLINT", "INT", "INTEGER", "BIGINT", "INT2", "INT4", "INT8":
 		typ = "int64"
-	case "DECIMAL", "NUMERIC", "JSON", "JSONB", "UUID", "TEXT", "VARCHAR", "CHAR", "CHARACTER VARYING":
+	case "DECIMAL", "NUMERIC", "JSON", "JSONB", "UUID", "TINYTEXT", "MEDIUMTEXT", "LONGTEXT", "TEXT", "VARCHAR", "CHAR", "CHARACTER VARYING":
 		typ = "string"
 	case "BINARY", "VARBINARY", "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BYTEA":
 		// A nil byte slice represents SQL NULL and an empty slice represents an empty value.
 		return "[]byte", nil
-	case "TIMESTAMP", "TIMESTAMPTZ", "DATETIME", "TIMESTAMP WITHOUT TIME ZONE", "TIMESTAMP WITH TIME ZONE":
+	case "DATE", "TIMESTAMP", "TIMESTAMPTZ", "DATETIME", "TIMESTAMP WITHOUT TIME ZONE", "TIMESTAMP WITH TIME ZONE":
 		typ = "time.Time"
 	case "BOOL", "BOOLEAN":
 		typ = "bool"
@@ -173,7 +173,7 @@ func scaffold(db *catalog, dir, table, name string) error {
 				fieldName = "ID"
 			}
 			typ = strings.TrimPrefix(typ, "*")
-			if !textKeyColumn(col) && typ != "int64" {
+			if !textKeyColumn(col) && typ != "int64" && !(len(keys) > 1 && col.baseType() == "DATE") {
 				return fmt.Errorf("%s needs an integer or string primary key", table)
 			}
 		} else if len(keys) == 1 && fieldName == "ID" {
