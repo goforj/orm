@@ -14,11 +14,11 @@ func TestScalarExpressions(t *testing.T) {
 	}
 	m := Model[record]{Name: "records", Columns: []string{"id", "name", "other"}}
 	id := BindColumn[record, int64](&m, 0)
-	name := Lower(Trim(BindColumn[record, string](&m, 1)))
+	name := BindTextColumn[record, string](&m, 1).Trim().Lower()
 	other := BindColumn[record, int64](&m, 2)
 	for _, dialect := range []Dialect{SQLite, Postgres, MySQL} {
 		d := DB{cfg: &Config{Dialect: dialect}}
-		q := m.Query(d).Filter(id.Gt(2)).Filter(Matches(name, " A ")).Filter(Compare(id, NE, other)).Sort(name.Desc().NullsLast(), id.Asc())
+		q := m.Query(d).Filter(id.Gt(2)).Filter(name.Matches(" A ")).Filter(id.Compare(NE, other)).Sort(name.Desc().NullsLast(), id.Asc())
 		text, args, err := q.selectSQL(t.Context(), d, "*", false)
 		if q.err != nil || err != nil || !reflect.DeepEqual(args, []any{int64(2), " A "}) {
 			t.Fatal(text, args, q.err, err)
@@ -48,18 +48,18 @@ func TestScalarExpressions(t *testing.T) {
 func TestExpressionSets(t *testing.T) {
 	m := Model[int]{Name: "records", Columns: []string{"name"}}
 	d := DB{cfg: &Config{Dialect: Postgres}}
-	name := BindColumn[int, string](&m, 0)
+	name := BindTextColumn[int, string](&m, 0)
 	for _, tc := range []struct {
 		c     Condition[int]
 		want  string
 		count int
 	}{
-		{Trim(name).In("a", "b"), `TRIM("name") IN ($1,$2)`, 2},
-		{Trim(name).NotIn(), "", 0},
-		{Trim(name).In(), "1=0", 0},
-		{Trim(name).Between("a", "z"), `TRIM("name") BETWEEN $1 AND $2`, 2},
-		{Upper(name).IsNull(), `UPPER("name") IS NULL`, 0},
-		{Upper(name).IsNotNull(), `UPPER("name") IS NOT NULL`, 0},
+		{name.Trim().In("a", "b"), `TRIM("name") IN ($1,$2)`, 2},
+		{name.Trim().NotIn(), "", 0},
+		{name.Trim().In(), "1=0", 0},
+		{name.Trim().Between("a", "z"), `TRIM("name") BETWEEN $1 AND $2`, 2},
+		{name.Upper().IsNull(), `UPPER("name") IS NULL`, 0},
+		{name.Upper().IsNotNull(), `UPPER("name") IS NOT NULL`, 0},
 		{name.In("foo"), `"name" IN ($1)`, 1},
 		{name.Ne("a"), `"name" <> $1`, 1},
 		{name.Gte("a"), `"name" >= $1`, 1},
@@ -86,13 +86,19 @@ func TestExpressionValidation(t *testing.T) {
 	other := m
 	d := DB{cfg: &Config{Dialect: SQLite}}
 	q := m.Query(d)
-	name := BindColumn[int, string](&m, 1)
-	foreign := BindColumn[int, string](&other, 1)
+	name := BindTextColumn[int, string](&m, 1)
+	foreign := BindTextColumn[int, string](&other, 1)
 	deep := name
 	for range 9 {
-		deep = Trim(deep)
+		deep = deep.Trim()
 	}
-	for _, c := range []Condition[int]{{}, BindColumn[int, string](&m, -1).Eq("a"), BindColumn[int, string](&m, 2).Eq("a"), foreign.Eq("a"), deep.Eq("x"), Matches(deep, "a"), Compare(name, EQ, name), Compare(name, 0, name), Compare(name, EQ, foreign), Coalesce(BindColumn[int, *string](&m, 1), foreign).Eq("bad")} {
+	nullable := BindNullableColumn[int, string](&m, 1)
+	for _, c := range []Condition[int]{
+		{}, BindTextColumn[int, string](&m, -1).Eq("a"), BindTextColumn[int, string](&m, 2).Eq("a"),
+		foreign.Eq("a"), deep.Eq("x"), deep.Matches("a"), name.Compare(EQ, name), name.Compare(EQ, nil),
+		name.Compare(0, name), name.Compare(EQ, foreign), nullable.Coalesce(foreign).Eq("bad"),
+		nullable.Coalesce(nil).Eq("bad"),
+	} {
 		if q.Filter(c).err == nil {
 			t.Fatal("invalid comparison", c)
 		}
@@ -103,10 +109,10 @@ func TestExpressionValidation(t *testing.T) {
 	if _, err := q.Update(t.Context(), foreign.Set("x")); err == nil {
 		t.Fatal("foreign change")
 	}
-	if _, err := q.Filter(Trim(name).NotIn()).Delete(t.Context()); err == nil {
+	if _, err := q.Filter(name.Trim().NotIn()).Delete(t.Context()); err == nil {
 		t.Fatal("empty exclusion authorized delete")
 	}
-	if _, _, err := q.Filter(Trim(name).In(make([]string, 1000)...)).selectSQL(t.Context(), d, "*", false); err == nil {
+	if _, _, err := q.Filter(name.Trim().In(make([]string, 1000)...)).selectSQL(t.Context(), d, "*", false); err == nil {
 		t.Fatal("parameter budget ignored")
 	}
 	for _, expr := range []string{"LOWER(name) = ?", "TRIM(name);DELETE = ?", "LOWER(name) = LOWER(?)", "NOW(name) = ?", "LOWER(name) IN ?"} {
@@ -124,11 +130,11 @@ func TestExpressionValidation(t *testing.T) {
 // TestExpressionOrdering rejects cursor scans whose keys cannot be read from the model.
 func TestExpressionOrdering(t *testing.T) {
 	m := Model[int]{Name: "records", Columns: []string{"id", "name"}}
-	name := BindColumn[int, string](&m, 1)
+	name := BindTextColumn[int, string](&m, 1)
 	for _, dialect := range []Dialect{SQLite, MySQL, Postgres} {
 		d := DB{cfg: &Config{Dialect: dialect}}
 		root := m.Query(d).OrderBy("id")
-		for _, order := range []Ordering[int]{Trim(name).Asc(), name.Desc().NullsFirst(), name.Asc().NullsLast()} {
+		for _, order := range []Ordering[int]{name.Trim().Asc(), name.Desc().NullsFirst(), name.Asc().NullsLast()} {
 			q := root.Sort(order).Limit(2)
 			var b strings.Builder
 			q.writeOrder(&b, d)
@@ -152,22 +158,26 @@ func TestTypedMembership(t *testing.T) {
 	m := Model[int]{Name: "items", Columns: []string{"id", "name"}}
 	other := m
 	id := BindColumn[int, int](&m, 0)
-	name := BindColumn[int, string](&m, 1)
+	name := BindTextColumn[int, string](&m, 1)
 	q := m.Query(d)
 	var missing *Query[int]
 	for i, c := range []Condition[int]{
-		InQuery(id, missing, id),
-		InQuery(id, q, BindColumn[int, int](&other, 0)),
-		InQuery(id, m.Query(DB{cfg: &Config{Dialect: Postgres}}), id),
-		InQuery(id, q.Limit(1), id),
-		InQuery(id, q, Column[int, int]{}),
+		id.InQuery(nil),
+		id.InQuery(id.From(missing)),
+		id.InQuery(BindColumn[int, int](&other, 0).From(q)),
+		id.InQuery(id.From(m.Query(DB{cfg: &Config{Dialect: Postgres}}))),
+		id.InQuery(id.From(q.Limit(1))),
+		id.InQuery(Column[int, int]{}.From(q)),
 	} {
 		if _, err := q.Filter(id.Gt(0), c).Delete(ctx); err == nil {
 			t.Fatalf("case %d allowed a write", i)
 		}
 	}
+	if query := q.Filter(name.InQuery(name.From(q))); query.err != nil {
+		t.Fatal(query.err)
+	}
 	base := q.Filter(id.Gte(1), id.Lte(10))
-	branch := base.Filter(Like(Trim(name), "A%"), InQuery(id, q.Filter(name.Eq("x")), id))
+	branch := base.Filter(name.Trim().Like("A%"), id.InQuery(id.From(q.Filter(name.Eq("x")))))
 	text, args, err := branch.selectSQL(ctx, d, "*", false)
 	if err != nil || !strings.Contains(text, `TRIM("name") LIKE $3 AND "id" IN (SELECT "id" FROM "items" WHERE "name" = $4)`) || !reflect.DeepEqual(args, []any{1, 10, "A%", "x"}) {
 		t.Fatal(text, args, err)
@@ -177,5 +187,23 @@ func TestTypedMembership(t *testing.T) {
 	}
 	if _, err := q.Filter().Delete(ctx); err == nil {
 		t.Fatal("zero conditions authorized deletion")
+	}
+}
+
+// TestInvalidColumnQuery checks every terminal operation before a missing source reaches the driver.
+func TestInvalidColumnQuery(t *testing.T) {
+	ctx := t.Context()
+	var values ColumnQuery[int, string]
+	if _, err := values.First(ctx); err != errColumn {
+		t.Fatal(err)
+	}
+	if _, err := values.All(ctx); err != errColumn {
+		t.Fatal(err)
+	}
+	if _, err := values.Distinct(ctx); err != errColumn {
+		t.Fatal(err)
+	}
+	if _, err := values.Min(ctx); err != errColumn {
+		t.Fatal(err)
 	}
 }

@@ -31,16 +31,16 @@ func TestMappedExpressions(t *testing.T) {
 				t.Fatal(err)
 			}
 			m, c := dashboard.Monitor{}.Columns(), dashboard.Check{}.Columns()
-			name := orm.Lower(orm.Trim(m.Name))
-			path := dashboard.Monitor{}.WithChecks().Filter(orm.Lower(orm.Trim(c.Status)).Eq("up"))
+			name := m.Name.Trim().Lower()
+			path := dashboard.Monitor{}.WithChecks().Filter(c.Status.Trim().Lower().Eq("up"))
 			if n, err := q.WhereHas(path).Count(t.Context()); err != nil || n != 2 {
 				t.Fatal(n, err)
 			}
-			loaded, err := q.With(path.Sort(orm.Trim(c.Status).Asc().NullsLast())).All(t.Context())
+			loaded, err := q.With(path.Sort(c.Status.Trim().Asc().NullsLast())).All(t.Context())
 			if err != nil || len(loaded) != 2 || len(loaded[0].Checks) != 1 {
 				t.Fatal(loaded, err)
 			}
-			got, err := q.Filter(orm.Matches(name, "A"), orm.Compare(m.ID, orm.LT, m.OwnerID)).All(t.Context())
+			got, err := q.Filter(name.Matches("A"), m.ID.Compare(orm.LT, m.OwnerID)).All(t.Context())
 			if err != nil || len(got) != 1 || got[0].Name != " a " {
 				t.Fatal(got, err)
 			}
@@ -80,15 +80,30 @@ func TestComputedFields(t *testing.T) {
 				Owner, Priority int64
 			}
 			m := dashboard.Monitor{}.Columns()
-			priority := orm.Coalesce(m.OwnerID, m.ID)
+			ids := m.ID.From(q)
+			if first, err := ids.Min(ctx); err != nil || first == nil || *first != 1 {
+				t.Fatal(first, err)
+			}
+			if missing, err := m.ID.From(q.WhereID(99)).Max(ctx); err != nil || missing != nil {
+				t.Fatal(missing, err)
+			}
+			if owners, err := m.OwnerID.From(q.Sort(m.ID.Asc())).All(ctx); err != nil || len(owners) != 2 || owners[0] == nil || *owners[0] != 7 || owners[1] != nil {
+				t.Fatal(owners, err)
+			}
+			if count, err := q.Filter(m.OwnerID.Compare(orm.GT, m.ID)).Count(ctx); err != nil || count != 1 {
+				t.Fatal(count, err)
+			}
+			priority := m.OwnerID.Coalesce(m.ID)
 			var r, other item
 			rows, err := orm.ProjectWith[item](ctx, q.Filter(priority.Gt(1)).Sort(priority.Asc(), m.ID.Desc()),
-				orm.SelectAs(orm.Lower(orm.Trim(m.Name)), &r, &r.Label), orm.OrDefault(m.OwnerID, 42, &r, &r.Owner), orm.SelectAs(priority, &r, &r.Priority))
+				m.Name.Trim().Lower().SelectAs(&r, &r.Label), m.OwnerID.OrDefault(42, &r, &r.Owner), priority.SelectAs(&r, &r.Priority))
 			if err != nil || len(rows) != 2 || rows[0] != (item{"b", 42, 2}) || rows[1] != (item{"a", 7, 7}) {
 				t.Fatal(rows, err)
 			}
-			if _, err := orm.ProjectWith[item](ctx, q, orm.SelectAs(m.Name, &r, &other.Label)); err == nil {
-				t.Fatal("foreign destination")
+			for _, target := range []any{nil, (*item)(nil), r, &other, &r.Label} {
+				if _, err := orm.ProjectWith[item](ctx, q, m.Name.SelectAs(target, &r.Label)); err == nil {
+					t.Fatalf("accepted invalid destination %T", target)
+				}
 			}
 			for _, expr := range []string{"COALESCE(owner_id,unknown)", "COALESCE(owner_id,0)", "COALESCE(id,name,owner_id)", "COALESCE(id,?)", "COALESCE(id,)", "COALESCE(id,owner_id))", "COALESCE(id,owner_id);DELETE"} {
 				if _, err := q.OrderBy(expr).All(ctx); err == nil {

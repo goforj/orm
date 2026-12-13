@@ -17,6 +17,28 @@ func BindColumn[T, V any](model *Model[T], position int) Column[T, V] {
 	return Column[T, V]{model, model.Columns[position]}
 }
 
+// TextColumn adds text predicates only to mapped string fields.
+type TextColumn[T any, V ~string] struct{ Column[T, V] }
+
+// BindTextColumn preserves a named string type when generating selectors.
+func BindTextColumn[T any, V ~string](model *Model[T], position int) TextColumn[T, V] {
+	return TextColumn[T, V]{BindColumn[T, V](model, position)}
+}
+
+// NullableColumn binds a pointer field while keeping fallbacks typed to its element.
+type NullableColumn[T, V any] struct{ Column[T, *V] }
+
+// BindNullableColumn gives a generated pointer selector its non-null fallback type.
+func BindNullableColumn[T, V any](model *Model[T], position int) NullableColumn[T, V] {
+	return NullableColumn[T, V]{BindColumn[T, *V](model, position)}
+}
+
+// valueColumn preserves both model and value type across specialized selectors.
+type valueColumn[T, V any] interface{ scalar() Column[T, V] }
+
+// scalar exposes the common binding for operations shared by all column kinds.
+func (c Column[T, V]) scalar() Column[T, V] { return c }
+
 // column keeps heterogeneous fields on the same model when their values are not needed.
 type column[T any] interface {
 	mapping() (*Model[T], string)
@@ -35,36 +57,26 @@ func columnName[T any](m *Model[T], c column[T]) string {
 	return ""
 }
 
-// ConflictTarget names the exact unique index for a replacement.
+// ConflictTarget binds the exact unique key to the query that will write the rows.
 type ConflictTarget[T any] struct {
-	keys []column[T]
+	source Query[T]
+	keys   []string
 }
 
 // OnConflict identifies a unique key, including composite keys, in database order.
-func OnConflict[T any](first column[T], rest ...column[T]) ConflictTarget[T] {
-	return ConflictTarget[T]{append([]column[T]{first}, rest...)}
+func (q Query[T]) OnConflict(first column[T], rest ...column[T]) ConflictTarget[T] {
+	return ConflictTarget[T]{q, q.columnNames(first, rest)}
 }
 
-// Replacement keeps the conflict key and replacement columns bound to the same model.
+// Replacement keeps the conflict key and replacement columns bound to the same query.
 type Replacement[T any] struct {
-	keys, changes []column[T]
+	source Query[T]
+	target Conflict
 }
 
 // Replace limits a conflicting write to the selected columns.
 func (c ConflictTarget[T]) Replace(first column[T], rest ...column[T]) Replacement[T] {
-	return Replacement[T]{c.keys, append([]column[T]{first}, rest...)}
-}
-
-// resolve translates a typed conflict at the boundary shared with batch imports.
-func (r Replacement[T]) resolve(m *Model[T]) Conflict {
-	c := Conflict{Columns: make([]string, len(r.keys)), Update: make([]string, len(r.changes))}
-	for i, k := range r.keys {
-		c.Columns[i] = columnName(m, k)
-	}
-	for i, k := range r.changes {
-		c.Update[i] = columnName(m, k)
-	}
-	return c
+	return Replacement[T]{c.source, Conflict{Columns: c.keys, Update: c.source.columnNames(first, rest)}}
 }
 
 // errColumn indicates a selector outside the current mapping.

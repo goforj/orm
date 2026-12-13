@@ -103,6 +103,17 @@ func renderNative(pkg string, models []model) ([]byte, error) {
 	return format.Source(b.Bytes())
 }
 
+// columnBinding chooses method sets from Go declarations without adding per-field methods.
+func (m *model) columnBinding(f field) (string, string) {
+	if elem, ok := strings.CutPrefix(f.Type, "*"); ok {
+		return "NullableColumn", elem
+	}
+	if m.keyBase(f.Type) == "string" {
+		return "TextColumn", f.Type
+	}
+	return "Column", f.Type
+}
+
 // emitNativeModel keeps scanner and write bindings in the same order as the SQL columns.
 func emitNativeModel(b *bytes.Buffer, m model) {
 	var fields, writes []field
@@ -125,11 +136,13 @@ func emitNativeModel(b *bytes.Buffer, m model) {
 	if m.TypedColumns {
 		fmt.Fprintf(b, "\n// orm%sColumns names scalar fields in scan order.\ntype orm%sColumns struct{\n", m.Name, m.Name)
 		for _, f := range fields {
-			fmt.Fprintf(b, "%s orm.Column[%s,%s]\n", f.Name, m.Name, f.Type)
+			kind, typ := m.columnBinding(f)
+			fmt.Fprintf(b, "%s orm.%s[%s,%s]\n", f.Name, kind, m.Name, typ)
 		}
 		fmt.Fprintf(b, "}\n// Columns returns typed selectors for %s without opening a session.\nfunc (%s) Columns() orm%sColumns {\nreturn orm%sColumns{\n", m.Name, m.Name, m.Name, m.Name)
 		for i, f := range fields {
-			fmt.Fprintf(b, "%s:orm.BindColumn[%s,%s](&ormMapping%s,%d),\n", f.Name, m.Name, f.Type, m.Name, i)
+			kind, typ := m.columnBinding(f)
+			fmt.Fprintf(b, "%s:orm.Bind%s[%s,%s](&ormMapping%s,%d),\n", f.Name, kind, m.Name, typ, m.Name, i)
 		}
 		fmt.Fprintln(b, "}\n}")
 	}

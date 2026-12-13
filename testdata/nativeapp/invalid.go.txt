@@ -14,15 +14,25 @@ func invalidQueries(ctx context.Context, db orm.DB) {
 	q := dashboard.Monitor{}.Query(db)
 	q.Filter(c.Status.Eq("down"))                            // reject
 	m.Enabled.Eq("yes")                                      // reject
-	m.OwnerId.Set(nil)                                       // reject
+	m.OwnerID.Set(3)                                         // reject
 	q.Update(ctx, map[string]any{"enabled": false})          // reject
 	q.Update(ctx, c.Status.Set("up"))                        // reject
-	orm.OnConflict(m.ID).Replace(c.Status)                   // reject
-	orm.InQuery(m.ID, dashboard.Check{}.Query(db), c.Status) // reject
+	q.OnConflict(m.ID).Replace(c.Status)                     // reject
+	m.ID.InQuery(c.Status.From(dashboard.Check{}.Query(db))) // reject
 	q.Select(c.Status)                                       // reject
 	q.Select(m.Enabled).Update(ctx, dashboard.Check{})       // reject
 	q.GroupBy(c.MonitorID)                                   // reject
-	orm.NotLike(m.Enabled, "internal-%")                     // reject
+	m.Enabled.NotLike("internal-%")                          // reject
+	m.ID.Like("abc")                                         // reject
+	m.Enabled.Trim()                                         // reject
+	m.Name.Like(123)                                         // reject
+	m.OwnerID.Coalesce(m.Name)                               // reject
+	m.Name.From(dashboard.Check{}.Query(db))                 // reject
+	q.OnConflict(c.Status)                                   // reject
+	m.Name.Set("a").And(c.Status.Set("up"))                  // reject
+	m.ID.As(new(string))                                     // reject
+	m.Name.Compare(orm.EQ, m.ID)                             // reject
+	m.OwnerID.Compare(orm.EQ, m.Enabled)                     // reject
 	var r struct{ Total int64 }
 	orm.GroupBy(q, &r).Max(c.ID)      // reject
 	orm.GroupBy(q, &r).Count("Total") // reject

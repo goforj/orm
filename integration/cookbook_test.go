@@ -94,7 +94,7 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	// readme:begin predicates
 	matches, err := active.
 		WhereAny(
-			monitors.Filter(m.ID.Between(1, 2), orm.Like(m.Name, "Che%")),
+			monitors.Filter(m.ID.Between(1, 2), m.Name.Like("Che%")),
 			monitors.Filter(m.OwnerID.IsNull()),
 		).
 		Filter(m.LastStatus.NotIn("idle", "paused")).
@@ -106,8 +106,8 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 
 	// readme:begin expressions
 	named, err := monitors.
-		Filter(orm.Compare(m.ID, orm.LT, m.OwnerID),
-			orm.Lower(orm.Trim(m.Name)).Eq("checkout")).
+		Filter(m.ID.Compare(orm.LT, m.OwnerID),
+			m.Name.Trim().Lower().Eq("checkout")).
 		Sort(m.OwnerID.Asc().NullsLast(), m.ID.Desc()).
 		All(ctx)
 	// readme:end expressions
@@ -116,7 +116,7 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	}
 
 	// readme:begin nullorder
-	effective := orm.Coalesce(m.OwnerID, m.ID)
+	effective := m.OwnerID.Coalesce(m.ID)
 	sorted, err := active.Sort(effective.Asc(), m.ID.Asc()).All(ctx)
 	// readme:end nullorder
 	if err != nil || len(sorted) != 2 || sorted[0].ID != 2 {
@@ -211,7 +211,7 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	}
 
 	// readme:begin public
-	public := active.Filter(orm.NotLike(m.Name, "internal-%"))
+	public := active.Filter(m.Name.NotLike("internal-%"))
 	incidents, err := public.WhereHas(down).
 		Sort(m.ID.Desc()).Limit(32).
 		WithChecks().All(ctx)
@@ -219,7 +219,7 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	if err != nil || len(incidents) != 1 || incidents[0].Name != "Checkout" || len(incidents[0].Checks) != 3 {
 		t.Fatal(incidents, err)
 	}
-	excluded, err := active.Filter(orm.NotLike(orm.Lower(m.Name), "check%")).WhereHas(down).All(ctx)
+	excluded, err := active.Filter(m.Name.Lower().NotLike("check%")).WhereHas(down).All(ctx)
 	if err != nil || len(excluded) != 0 {
 		t.Fatal(excluded, err)
 	}
@@ -233,7 +233,7 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	}
 
 	// readme:begin membership
-	affected, err := active.Filter(orm.InQuery(m.ID, failed, c.MonitorID)).All(ctx)
+	affected, err := active.Filter(m.ID.InQuery(c.MonitorID.From(failed))).All(ctx)
 	// readme:end membership
 	if err != nil || len(affected) != 1 || affected[0].ID != 1 {
 		t.Fatalf("membership failed, error %v", err)
@@ -286,36 +286,36 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	}
 	var label Label
 	labels, err := orm.ProjectWith[Label](ctx, active.Sort(m.ID.Asc()),
-		orm.SelectAs(orm.Upper(m.Name), &label, &label.Title),
-		orm.OrDefault(m.OwnerID, int64(0), &label, &label.Owner))
+		m.Name.Upper().SelectAs(&label, &label.Title),
+		m.OwnerID.OrDefault(int64(0), &label, &label.Owner))
 	// readme:end alias
 	if err != nil || len(labels) != 2 || labels[0].Title != "CHECKOUT" || labels[1].Owner != 0 {
 		t.Fatalf("alias failed, error %v", err)
 	}
 
 	// readme:begin value
-	name, err := orm.Value[string](ctx, monitors.WhereID(1), "name")
+	name, err := m.Name.From(monitors.WhereID(1)).First(ctx)
 	// readme:end value
 	if err != nil || name != "Checkout" {
 		t.Fatalf("value failed, error %v", err)
 	}
 
 	// readme:begin pluck
-	statuses, err := orm.Pluck[string](ctx, checks.Sort(c.ID.Asc()), "status")
+	statuses, err := c.Status.From(checks.Sort(c.ID.Asc())).All(ctx)
 	// readme:end pluck
 	if err != nil || !slices.Equal(statuses, []string{"up", "down", "down", "up"}) {
 		t.Fatalf("pluck failed, error %v", err)
 	}
 
 	// readme:begin distinct
-	unique, err := orm.DistinctValues[string](ctx, checks, "status")
+	unique, err := c.Status.From(checks).Distinct(ctx)
 	// readme:end distinct
 	if err != nil || len(unique) != 2 {
 		t.Fatalf("distinct failed, error %v", err)
 	}
 
 	// readme:begin scalar
-	lastID, err := orm.Aggregate[int64](ctx, failed, "MAX", "id")
+	lastID, err := c.ID.From(failed).Max(ctx)
 	// readme:end scalar
 	if err != nil || lastID == nil || *lastID != 3 {
 		t.Fatalf("scalar failed, error %v", err)
@@ -379,8 +379,8 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	report, err := orm.GroupBy(checks, &r).
 		Count(&r.Total).
 		CountDistinct(c.Status, &r.States).
-		Min(orm.As(c.ID, &r.FirstID)).
-		Max(orm.As(c.ID, &r.LastID)).
+		Min(c.ID.As(&r.FirstID)).
+		Max(c.ID.As(&r.LastID)).
 		Having(orm.Gte(&r.Total, 2)).
 		Sort(orm.Desc(&r.Total), orm.Asc(&r.MonitorID)).
 		All(ctx)
@@ -508,19 +508,17 @@ func cookbookWrites(t *testing.T, dialect orm.Dialect) {
 	}
 
 	// readme:begin upsert
-	err = monitors.Upsert(ctx, incoming, orm.Conflict{
-		Columns: []string{"name"},
-		Update:  []string{"enabled", "last_status"},
-	})
+	err = monitors.OnConflict(m.Name).
+		Replace(m.Enabled, m.LastStatus).
+		Upsert(ctx, incoming)
 	// readme:end upsert
 	if err != nil {
 		t.Fatalf("upsert failed, error %v", err)
 	}
 
 	// readme:begin readback
-	target := orm.OnConflict(m.Name).Replace(m.Enabled)
-	saved, err := monitors.UpsertReturning(ctx,
-		dashboard.Monitor{Name: "Worker", Enabled: true}, target)
+	saved, err := monitors.OnConflict(m.Name).Replace(m.Enabled).
+		UpsertReturning(ctx, dashboard.Monitor{Name: "Worker", Enabled: true})
 	// readme:end readback
 	if err != nil || !saved.Enabled || saved.ID == 0 {
 		t.Fatalf("readback failed, error %v", err)
@@ -550,10 +548,8 @@ func TestCookbookCatalog(t *testing.T) {
 	}
 
 	// readme:begin increment
-	changed, err := accounts.WhereID(account.ID).Update(ctx, orm.Changes(
-		a.Name.Set("Platform"),
-		a.Version.Add(1),
-	))
+	change := a.Name.Set("Platform").And(a.Version.Add(1))
+	changed, err := accounts.WhereID(account.ID).Update(ctx, change)
 	// readme:end increment
 	if err != nil || changed != 1 {
 		t.Fatalf("increment failed, error %v", err)
@@ -573,15 +569,15 @@ func TestCookbookCatalog(t *testing.T) {
 	type Versions struct {
 		TenantID int64
 		Total    int64
-		Mean     float64
+		Version  float64
 	}
 	var versions Versions
 	stats, err := orm.GroupBy(accounts, &versions).
-		Sum(orm.As(a.Version, &versions.Total)).
-		Avg(orm.As(a.Version, &versions.Mean)).
+		Sum(a.Version.As(&versions.Total)).
+		Avg(a.Version).
 		All(ctx)
 	// readme:end averages
-	if err != nil || len(stats) != 1 || stats[0].Total != 3 || stats[0].Mean != 3 {
+	if err != nil || len(stats) != 1 || stats[0].Total != 3 || stats[0].Version != 3 {
 		t.Fatalf("averages failed, error %v", err)
 	}
 

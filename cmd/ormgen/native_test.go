@@ -247,3 +247,21 @@ func TestNativeLayout(t *testing.T) {
 		t.Fatalf("unexpected identity binding: %s", src)
 	}
 }
+
+// TestColumnBinding restricts string methods to declarations with known string types.
+func TestColumnBinding(t *testing.T) {
+	m := model{keyBases: map[string]string{"State": "string", "Alias": "State"}}
+	for _, test := range []struct{ input, kind, value string }{
+		{"string", "TextColumn", "string"},
+		{"Alias", "TextColumn", "Alias"},
+		{"*State", "NullableColumn", "State"},
+		{"*int64", "NullableColumn", "int64"},
+		{"sql.NullString", "Column", "sql.NullString"},
+		{"bool", "Column", "bool"},
+	} {
+		kind, value := m.columnBinding(field{Type: test.input})
+		if kind != test.kind || value != test.value {
+			t.Errorf("%s bound as %s[%s], want %s[%s]", test.input, kind, value, test.kind, test.value)
+		}
+	}
+}

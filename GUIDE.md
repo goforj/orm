@@ -142,14 +142,15 @@ A limit on a many-to-many path applies to each parent. The loader adds the targe
 Build each `WhereAny` branch from the same unpaged query. Conditions within a branch use AND. The outer filters and policy apply to the whole group.
 
 ```go
+m := dashboard.Monitor{}.Columns()
 alerts := active.WhereAny(
-    monitors.Where("last_status = ?", "down"),
-    monitors.Where("last_status = ?", "slow").Where("owner_id IS NULL"),
+    monitors.Filter(m.LastStatus.Eq("down")),
+    monitors.Filter(m.LastStatus.Eq("slow"), m.OwnerID.IsNull()),
 )
-names, err := orm.DistinctValues[string](ctx, alerts.OrderBy("name"), "name")
+names, err := m.Name.From(alerts.Sort(m.Name.Asc())).Distinct(ctx)
 ```
 
-Use `orm.Value[string](ctx, alerts.OrderBy("id"), "name")` for one result. Both `Value` and `First` return `sql.ErrNoRows` on an empty result. Specify an order when the choice matters. For a recycle bin, `accounts.OnlyDeleted().All(ctx)` keeps the tenant policy. Only a filtered `Restore` can write through that scope.
+Use `m.Name.From(alerts.Sort(m.ID.Asc())).First(ctx)` for one result. Both column and model queries return `sql.ErrNoRows` when `First` finds no rows. Specify an order when the choice matters. For a recycle bin, `accounts.OnlyDeleted().All(ctx)` keeps the tenant policy. Only a filtered `Restore` can write through that scope.
 
 ### Filter and sort with Go fields
 
@@ -159,8 +160,8 @@ To find a monitor by name, apply the same database functions to the column and t
 
 ```go
 m := dashboard.Monitor{}.Columns()
-name := orm.Lower(orm.Trim(m.Name))
-matches, err := active.Filter(orm.Matches(name, input)).
+name := m.Name.Trim().Lower()
+matches, err := active.Filter(name.Matches(input)).
 	Sort(m.OwnerID.Asc().NullsLast(), m.ID.Asc()).
 	All(ctx)
 ```
@@ -171,13 +172,13 @@ Pass several conditions to `Filter` to require all of them. Start each alternati
 monitors := dashboard.Monitor{}.Query(db)
 recent := monitors.Filter(m.ID.Gt(100), m.Enabled.Eq(true))
 unassigned := monitors.Filter(m.OwnerID.IsNull())
-public := monitors.Filter(orm.NotLike(m.Name, "internal-%"))
+public := monitors.Filter(m.Name.NotLike("internal-%"))
 
 rows, err := public.WhereAny(recent, unassigned).
 	Sort(m.ID.Desc()).Limit(32).All(ctx)
 ```
 
-Use `Filter(orm.Compare(m.ID, orm.NE, m.OwnerID))` to compare mapped columns. Use plain columns for cursor pages and batches so the next cursor can read the sort keys from the model.
+Use `Filter(m.ID.Compare(orm.NE, m.OwnerID))` to compare mapped columns. Use plain columns for cursor pages and batches so the next cursor can read the sort keys from the model.
 
 For a report, bind each expression to a field on the same result variable. `OrDefault` supplies a value for a null owner without changing the stored row.
 
@@ -189,8 +190,8 @@ type Label struct {
 
 var label Label
 labels, err := orm.ProjectWith[Label](ctx, active,
-	orm.SelectAs(orm.Trim(m.Name), &label, &label.DisplayName),
-	orm.OrDefault(m.OwnerID, 0, &label, &label.DisplayOwner),
+	m.Name.Trim().SelectAs(&label, &label.DisplayName),
+	m.OwnerID.OrDefault(0, &label, &label.DisplayOwner),
 )
 ```
 
@@ -249,7 +250,7 @@ type FailureSummary struct {
 var r FailureSummary
 rows, err := orm.GroupBy(failed, &r).
 	Count(&r.Total).
-	Max(orm.As(c.ID, &r.LastID)).
+	Max(c.ID.As(&r.LastID)).
 	Having(orm.Gte(&r.Total, 2)).
 	Sort(orm.Desc(&r.Total), orm.Asc(&r.MonitorID)).
 	Limit(32).All(ctx)
@@ -257,7 +258,7 @@ rows, err := orm.GroupBy(failed, &r).
 
 Use field addresses from the same variable throughout the query. The ORM scans each result into a new row and leaves `r` untouched. For a distinct count, use `CountDistinct(c.Status, &r.Total)`.
 
-`Sum`, `Avg`, `Min` and `Max` use the matching report field. For example, a report with `MonitorID` and `ID` can call `Max(c.ID)` to select the largest check ID for each monitor. If the result field is named `LastID`, use `Max(orm.As(c.ID, &r.LastID))`. Use pointers for nullable results. Mark application-only fields with `db:"-"`. See the [grouped report tests](integration/group_test.go).
+`Sum`, `Avg`, `Min` and `Max` use the matching report field. For example, a report with `MonitorID` and `ID` can call `Max(c.ID)` to select the largest check ID for each monitor. If the result field is named `LastID`, use `Max(c.ID.As(&r.LastID))`. Use pointers for nullable results. Mark application-only fields with `db:"-"`. See the [grouped report tests](integration/group_test.go).
 
 ### Join or group separate queries
 
@@ -266,7 +267,7 @@ For a mapped relationship, `WhereHas` already knows the keys. For two independen
 ```go
 m, c := dashboard.Monitor{}.Columns(), dashboard.Check{}.Columns()
 checks := dashboard.Check{}.Query(db).Filter(c.Status.Eq("down"))
-matching := active.Filter(orm.InQuery(m.ID, checks, c.MonitorID))
+matching := active.Filter(m.ID.InQuery(c.MonitorID.From(checks)))
 rows, err := matching.Sort(m.ID.Asc()).WithChecks().All(ctx)
 ```
 
@@ -411,15 +412,13 @@ The database writes `false` and SQL `NULL` in one statement. Names and statuses 
 
 For an operation you reuse across queries, you can still define a change struct beside the model and run `ormgen sync -native`. See [MonitorStatusUpdate](dashboard/monitor.go).
 
-For one field, pass a single assignment to `Update`. Use `orm.Changes` when the set of fields varies at runtime or you want to combine assignments with an atomic increment.
+For one field, pass a single assignment to `Update`. Combine assignments with `And` to update several fields in one statement. For a slice built at runtime, pass `orm.Changes(fields...)`.
 
 ```go
 accounts := catalog.Account{}.Query(db)
 a := catalog.Account{}.Columns()
-n, err := accounts.WhereIDs(ids).Update(ctx, orm.Changes(
-	a.Name.Set(name),
-	a.Version.Add(1),
-))
+change := a.Name.Set(name).And(a.Version.Add(1))
+n, err := accounts.WhereIDs(ids).Update(ctx, change)
 ```
 
 The same change works with `UpdateOne` and `UpdateEach`. The ORM checks numeric columns, protected fields and visibility before writing. `Update` requires a filter and returns the driver's affected count. MySQL can return zero for unchanged rows.
@@ -480,10 +479,10 @@ Use `UpsertReturning` when you need the stored row after an insert or replacemen
 
 ```go
 a := catalog.Account{}.Columns()
-target := orm.OnConflict(a.TenantID, a.Name).Replace(a.Version)
-saved, err := accounts.UpsertReturning(ctx, catalog.Account{
+write := accounts.OnConflict(a.TenantID, a.Name).Replace(a.Version)
+saved, err := write.UpsertReturning(ctx, catalog.Account{
 	TenantID: 1, Name: "edge", Version: 2,
-}, target)
+})
 ```
 
 An existing account keeps its ID. A new account gets a generated ID. Both paths reload by the same conflict key on the writer before commit. A failed read policy check or `AfterFind` rolls back the write. As with `Upsert`, leave generated IDs unset and supply timestamps yourself if needed. Models with create or save hooks require an explicit insert.

@@ -255,14 +255,14 @@ func TestReturningHooks(t *testing.T) {
 	if _, err := pool.Exec("CREATE UNIQUE INDEX uq_checks_monitor ON checks(monitor_id)"); err != nil {
 		t.Fatal(err)
 	}
-	key := orm.OnConflict(orm.BindColumn[returningRow, int64](&model, 1)).Replace(orm.BindColumn[returningRow, string](&model, 2))
-	if got, err := q.UpsertReturning(ctx, returningRow{Status: "reject"}, key); !errors.Is(err, orm.ErrScope) || got.ID != 0 {
+	write := q.OnConflict(orm.BindColumn[returningRow, int64](&model, 1)).Replace(orm.BindColumn[returningRow, string](&model, 2))
+	if got, err := write.UpsertReturning(ctx, returningRow{Status: "reject"}); !errors.Is(err, orm.ErrScope) || got.ID != 0 {
 		t.Fatal(got, err)
 	}
 	if got, err := q.First(ctx); err != nil || got.Status != "ok!" {
 		t.Fatal(got, err)
 	}
-	if got, err := q.UpsertReturning(ctx, returningRow{Status: "changed"}, key); err != nil || got.Status != "changed!" {
+	if got, err := write.UpsertReturning(ctx, returningRow{Status: "changed"}); err != nil || got.Status != "changed!" {
 		t.Fatal(got, err)
 	}
 }

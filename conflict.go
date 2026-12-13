@@ -25,12 +25,17 @@ func (q Query[T]) Upsert(ctx context.Context, rows []T, c Conflict) error {
 	return q.upsert(ctx, rows, c, nil)
 }
 
+// Upsert uses the selected key and replacement columns for every row in the batch.
+func (r Replacement[T]) Upsert(ctx context.Context, rows []T) error {
+	return r.source.Upsert(ctx, rows, r.target)
+}
+
 // UpsertReturning applies one replacement and reloads the visible row by its exact
 // conflict key on the same writer. A failed read or AfterFind rolls back the write.
 // As with Upsert, the input must have no generated ID or model create hooks.
-func (q Query[T]) UpsertReturning(ctx context.Context, row T, target Replacement[T]) (T, error) {
+func (r Replacement[T]) UpsertReturning(ctx context.Context, row T) (T, error) {
 	var saved T
-	if err := q.upsert(ctx, []T{row}, target.resolve(q.model), &saved); err != nil {
+	if err := r.source.upsert(ctx, []T{row}, r.target, &saved); err != nil {
 		var zero T
 		return zero, err
 	}

@@ -129,17 +129,25 @@ func membership[P, C any](q Query[P], local string, c Query[C], column string) Q
 
 // matchCount groups only for thresholds above one. A pivot counts distinct target keys.
 func matchCount[P, C any](q Query[P], local string, c Query[C], column string, minimum int, distinct string) Query[P] {
+	test, err := membershipPredicate(q.model.Columns, local, c, column, minimum, distinct)
+	if err != nil {
+		q.err = err
+		return q
+	}
+	return q.add(test)
+}
+
+// membershipPredicate shares the same scope and shape checks for independent and related queries.
+func membershipPredicate[C any](columns []string, local string, c Query[C], column string, minimum int, distinct string) (predicate, error) {
 	if minimum == 0 {
 		// A single null in a NOT IN subquery would hide every unmatched parent.
 		c = c.Where(column + " IS NOT NULL")
 	}
 	if c.err != nil {
-		q.err = c.err
-		return q
+		return predicate{}, c.err
 	}
-	if !slices.Contains(q.model.Columns, local) || !slices.Contains(c.model.Columns, column) || c.limit >= 0 || c.offset != 0 || c.lock || len(c.loads) > 0 || c.order != "" {
-		q.err = errors.New("invalid membership subquery")
-		return q
+	if !slices.Contains(columns, local) || !slices.Contains(c.model.Columns, column) || c.limit >= 0 || c.offset != 0 || c.lock || len(c.loads) > 0 || c.order != "" {
+		return predicate{}, errors.New("invalid membership subquery")
 	}
 	test := predicate{compile: func(ctx context.Context, d DB, b *strings.Builder, args []any) ([]any, error) {
 		inner, err := c.secure(ctx, d, false)
@@ -184,7 +192,7 @@ func matchCount[P, C any](q Query[P], local string, c Query[C], column string, m
 	if minimum == 0 {
 		test = disjunction([][]predicate{{{column: local, op: "IS NULL"}}, {test}})
 	}
-	return q.add(test)
+	return test, nil
 }
 
 // Joined contains the left and right projections returned by a join.

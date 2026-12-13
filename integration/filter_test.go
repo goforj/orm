@@ -140,7 +140,7 @@ func TestWhereNot(t *testing.T) {
 	}
 	q := catalog.Account{}.Query(db)
 	c := catalog.Account{}.Columns()
-	matches := q.WhereNot(q.WhereAny(q.Filter(orm.Like(c.Name, "s%")), q.Filter(c.Version.Gt(2))))
+	matches := q.WhereNot(q.WhereAny(q.Filter(c.Name.Like("s%")), q.Filter(c.Version.Gt(2))))
 	rows, err := matches.All(t.Context())
 	if err != nil || len(rows) != 1 || rows[0].Name != "keep" {
 		t.Fatal(rows, err)

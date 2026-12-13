@@ -11,7 +11,7 @@ type Condition[T any] struct {
 	model           *Model[T]
 	left, op, right string
 	args            []any
-	apply           func(Query[T]) Query[T]
+	membership      membershipSource
 }
 
 // Eq compares this expression with a bound value of the field's Go type.
@@ -53,26 +53,26 @@ func (c Column[T, V]) compare(op string, args ...any) Condition[T] {
 }
 
 // Like matches a text pattern using the database's wildcard and collation rules.
-func Like[T any, V ~string](c Column[T, V], pattern V) Condition[T] {
+func (c TextColumn[T, V]) Like(pattern V) Condition[T] {
 	return c.compare("LIKE ?", pattern)
 }
 
 // NotLike excludes matching text using the same wildcard and collation rules as Like.
-func NotLike[T any, V ~string](c Column[T, V], pattern V) Condition[T] {
+func (c TextColumn[T, V]) NotLike(pattern V) Condition[T] {
 	return c.compare("NOT LIKE ?", pattern)
 }
 
 // Lower applies the database's case mapping.
-func Lower[T any, V ~string](c Column[T, V]) Column[T, V] { c.name = "LOWER(" + c.name + ")"; return c }
+func (c TextColumn[T, V]) Lower() TextColumn[T, V] { c.name = "LOWER(" + c.name + ")"; return c }
 
 // Upper applies the database's uppercase mapping.
-func Upper[T any, V ~string](c Column[T, V]) Column[T, V] { c.name = "UPPER(" + c.name + ")"; return c }
+func (c TextColumn[T, V]) Upper() TextColumn[T, V] { c.name = "UPPER(" + c.name + ")"; return c }
 
 // Trim strips surrounding spaces in the database.
-func Trim[T any, V ~string](c Column[T, V]) Column[T, V] { c.name = "TRIM(" + c.name + ")"; return c }
+func (c TextColumn[T, V]) Trim() TextColumn[T, V] { c.name = "TRIM(" + c.name + ")"; return c }
 
 // Matches normalizes both operands with the same text functions before comparing.
-func Matches[T any, V ~string](c Column[T, V], value V) Condition[T] {
+func (c TextColumn[T, V]) Matches(value V) Condition[T] {
 	leaf, ok := scalarColumn(c.name, 0)
 	if !ok {
 		return Condition[T]{}
@@ -82,7 +82,11 @@ func Matches[T any, V ~string](c Column[T, V], value V) Condition[T] {
 }
 
 // Coalesce uses another mapped value when the first column is null.
-func Coalesce[T, V any](c Column[T, *V], fallback Column[T, V]) Column[T, V] {
+func (c NullableColumn[T, V]) Coalesce(other valueColumn[T, V]) Column[T, V] {
+	if missingInput(other) {
+		return Column[T, V]{}
+	}
+	fallback := other.scalar()
 	if c.model != fallback.model {
 		return Column[T, V]{}
 	}
@@ -107,13 +111,25 @@ const (
 	GE
 )
 
-// Compare compares two columns of the same model, including nullable operands.
-func Compare[T, A, B any](a Column[T, A], op Operator, b Column[T, B]) Condition[T] {
+// comparableColumn allows a nullable field to compare against its non-null counterpart.
+type comparableColumn[T, V any] interface {
+	column[T]
+	Compare(Operator, comparableColumn[T, V]) Condition[T]
+}
+
+// Compare compares the underlying values using SQL null semantics.
+func (c NullableColumn[T, V]) Compare(op Operator, other comparableColumn[T, V]) Condition[T] {
+	return Column[T, V]{model: c.model, name: c.name}.Compare(op, other)
+}
+
+// Compare compares columns of the same model and underlying value type.
+func (a Column[T, V]) Compare(op Operator, other comparableColumn[T, V]) Condition[T] {
+	right := columnName(a.model, other)
 	ops := [...]string{"", "=", "<>", "<", "<=", ">", ">="}
-	if op == 0 || int(op) >= len(ops) || a.model != b.model {
+	if op == 0 || int(op) >= len(ops) || right == "" {
 		return Condition[T]{}
 	}
-	return Condition[T]{model: a.model, left: a.name, op: ops[op], right: b.name}
+	return Condition[T]{model: a.model, left: a.name, op: ops[op], right: right}
 }
 
 // Filter requires all supplied conditions and keeps earlier filters and visibility rules.
@@ -127,8 +143,13 @@ func (q Query[T]) Filter(conditions ...Condition[T]) Query[T] {
 		}
 		if c.right != "" {
 			q = q.whereColumn(c.left, c.op, c.right)
-		} else if c.apply != nil {
-			q = c.apply(q)
+		} else if c.membership != nil {
+			test, err := c.membership.compileMembership(q.db, q.model.Columns, c.left)
+			if err != nil {
+				q.err = err
+				return q
+			}
+			q.filters = append(q.filters, test)
 		} else if !validIdentifier(c.left) || strings.Contains(c.op, "(") {
 			q = q.expressionWhere(c)
 		} else if c.op == "IN ?" || c.op == "NOT IN ?" {
@@ -138,24 +159,6 @@ func (q Query[T]) Filter(conditions ...Condition[T]) Query[T] {
 		}
 	}
 	return q
-}
-
-// InQuery matches two columns of the same Go type without losing the generated query methods.
-func InQuery[P, C, V any](local Column[P, V], child querySource[C], foreign Column[C, V]) Condition[P] {
-	if missingInput(child) {
-		return Condition[P]{}
-	}
-	c := child.queryHandle()
-	if foreign.model == nil || foreign.model != c.model {
-		return Condition[P]{}
-	}
-	return Condition[P]{model: local.model, apply: func(q Query[P]) Query[P] {
-		if c.db != q.db {
-			q.err = errColumn
-			return q
-		}
-		return membership(q, local.name, c, foreign.name)
-	}}
 }
 
 // Filter preserves generated relationship methods on filtered queries.
@@ -228,19 +231,19 @@ func (p Path[P, C]) Sort(keys ...Ordering[C]) Path[P, C] {
 func (a AppendQuery[T]) Sort(keys ...Ordering[T]) AppendQuery[T] { a.q = a.q.Sort(keys...); return a }
 
 // SelectAs binds a computed expression to an exported field of the report.
-func SelectAs[T, R, V any](c Column[T, V], report *R, field *V) Calculation[T] {
+func (c Column[T, V]) SelectAs(report any, field *V) Calculation[T] {
 	return selectField(c.model, c.name, report, field)
 }
 
 // OrDefault substitutes a bound value for a nullable field in a projection.
-func OrDefault[T, R, V any](c Column[T, *V], value V, report *R, field *V) Calculation[T] {
+func (c NullableColumn[T, V]) OrDefault(value V, report any, field *V) Calculation[T] {
 	return selectField(c.model, "COALESCE("+c.name+",?)", report, field, value)
 }
 
 // selectField resolves a report destination by identity without reading its contents.
-func selectField[T, R, V any](model *Model[T], expr string, report *R, field *V, args ...any) Calculation[T] {
-	if report != nil && reflect.TypeFor[R]().Kind() == reflect.Struct {
-		v := reflect.ValueOf(report).Elem()
+func selectField[T, V any](model *Model[T], expr string, report any, field *V, args ...any) Calculation[T] {
+	if v := reflect.ValueOf(report); v.Kind() == reflect.Pointer && !v.IsNil() && v.Elem().Kind() == reflect.Struct {
+		v = v.Elem()
 		for i := range v.NumField() {
 			if v.Type().Field(i).IsExported() && v.Field(i).Addr().Interface() == field {
 				return model.selectAs(expr, v.Type().Field(i).Name, args...)

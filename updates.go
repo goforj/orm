@@ -27,6 +27,14 @@ func (a Assignment[T]) Assignments(_ *T) ([]string, []any) {
 	return []string{a.name}, []any{a}
 }
 
+// And combines assignments in one update, including atomic increments.
+func (a Assignment[T]) And(next Assignment[T], rest ...Assignment[T]) Change[T] {
+	fields := make(changes[T], 2+len(rest))
+	fields[0], fields[1] = a, next
+	copy(fields[2:], rest)
+	return fields
+}
+
 // Changes combines a runtime selection of columns for Update, UpdateOne or UpdateEach.
 // Use a plain change struct when the set of fields is fixed.
 func Changes[T any](fields ...Assignment[T]) Change[T] {

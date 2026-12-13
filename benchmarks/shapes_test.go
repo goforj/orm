@@ -58,7 +58,7 @@ func TestQueryShapes(t *testing.T) {
 				Where("id IN (?)", sub).Order("id DESC").Offset(1).Limit(2).Pluck("id", &ids).Error; err != nil {
 				t.Fatal(err)
 			}
-			selected := monitors.Filter(m.Enabled.Eq(true), orm.Like(m.Name, "se%"), orm.InQuery(m.ID, failed, c.MonitorID)).
+			selected := monitors.Filter(m.Enabled.Eq(true), m.Name.Like("se%"), m.ID.InQuery(c.MonitorID.From(failed))).
 				WhereAny(monitors.Filter(m.ID.Between(2, 3)), monitors.WhereID(33)).
 				Sort(m.ID.Desc()).Offset(1).Limit(2)
 			rows, err := selected.WithChecks().All(ctx)
@@ -131,7 +131,7 @@ func BenchmarkTypedWorkloads(b *testing.B) {
 							if api == "native" {
 								m := dashboard.Monitor{}.Columns()
 								n, err = dashboard.Monitor{}.Query(db).Filter(m.ID.Between(1, 32)).
-									Update(ctx, orm.Changes(m.LastStatus.Set("checked"), m.OwnerID.Add(1)))
+									Update(ctx, m.LastStatus.Set("checked").And(m.OwnerID.Add(1)))
 							} else {
 								result := tx.WithContext(ctx).Table("monitors").Where("id BETWEEN ? AND ?", 1, 32).
 									Updates(map[string]any{"last_status": "checked", "owner_id": gorm.Expr("owner_id + ?", 1)})
@@ -152,7 +152,7 @@ func BenchmarkTypedWorkloads(b *testing.B) {
 							m, c := dashboard.Monitor{}.Columns(), dashboard.Check{}.Columns()
 							child := dashboard.Check{}.Query(db).Filter(c.Status.Eq("ok"))
 							rows, err := dashboard.Monitor{}.Query(db).
-								Filter(m.Enabled.Eq(true), orm.InQuery(m.ID, child, c.MonitorID)).
+								Filter(m.Enabled.Eq(true), m.ID.InQuery(c.MonitorID.From(child))).
 								Sort(m.ID.Desc()).Limit(32).WithChecks().All(ctx)
 							if err != nil || len(rows) != 32 || rows[0].ID != seedRows || len(rows[31].Checks) != checksPerMonitor {
 								b.Fatal(len(rows), err)

@@ -24,17 +24,28 @@ func TestUpsertReturning(t *testing.T) {
 			row := dashboard.Monitor{Name: "edge", Enabled: true, LastStatus: "up"}
 			q := row.Query(orm.Open(pool, cfg))
 			m := row.Columns()
-			key := orm.OnConflict(m.Name).Replace(m.Enabled)
-			first, err := q.UpsertReturning(ctx, row, key)
+			for _, invalid := range []orm.Replacement[dashboard.Monitor]{
+				{}, q.OnConflict(nil).Replace(m.Enabled), q.OnConflict(m.Name).Replace(nil),
+				q.WhereID(7).OnConflict(m.Name).Replace(m.Enabled),
+			} {
+				if err := invalid.Upsert(ctx, []dashboard.Monitor{row}); err == nil {
+					t.Fatal("invalid conflict batch accepted")
+				}
+				if _, err := invalid.UpsertReturning(ctx, row); err == nil {
+					t.Fatal("invalid replacement accepted")
+				}
+			}
+			write := q.OnConflict(m.Name).Replace(m.Enabled)
+			first, err := write.UpsertReturning(ctx, row)
 			if err != nil || first.ID == 0 || !first.Enabled || calls != 1 {
 				t.Fatal(first, calls, err)
 			}
 			row.Enabled, row.LastStatus = false, "ignored"
-			got, err := q.UpsertReturning(ctx, row, key)
+			got, err := write.UpsertReturning(ctx, row)
 			if err != nil || got.ID != first.ID || got.Enabled || got.LastStatus != "up" || calls != 2 {
 				t.Fatal(got, calls, err)
 			}
-			if got, err := q.UpsertReturning(ctx, first, key); err == nil || got.ID != 0 {
+			if got, err := write.UpsertReturning(ctx, first); err == nil || got.ID != 0 {
 				t.Fatal(got, err)
 			}
 			cfg.Table = nil
@@ -45,7 +56,7 @@ func TestUpsertReturning(t *testing.T) {
 				return []orm.Constraint{{Column: "enabled", Value: false}}, nil
 			}
 			row.Enabled = true
-			if got, err := row.Query(orm.Open(pool, cfg)).UpsertReturning(ctx, row, key); !errors.Is(err, orm.ErrScope) || got.ID != 0 {
+			if got, err := row.Query(orm.Open(pool, cfg)).OnConflict(m.Name).Replace(m.Enabled).UpsertReturning(ctx, row); !errors.Is(err, orm.ErrScope) || got.ID != 0 {
 				t.Fatal(got, err)
 			}
 			cfg.Policy = nil
@@ -56,7 +67,7 @@ func TestUpsertReturning(t *testing.T) {
 				}
 				return veto
 			}
-			if got, err := row.Query(orm.Open(pool, cfg)).UpsertReturning(ctx, row, key); !errors.Is(err, veto) || got.ID != 0 {
+			if got, err := row.Query(orm.Open(pool, cfg)).OnConflict(m.Name).Replace(m.Enabled).UpsertReturning(ctx, row); !errors.Is(err, veto) || got.ID != 0 {
 				t.Fatal(got, err)
 			}
 			if got, err := q.ByID(ctx, first.ID); err != nil || got.Enabled {
@@ -64,7 +75,7 @@ func TestUpsertReturning(t *testing.T) {
 			}
 			tags := catalog.Tag{}.Query(orm.Open(pool, orm.Config{Dialect: dialect})).MySQLBatchConflicts()
 			tag := catalog.Tag{ID: "a", TenantID: 1, Label: "red"}
-			if got, err := tags.UpsertReturning(ctx, tag, orm.OnConflict(tag.Columns().ID).Replace(tag.Columns().Label)); err != nil || got != tag {
+			if got, err := tags.OnConflict(tag.Columns().ID).Replace(tag.Columns().Label).UpsertReturning(ctx, tag); err != nil || got != tag {
 				t.Fatal(got, err)
 			}
 		})
@@ -77,20 +88,20 @@ func TestUpsertReturningVisibility(t *testing.T) {
 	_, db := catalogDB(t)
 	q := catalog.Account{}.Query(db)
 	aCols := catalog.Account{}.Columns()
-	key := orm.OnConflict(aCols.TenantID, aCols.Name).Replace(aCols.Version)
+	write := q.OnConflict(aCols.TenantID, aCols.Name).Replace(aCols.Version)
 	a := catalog.Account{TenantID: 1, Name: "edge", Version: 1}
-	saved, err := q.UpsertReturning(ctx, a, key)
+	saved, err := write.UpsertReturning(ctx, a)
 	if err != nil || saved.ID == 0 {
 		t.Fatal(saved, err)
 	}
 	a.Version++
-	if got, err := q.UpsertReturning(ctx, a, key); err != nil || got.ID != saved.ID || got.Version != 2 {
+	if got, err := write.UpsertReturning(ctx, a); err != nil || got.ID != saved.ID || got.Version != 2 {
 		t.Fatal(got, err)
 	}
 	if _, err := q.WhereID(saved.ID).Delete(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := q.UpsertReturning(ctx, a, key); !errors.Is(err, orm.ErrScope) || got.ID != 0 {
+	if got, err := write.UpsertReturning(ctx, a); !errors.Is(err, orm.ErrScope) || got.ID != 0 {
 		t.Fatal(got, err)
 	}
 }

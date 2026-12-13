@@ -13,7 +13,7 @@ type CheckQuery struct {
 type ormCheckColumns struct {
 	ID        orm.Column[Check, int64]
 	MonitorID orm.Column[Check, int64]
-	Status    orm.Column[Check, string]
+	Status    orm.TextColumn[Check, string]
 }
 
 // Columns returns typed selectors for Check without opening a session.
@@ -21,7 +21,7 @@ func (Check) Columns() ormCheckColumns {
 	return ormCheckColumns{
 		ID:        orm.BindColumn[Check, int64](&ormMappingCheck, 0),
 		MonitorID: orm.BindColumn[Check, int64](&ormMappingCheck, 1),
-		Status:    orm.BindColumn[Check, string](&ormMappingCheck, 2),
+		Status:    orm.BindTextColumn[Check, string](&ormMappingCheck, 2),
 	}
 }
 
@@ -96,20 +96,20 @@ type MonitorQuery struct {
 // ormMonitorColumns names scalar fields in scan order.
 type ormMonitorColumns struct {
 	ID         orm.Column[Monitor, int64]
-	Name       orm.Column[Monitor, string]
+	Name       orm.TextColumn[Monitor, string]
 	Enabled    orm.Column[Monitor, bool]
-	LastStatus orm.Column[Monitor, string]
-	OwnerID    orm.Column[Monitor, *int64]
+	LastStatus orm.TextColumn[Monitor, string]
+	OwnerID    orm.NullableColumn[Monitor, int64]
 }
 
 // Columns returns typed selectors for Monitor without opening a session.
 func (Monitor) Columns() ormMonitorColumns {
 	return ormMonitorColumns{
 		ID:         orm.BindColumn[Monitor, int64](&ormMappingMonitor, 0),
-		Name:       orm.BindColumn[Monitor, string](&ormMappingMonitor, 1),
+		Name:       orm.BindTextColumn[Monitor, string](&ormMappingMonitor, 1),
 		Enabled:    orm.BindColumn[Monitor, bool](&ormMappingMonitor, 2),
-		LastStatus: orm.BindColumn[Monitor, string](&ormMappingMonitor, 3),
-		OwnerID:    orm.BindColumn[Monitor, *int64](&ormMappingMonitor, 4),
+		LastStatus: orm.BindTextColumn[Monitor, string](&ormMappingMonitor, 3),
+		OwnerID:    orm.BindNullableColumn[Monitor, int64](&ormMappingMonitor, 4),
 	}
 }
 

@@ -50,7 +50,7 @@ func TestUpdatesExplicitValues(t *testing.T) {
 			if err != nil || got.OwnerID == nil || *got.OwnerID != 8 || got.LastStatus != "counted" || !got.Enabled {
 				t.Fatal(got, err)
 			}
-			if n, err := q.WhereIDs(ids).Update(t.Context(), orm.Changes(m.Enabled.Set(true), m.OwnerID.Set(new(int64)), m.LastStatus.Set(""))); err != nil || n != 2 {
+			if n, err := q.WhereIDs(ids).Update(t.Context(), m.Enabled.Set(true).And(m.OwnerID.Set(new(int64)), m.LastStatus.Set(""))); err != nil || n != 2 {
 				t.Fatal(n, err)
 			}
 			got, err = q.ByID(t.Context(), rows[0].ID)

@@ -13,7 +13,7 @@ type AccountQuery struct {
 type ormAccountColumns struct {
 	ID        orm.Column[Account, int64]
 	TenantID  orm.Column[Account, int64]
-	Name      orm.Column[Account, string]
+	Name      orm.TextColumn[Account, string]
 	Version   orm.Column[Account, int64]
 	DeletedAt orm.Column[Account, orm.DeletedAt]
 }
@@ -23,7 +23,7 @@ func (Account) Columns() ormAccountColumns {
 	return ormAccountColumns{
 		ID:        orm.BindColumn[Account, int64](&ormMappingAccount, 0),
 		TenantID:  orm.BindColumn[Account, int64](&ormMappingAccount, 1),
-		Name:      orm.BindColumn[Account, string](&ormMappingAccount, 2),
+		Name:      orm.BindTextColumn[Account, string](&ormMappingAccount, 2),
 		Version:   orm.BindColumn[Account, int64](&ormMappingAccount, 3),
 		DeletedAt: orm.BindColumn[Account, orm.DeletedAt](&ormMappingAccount, 4),
 	}
@@ -162,18 +162,18 @@ type ProfileQuery struct {
 // ormProfileColumns names scalar fields in scan order.
 type ormProfileColumns struct {
 	ID          orm.Column[Profile, int64]
-	AccountID   orm.Column[Profile, *int64]
+	AccountID   orm.NullableColumn[Profile, int64]
 	TenantID    orm.Column[Profile, int64]
-	Description orm.Column[Profile, *string]
+	Description orm.NullableColumn[Profile, string]
 }
 
 // Columns returns typed selectors for Profile without opening a session.
 func (Profile) Columns() ormProfileColumns {
 	return ormProfileColumns{
 		ID:          orm.BindColumn[Profile, int64](&ormMappingProfile, 0),
-		AccountID:   orm.BindColumn[Profile, *int64](&ormMappingProfile, 1),
+		AccountID:   orm.BindNullableColumn[Profile, int64](&ormMappingProfile, 1),
 		TenantID:    orm.BindColumn[Profile, int64](&ormMappingProfile, 2),
-		Description: orm.BindColumn[Profile, *string](&ormMappingProfile, 3),
+		Description: orm.BindNullableColumn[Profile, string](&ormMappingProfile, 3),
 	}
 }
 
@@ -232,17 +232,17 @@ type TagQuery struct {
 
 // ormTagColumns names scalar fields in scan order.
 type ormTagColumns struct {
-	ID       orm.Column[Tag, string]
+	ID       orm.TextColumn[Tag, string]
 	TenantID orm.Column[Tag, int64]
-	Label    orm.Column[Tag, string]
+	Label    orm.TextColumn[Tag, string]
 }
 
 // Columns returns typed selectors for Tag without opening a session.
 func (Tag) Columns() ormTagColumns {
 	return ormTagColumns{
-		ID:       orm.BindColumn[Tag, string](&ormMappingTag, 0),
+		ID:       orm.BindTextColumn[Tag, string](&ormMappingTag, 0),
 		TenantID: orm.BindColumn[Tag, int64](&ormMappingTag, 1),
-		Label:    orm.BindColumn[Tag, string](&ormMappingTag, 2),
+		Label:    orm.BindTextColumn[Tag, string](&ormMappingTag, 2),
 	}
 }
 

@@ -17,8 +17,17 @@ type measure[T any] struct {
 	field            any
 }
 
-// As pairs a mapped input with a report field. The result can be wider or nullable.
-func As[T, V, R any](c Column[T, V], field *R) measure[T] {
+// As assigns an aggregate to a different report field of the same type.
+func (c Column[T, V]) As(field *V) measure[T] {
+	return measure[T]{model: c.model, column: c.name, field: field}
+}
+
+// As binds a result whose type differs from the input, such as a nullable maximum or a fractional average.
+func As[T, V, R any](source valueColumn[T, V], field *R) measure[T] {
+	if missingInput(source) {
+		return measure[T]{}
+	}
+	c := source.scalar()
 	return measure[T]{model: c.model, column: c.name, field: field}
 }
 

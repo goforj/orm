@@ -34,7 +34,7 @@ func TestExistingRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	cols := row.Columns()
-	if n, err := row.Query(db).Filter(cols.Code.Eq(Code("custom"))).Update(ctx, orm.Changes(cols.Label.Set(sql.NullString{String: "typed", Valid: true}))); err != nil || n != 1 {
+	if n, err := row.Query(db).Filter(cols.Code.Trim().Like(Code("cust%"))).Update(ctx, cols.Label.Set(sql.NullString{String: "typed", Valid: true})); err != nil || n != 1 {
 		t.Fatal(n, err)
 	}
 	if got, err := row.Query(db).ByID(ctx, row.Id); err != nil || got.Label.String != "typed" {

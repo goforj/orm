@@ -288,7 +288,7 @@ Pass conditions together for AND. Use separate branches for OR. This keeps the e
 ```go
 matches, err := active.
 	WhereAny(
-		monitors.Filter(m.ID.Between(1, 2), orm.Like(m.Name, "Che%")),
+		monitors.Filter(m.ID.Between(1, 2), m.Name.Like("Che%")),
 		monitors.Filter(m.OwnerID.IsNull()),
 	).
 	Filter(m.LastStatus.NotIn("idle", "paused")).
@@ -299,8 +299,8 @@ Compare two columns, normalize a name, and set the placement of nulls.
 
 ```go
 named, err := monitors.
-	Filter(orm.Compare(m.ID, orm.LT, m.OwnerID),
-		orm.Lower(orm.Trim(m.Name)).Eq("checkout")).
+	Filter(m.ID.Compare(orm.LT, m.OwnerID),
+		m.Name.Trim().Lower().Eq("checkout")).
 	Sort(m.OwnerID.Asc().NullsLast(), m.ID.Desc()).
 	All(ctx)
 ```
@@ -310,7 +310,7 @@ Use `Eq`, `Ne`, `Gt`, `Gte`, `Lt`, `Lte`, `Between`, `In`, `NotIn`, `IsNull`, an
 Order by the owner ID when present and fall back to the monitor ID when it is NULL.
 
 ```go
-effective := orm.Coalesce(m.OwnerID, m.ID)
+effective := m.OwnerID.Coalesce(m.ID)
 sorted, err := active.Sort(effective.Asc(), m.ID.Asc()).All(ctx)
 ```
 
@@ -393,7 +393,7 @@ untested, err := monitors.WhereMissing(dashboard.Monitor{}.WithChecks()).All(ctx
 To show all checks for public monitors with a failure, reuse `active` and the `down` path. The relationship supplies the join keys. Only the parent filter uses `down`.
 
 ```go
-public := active.Filter(orm.NotLike(m.Name, "internal-%"))
+public := active.Filter(m.Name.NotLike("internal-%"))
 incidents, err := public.WhereHas(down).
 	Sort(m.ID.Desc()).Limit(32).
 	WithChecks().All(ctx)
@@ -411,7 +411,7 @@ flagged, err := monitors.WhereHas(annotated).All(ctx)
 Prefer `WhereHas` for a declared relationship. For independent queries on the same session, use a single-column membership subquery. The inner and outer columns must have compatible Go types.
 
 ```go
-affected, err := active.Filter(orm.InQuery(m.ID, failed, c.MonitorID)).All(ctx)
+affected, err := active.Filter(m.ID.InQuery(c.MonitorID.From(failed))).All(ctx)
 ```
 
 Return a pair for each matching check. An inner join can repeat a monitor. Use a relationship load if you want a slice on each monitor.
@@ -455,34 +455,34 @@ type Label struct {
 }
 var label Label
 labels, err := orm.ProjectWith[Label](ctx, active.Sort(m.ID.Asc()),
-	orm.SelectAs(orm.Upper(m.Name), &label, &label.Title),
-	orm.OrDefault(m.OwnerID, int64(0), &label, &label.Owner))
+	m.Name.Upper().SelectAs(&label, &label.Title),
+	m.OwnerID.OrDefault(int64(0), &label, &label.Owner))
 ```
 
 Read a single value from one matching row.
 
 ```go
-name, err := orm.Value[string](ctx, monitors.WhereID(1), "name")
+name, err := m.Name.From(monitors.WhereID(1)).First(ctx)
 ```
 
-Read one column from many rows. Use `DistinctValues` to remove duplicates.
+Read one column from many rows. The column supplies the Go result type.
 
 ```go
-statuses, err := orm.Pluck[string](ctx, checks.Sort(c.ID.Asc()), "status")
+statuses, err := c.Status.From(checks.Sort(c.ID.Asc())).All(ctx)
 ```
 
 Get the distinct statuses for this set of checks.
 
 ```go
-unique, err := orm.DistinctValues[string](ctx, checks, "status")
+unique, err := c.Status.From(checks).Distinct(ctx)
 ```
 
 ### Aggregate and rank
 
-Read a nullable aggregate. A nil result means no non-null values contributed.
+Use `Min` or `Max` for the lowest or highest value. A nil result means no non-null values contributed.
 
 ```go
-lastID, err := orm.Aggregate[int64](ctx, failed, "MAX", "id")
+lastID, err := c.ID.From(failed).Max(ctx)
 ```
 
 Count distinct owners without transferring their IDs. With no grouping fields, the projection returns one aggregate row. SQL excludes NULL owners from this count.
@@ -542,8 +542,8 @@ var r Summary
 report, err := orm.GroupBy(checks, &r).
 	Count(&r.Total).
 	CountDistinct(c.Status, &r.States).
-	Min(orm.As(c.ID, &r.FirstID)).
-	Max(orm.As(c.ID, &r.LastID)).
+	Min(c.ID.As(&r.FirstID)).
+	Max(c.ID.As(&r.LastID)).
 	Having(orm.Gte(&r.Total, 2)).
 	Sort(orm.Desc(&r.Total), orm.Asc(&r.MonitorID)).
 	All(ctx)
@@ -647,18 +647,16 @@ err = monitors.InsertOrIgnore(ctx, incoming, "name")
 Replace only the named fields on a conflict. For a compound unique index, include every key column in index order.
 
 ```go
-err = monitors.Upsert(ctx, incoming, orm.Conflict{
-	Columns: []string{"name"},
-	Update:  []string{"enabled", "last_status"},
-})
+err = monitors.OnConflict(m.Name).
+	Replace(m.Enabled, m.LastStatus).
+	Upsert(ctx, incoming)
 ```
 
 Read the stored row on the same writer before commit. The typed conflict target binds both the key and the replacement fields.
 
 ```go
-target := orm.OnConflict(m.Name).Replace(m.Enabled)
-saved, err := monitors.UpsertReturning(ctx,
-	dashboard.Monitor{Name: "Worker", Enabled: true}, target)
+saved, err := monitors.OnConflict(m.Name).Replace(m.Enabled).
+	UpsertReturning(ctx, dashboard.Monitor{Name: "Worker", Enabled: true})
 ```
 
 Bulk upserts skip per-record create hooks. See [competing indexes and concurrent writers](integration/contention_test.go) before relying on a particular statement count.
@@ -685,10 +683,8 @@ account, err := accounts.InsertReturning(ctx,
 Increment a counter in the same statement as a replacement. This avoids a read followed by a stale write.
 
 ```go
-changed, err := accounts.WhereID(account.ID).Update(ctx, orm.Changes(
-	a.Name.Set("Platform"),
-	a.Version.Add(1),
-))
+change := a.Name.Set("Platform").And(a.Version.Add(1))
+changed, err := accounts.WhereID(account.ID).Update(ctx, change)
 ```
 
 Require a known revision. A stale revision returns `orm.ErrConflict`. A successful edit increments the revision.
@@ -697,18 +693,18 @@ Require a known revision. A stale revision returns `orm.ErrConflict`. A successf
 err = accounts.CompareAndSwap(ctx, account.ID, "version", 2, a.Name.Set("Infra"))
 ```
 
-For a numeric measure, sum and average the account versions by tenant. The [catalog](integration/catalog) session exposes only the authorized tenant.
+For each tenant, put the sum in `Total` and the average in the matching `Version` field. The [catalog](integration/catalog) session exposes only the authorized tenant.
 
 ```go
 type Versions struct {
 	TenantID int64
 	Total    int64
-	Mean     float64
+	Version  float64
 }
 var versions Versions
 stats, err := orm.GroupBy(accounts, &versions).
-	Sum(orm.As(a.Version, &versions.Total)).
-	Avg(orm.As(a.Version, &versions.Mean)).
+	Sum(a.Version.As(&versions.Total)).
+	Avg(a.Version).
 	All(ctx)
 ```
 

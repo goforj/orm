@@ -347,7 +347,7 @@ Read a single value from one matching row.
 {{value}}
 ```
 
-Read one column from many rows. Use `DistinctValues` to remove duplicates.
+Read one column from many rows. The column supplies the Go result type.
 
 ```go
 {{pluck}}
@@ -361,7 +361,7 @@ Get the distinct statuses for this set of checks.
 
 ### Aggregate and rank
 
-Read a nullable aggregate. A nil result means no non-null values contributed.
+Use `Min` or `Max` for the lowest or highest value. A nil result means no non-null values contributed.
 
 ```go
 {{scalar}}
@@ -521,7 +521,7 @@ Require a known revision. A stale revision returns `orm.ErrConflict`. A successf
 {{cas}}
 ```
 
-For a numeric measure, sum and average the account versions by tenant. The [catalog](integration/catalog) session exposes only the authorized tenant.
+For each tenant, put the sum in `Total` and the average in the matching `Version` field. The [catalog](integration/catalog) session exposes only the authorized tenant.
 
 ```go
 {{averages}}

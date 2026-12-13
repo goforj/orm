@@ -34,9 +34,9 @@ func TestGroupedReport(t *testing.T) {
 			var r report
 			c := dashboard.Monitor{}.Columns()
 			base := orm.GroupBy(q, &r).Count(&r.Total)
-			groups := base.Sum(orm.As(c.ID, &r.Sum)).
-				Min(orm.As(c.ID, &r.First)).
-				Max(orm.As(c.ID, &r.Last)).
+			groups := base.Sum(c.ID.As(&r.Sum)).
+				Min(c.ID.As(&r.First)).
+				Max(c.ID.As(&r.Last)).
 				CountDistinct(c.Name, &r.Distinct).
 				Avg(orm.As(c.ID, &r.Mean)).
 				Sort(orm.Desc(&r.Total), orm.Asc(&r.LastStatus))
@@ -142,7 +142,7 @@ func TestGroupedErrors(t *testing.T) {
 	group := orm.GroupBy(q, &r).Count(total)
 	for i, g := range []orm.Grouped[row, catalog.Account]{
 		{}, orm.GroupBy(q, &r), orm.GroupBy(q, &r).Count(total).Count(total), orm.GroupBy(q, &r).Count(&other.Total), orm.GroupBy(q, (*row)(nil)).Count(total),
-		orm.GroupBy(q, &r).Sum(orm.As(orm.Column[catalog.Account, int64]{}, &r.Total)), group.CountDistinct(nil, &r.Total), group.Max(nil), group.Max(catalog.Account{}.Columns().ID),
+		orm.GroupBy(q, &r).Sum(orm.As(orm.Column[catalog.Account, int64]{}, &r.Total)), group.Max(orm.As((*orm.TextColumn[catalog.Account, string])(nil), &r.Name)), group.CountDistinct(nil, &r.Total), group.Max(nil), group.Max(catalog.Account{}.Columns().ID),
 		orm.GroupBy(q.WithTags(), &r).Count(total), orm.GroupBy(q.OrderBy("id"), &r).Count(total), orm.GroupBy(q.Offset(1), &r).Count(total), orm.GroupBy(q.Limit(1), &r).Count(total), orm.GroupBy(q.ForUpdate(), &r).Count(total),
 		orm.GroupBy(q.Where("missing = ?", 1), &r).Count(total), group.Limit(-1), group.Offset(-1),
 		group.Having(orm.Eq(&r.Name, "bad")), group.Having(orm.Eq((*int64)(nil), 1)), group.Having(orm.Gt(&other.Total, 1)),
