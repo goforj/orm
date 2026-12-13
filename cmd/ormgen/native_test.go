@@ -61,6 +61,11 @@ func (User) TableName() string {return "users"}
 	if err != nil || !bytes.Contains(before, []byte("orm.Bound[Team")) || bytes.Contains(before, []byte("gorm.io/")) {
 		t.Fatal(err, string(before))
 	}
+	for _, want := range []string{"orm.Related(\n", "// WithUsers describes the Team.Users path", "// WithUsers includes Team.Users"} {
+		if !bytes.Contains(before, []byte(want)) {
+			t.Errorf("missing %q in generated relationship", want)
+		}
+	}
 	// A pre-split GORM file references the same root import as today's SQL runtime.
 	legacy := []byte(syncHeader + "package domain\nimport (\n\"github.com/goforj/orm\"\n\"gorm.io/gorm\"\n)\n")
 	if err := os.WriteFile(generated, legacy, 0600); err != nil {
@@ -211,5 +216,25 @@ func TestSQLiteRowID(t *testing.T) {
 		if err := mapColumnBehavior(cat, &m); err != nil || m.AssignedID != tc.assigned {
 			t.Errorf("%s assigned=%v: %v", tc.table, m.AssignedID, err)
 		}
+	}
+}
+
+// TestNativeLayout keeps wide schema lists readable in generated diffs.
+func TestNativeLayout(t *testing.T) {
+	fields := []field{{Name: "ID", SQL: "id", Kind: "scalar", Type: "int64"}}
+	for _, name := range []string{"LastAttemptedBackup", "LastSuccessfulBackup", "LastBackupErrorMessage", "LastBackupStatusCode"} {
+		fields = append(fields, field{Name: name, SQL: strings.ToLower(name), Kind: "scalar", Type: "string"})
+	}
+	src, err := renderNative("inventory", []model{{Name: "Device", SQL: "devices", Key: "int64", Fields: fields}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(src), "\n") {
+		if len(line) > 120 {
+			t.Errorf("unwrapped line: %s", line)
+		}
+	}
+	if !bytes.Contains(src, []byte("return &m.ID")) {
+		t.Fatalf("unexpected identity binding: %s", src)
 	}
 }

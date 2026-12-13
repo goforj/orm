@@ -26,23 +26,24 @@ import (
 	"github.com/jinzhu/inflection"
 )
 
-// schemaCommand sends requested patches to standard output for piping or review.
-func schemaCommand(command string, args []string) error {
-	return schemaCommandTo(command, args, os.Stdout)
-}
-
-// schemaCommandTo keeps diagnostic errors separate from the patch stream.
-func schemaCommandTo(command string, args []string, out io.Writer) error {
+// schemaCommandWithOutput leaves stdout available for machine-readable diffs.
+func schemaCommandWithOutput(command string, args []string, out, diagnostics io.Writer) error {
 	set := flag.NewFlagSet(command, flag.ContinueOnError)
+	set.SetOutput(diagnostics)
+	set.Usage = func() {
+		fmt.Fprintf(set.Output(), "Usage: ormgen %s [options]\n", command)
+		fmt.Fprintln(set.Output(), "Set ORM_DATABASE to the database with your migrations applied.")
+		set.PrintDefaults()
+	}
 	root := set.String("dir", ".", "module or package directory")
 	dialect := set.String("driver", "sqlite", "sqlite, postgres, or mysql")
-	table := set.String("table", "", "database table to scaffold")
-	name := set.String("name", "", "Go model name")
+	table := set.String("table", "", "database table to scaffold (make:model only)")
+	name := set.String("name", "", "override the inferred Go model name (make:model only)")
 	var queries, diff, appendOnly bool
 	if command == "make:model" {
 		set.BoolVar(&appendOnly, "append-only", false, "generate reads and inserts for a table without a primary key")
 	}
-	output := syncOutput{warnings: os.Stderr}
+	output := syncOutput{warnings: diagnostics}
 	if command == "sync" {
 		set.BoolVar(&diff, "diff", false, "preview changes with Git without writing them")
 		set.BoolVar(&output.check, "check", false, "report generated files that would change without writing them")

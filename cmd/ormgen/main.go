@@ -1,4 +1,4 @@
-// Package main generates typed columns and association destinations for this POC.
+// Package main generates typed Go queries from models and a database schema.
 package main
 
 import (
@@ -9,6 +9,7 @@ import (
 	"go/format"
 	"go/parser"
 	"go/token"
+	"io"
 	"os"
 	"regexp"
 	"slices"
@@ -414,28 +415,60 @@ func renderStore(pkg string, models []model) ([]byte, error) {
 	return format.Source(b.Bytes())
 }
 
-// main reads the model catalogue from the go:generate directive.
+// main handles help before opening a connection or touching model files.
 func main() {
-	if len(os.Args) > 1 && (os.Args[1] == "sync" || os.Args[1] == "make:model") {
-		if err := schemaCommand(os.Args[1], os.Args[2:]); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		return
+	if err := run(os.Args[1:], os.Stderr); err != nil && err != flag.ErrHelp {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
-	dir := flag.String("dir", ".", "model package directory")
+}
+
+// run keeps the original flag-only generator available to existing go:generate directives.
+func run(args []string, diagnostics io.Writer) error {
+	if len(args) == 2 && args[0] == "help" {
+		args = []string{args[1], "-h"}
+	}
+	if len(args) > 0 && (args[0] == "sync" || args[0] == "make:model") {
+		return schemaCommandWithOutput(args[0], args[1:], os.Stdout, diagnostics)
+	}
+	set := flag.NewFlagSet("ormgen", flag.ContinueOnError)
+	set.SetOutput(diagnostics)
+	set.Usage = func() {
+		fmt.Fprintln(set.Output(), `ormgen generates typed queries from Go models and a database schema.
+
+Set ORM_DATABASE to a SQLite file or a PostgreSQL or MySQL DSN.
+
+  ormgen make:model -table monitors -dir internal/uptime
+  ormgen sync -dir internal/uptime -diff
+  ormgen sync -dir internal/uptime
+  ormgen sync -dir internal/uptime -check
+
+Use "ormgen make:model -h" or "ormgen sync -h" for command options.
+
+Legacy store generation flags`)
+		set.PrintDefaults()
+	}
+	dir := set.String("dir", ".", "model package directory")
 	var names, cols optionList
-	flag.Var(&names, "model", "GoType=table")
-	flag.Var(&cols, "column", "GoType.Field=column")
-	flag.Parse()
+	set.Var(&names, "model", "GoType=table")
+	set.Var(&cols, "column", "GoType.Field=column")
+	if len(args) == 0 || (len(args) == 1 && args[0] == "help") {
+		set.Usage()
+		if len(args) == 0 {
+			return fmt.Errorf("expected a command or -model")
+		}
+		return nil
+	}
+	if err := set.Parse(args); err != nil {
+		return err
+	}
+	if set.NArg() != 0 {
+		return fmt.Errorf("unexpected argument %q, run ormgen -h for usage", set.Arg(0))
+	}
 	if err := os.Chdir(*dir); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		return err
 	}
-	if err := generate(names, cols); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
+	return generate(names, cols)
 }
 
 // packageNameUsed prevents generated key types from shadowing application declarations.

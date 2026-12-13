@@ -40,7 +40,9 @@ go mod tidy
 "$bin/ormgen" sync -check -dir internal/uptime
 ```
 
-Use `-driver postgres` or `-driver mysql` on each command with a matching DSN. Skip scaffolding for existing models. Sync discovers literal `TableName` methods and uses the live schema. It writes marked navigation fields and one `queries_gen.go` per package. Keep your own methods outside generated regions.
+Run `ormgen -h` for the workflow or `ormgen sync -h` for sync options. For PostgreSQL or MySQL, pass `-driver postgres` or `-driver mysql` on each command with a matching DSN. Skip `make:model` if your models already have literal `TableName` methods.
+
+Edit [monitor.go](dashboard/monitor.go) and [check.go](dashboard/check.go) to change fields, relationships or update types. Run `sync -diff` to preview changes against the live schema. In your models, `sync` maintains the fields between `//orm:begin relationships` and `//orm:end relationships`. Keep your own methods outside those markers. The generator replaces [queries_gen.go](dashboard/queries_gen.go) as a whole, once per package.
 
 Run `sync -check` in CI against a database with your migrations applied. Models can omit columns. Each mapped scalar field must point to an existing column, and two fields cannot share one column. If a migration renamed a column, update the field or add a trailing comment such as `//orm:column display_name` and preview the change with `sync -diff`.
 
@@ -95,7 +97,9 @@ func (Account) Relationships(r orm.Relationships) {
 }
 ```
 
-The [generated bindings](dashboard/queries_gen.go) contain scan destinations, write fields, keys, update shapes and named paths. Query compilation and execution stay in the module. No store, relationship YAML, registration call or relationship tag is required. Keep bidirectional paths in one package. Across domains, use scalar foreign keys and compose a join or subquery at the call site. [Fresh application test](scripts/test-native-app)
+The receiver tells you what `WithChecks` does. On `Monitor{}.Query(db)`, it adds checks to the result. On `Monitor{}`, it describes a path you can filter or pass to another load. Neither method runs SQL until you execute the query.
+
+Keep bidirectional paths in one package. Across domains, use scalar foreign keys and compose a join or subquery at the call site. [Fresh application test](scripts/test-native-app)
 
 Generated paths share key mappings and fixed predicates. Each query keeps its own nested loads, filters, ordering and limits. Existing native bindings still work. To pick up the shared paths, update the runtime and generator together, then run `ormgen sync -dir internal/uptime` with your model directory.
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,16 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
+
+// schemaCommand sends requested patches to standard output for piping or review.
+func schemaCommand(command string, args []string) error {
+	return schemaCommandTo(command, args, os.Stdout)
+}
+
+// schemaCommandTo keeps diagnostic errors separate from the patch stream.
+func schemaCommandTo(command string, args []string, out io.Writer) error {
+	return schemaCommandWithOutput(command, args, out, os.Stderr)
+}
 
 // TestSchemaWorkflow exercises one-time scaffolding, source discovery and regeneration after migrations.
 func TestSchemaWorkflow(t *testing.T) {

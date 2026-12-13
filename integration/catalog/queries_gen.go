@@ -4,15 +4,16 @@ package catalog
 
 import "github.com/goforj/orm"
 
-// AccountQuery keeps the model's named paths on a filtered query.
+// AccountQuery builds queries for accounts.
 type AccountQuery struct {
 	orm.Bound[Account, int64, AccountQuery]
 }
 
-var ormMappingAccount = orm.Model[Account]{Name: "accounts",
+var ormMappingAccount = orm.Model[Account]{
+	Name:     "accounts",
 	Columns:  []string{"id", "tenant_id", "name", "version", "deleted_at"},
 	Defaults: []string{"version"},
-	ID:       func(m *Account) *int64 { return (*int64)(&m.ID) },
+	ID:       func(m *Account) *int64 { return &m.ID },
 	Deleted:  "deleted_at",
 	Bind: func(m *Account, d []any) {
 		d[0] = &m.ID
@@ -26,53 +27,73 @@ var ormMappingAccount = orm.Model[Account]{Name: "accounts",
 		d[1] = m.Name
 		d[2] = m.Version
 		d[3] = m.DeletedAt
-	}}
+	},
+}
 
-// Query binds the model to a pool or caller transaction.
+// Query binds Account to the supplied pool or transaction.
 func (Account) Query(db orm.DB) AccountQuery {
-	return orm.Bind(db, &ormMappingAccount, nil, func(q orm.Bound[Account, int64, AccountQuery]) AccountQuery { return AccountQuery{q} })
+	return orm.Bind(db, &ormMappingAccount, nil,
+		func(q orm.Bound[Account, int64, AccountQuery]) AccountQuery {
+			return AccountQuery{q}
+		},
+	)
 }
 
-// Assignments preserves explicit zero values and optional groups.
-func (v AccountNameUpdate) Assignments(_ *Account) (cols []string, values []any) {
-	cols = append(cols, "name")
-	values = append(values, v.Name)
-	return
+// Assignments includes explicit zero values when updating Account.
+func (v AccountNameUpdate) Assignments(_ *Account) ([]string, []any) {
+	return []string{"name"},
+		[]any{v.Name}
 }
 
-var ormPathAccount_Profile = orm.Related(&ormMappingProfile, "account_id", func(p *Account) *int64 { return &p.ID }, func(c *Profile) *int64 { return c.AccountID }, func(p *Account, v []Profile) {
-	p.Profile = nil
-	if len(v) > 0 {
-		p.Profile = &v[0]
-	}
-})
+var ormPathAccount_Profile = orm.Related(
+	&ormMappingProfile, "account_id",
+	func(p *Account) *int64 { return &p.ID },
+	func(c *Profile) *int64 { return c.AccountID },
+	func(p *Account, v []Profile) {
+		p.Profile = nil
+		if len(v) > 0 {
+			p.Profile = &v[0]
+		}
+	},
+)
 
-// WithProfile selects the related rows and their descendants.
+// WithProfile describes the Account.Profile path for nested loads.
 func (Account) WithProfile(paths ...orm.Load[Profile]) orm.Path[Account, Profile] {
 	return ormPathAccount_Profile.With(paths...)
 }
 
-// WithProfile adds the path to a reusable query.
+// WithProfile includes Account.Profile when the query runs.
 func (q AccountQuery) WithProfile(paths ...orm.Load[Profile]) AccountQuery {
 	return q.With(ormPathAccount_Profile.With(paths...))
 }
 
-var ormPathAccount_Tags = orm.Through(&ormMappingMembership, &ormMappingTag, "account_id", "tag_id", "id", func(p *Account) int64 { return p.ID }, func(j *Membership) int64 { return j.AccountID }, func(j *Membership) string { return j.TagID }, func(c *Tag) string { return c.ID }, func(p *Account, v []Tag) { p.Tags = v })
+var ormPathAccount_Tags = orm.Through(
+	&ormMappingMembership, &ormMappingTag,
+	"account_id", "tag_id", "id",
+	func(p *Account) int64 { return p.ID },
+	func(j *Membership) int64 { return j.AccountID },
+	func(j *Membership) string { return j.TagID },
+	func(c *Tag) string { return c.ID },
+	func(p *Account, v []Tag) { p.Tags = v },
+)
 
-// WithTags selects the related rows and their descendants.
+// WithTags describes the Account.Tags path for nested loads.
 func (Account) WithTags(paths ...orm.Load[Tag]) orm.Path[Account, Tag] {
 	return ormPathAccount_Tags.With(paths...)
 }
 
-// WithTags adds the path to a reusable query.
+// WithTags includes Account.Tags when the query runs.
 func (q AccountQuery) WithTags(paths ...orm.Load[Tag]) AccountQuery {
 	return q.With(ormPathAccount_Tags.With(paths...))
 }
 
 // EditTags applies membership edits on the supplied session.
 func (m Account) EditTags(db orm.DB) orm.Pivot[string] {
-	return orm.Membership(db, &ormMappingAccount, &ormMappingMembership, &ormMappingTag, m.ID, "account_id", "tag_id",
-		func(j *Membership) string { return j.TagID }, func(a int64, b string) Membership { return Membership{AccountID: a, TagID: b} })
+	return orm.Membership(
+		db, &ormMappingAccount, &ormMappingMembership, &ormMappingTag, m.ID, "account_id", "tag_id",
+		func(j *Membership) string { return j.TagID },
+		func(a int64, b string) Membership { return Membership{AccountID: a, TagID: b} },
+	)
 }
 
 // MembershipKey identifies one Membership by its complete primary key.
@@ -81,38 +102,47 @@ type MembershipKey struct {
 	TagID     string
 }
 
-// MembershipQuery keeps the model's named paths on a filtered query.
+// MembershipQuery builds queries for memberships.
 type MembershipQuery struct {
 	orm.Bound[Membership, MembershipKey, MembershipQuery]
 }
 
-var ormMappingMembership = orm.Model[Membership]{Name: "memberships",
+var ormMappingMembership = orm.Model[Membership]{
+	Name:          "memberships",
 	Columns:       []string{"account_id", "tag_id"},
 	InsertColumns: []string{"account_id", "tag_id"},
-	Keys:          []string{"account_id", "tag_id"}, Bind: func(m *Membership, d []any) {
+	Keys:          []string{"account_id", "tag_id"},
+	Bind: func(m *Membership, d []any) {
 		d[0] = &m.AccountID
 		d[1] = &m.TagID
 	},
 	Values: func(m *Membership, d []any) {
 		d[0] = m.AccountID
 		d[1] = m.TagID
-	}}
-
-// Query binds the model to a pool or caller transaction.
-func (Membership) Query(db orm.DB) MembershipQuery {
-	return orm.Bind(db, &ormMappingMembership, func(k MembershipKey) []any { return []any{k.AccountID, k.TagID} }, func(q orm.Bound[Membership, MembershipKey, MembershipQuery]) MembershipQuery {
-		return MembershipQuery{q}
-	})
+	},
 }
 
-// ProfileQuery keeps the model's named paths on a filtered query.
+// Query binds Membership to the supplied pool or transaction.
+func (Membership) Query(db orm.DB) MembershipQuery {
+	return orm.Bind(db, &ormMappingMembership,
+		func(k MembershipKey) []any {
+			return []any{k.AccountID, k.TagID}
+		},
+		func(q orm.Bound[Membership, MembershipKey, MembershipQuery]) MembershipQuery {
+			return MembershipQuery{q}
+		},
+	)
+}
+
+// ProfileQuery builds queries for profiles.
 type ProfileQuery struct {
 	orm.Bound[Profile, int64, ProfileQuery]
 }
 
-var ormMappingProfile = orm.Model[Profile]{Name: "profiles",
+var ormMappingProfile = orm.Model[Profile]{
+	Name:    "profiles",
 	Columns: []string{"id", "account_id", "tenant_id", "description"},
-	ID:      func(m *Profile) *int64 { return (*int64)(&m.ID) },
+	ID:      func(m *Profile) *int64 { return &m.ID },
 	Bind: func(m *Profile, d []any) {
 		d[0] = &m.ID
 		d[1] = &m.AccountID
@@ -123,36 +153,47 @@ var ormMappingProfile = orm.Model[Profile]{Name: "profiles",
 		d[0] = m.AccountID
 		d[1] = m.TenantID
 		d[2] = m.Description
-	}}
-
-// Query binds the model to a pool or caller transaction.
-func (Profile) Query(db orm.DB) ProfileQuery {
-	return orm.Bind(db, &ormMappingProfile, nil, func(q orm.Bound[Profile, int64, ProfileQuery]) ProfileQuery { return ProfileQuery{q} })
+	},
 }
 
-var ormPathProfile_Account = orm.Related(&ormMappingAccount, ormMappingAccount.Columns[0], func(p *Profile) *int64 { return p.AccountID }, func(c *Account) *int64 { return &c.ID }, func(p *Profile, v []Account) {
-	p.Account = nil
-	if len(v) > 0 {
-		p.Account = &v[0]
-	}
-}).OnOwner("account_id", "", "")
+// Query binds Profile to the supplied pool or transaction.
+func (Profile) Query(db orm.DB) ProfileQuery {
+	return orm.Bind(db, &ormMappingProfile, nil,
+		func(q orm.Bound[Profile, int64, ProfileQuery]) ProfileQuery {
+			return ProfileQuery{q}
+		},
+	)
+}
 
-// WithAccount selects the related rows and their descendants.
+var ormPathProfile_Account = orm.Related(
+	&ormMappingAccount, ormMappingAccount.Columns[0],
+	func(p *Profile) *int64 { return p.AccountID },
+	func(c *Account) *int64 { return &c.ID },
+	func(p *Profile, v []Account) {
+		p.Account = nil
+		if len(v) > 0 {
+			p.Account = &v[0]
+		}
+	},
+).OnOwner("account_id", "", "")
+
+// WithAccount describes the Profile.Account path for nested loads.
 func (Profile) WithAccount(paths ...orm.Load[Account]) orm.Path[Profile, Account] {
 	return ormPathProfile_Account.With(paths...)
 }
 
-// WithAccount adds the path to a reusable query.
+// WithAccount includes Profile.Account when the query runs.
 func (q ProfileQuery) WithAccount(paths ...orm.Load[Account]) ProfileQuery {
 	return q.With(ormPathProfile_Account.With(paths...))
 }
 
-// TagQuery keeps the model's named paths on a filtered query.
+// TagQuery builds queries for tags.
 type TagQuery struct {
 	orm.Bound[Tag, string, TagQuery]
 }
 
-var ormMappingTag = orm.Model[Tag]{Name: "tags",
+var ormMappingTag = orm.Model[Tag]{
+	Name:          "tags",
 	Columns:       []string{"id", "tenant_id", "label"},
 	InsertColumns: []string{"id", "tenant_id", "label"},
 	Bind: func(m *Tag, d []any) {
@@ -164,9 +205,14 @@ var ormMappingTag = orm.Model[Tag]{Name: "tags",
 		d[0] = m.ID
 		d[1] = m.TenantID
 		d[2] = m.Label
-	}}
+	},
+}
 
-// Query binds the model to a pool or caller transaction.
+// Query binds Tag to the supplied pool or transaction.
 func (Tag) Query(db orm.DB) TagQuery {
-	return orm.Bind(db, &ormMappingTag, nil, func(q orm.Bound[Tag, string, TagQuery]) TagQuery { return TagQuery{q} })
+	return orm.Bind(db, &ormMappingTag, nil,
+		func(q orm.Bound[Tag, string, TagQuery]) TagQuery {
+			return TagQuery{q}
+		},
+	)
 }
