@@ -58,7 +58,7 @@ func FuzzSchemaRoundTrip(f *testing.F) {
 			t.Fatal(err)
 		}
 		dir := filepath.Join(t.TempDir(), "records")
-		if err := scaffold(db, dir, "entries", "Entry"); err != nil {
+		if err := scaffold(testCatalogDB(db), dir, "entries", "Entry"); err != nil {
 			t.Fatal(err)
 		}
 		read := func(name string) []byte {
@@ -85,7 +85,7 @@ func FuzzSchemaRoundTrip(f *testing.F) {
 			t.Fatal(err)
 		}
 		bindings := read("queries_gen.go")
-		if err := runSync(db, dir, true, syncOutput{check: true}); err != nil {
+		if err := runSync(testCatalogDB(db), dir, true, syncOutput{check: true}); err != nil {
 			t.Fatal(err)
 		}
 		if err := syncMappings(db, dir, true); err != nil {

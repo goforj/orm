@@ -1,737 +1,379 @@
-<!-- Generated from docs/readme.md.tmpl and executable example source by make generate. -->
 <h1 align="center">GoForj ORM</h1>
 <p align="center"><img src="docs/assets/logo.png" alt="GoForj ORM" width="250"></p>
 
-Declare relationships on Go models and batch-load the paths a query needs. The shared runtime uses the application's GORM connection or transaction.
+Import `github.com/goforj/orm` to query Go models through `database/sql`. Your application owns the pool and chooses the driver. The runtime uses only the Go standard library.
 
-## Quick start
-
-From the repository root, run `go run ./examples/quickstart`. The program creates a monitor and a check in SQLite and runs this query:
+With the [dashboard models](dashboard) and an open PostgreSQL pool, load monitors and their checks in batches.
 
 ```go
-monitors, err := uptime.Monitor{}.Query(db).
-	Where("enabled = ?", true).
-	OrderBy("name").
-	WithChecks().
-	All(ctx)
-if err != nil {
-	return err
-}
-for _, monitor := range monitors {
-	for _, check := range monitor.Checks {
-		fmt.Println(monitor.Name, check.Status)
-		// Checkout up
-	}
-}
+db := orm.Open(pool, orm.Config{Dialect: orm.Postgres})
+monitors, err := dashboard.Monitor{}.Query(db).
+    Where("enabled = ?", true).
+    OrderByDesc("id").
+    Limit(50).
+    WithChecks().
+    All(ctx)
 ```
 
-MySQL reports changed rows by default. A filtered `Update` can return zero for an existing row whose values already match. Set `clientFoundRows=true` in the MySQL DSN to count matched rows.
+After checking `err`, iterate over `monitors[i].Checks` without issuing more queries. A nonempty page takes two reads.
 
-The quick start calls [`RecordCheck`](examples/dashboard/uptime/check.go) to insert each observation and update the monitor's status in one GORM transaction. Both model queries use the callback's `tx`. A failed status update rolls back the observation.
+[Transactions and hooks](SESSIONS.md) · [Run benchmarks](benchmarks/README.md) · [Database results](RESULTS.md) · [Modules](MODULES.md) · [GORM compatibility](gorm/README.md)
 
-### Read a filtered page
+Run `make bench` from the repository root to compare GoForj, GORM and raw SQL without a database server. Open the printed `file://` link in your browser. See [how to reproduce the 19-workload comparison](benchmarks/README.md#reproduce-the-recorded-comparison).
 
-Use `AllWithCount` when the page needs a total. Apply the offset and limit to the model query. The count covers every matching monitor, even when the requested page is empty.
+## Generate a model package
 
-```go
-active := uptime.Monitor{}.Query(db).Where("enabled = ?", true).OrderBy("name")
-rows, total, err := active.Offset(20).Limit(10).WithChecks().AllWithCount(ctx)
+Build the generator from this checkout. Both the generator and native applications use SQL drivers directly. Until the modules are tagged, use an absolute checkout path in an application module.
+
+```sh
+repo=/path/to/orm
+bin=$(mktemp -d)
+go -C "$repo/cmd/ormgen" build -o "$bin/ormgen" .
+go mod edit -require=github.com/goforj/orm@v0.0.0 \
+  -replace="github.com/goforj/orm=$repo"
+export ORM_DATABASE=/path/to/app.sqlite
+"$bin/ormgen" make:model -dir internal/uptime -table monitors
+"$bin/ormgen" make:model -dir internal/uptime -table checks
+"$bin/ormgen" sync -diff -dir internal/uptime
+"$bin/ormgen" sync -dir internal/uptime
+go mod tidy
+"$bin/ormgen" sync -check -dir internal/uptime
 ```
 
-The count and the page use separate queries. For a nonempty page of ten monitors, a third query loads their checks. Use a transaction with suitable isolation if all reads need the same snapshot. [Executable offset example](examples/dashboard/dashboard.go)
+Run `ormgen -h` for the workflow or `ormgen sync -h` for sync options. For PostgreSQL or MySQL, pass `-driver postgres` or `-driver mysql` on each command with a matching DSN. Skip `make:model` if your models already have literal `TableName` methods.
 
-For a next-page link, `PageAfter` reads one extra monitor to set `more`. It skips the count and loads checks only for the monitors it returns. Use a positive limit without an offset.
+Edit [monitor.go](dashboard/monitor.go) and [check.go](dashboard/check.go) to change fields, relationships or update types. Run `sync -diff` to preview changes against the live schema. In your models, `sync` maintains the fields between `//orm:begin relationships` and `//orm:end relationships`. Keep your own methods outside those markers. The generator replaces [queries_gen.go](dashboard/queries_gen.go) as a whole, once per package.
+
+Run `sync -check` in CI against a database with your migrations applied. Models can omit columns. Each mapped scalar field must point to an existing column, and two fields cannot share one column. If a migration renamed a column, update the field or add a trailing comment such as `//orm:column display_name` and preview the change with `sync -diff`.
+
+### Existing applications
+
+The root import changed before the first release. Choose the row that matches your current code. Update handwritten files first, then regenerate the bindings with the matching generator.
+
+| Current code | Import and generation |
+|---|---|
+| GoForj queries on `*gorm.DB` | Change `github.com/goforj/orm` to `github.com/goforj/orm/gorm`. Keep `orm.` calls. Run `sync -model-queries` for query packages or `sync -store` for schema-generated stores. Rerun `go generate` for stores created with `-model`. |
+| Preview queries on `*sql.DB` | Replace `github.com/goforj/orm/native` with `github.com/goforj/orm` and `native.` with `orm.`. Move provider imports from `/native/plugins/` to `/plugins/`. Run `sync`. |
+
+During local development, require and replace the compatibility module separately with `go mod edit -require=github.com/goforj/orm/gorm@v0.0.0 -replace="github.com/goforj/orm/gorm=$repo/gorm"`. Remove obsolete module pins and replacements after migrating their callers. Run `go mod tidy` and test the application. No schema or data change is required.
+
+Plain `sync` remembers an existing generated backend. If your build discards generated files, pin the mode in the generation command. To switch a GORM package to SQL, preview `ormgen sync -native -diff -dir internal/uptime`, then repeat without `-diff`. Move callers, relationship declarations and hooks together. Pass an ORM session to `Query` and check for `sql.ErrNoRows`. Restore the package and its callers together to roll back.
+
+Outside a transaction, reuse the pool returned by `gormDB.DB()`. Inside a GORM transaction, [borrow the active transaction](SESSIONS.md#migrate-one-gorm-operation) with `gormbridge.Borrow(tx)`. Opening a new session on the pool would run queries outside the transaction.
+
+### Assigned keys and append-only tables
+
+Sync checks how the database supplies primary keys. Leave a generated ID unset when inserting. For an assigned key, provide the value even when the schema declares a literal default. A composite key can include a `DATE` column represented by `time.Time`. The [round-trip tests](cmd/ormgen/testdata/native_keys_test.go) cover all three cases.
+
+For a log with no primary key, run `ormgen make:model -table entries -dir internal/logs -append-only` followed by `ormgen sync -dir internal/logs`. The generator marks the type with `//orm:append-only`. Use the same directive above an existing struct.
 
 ```go
-page := active.Limit(10).WithChecks()
-rows, more, err := page.PageAfter(ctx, nil)
-if err != nil {
-	return err
+entries := Entry{}.Query(db)
+if err := entries.Insert(ctx, &entry); err != nil {
+    return err
 }
-if more {
-	last := &rows[len(rows)-1]
-	rows, more, err = page.PageAfter(ctx, last)
-	if err != nil {
-		return err
-	}
-}
+latest, err := entries.Where("source = ?", sourceID).
+    OrderByDesc("recorded_at").First(ctx)
 ```
 
-Keep the same filters and ordering across requests. The cursor uses the last visible row’s sort values and the primary key to resolve ties. Concurrent changes can move rows across the cursor. [Executable cursor example](examples/dashboard/pages_test.go)
+An append-only query has no identity lookup, update, or delete methods. A parent can load these rows with `HasMany`. Supply an explicit order before limiting each collection. If two timestamps match, either row can come first. Add a unique key in the database if the application needs to address one specific entry.
 
-`Count` and `Exists` query only matching root rows before pagination. `First` respects the page and returns `gorm.ErrRecordNotFound` when it is empty. For offset pages, a zero limit returns an empty page, a negative limit removes the cap, and a nonpositive offset starts at the first match.
+### Relationships
 
-### Coordinate concurrent workers
-
-To claim a known job on SQLite, PostgreSQL, or MySQL, use a conditional update. Both workers may have seen the same ready row. Only the worker whose update changes its state owns the claim.
+[Monitor](dashboard/monitor.go), [Check](dashboard/check.go) and [Note](dashboard/note.go) live in separate files. Declare a relationship when the database lacks a foreign key or when a discriminator chooses the owner.
 
 ```go
-n, err := uptime.Monitor{}.Query(db).
-	WhereID(id).Where("last_status = ?", "ready").
-	Update(ctx, uptime.MonitorStatusUpdate{LastStatus: "running"})
-if err != nil {
-	return err
-}
-if n == 1 {
-	return process(ctx, id)
-}
-```
-
-For PostgreSQL and MySQL queue consumers selecting the next available row, pass `tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})` to `Query` inside a transaction. Select and mark the job on that transaction before committing. An empty selection returns `gorm.ErrRecordNotFound`.
-
-Pass `&sql.TxOptions{Isolation: sql.LevelRepeatableRead}` to GORM’s `Transaction` when a PostgreSQL or MySQL reader needs a stable snapshot. A nested `tx.Transaction` uses a savepoint with the default GORM configuration. Returning an error from the nested callback rolls back its changes. The outer callback can handle the error and commit its own work.
-
-The transaction owner decides whether to replay the entire callback after a transient database error. Keep external side effects outside replayable work. The MySQL importer retries an InnoDB deadlock up to twice when it owns the transaction and returns the error to the owner when called inside an existing transaction.
-
-Pass the request context to model and SQL operations. PostgreSQL and MySQL can interrupt a running SELECT. With the bundled SQLite driver, a long computation inside one `Rows.Next` call can continue past the deadline. Keep SQLite reads bounded when a prompt response to cancellation matters.
-
-### Walk large result sets
-
-`Batches` fetches the next page when the loop continues. The query adds the primary key to break ties in the requested order. Each page finishes loading its relationships and closes its SQL cursor before the loop body runs.
-
-```go
-active := uptime.Monitor{}.Query(db).Where("enabled = ?", true).OrderBy("name")
-for monitors, err := range active.WithChecks().Batches(ctx, 100) {
-	if err != nil {
-		return err
-	}
-	if err := process(monitors); err != nil {
-		return err
-	}
+func (Monitor) Relationships(r orm.Relationships) {
+    r.HasMany(Check{}.MonitorID)
+    r.MorphMany(Note{}.OwnerID, Note{}.OwnerKind, "monitor")
 }
 ```
 
-When you already have the last model and only need the next rows, use `active.Limit(100).AllAfter(ctx, last)`. It reads up to 100 rows without checking for another page.
-
-### Reuse a filter
-
-Each `Where` call adds one parenthesized condition. Derive queries from the owner scope to keep the same restriction across reads and writes.
+Use `HasOne` for a single child and `orm.Relations` for an explicit `BelongsTo`. The [catalog example](integration/catalog/account.go) combines an inferred nullable profile with a typed pivot.
 
 ```go
-owned := uptime.Monitor{}.Query(db).Where("owner_id = ?", ownerID)
-alerts := owned.Where("name = ? OR last_status = ?", "API", "down")
-late := db.Table("checks").Select("monitor_id").Where("status = ?", "late")
-
-rows, err := alerts.Where("id IN (?)", late).All(ctx)
-```
-
-The subquery runs inside the root SELECT with its parameters bound. Reuse `alerts.Update(ctx, changes)` to update all matching monitors for that owner. `Where("id IN ?", ids)` matches zero records for an empty ID slice. Use `Where("owner_id IS NULL")` to select unassigned records.
-
-A reusable scope can be an ordinary Go function. Accept the generated query so the caller keeps its owner filter and transaction.
-
-```go
-func alerts(q uptime.MonitorQuery, excluded []int64) uptime.MonitorQuery {
-	return q.WhereIn("last_status", []string{"down", "late"}).
-		WhereNotIn("id", excluded)
+func (Account) Relationships(r orm.Relationships) {
+    r.ManyToMany(Tag{}, Membership{}.AccountID, Membership{}.TagID)
 }
 ```
 
-```go
-owned := uptime.Monitor{}.Query(db).Where("owner_id = ?", ownerID)
-rows, err := alerts(owned, excludedIDs).WithChecks().All(ctx)
-```
+The receiver tells you what `WithChecks` does. On `Monitor{}.Query(db)`, it adds checks to the result. On `Monitor{}`, it describes a path you can filter or pass to another load. Neither method runs SQL until you execute the query.
 
-`WhereIn` and `WhereNotIn` check the mapped column name and accept a slice. An empty inclusion matches nothing. An empty exclusion leaves the query unchanged and cannot authorize an unfiltered update or delete. Nonempty lists use SQL NULL semantics. In particular, a NULL in a `NOT IN` list can prevent every row from matching.
+Keep bidirectional paths in one package. Across domains, use scalar foreign keys and compose a join or subquery at the call site. [Fresh application test](scripts/test-native-app)
 
-Use `Where("id BETWEEN ? AND ?", low, high)` for ranges and `Where("name LIKE ? OR last_status LIKE ?", pattern, pattern)` to group search terms. The [dashboard filter](examples/dashboard/dashboard.go) treats a nil status slice as an omitted filter and an explicitly empty slice as no matches.
+Generated paths share key mappings and fixed predicates. Each query keeps its own nested loads, filters, ordering and limits. Existing native bindings still work. To pick up the shared paths, update the runtime and generator together, then run `ormgen sync -dir internal/uptime` with your model directory.
 
-### Filter by related records
+## Read a graph
 
-Use the same typed paths for relationship filters and eager loads. The query below selects monitors with at least two failed checks and then loads only those failed checks.
+The examples use the checked-in dashboard and catalog packages, a caller-owned pool and a request context. Each snippet shows one operation. Handle its error before using the result.
 
 ```go
-monitor := Monitor{}
-failed := monitor.WithChecks().Where("status = ?", "down")
-rows, err := monitor.Query(db).WhereHasAtLeast(failed, 2).With(failed).All(ctx)
+db := orm.Open(pool, orm.Config{Dialect: orm.SQLite})
+monitors := dashboard.Monitor{}.Query(db)
+active := monitors.Where("enabled = ?", true)
+page, total, err := active.OrderByDesc("id").Limit(32).
+    WithChecks(dashboard.Check{}.WithNotes()).
+    WithNotes().AllWithCount(ctx)
 ```
 
-Use `WhereHas(failed)` for one or more matches and `WhereMissing(failed)` for none. A nested path like `monitor.WithChecks(Check{}.WithNotes())` requires a check with a note. Each qualifying monitor occupies one slot in the page. The database evaluates the filter inside the root statement. Add `With` to retrieve records, and apply order and limit to that load.
-
-For inverse filters such as `check.Query(db).WhereHas(check.WithMonitor())`, run `ormgen sync -model-queries` with the updated generator so SQL has the owner discriminator for polymorphic references. Earlier bindings continue to support eager loading.
-
-Use a correlated subquery when several related rows can match one model. This query counts and pages monitors even when a monitor matches both tags.
+For a populated page with up to 500 monitors and 500 checks, this issues a count, one page read, one check read and two note reads. The two discriminator values keep monitor notes separate from check notes. For just the nested graph, omit the second `WithNotes` and call `All` for three reads. Empty parent sets stop early. Direct paths split after 500 parents. A many-to-many path reads links and then matching targets. Ordered pivots sort the full visible target set before trimming each collection in memory.
 
 ```go
-tagged := dashboard.TaggedMonitors(db, "production", "critical")
-total, err := tagged.Count(ctx)
-if err != nil {
-	return err
-}
-page, err := tagged.OrderBy("name").Limit(20).All(ctx)
+down := dashboard.Monitor{}.WithChecks().Where("status = ?", "down")
+rows, err := active.WhereHas(down).
+    With(down.OrderByDesc("id").Limit(1)).All(ctx)
 ```
 
-`TaggedMonitors` joins tags inside an `EXISTS` condition. Each monitor occupies one place in the outer query. For reports with one result per group, use the same GORM connection or transaction. The dashboard's `TagCounts` report uses a left join to include untagged monitors and a bound `HAVING` condition to select a minimum tag count. [Query and report implementation](examples/dashboard/tags.go)
+`WhereHas` filters parents. `With` controls which children appear. A limited direct path uses a partitioned window with key tie breakers. `WithChecks()` loads only checks. Add nested paths as arguments. Reuse a base query by value. For models already in memory, call `monitors.WithChecks().Load(ctx, rows)` on an unfiltered root. Under a policy or soft deletion, Load checks the supplied identities. It cannot authenticate arbitrary scalar values supplied by the caller.
 
-### Query through another model
-
-Start with the model you want back. For example, a ticket belongs to a project with an optional policy. To fetch only the policy, follow the path back to the ticket in `WhereHas`.
+To show only failed checks that have notes, put `WhereHas` on the child path. Reuse the predicate to select monitors, load the matching checks or count them. Two notes on one check still count as one check.
 
 ```go
-policy := Policy{}
-through := policy.WithProject(Project{}.WithTickets().Where("id = ?", ticketID))
-row, err := policy.Query(db).WhereHas(through).First(ctx)
+monitor := dashboard.Monitor{}
+annotated := monitor.WithChecks().Where("status = ?", "down").
+    WhereHas(dashboard.Check{}.WithNotes())
+flagged, err := active.WhereHasAtLeast(annotated, 2).With(annotated).All(ctx)
 ```
 
-This takes one query. A missing policy returns `gorm.ErrRecordNotFound`. If you need the ticket and project too, use `Ticket{}.Query(db).WithProject(Project{}.WithPolicy()).ByID(ctx, ticketID)`. The loaded project has a nil `Policy` when no policy exists.
+Use `annotated.Count("Failures")` in `ProjectWith` to count the same checks. To also fetch notes, pass `annotated.With(dashboard.Check{}.WithNotes())` to the query’s `With` method. The original `annotated` path stays available for counts. A nested load by itself preserves checks without notes. Keep nested loads out of calculations.
 
-### Keep attributes on a join model
+Use `active.WhereMissing(annotated)` to find monitors with no such check. A missing or null reference also qualifies. Every nested path must match the same immediate child. Many-to-many filters count distinct visible targets. Keep ordering and limits on the separate load path.
 
-A label can belong to a project or ticket with the same numeric ID. The [label example](cmd/ormgen/testdata/labels/relationships.go) declares `MorphMany` on both owners and `HasMany` on the label. The assignment stores the owner kind, owner ID, label ID and priority.
+A limit on a many-to-many path applies to each parent. The loader adds the target key to break ties. When the two link columns form the primary key and no record or operation hooks need the full results, the loader can stop scanning once every linked parent has a full page. Shared targets load their descendants once per group. A limit of zero clears the relationship without reading the links in this case.
+
+Build each `WhereAny` branch from the same unpaged query. Conditions within a branch use AND. The outer filters and policy apply to the whole group.
 
 ```go
-ticket := Ticket{}
-byPriority := ticket.WithAssignments(Assignment{}.WithLabel()).OrderByDesc("priority")
-tickets, err := ticket.Query(db).With(byPriority).All(ctx)
+alerts := active.WhereAny(
+    monitors.Where("last_status = ?", "down"),
+    monitors.Where("last_status = ?", "slow").Where("owner_id IS NULL"),
+)
+names, err := orm.DistinctValues[string](ctx, alerts.OrderBy("name"), "name")
 ```
 
-Each assignment exposes its own `Priority` and its related `Label`. To get each label used on a project's tickets just once, query from the label side.
+Use `orm.Value[string](ctx, alerts.OrderBy("id"), "name")` for one result. Both `Value` and `First` return `sql.ErrNoRows` on an empty result. Specify an order when the choice matters. For a recycle bin, `accounts.OnlyDeleted().All(ctx)` keeps the tenant policy. Only a filtered `Restore` can write through that scope.
 
-```go
-label := Label{}
-viaTickets := label.WithAssignments(Assignment{}.WithTicket().Where("project_id = ?", projectID))
-labels, err := label.Query(db).WhereHas(viaTickets).All(ctx)
-```
+### Count failures on a page
 
-The [generated app test](cmd/ormgen/testdata/labels/labels_test.go) also updates one assignment by its three-part key and uses `ByIDs` to resolve audit entries in a batch.
-
-### Combine models from separate packages
-
-The [dashboard](examples/dashboard/dashboard.go) imports both `uptime` and `accounts`. A monitor stores an optional owner ID, so neither model package imports the other. Both views use the same `monitorRows` function to collect owner IDs and attach users.
-
-```go
-rows, err := dashboard.Monitors(ctx, db, 20)
-if err != nil {
-	return err
-}
-groups, err := dashboard.FailuresByOwner(ctx, db, afterCheckID)
-```
-
-The page includes full check histories. The report groups enabled monitors by owner and shows each monitor’s latest failure after `afterCheckID`, even if a later check succeeded. Monitors with a missing or unassigned account share a group with a nil owner.
-
-`accounts.User{}.Query(db).ByIDs(ctx, ids)` reads each distinct owner once per call. Pass the same transaction to both model queries when they need to see pending changes. The [report test](examples/dashboard/owners_test.go) loads 300 monitors with 300 distinct owners in four reads on PostgreSQL and MySQL. One selects monitors, two load checks, and one loads users. SQLite splits the users across two reads for a total of five.
-
-To look up a subset of owners, pass the filter before `ByIDs`. Each batch applies the filter. The result map omits missing IDs and owners that did not match.
-
-```go
-owners, err := accounts.User{}.Query(db).Where("name LIKE ?", "North%").ByIDs(ctx, ids)
-```
-
-Use `WhereIDs(ids).All(ctx)` when you need a sorted slice or preloads. That query binds all IDs in one statement. Large raw SQL filters can exceed the database parameter limit with either approach.
-
-### Summarize related records
-
-Use `ProjectWith` to return a page of monitors and their summaries in one statement. Only the result struct needs the extra fields.
+Use `ProjectWith` when you need a summary for each monitor. Define the result in the caller. The following query reads the first 32 enabled monitors and counts their failed checks in one statement.
 
 ```go
 type Summary struct {
-    ID       int64
-    Name     string
-    Failures int64
-    HasNotes bool
+	ID       int64
+	Name     string
+	Failures int64
 }
 
-monitor := Monitor{}
-page := monitor.Query(db).OrderBy("name").Limit(20)
-failed := monitor.WithChecks().Where("status = ?", "down")
-rows, err := orm.ProjectWith[Summary](ctx, page,
-    failed.Count("Failures"),
-    monitor.WithNotes().Exists("HasNotes"),
+m := dashboard.Monitor{}
+page := m.Query(db).Where("enabled = ?", true).OrderBy("id").Limit(32)
+failed := m.WithChecks().Where("status = ?", "down")
+rows, err := orm.ProjectWith[Summary](ctx, page, failed.Count("Failures"))
+```
+
+A monitor with no failures has a count of zero. The query reads no check models. The result struct owns `Failures`, so the stored model and generated bindings stay unchanged. An index on `checks(monitor_id, status)` supports this lookup.
+
+Root fields match mapped columns without regard to case or underscores. For example, `LastStatus` selects `last_status`. Each calculation names an exported destination field. Unknown fields, duplicate destinations and attempts to replace a root column return an error. You can omit calculations to select just the root fields.
+
+Use `Exists("HasFailures")` for a boolean. For `Sum`, `Avg`, `Min` and `Max`, pass the child column and destination field. For example, `failed.Max("id", "LastFailureID")` needs a nullable destination such as `*int64` when a monitor has no failures. Apply ordering and pagination to the root. A calculation accepts filtered relationships and rejects child ordering, limits and nested loads. The [report tests](integration/report_test.go) cover scoped pivots and polymorphic owners.
+
+### Join or group separate queries
+
+Use `RelatedAggregate` when you need a map keyed by a foreign key. Use `Join` or `WhereSubquery` when you compose queries across packages.
+
+```go
+checks := dashboard.Check{}.Query(db).Where("status = ?", "down")
+pairs, err := orm.Join(ctx, active, "id", checks, "monitor_id")
+matching := orm.WhereSubquery(active, "id", checks, "monitor_id")
+names, err := orm.Pluck[string](ctx, matching.OrderBy("id"), "name")
+counts, err := orm.RelatedAggregate[int64, int64](
+    ctx, active, "id", checks, "monitor_id", "count", "id",
+)
+lastID, err := orm.Aggregate[int64](ctx, checks, "max", "id")
+```
+
+Use `JoinAs` when a report needs a few fields from each table. Both inputs can filter on columns omitted from the results. The join keys stay in SQL unless the result types include them.
+
+```go
+type Owner struct{ Name string }
+type Failure struct{ Status string }
+
+pairs, err := orm.JoinAs[Owner, Failure](ctx, active, "id", checks, "monitor_id")
+if err != nil {
+    return err
+}
+for _, pair := range pairs {
+    fmt.Println(pair.Left.Name, pair.Right.Status)
+}
+```
+
+Joins and subqueries require the same session. Both inputs receive mandatory predicates. Missing groups have no map entry. An empty scalar aggregate returns a nil pointer. Use `Project` with a typed destination binder for a partial row. The [driver tests](integration/read_test.go) exercise subqueries, windows, counts, pagination and cancellation.
+
+```go
+names, err := orm.Project(ctx, active, []string{"name"},
+    func(name *string, dest []any) { dest[0] = name })
+err = active.OrderBy("id").Each(ctx, consumeMonitor)
+err = active.WithChecks().Batches(ctx, 100, consumePage)
+text, parameterCount, err := active.Limit(20).Inspect(ctx)
+```
+
+`Each` holds a cursor through the callback. Avoid nested queries on the same connection. Use `Batches` for eager loads or callbacks that need the pool. It applies the offset once and records the last sort values before hooks and callbacks run. You can delete the rows you just processed without skipping the next batch. Use a transaction with suitable isolation if other writers can change the result set.
+
+`Inspect` returns parameterized root SQL and a count. Mapped identifiers, bound comparisons, grouped OR, sets and numeric deltas cover common operations. For other SQL use an application-owned statement, sqlc, or `DB.Raw` on a trusted unscoped writer. Raw SQL cannot infer model visibility rules.
+
+### Resume a page
+
+Use `PageAfter` to fetch a page and find out whether more rows exist. Start with a positive limit and no offset. For the next page, pass the last monitor from the previous page with its sort fields unchanged.
+
+```go
+page := active.OrderByDesc("name").WithChecks().Limit(25)
+var last *dashboard.Monitor
+for {
+	monitors, more, err := page.PageAfter(ctx, last)
+	if err != nil {
+		return err
+	}
+	if more {
+		cursor := monitors[len(monitors)-1]
+		last = &cursor
+	}
+	if err := consumePage(monitors); err != nil || !more {
+		return err
+	}
+}
+```
+
+The query orders equal names by primary key. It reads one extra row to detect another page. Only the visible rows load relationships and run model hooks. Use `page.AllAfter(ctx, last)` when you only need the rows. It respects the same limit. Keep the filters, ordering and database consistent between calls. The cursor predicate uses extra bind parameters for sort values. [Pagination tests](integration/cursor_test.go) cover nullable sort values, compound keys and changes between batches.
+
+## Write records
+
+Declare a plain update struct in the model package and regenerate. Its fields specify which columns change. An embedded pointer group includes those fields only when the group is present. A nil value inside a selected group writes NULL.
+
+```go
+type MonitorStatusUpdate struct{ LastStatus string }
+```
+
+```go
+m := dashboard.Monitor{Name: "edge"}
+err := monitors.InsertWithDefaults(ctx, &m, "enabled", "last_status")
+err = monitors.UpdateOne(ctx, m.ID, dashboard.MonitorStatusUpdate{})
+n, err := monitors.WhereIDs(ids).Update(ctx, dashboard.MonitorEditUpdate{
+    Assignment: &dashboard.Assignment{Enabled: false, OwnerID: nil},
+})
+err = monitors.UpdateByID(ctx, m.ID, map[string]any{"name": "edge-2"})
+```
+
+`Insert` includes explicit zero values. Only named defaulted columns may be omitted. Reload to see database defaults. `Save` inserts when the generated ID is unset and otherwise replaces mutable fields on an existing row. A missing row returns `sql.ErrNoRows`.
+
+Use `InsertReturning` to read the stored row on the writer before commit. The insert and reload share one physical table and one create event. The reload applies read policy and runs `AfterFind`.
+
+```go
+account, err := catalog.Account{}.Query(db).InsertReturning(ctx,
+    catalog.Account{TenantID: 1, Name: "edge"}, "version")
+```
+
+Use `InsertRelated` to create a direct child. It checks the owner under read and write policy, fills the foreign key and enforces equality conditions such as the owner kind. Conflicting values fail. The owner and child share the owner's writer and transaction. A veto on `create_related` rolls back the child.
+
+```go
+check, err := orm.InsertRelated(ctx, monitors, monitorID,
+    dashboard.Monitor{}.WithChecks(), dashboard.Check{Status: "down"})
+```
+
+Use `UpdateOne` for a typed change to one key. Use `UpdateByID` when you only know the column names at runtime. Both keep earlier filters and return `sql.ErrNoRows` for missing, filtered or hidden rows. An unchanged value succeeds. On MySQL these calls lock the matching row with `SELECT ... FOR UPDATE` inside the writer transaction because the driver normally counts only changed rows.
+
+Use `WhereIDs` with a slice of IDs or generated compound keys. Each compound key matches one complete pair. An empty ID list matches no rows. An empty `WhereNotIn` list leaves the query unchanged, so it cannot authorize a bulk update or delete by itself. In an `OR` group, an empty exclusion makes the whole group true. Other filters and the application's visibility policy still apply.
+
+For a set of rows, supply a predicate and call `Update`. It returns the driver count, which can be zero for unchanged values on MySQL.
+
+```go
+accounts := catalog.Account{}.Query(db)
+err := accounts.CompareAndSwap(ctx, id, "version", expected,
+    catalog.AccountNameUpdate{Name: "renamed"})
+n, err := accounts.WhereIDs(ids).Add(ctx, "version", 1)
+n, err = accounts.UpdateEach(ctx,
+    accounts.Edit(a, catalog.AccountNameUpdate{Name: "first"}),
+    accounts.Edit(b, catalog.AccountNameUpdate{Name: "second"}),
 )
 ```
 
-The last argument of each calculation names an exported Go result field. Sync does not generate these fields. The ORM checks the names before executing SQL. Each calculation adds a correlated subquery. `Count` and `Exists` return zero and false for empty groups. For `Sum`, `Avg`, `Min` and `Max`, pass the mapped child column first, as in `failed.Max("id", "LatestID")`, and use a nullable field such as `LatestID *int64`. MySQL cannot read the same temporary table twice in one statement.
+A stale, missing or invisible revision returns `orm.ErrConflict`. A failed revision check or missing key in a single-row update skips the success hook and rolls back database writes made by the before hook.
 
-If the page also needs the most recent check for each monitor, load it by the IDs from the authorized page. The following code continues the example above. It assumes higher check IDs correspond to newer checks.
-
-```go
-if err != nil {
-	return err
-}
-monitors := make([]Monitor, len(rows))
-for i, row := range rows {
-	monitors[i].ID = row.ID
-}
-latest := monitor.WithChecks().OrderByDesc("id").Limit(1)
-if err := monitor.Query(db).With(latest).Load(ctx, monitors); err != nil {
-	return err
-}
-```
-
-`monitors[i].Checks` belongs to `rows[i]` and can be empty. `Load` reads the checks without repeating the monitor query or its access filters. Keep the partial models read-only. To show the latest failure instead, start the ordering chain with `failed`. To find out whether the latest check failed, inspect its status after loading it.
-
-When only a lookup by monitor ID is needed, return counts directly.
+`UpdateEach` applies distinct edits in order inside one transaction. Duplicate keys and nil changes fail before execution. A missing key contributes zero to the affected count. To require every key to exist, call `UpdateOne` for each key inside a transaction and return the first error. For pessimistic locks, use `ForUpdate` in a PostgreSQL or MySQL transaction. SQLite rejects that lock.
 
 ```go
-monitor := Monitor{}
-page := monitor.Query(db).OrderBy("name").Limit(20)
-failed := monitor.WithChecks().Where("status = ?", "down")
-counts, err := orm.RelatedCount(ctx, page, failed)
-if err != nil {
-	return err
-}
-failures := counts[monitorID]
-```
-
-Each call runs one statement and returns a map keyed by the root primary key. A monitor with no matches gets zero from `RelatedCount` and false from `RelatedExists`. Use `count, ok := counts[monitorID]` to distinguish zero from a monitor outside the page.
-
-`RelatedSum`, `RelatedAvg`, `RelatedMin` and `RelatedMax` take a mapped child column. For example, `orm.RelatedMax[*int64](ctx, page, failed, "id")` returns a nil value for a monitor without failed checks. Use nullable types when a group can be empty or all its values can be NULL. Filter with `Where` or nested paths. Apply ordering and pagination to the root query.
-
-### Run SQL reports and migrations
-
-Pass the same `tx` to model queries, `tx.Exec`, and `tx.Raw(...).Scan(&rows)` when a report must see uncommitted changes. Bind values with placeholders. The tag audit groups memberships by monitor and scans the result into a slice of `TagCount`. [SQL and result type](examples/dashboard/tags.go)
-
-Apply DDL with your existing migration tool. For a new scalar column, add the matching field to the application model, then run `ormgen sync -model-queries -dir ./internal` against the migrated schema. Sync refreshes the query bindings and discovers whether the database supplies a default. Handwritten model methods stay in the application file.
-
-### Read selected columns
-
-Define a result struct with the columns the endpoint displays. The query below selects `id` and `name`, orders the matches, and returns a slice of summaries.
-
-```go
-type MonitorSummary struct {
-	ID   int64
-	Name string
-}
-
-active := uptime.Monitor{}.Query(db).Where("enabled = ?", true)
-summaries, err := orm.Project[MonitorSummary](ctx, active.OrderBy("name"))
-```
-
-Use `orm.Value[*int64](ctx, active, "owner_id")` to read the first owner ID. A missing monitor returns `gorm.ErrRecordNotFound`. An existing monitor with a NULL owner returns nil without an error. `Values` and `DistinctValues` return slices. `Sum`, `Avg`, `Min`, and `Max` use the filters before pagination. Use a nullable result type for an aggregate over an empty set.
-
-### Map stored values
-
-Schema discovery maps PostgreSQL and MySQL exact decimals to Go strings so reads preserve the stored precision. On SQLite, use a TEXT column when every decimal digit must round-trip. SQLite can convert numeric text in a NUMERIC column to floating point before the ORM reads it.
-
-JSON columns also scaffold as strings. Decode them with `encoding/json` when you need their contents. A binary column scaffolds as `[]byte`: SQL NULL reads as nil, and a zero-length BLOB reads as an empty slice.
-
-For an existing wire format, give the model field an application-defined type that implements `sql.Scanner` on its pointer receiver and `driver.Valuer` on its value receiver. Model reads and typed updates use those methods. [Length-prefixed binary example](cmd/ormgen/testdata/stringkeys/envelope.go)
-
-### Soft deletion and recovery
-
-To keep deleted rows, change one nullable timestamp field on the model from `*time.Time` to `orm.DeletedAt` and run `ormgen sync`. The field still holds an ordinary `*time.Time`. Existing non-NULL timestamps identify historical rows as soon as the new bindings are used.
-
-```go
-type Device struct {
-	ID      int64
-	Label   string
-	Removed orm.DeletedAt
-}
-```
-
-```go
-devices := Device{}.Query(db)
-if err := devices.Delete(ctx, id); err != nil {
-	return err
-}
-archived, err := (Device{}).Query(db.Unscoped()).ByID(ctx, id)
-if err != nil {
-	return err
-}
-return devices.Restore(ctx, archived.ID)
-```
-
-Normal reads, counts, and preloads return active records. Passing GORM's `db.Unscoped()` includes historical records throughout the selected graph. A child with a deleted parent loads with a nil parent under the normal scope. Use `Where(...).DeleteWhere(ctx)` or `Where(...).RestoreWhere(ctx)` for a filtered batch and its affected count. Both operations use the caller's transaction. Models without the marker use physical deletion. Membership commands such as `Detach` and `Clear` operate directly on join rows. Use the join model’s `Delete` and `Restore` methods when the membership itself needs a deletion history.
-
-### Check model hooks before switching from GORM
-
-If `BeforeSave` encrypts a field or `AfterFind` decrypts it, keep those reads and writes on GORM structs until you have tested an equivalent transformation. GoForj writes mapped column values and scans fields directly. Switching the write alone could store plaintext.
-
-| Operation | Registered GORM callbacks | GORM model methods |
-|---|---|---|
-| GORM `Create(&row)` and `First(&row)` | Create and query callbacks | Run on the struct |
-| GoForj `Insert`, `InsertMany`, `InsertManyWithoutIDs` | Create callbacks receive mapped values | Skip create and save hooks |
-| GoForj `ByID` and `All` | Row callbacks | Skip `AfterFind` |
-| GoForj `InsertDirect` | Skip create callbacks | Skip create and save hooks |
-
-The [lifecycle test](model_hooks_test.go) writes an attempt count of 2 through a GORM struct. Its save hook stores 20. GORM reads back 2 through the find hook. GoForj reads 20. Check the stored value as well as the returned model when porting a transformation.
-
-Review timestamps, deletion and associations separately. Map timestamps explicitly or use database defaults. Use `orm.DeletedAt` for soft deletion. Save writes mapped scalars. Update membership separately in the same transaction.
-
-### Insert a batch
-
-For database-generated integer IDs, pass a slice of model values with unset IDs. On success, each element receives its database-generated ID.
-
-```go
-checks := []uptime.Check{
-	{MonitorID: monitorID, Status: "up"},
-	{MonitorID: monitorID, Status: "down"},
-}
-err := (uptime.Check{}).Query(db).InsertMany(ctx, checks)
-```
-
-A failed batch rolls back its writes and leaves the slice's IDs unchanged. Pass a transaction to `Query` to include the batch in a larger operation. Its IDs become durable when the outer transaction commits.
-
-On MySQL, `InsertMany` reads each generated ID from its own insert. With the default connection pool, the batch can reuse one prepared statement for identical inserts. If you enable GORM's `PrepareStmt`, GORM manages the statements and can hold one per row until the outer transaction ends. Splitting the slice inside that transaction can still exhaust MySQL's `max_prepared_stmt_count`. Use separate transactions only when partial commits are acceptable.
-
-For imports that only need confirmation, use `InsertManyWithoutIDs`. It writes multiple rows per statement on SQLite, PostgreSQL and MySQL and leaves the input slice untouched. Pass unset integer IDs or supply the assigned string or composite keys. Models with only database-generated columns use one default insert per row.
-
-```go
-err := (uptime.Check{}).Query(db).InsertManyWithoutIDs(ctx, checks)
-```
-
-The import rolls back if a statement fails or the database reports fewer affected rows than expected. Use `InsertMany` when the next step needs the generated IDs.
-
-For high-volume imports, `InsertDirect` binds the same scalar columns directly through the SQL driver. It leaves generated IDs unset and rolls back the whole batch on failure.
-
-```go
-err := (uptime.Check{}).Query(db).InsertDirect(ctx, checks)
-```
-
-Pass a plain database or transaction. Direct inserts skip GORM create callbacks, scopes and SQL logging for the insert statements. Use `InsertManyWithoutIDs` if registered create callbacks on mapped values supply tenant IDs, enforce policy or write audit records. Database constraints and triggers still run.
-
-### Update by IDs or condition
-
-Declare a struct beside the model with the fields this operation writes. Name it after the model and end the name with `Update`. For example, in the uptime package:
-
-```go
-type MonitorStatusUpdate struct {
-	LastStatus string
-}
-```
-
-Run `ormgen sync` in model-query mode after changing the declaration. The generator checks the fields against the model and uses its existing column mappings. Embed a local struct by value to always include its columns.
-
-```go
-changes := uptime.MonitorStatusUpdate{LastStatus: ""}
-
-affected, err := uptime.Monitor{}.Query(db).
-	WhereIDs(monitorIDs).
-	Update(ctx, changes)
-```
-
-This clears the status of the matching monitors in one SQL statement. Each included field is written, including zero, false, and nil. Fields absent from the struct keep their stored values. An empty ID slice affects zero rows. Chain `Where` calls to narrow the selection. An unfiltered update or a query with a limit, offset, ordering, or preloads returns an error.
-
-To change a group of columns conditionally, embed a pointer to a local struct. A nil group leaves those columns untouched. A non-nil group writes every field in it. In this [monitor edit](examples/dashboard/uptime/monitor.go), the caller can change the status, the assignment or both.
-
-```go
-type Assignment struct {
-    OwnerID *int64
-    Enabled bool
-}
-
-type MonitorEditUpdate struct {
-    *MonitorStatusUpdate
-    *Assignment
-}
-```
-
-```go
-edit := uptime.MonitorEditUpdate{
-    MonitorStatusUpdate: &uptime.MonitorStatusUpdate{LastStatus: status},
-}
-if retire {
-    edit.Assignment = &uptime.Assignment{}
-}
-n, err := uptime.Monitor{}.Query(db).WhereID(id).Update(ctx, edit)
-```
-
-With `retire` set, this clears the owner to SQL NULL and disables the monitor. Otherwise both columns keep their stored values. A named pointer field such as `OwnerID` still writes NULL when nil. Only an embedded pointer controls omission. An edit with no selected columns returns an error. `UpdateEach` accepts different groups for each key.
-
-Use `q.WhereID(id).Update(ctx, changes)` for a single key or `q.WhereIDs(ids).DeleteWhere(ctx)` to remove a set. Both selectors accept the model’s key type, including composite keys. They keep existing filters and use one statement, so the database parameter limit applies. `UpdateByID(ctx, id, values)` still accepts a map of column names to values and returns `gorm.ErrRecordNotFound` for a missing key.
-
-Use `UpdateEach` when existing records need different values. A map ties each update to its primary key. The query still restricts which records can change.
-
-```go
-monitors := uptime.Monitor{}.Query(db).Where("owner_id = ?", ownerID)
-affected, err := orm.UpdateEach(ctx, monitors, map[int64]uptime.MonitorStatusUpdate{
-	12: {LastStatus: "up"},
-	19: {LastStatus: "down"},
+err := monitors.InsertMany(ctx, batch)
+err = monitors.InsertManyWithoutIDs(ctx, imports)
+err = accounts.Upsert(ctx, incoming, orm.Conflict{
+    Columns: []string{"tenant_id", "name"}, Update: []string{"version"},
 })
 ```
 
-Missing and filtered keys are skipped. An empty map writes nothing. The ORM groups updates into bounded statements in one transaction and returns the driver's affected-row count. Use one canonical spelling per key, especially with case-insensitive indexes. Map iteration has no defined order. For ordered writes, loop over `WhereID(id).Update(ctx, change)` inside a transaction.
+Choose one import path per batch. Exact inserts publish keys after the operation succeeds. PostgreSQL returns the input position with each key. MySQL reads each insert result. No path infers contiguous IDs. Caller-assigned string keys must be nonempty. Compound IDs use a generated key struct. No-ID imports chunk by width and reject create hooks.
 
-### Import by a unique key
+SQLite starts with `RETURNING`. For at least 32 rows without record hooks, the runtime checks the physical table inside the writer transaction after the first insert. If the mapped key aliases SQLite's rowid, each remaining insert supplies its own ID. Other cases keep `RETURNING`, including when the driver cannot inspect the schema. [SQLite tests](integration/sqlite_keys_test.go) cover trigger gaps, ignored inserts and alternate key definitions.
 
-Name the columns of a database unique constraint and the fields this importer owns. A match keeps the existing row ID and any columns outside the update list.
-
-```go
-conflict := orm.Conflict{
-	Columns: []string{"source", "name"},
-	Update:  []string{"revision"},
-}
-err := catalog.Query(db).UpsertMany(ctx, items, conflict)
-```
-
-Use `Upsert(ctx, item, conflict)` for one record. Omit `Update` to keep an existing row unchanged. To get the stored values from either outcome, call `catalog.Query(db).FindOrCreate(ctx, defaults, "source", "name")`. Imports leave caller values unchanged and apply the batch in one transaction. Use non-NULL conflict values. When targeting an assigned primary key, the schema must permit explicit ID inserts.
-
-SQLite and PostgreSQL combine rows in bounded statements. Repeated keys apply in input order. On PostgreSQL, if one statement would update a target twice, the ORM rolls back that chunk to a savepoint and writes its rows individually. This can leave gaps in generated IDs. If statement-level triggers must run once per input row, call `Upsert` for each row inside a transaction.
-
-MySQL checks the unique index and inserts each row individually. On a duplicate it updates only the requested key. If no row changes, a locking read distinguishes an unchanged or hidden match from an unrelated conflict. An unrelated unique violation still returns an error. A standalone import can retry an InnoDB deadlock up to twice. A caller-owned transaction must handle its own retry. [Concurrent import example](upsert_test.go)
-
-If workers import the same feed in different orders, they can deadlock on overlapping keys. On MySQL or PostgreSQL, you can serialize those workers by locking the feed's existing source row first. Every writer for the feed must use the same source ID. Keep the lock and the import in one transaction.
+Use `InsertOrIgnore` to keep the first row for each unique key. Omit the columns for an assigned primary key. The operation returns an error for a hidden conflict and rolls back earlier chunks if a later write fails.
 
 ```go
-err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-	locked := tx.Clauses(clause.Locking{Strength: "UPDATE"})
-	if _, err := source.Query(locked).ByID(ctx, sourceID); err != nil {
-		return err
-	}
-	return catalog.Query(tx).UpsertMany(ctx, items, conflict)
+tags := catalog.Tag{}.Query(db)
+err := tags.InsertOrIgnore(ctx, []catalog.Tag{
+    {ID: "urgent", TenantID: 1, Label: "Urgent"},
+    {ID: "urgent", TenantID: 1, Label: "Priority"},
 })
 ```
 
-This adds a read and makes other writers for that source wait. Set a deadline on `ctx` to bound the wait. Other sources can still compete for shared unique values. [Source lock and rollback test](import_lock_test.go)
+If the key was absent, the stored label is `Urgent`. The operation event counts inserted rows. SQLite and PostgreSQL batch unscoped inserts with a specific conflict target. Scoped tables require extra visibility checks.
 
-For multi-row MySQL imports, the ORM can reuse one prepared insert and one prepared update on the current transaction. The statements close when the import returns. GORM callbacks still run for each write. In a callback, use the GORM connection interface for transaction work. A type assertion to `*sql.Tx` can fail because the ORM wraps the connection. Use `tx.DB()` to inspect the underlying pool.
-
-### Save, change a column, or delete
-
-Use `monitor.Query(db).Save(ctx, &monitor)` for a complete model. An unset integer ID inserts a row and receives the generated ID. An assigned ID updates every mapped non-key scalar, including zero values and NULLs. A missing ID returns `gorm.ErrRecordNotFound`. Related records keep their own write operations.
-
-Use `Add` to change a counter in the database. A negative delta decrements the counter. A NULL stays NULL. To detect a stale write, include the expected version in the filter and check whether the statement changed one row.
+Use `FindOrCreate` when the existing row should win. Here the database has a unique index on `(tenant_id, name)`. An existing account keeps its current version.
 
 ```go
-affected, err := counters.WhereID(id).Add(ctx, "attempts", 1)
+accounts := catalog.Account{}.Query(db)
+saved, err := accounts.FindOrCreate(ctx, catalog.Account{
+    TenantID: 1, Name: "edge", Version: 1,
+}, "tenant_id", "name")
 ```
 
-`Add` accepts Go integer and floating-point fields, including pointers, and a signed integer delta. For other column types or expressions, use `UpdateColumn` with a value or bound GORM expression. Use `checks.Where("monitor_id = ?", id).DeleteWhere(ctx)` for a physical delete. These operations require an explicit condition, reject ordering, pagination and preloads, and return the driver's affected-row count. [Concurrent update and delete example](write_test.go)
+Pass an unfiltered query, non-null key values and an unset generated ID. The writer transaction checks both read and write policies and returns the stored row after `AfterFind`. A hidden or soft-deleted winner causes an error. Models with create or save hooks require an explicit insert. On MySQL, competing inserts can return a duplicate-key or deadlock error.
 
-## API
+Upserts apply input order without publishing IDs. PostgreSQL and SQLite guard the conflict update. MySQL validates a full unique index, reads the selected key under lock and updates or inserts. Concurrent collisions and deadlocks can return driver errors. The runtime never replays a transaction callback.
 
-| Category | Functions |
-| --- | --- |
-| Model declarations | [BelongsTo](#belongsto), [HasMany and MorphMany](#hasmany-and-morphmany) |
-| Model queries | [Query, Where, OrderBy, WithChecks and All](#quick-start) |
-
-### Database defaults and generated columns
-
-Use `InsertWithDefaults` to let a database default supply a value. A regular insert writes the supplied value, including zero. Sync discovers default expressions and generated columns from the database schema.
+For a MySQL import, `tags.MySQLBatchConflicts().InsertOrIgnore(ctx, rows)` and `tags.MySQLBatchConflicts().Upsert(ctx, rows, conflict)` opt into duplicate-key statements. Only opt in after verifying the table has no insert or update triggers and the driver has `clientFoundRows` disabled. A no-op update can fire triggers and matched-row counts can include duplicates. The runtime checks the unique indexes on each call. It falls back to locked lookups unless the assigned primary key is the sole unique index, the target matches it in order, and neither policy nor soft deletion applies.
 
 ```go
-quota := Quota{}
-quotas := quota.Query(db)
-err := quotas.InsertWithDefaults(ctx, &quota, "units")
+links := account.EditTags(db)
+err := links.Attach(ctx, "urgent")
+err = links.Replace(ctx, "urgent", "billing")
+err = links.Detach(ctx, "billing")
+err = links.Clear(ctx)
+key := catalog.MembershipKey{AccountID: account.ID, TagID: "urgent"}
+link, err := catalog.Membership{}.Query(db).ByID(ctx, key)
 ```
 
-Use `InsertReturning` when you need the assigned ID, defaults and computed fields together. For a quota with a default of 7 units and a generated column that doubles the units, the returned row contains 7 and 14.
+These are separate operations. Clearing the visible links makes a later lookup of one of those links return `sql.ErrNoRows`. Pivot edits check both endpoints and preserve hidden targets. Direct use of the pivot model needs its own table policy. [Visibility tests](integration/catalog_test.go)
+
+### MySQL batches with generated IDs
+
+By default, MySQL executes a prepared insert for each row in a batch. If you need every ID and network latency dominates, give `InsertMany` a dedicated writer pool. This example uses `github.com/go-sql-driver/mysql` v1.10.2. Open the pool once at startup and close it when the writer stops.
 
 ```go
-saved, err := quotas.InsertReturning(ctx, Quota{}, "units")
-```
-
-Omit the column argument to write the supplied units, including zero. The input stays unchanged. SQLite and PostgreSQL use `INSERT ... RETURNING`, which reports the inserted row before any later changes by an AFTER trigger. MySQL reads the row by key in the same transaction. A failed scan rolls back the insert. Inside a caller’s transaction the row remains provisional until commit.
-
-Inserts, saves, and imports omit generated columns. An explicit update to a generated column returns an error.
-
-### Primary keys
-
-Scaffold maps a single-column primary key to `ID`, including natural keys with a different SQL name. For example, a device's `slug` can be a named Go string. Supply the key when inserting a new device.
-
-```go
-device := Device{ID: "edge-west", Label: "West"}
-err := device.Query(db).Insert(ctx, &device)
-```
-
-PostgreSQL UUIDs use their string representation in Go. Use the same canonical spelling in related records because the loader groups keys by Go equality. Generated integer IDs retain their existing insert behavior.
-
-For a composite primary key, sync generates a comparable Go key with one field per database column. Keep those fields on the ordinary model and use the key struct for a lookup or delete.
-
-```go
-key := MembershipKey{DeviceID: "edge-west", EventID: event.ID}
-membership, err := Membership{}.Query(db).ByID(ctx, key)
-```
-
-All components participate in lookups, updates, deletes and the ordering of keyset pages. Composite join models can carry pivot data and connect scalar-key owners and targets. Each component must be non-null. Relationships pointing to a multi-column target need a separate query with its complete key.
-
-### BelongsTo
-
-When a device stores two user keys, give each role its own name on the device. The [device example](cmd/ormgen/testdata/owners/owners.go) uses the existing `created_by` column and a nullable `reviewer_id`.
-
-```go
-func (d Device) Relationships(r orm.Relations) {
-    r.BelongsTo(User{}, d.CreatedBy, d.Creator)
-    r.BelongsTo(User{}, d.ReviewerID)
-}
-```
-
-Run `ormgen sync -model-queries` after adding the declaration. Sync generates `Creator *User` and `Reviewer *User` on `Device` and leaves `User` alone. The optional third argument names the field. By default, sync drops the trailing `ID` from the key name or uses the target type when the key has no such suffix.
-
-```go
-rows, err := Device{}.Query(db).WithCreator().WithReviewer().All(ctx)
-```
-
-A NULL reviewer key leaves `Reviewer` nil. Both models must live in the same package. A database foreign key is optional. Use `HasMany` or `HasOne` on the parent when you need both directions. Declare each key once. Switching to `BelongsTo` removes the generated reverse navigation on the next sync, so check its callers first. Existing `orm.Relationships` declarations still work. Use `orm.Relations` to mix them with `BelongsTo` in one method.
-
-### HasMany and MorphMany
-
-The monitor model declares its check history and its notes. Sync reads the field selectors and generates both navigation fields and typed query methods in the model package.
-
-```go
-func (Monitor) Relationships(r orm.Relationships) {
-	r.HasMany(Check{}.MonitorID)
-	r.MorphMany(Note{}.OwnerID, Note{}.OwnerKind, "monitor")
-}
-```
-
-To load a collection through a join model, declare the target and the two join fields in traversal order. For example, a user can follow other users without a database foreign key.
-
-```go
-func (u User) Relationships(r orm.Relationships) {
-    r.ManyToMany(User{}, Follow{}.FollowerID, Follow{}.FollowedID, u.Following)
-}
-```
-
-After sync, `User{}.Query(db).WithFollowing().All(ctx)` fills each user's `Following` slice. Pass child paths to `WithFollowing` to load another level in batches.
-
-For a fixed depth, nest the selectors. This reads the user, the people they follow and the next level of connections.
-
-```go
-user, err := User{}.Query(db).WithFollowing(User{}.WithFollowing()).ByID(ctx, id)
-```
-
-For a variable depth, build the path in a loop. This example loads five hops.
-
-```go
-u := User{}
-const depth = 5
-path := u.WithFollowing()
-for hop := 1; hop < depth; hop++ {
-    path = u.WithFollowing(path)
-}
-user, err := u.Query(db).With(path).ByID(ctx, id)
-```
-
-A cycle can revisit a user at a later hop. Loading stops at the requested depth. Traversing the resulting slices runs no SQL. Keep the depth small when each user follows many people, since the number of connections can grow quickly.
-
-Filter or sort a relationship on the selected path. This query keeps every monitor on the page and loads its failed checks, newest ID first.
-
-```go
-monitor := Monitor{}
-failed := monitor.WithChecks().Where("status = ?", "down").OrderByDesc("id")
-rows, err := monitor.Query(db).With(failed).Limit(20).All(ctx)
-```
-
-Nested paths accept the same modifiers. Requests that share a path combine its filters with AND and apply order columns in call order. An empty collection loads as an empty slice, and a filtered-out reference loads as nil.
-
-Use `Limit` on a collection to cap the rows loaded for each owner. This query returns up to 100 monitors and their five most recent matching checks by ID.
-
-```go
-monitor := Monitor{}
-recent := monitor.WithChecks().Where("status = ?", "down").OrderByDesc("id").Limit(5)
-rows, err := monitor.Query(db).With(recent).Limit(100).All(ctx)
-```
-
-The database ranks matching rows separately for each owner. Primary keys break ties. Use `OrderBy("id").Limit(1)` for the first record or `OrderByDesc("id").Limit(1)` for the last. Both return a collection. A zero limit yields an empty collection, a negative limit removes the cap, and the last explicit limit on a shared path wins. Limits require a collection and a database with window functions.
-
-To load checks after selecting and authorizing a page of monitors, pass the existing slice to `Load`. It reads the requested relationships in batches and skips the root query.
-
-```go
-err := (Monitor{}).Query(db).WithChecks(Check{}.WithNotes()).Load(ctx, monitors)
-```
-
-Use a fresh query on the same connection or transaction. Apply filters to the relationship, as in `monitor.WithChecks().Where("status = ?", "down")`. Each call replaces the selected fields, including previously loaded values. A failed read leaves the slice intact.
-
-Use the persisted owner's ID to edit membership. Replacing a set keeps the join row and its metadata for each retained member.
-
-```go
-err := user.EditFollowing(db).Replace(ctx, alice.ID, bob.ID)
-```
-
-Use `Attach` to add IDs, `Detach` to remove specific IDs, or `Clear` to remove all links for that owner. Each edit runs in a transaction and accepts a caller-owned transaction. A missing owner or new target returns an error matching `gorm.ErrRecordNotFound`. New join rows use database defaults for extra columns. To supply required pivot data, insert the join model directly.
-
-Run the generator from the checkout against an app's migrated SQLite database:
-
-```sh
-ORM_DATABASE=/path/to/app.db go run ./cmd/ormgen sync -model-queries -dir /path/to/app
-```
-
-For PostgreSQL or MySQL, set `ORM_DATABASE` to the DSN and pass `-driver postgres` or `-driver mysql` to both generator commands. Use `parseTime=true` in the MySQL DSN for timestamp fields. Each model package gets one `queries_gen.go`. Shared query execution lives in `github.com/goforj/orm`.
-
-### Check generated bindings in CI
-
-Preview the edits after applying migrations. This command uses Git to compare temporary copies of the changed files. It leaves your project untouched and works outside a Git repository.
-
-```sh
-ORM_DATABASE=/path/to/app.db go run ./cmd/ormgen sync -model-queries -diff -dir /path/to/app
-```
-
-Run without `-diff` to apply the edits. For CI, use `-check` to list paths without printing source code. Combine `-diff -check` to print the patch and fail on drift.
-
-```sh
-ORM_DATABASE=/path/to/app.db go run ./cmd/ormgen sync -model-queries -check -dir /path/to/app
-```
-
-The command exits successfully when the bindings match. On drift it lists the relative paths that a normal sync would create, rewrite or remove and exits with an error. When moving a model, check from a directory containing both its old and new locations so sync can remove the obsolete generated file.
-
-### Migrate a repository from GORM tags or relationship YAML
-
-Port one model query at a time against the existing schema. Keep `TableName()` and the stored primary key. For a nonconventional column, replace a tag such as `gorm:"column:probe_ref"` with an explicit mapping:
-
-```go
-MonitorID int64 //orm:column probe_ref
-```
-
-For a legacy YAML entry such as `1-many id->checks:probe_ref` under `monitors`, declare the same link on the owning model. Remove its old handwritten navigation field when sync takes ownership of that field.
-
-```go
-func (Monitor) Relationships(r orm.Relationships) {
-	r.HasMany(Check{}.MonitorID)
-}
-```
-
-During sync, review warnings on standard error for GORM hooks declared on a model or embedded through local types. The generator recognizes conventional `*gorm.DB` signatures. Check imported embeddings and type aliases manually. Warnings leave the patch on standard output unchanged.
-
-Run sync and replace `db.Preload("Checks").Find(&monitors)` with `Monitor{}.Query(db).WithChecks().All(ctx)`. Compare the owner IDs and related IDs on existing records, including an owner with no children. For writes, also verify defaults, zero values, NULL, callbacks and rollback before switching callers. Keep tags required by remaining native GORM queries. Once every consumer of a YAML entry has migrated, remove the entry. Delete the YAML file and its generator configuration when the last consumer has moved.
-
-### Inspect a query
-
-Use `RootSQL` to preview the first SELECT that `All` will run. It returns the SQL template and bound arguments separately, using the current driver’s placeholders.
-
-```go
-q := uptime.Monitor{}.Query(db).
-    Where("enabled = ?", true).
-    OrderBy("name").Limit(20).WithChecks()
-
-statement, args, err := q.RootSQL(ctx)
+cfg, err := mysql.ParseDSN(dsn)
 if err != nil {
     return err
 }
-fmt.Println(statement)
-```
-
-To inspect a plan on the same connection, pass the arguments to the underlying SQL pool or transaction. This step contacts the database.
-
-```go
-plan, err := pool.QueryContext(ctx, "EXPLAIN "+statement, args...)
+cfg.MultiStatements = true
+cfg.InterpolateParams = true
+connector, err := mysql.NewConnector(cfg)
 if err != nil {
     return err
 }
-defer plan.Close()
+writer := sql.OpenDB(orm.MySQLBatchConnector(connector))
+defer writer.Close()
+
+db := orm.Open(writer, orm.Config{Dialect: orm.MySQL})
+return dashboard.Monitor{}.Query(db).InsertMany(ctx, batch)
 ```
 
-The preview runs GORM row callbacks in dry-run mode. Have custom callbacks check `tx.DryRun` before recording a read. Keep bound arguments out of logs. Any SQL literals supplied by the application remain visible. The check preload depends on the monitor IDs returned by the first SELECT, so it only appears when the query runs.
+Both driver settings apply to every command on this pool. Keep arbitrary SQL off it and pass values as arguments. The driver escapes parameters and permits multiple statements per command. Use transactions from this pool when calling `BindTx`. Code that inspects `Conn.Raw` or `DB.Driver` sees the wrapper.
 
-### Diagnose a slow preload
+For models with generated integer IDs and no create hooks, the connector groups up to 128 individual inserts in one command. It checks each statement's affected count and ID. A failed command or missing result rolls back the operation without publishing keys or retrying. Large values can exceed the driver's packet limit. Use smaller batches or the ordinary pool for those rows. Models with create hooks keep their per-row execution order. [MySQL tests](integration/mysql_test.go) cover sparse IDs, trigger-assigned keys and failures after the first group.
 
-Install the dashboard's `LogModelReads` callback once, when opening the pool, to record the SQL template and duration of each model SELECT. A monitor page with `WithChecks()` produces a root read and a batched check read. Look for the table in the slow entry and count the statements for the request. The callback passes the request context to `slog`, so an application handler can attach its trace ID. [Read logger](examples/dashboard/diagnostics.go)
-
-Use placeholders for values. The callback reads the statement before interpolation and omits driver error text, which can contain field values. SQL literals written directly into a query remain visible. Configure GORM’s own logger separately if it also writes to your logs.
-
-The SQL timer ends when the driver returns the cursor. For time spent scanning and attaching records, capture a Go execution trace with `go test -trace trace.out` and inspect it with `go tool trace trace.out`. Model preloads appear as regions such as `orm.preload monitors.Checks`. Nested regions show how much of a parent preload was spent loading its descendants.
-
-Use `errors.Is(err, gorm.ErrRecordNotFound)` for missing records. Open GORM with `TranslateError: true` to match unique constraint failures with `gorm.ErrDuplicatedKey`. A deadline while waiting for the pool matches `context.DeadlineExceeded`. A closed dedicated SQL connection returns `sql.ErrConnDone`. Other connection failures retain their driver-specific errors. Inspect `pool.Stats()` on the pool from `db.DB()`: a rising `WaitCount` with all connections in use points to pool contention. [Three-driver diagnostics contract](examples/dashboard/diagnostics_test.go)
-
-## Compatibility
-
-GoForj ORM is a development preview for Go 1.25 and later. CI exercises Go 1.25.x and the current stable Go release. Run the generator from your application module to use the version selected in its go.mod.
-
-```sh
-go run -mod=mod github.com/goforj/orm/cmd/ormgen sync -model-queries -dir ./internal
-```
-
-| Engine tested | Go driver | Local contract |
-| --- | --- | --- |
-| SQLite 3.41.2 | `github.com/glebarez/sqlite` v1.11.0 | `make test-race` |
-| PostgreSQL 16.16 | `gorm.io/driver/postgres` v1.6.3 | `make test-postgres` |
-| MySQL 8.4.13 | `gorm.io/driver/mysql` v1.6.0 | `make test-mysql` |
-
-The module uses GORM v1.31.2. Existing generated queries can pick up shared runtime methods when the module is upgraded. Run sync after changing the model, its relationships or its schema and use `-check` in CI. A full GoForj demo app generated at framework commit `699f3e8` built with the downloaded ORM module. Its registry transaction test passed after a rerender. A separate pinned fixture also checks the experimental renderer change that omits the starter relationship YAML. [Framework integration fixture](scripts/test-forj) · [Benchmark comparisons](benchmarks/README.md)
-
-## Examples and development
-
-- [Model-first quick start](examples/quickstart/main.go)
-- [Dashboard query with nested preloads](examples/dashboard/dashboard.go)
-- [Transactional store example](examples/monitoring/main.go)
-
-Run `make test`, `make vet`, and `make check-generated` from the checkout. Run `make test-postgres` and `make test-mysql` with Docker for the PostgreSQL and MySQL contracts. The module requires Go 1.25 or later. Regeneration of the example schema uses the SQLite CLI.
+See [transactions, routing, hooks, telemetry and sqlc](SESSIONS.md) for application wiring and [module management](MODULES.md) for packaging.

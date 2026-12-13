@@ -52,7 +52,7 @@ func checkStringKeys(t *testing.T, db *gorm.DB) {
 				t.Error(err)
 			}
 		})
-		if err := scaffold(db, dir, spec.table, spec.name); err != nil {
+		if err := scaffold(testCatalogDB(db), dir, spec.table, spec.name); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -66,7 +66,7 @@ func checkStringKeys(t *testing.T, db *gorm.DB) {
 	src = strings.Replace(src, "import \"time\"", "", 1)
 	src = strings.Replace(src, "*time.Time", "orm.DeletedAt", 1)
 	src += "\n// DeviceID identifies a device by its public slug.\ntype DeviceID string\n"
-	src = strings.Replace(src, "package catalog", "package catalog\nimport \"github.com/goforj/orm\"", 1)
+	src = strings.Replace(src, "package catalog", "package catalog\nimport \"github.com/goforj/orm/gorm\"", 1)
 	src += "\nfunc (Device) Relationships(r orm.Relationships){r.HasMany(Event{}.DeviceID);r.ManyToMany(Event{},Membership{}.DeviceID,Membership{}.EventID, \"LinkedEvents\")}\n"
 	if err := os.WriteFile(path, []byte(src), 0644); err != nil {
 		t.Fatal(err)
@@ -177,7 +177,7 @@ func TestKeyDiagnostics(t *testing.T) {
 		if err := db.Exec("CREATE TABLE " + tc.table + " (" + tc.ddl + ")").Error; err != nil {
 			t.Fatal(err)
 		}
-		if err := scaffold(db, t.TempDir(), tc.table, "Probe"); err == nil || !strings.Contains(err.Error(), tc.want) {
+		if err := scaffold(testCatalogDB(db), t.TempDir(), tc.table, "Probe"); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Fatal(tc.table, err)
 		}
 	}
@@ -185,11 +185,11 @@ func TestKeyDiagnostics(t *testing.T) {
 		t.Fatal(err)
 	}
 	child := &model{Name: "Event", SQL: "events", ExplicitKeys: map[string]string{"DeviceID": "string"}}
-	if err := resolveDeclaredKeys(db, child); err == nil || !strings.Contains(err.Error(), "must be text") {
+	if err := resolveDeclaredKeys(testCatalogDB(db), child); err == nil || !strings.Contains(err.Error(), "must be text") {
 		t.Fatal(err)
 	}
 	parent := &model{Name: "Device", SQL: "devices", Key: "string"}
-	if _, err := declaredKeys(db, child, []declaredLink{{parent: parent, key: "DeviceID", name: "Events"}}, nil); err == nil || !strings.Contains(err.Error(), "must be text") {
+	if _, err := declaredKeys(testCatalogDB(db), child, []declaredLink{{parent: parent, key: "DeviceID", name: "Events"}}, nil); err == nil || !strings.Contains(err.Error(), "must be text") {
 		t.Fatal(err)
 	}
 }
@@ -251,6 +251,7 @@ func TestLifecycleColumn(t *testing.T) {
 	for _, tc := range []struct{ ddl, want string }{
 		{"other TIMESTAMP", "nullable timestamp"},
 		{"retired TEXT", "nullable timestamp"},
+		{"retired DATE", "nullable timestamp"},
 		{"retired TIMESTAMP NOT NULL", "nullable timestamp"},
 		{"retired TIMESTAMP GENERATED ALWAYS AS (NULL) STORED", "writable timestamp"},
 	} {
@@ -258,12 +259,80 @@ func TestLifecycleColumn(t *testing.T) {
 			t.Fatal(err)
 		}
 		m := model{Name: "Item", SQL: "items", Fields: []field{{Name: "Retired", SQL: "retired", Kind: "scalar", Mapper: "SoftDeleteField"}}}
-		err := mapColumnBehavior(db, &m)
+		err := mapColumnBehavior(testCatalogDB(db), &m)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Fatal(tc, err)
 		}
 		if err := db.Exec("DROP TABLE items").Error; err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// TestAppendOnlySchema rejects schema drift before a keyed API can replace the append-only binding.
+func TestAppendOnlySchema(t *testing.T) {
+	root := t.TempDir()
+	dsn := filepath.Join(root, "entries.db")
+	t.Setenv("ORM_DATABASE", dsn)
+	db, err := gorm.Open(sqlite.Open(dsn))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	exec := func(stmt string) {
+		t.Helper()
+		if _, err := pool.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("CREATE TABLE entries(id TEXT,message TEXT)")
+	dir := filepath.Join(root, "records")
+	if err := schemaCommand("make:model", []string{"-dir", dir, "-table", "entries", "-append-only"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := schemaCommand("sync", []string{"-dir", dir, "-store"}); err == nil || !strings.Contains(err.Error(), "append-only") {
+		t.Fatal(err)
+	}
+	if err := schemaCommand("sync", []string{"-dir", dir}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "queries_gen.go")
+	before, err := os.ReadFile(path)
+	if err != nil || !bytes.Contains(before, []byte("orm.AppendQuery[Entry]")) || bytes.Contains(before, []byte("orm.Bound[")) {
+		t.Fatal(string(before), err)
+	}
+	exec("DROP TABLE entries")
+	exec("CREATE TABLE entries(id TEXT PRIMARY KEY,message TEXT)")
+	if err := schemaCommand("sync", []string{"-dir", dir}); err == nil || !strings.Contains(err.Error(), "without a primary key") {
+		t.Fatal(err)
+	}
+	if err := scaffoldModel(testCatalogDB(db), dir, "entries", "Other", true); err == nil || !strings.Contains(err.Error(), "omit -append-only") {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("schema drift rewrote bindings", err)
+	}
+}
+
+// TestAppendOnlyRelationships prevents generated edits from identifying rows by non-unique values.
+func TestAppendOnlyRelationships(t *testing.T) {
+	models := []model{{Name: "Entry", AppendOnly: true}, {Name: "Owner"}, {Name: "Link"}}
+	for _, d := range []modelDeclaration{
+		{parent: "Entry", child: "Owner"},
+		{parent: "Owner", child: "Entry", pivot: "Link"},
+		{parent: "Owner", child: "Link", pivot: "Entry"},
+	} {
+		if err := inferRelationships(nil, models, nil, []modelDeclaration{d}); err == nil || !strings.Contains(err.Error(), "append-only") {
+			t.Fatal(d, err)
+		}
+	}
+	models[0].Updates = []updateShape{{Name: "EntryMessageUpdate"}}
+	if _, err := renderNative("records", models); err == nil || !strings.Contains(err.Error(), "cannot declare updates") {
+		t.Fatal(err)
 	}
 }

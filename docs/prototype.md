@@ -1,6 +1,6 @@
 # Typed monitoring models over GORM
 
-Run `go run ./examples/monitoring` to create a monitor, record a failed check, disable the monitor in the same transaction, and load its history. The program uses SQLite in memory.
+Run `go -C gorm run ./examples/monitoring` to create a monitor, record a failed check, disable the monitor in the same transaction, and load its history. The program uses SQLite in memory.
 
 ```text
 checkout: enabled=false, checks=1, check #1=down
@@ -10,15 +10,15 @@ checkout: enabled=false, checks=1, check #1=down
 
 The POC's `ormgen make:model` command scaffolds a Go struct from an existing table. Its `TableName() string` method identifies the table. After a migration, `ormgen sync` scans the app for those methods and reads foreign keys from the database. Both commands run locally. The shipped GoForj CLI still uses its existing model maker.
 
-For an app with a migrated SQLite database, build the prototype from this checkout, then run it from the app directory. The example assumes tables named `monitors` and `checks` with integer primary keys. The app module must resolve the POC module for the generated store to compile.
+For an app with a migrated SQLite database, build the prototype from this checkout, then run it from the app directory. The example assumes tables named `monitors` and `checks` with integer primary keys. The app module must resolve `github.com/goforj/orm/gorm` for the generated store to compile.
 
 ```sh
-go build -o /tmp/ormgen ./cmd/ormgen
+go -C cmd/ormgen build -o /tmp/ormgen .
 cd /path/to/app
 export ORM_DATABASE="$PWD/app.db"
 /tmp/ormgen make:model -table monitors -dir internal/uptime
 /tmp/ormgen make:model -table checks -dir internal/uptime
-/tmp/ormgen sync
+/tmp/ormgen sync -store
 ```
 
 If `checks.monitor_id` references `monitors.id`, sync adds `Monitor *Monitor` to `Check` and `Checks []Check` to `Monitor`. A unique foreign key gives the parent a single pointer. A nullable foreign key gives the child a nil parent when the column is NULL. An unconstrained `monitor_id` stays scalar until a model declares a relationship. Sync considers constraints between mapped tables, including incoming references.
@@ -60,11 +60,11 @@ for _, monitor := range monitors {
 }
 ```
 
-The loader shares requested prefixes. Loading 300 monitors, 301 checks, and 301 notes takes three SELECTs on PostgreSQL and MySQL and five on SQLite. Iterating over the result added zero SELECTs. A reverse relationship loads only when the requested path includes it. The [nested load test](../nested_test.go) follows a path back through the parent and checks the stopping depth.
+The loader shares requested prefixes. Loading 300 monitors, 301 checks, and 301 notes takes three SELECTs on PostgreSQL and MySQL and five on SQLite. Iterating over the result added zero SELECTs. A reverse relationship loads only when the requested path includes it. The [nested load test](../gorm/nested_test.go) follows a path back through the parent and checks the stopping depth.
 
 ## Query models from two packages
 
-Start a query on a model by passing the active GORM database or transaction. The [dashboard query](../examples/dashboard/dashboard.go) loads enabled monitors with their checks and notes.
+Start a query on a model by passing the active GORM database or transaction. The [dashboard query](../gorm/examples/dashboard/dashboard.go) loads enabled monitors with their checks and notes.
 
 ```go
 check := uptime.Check{}
@@ -82,7 +82,7 @@ owners, err := accounts.User{}.Query(db).ByIDs(ctx, ids)
 
 Each model remains an ordinary Go struct. `Query` starts at the table even when called on a populated record. Use `ByID(ctx, id)` to select one record. A dashboard row holds `row.Monitor.Checks` and an optional `row.Owner`. Pass the same transaction handle to both queries to read uncommitted writes.
 
-Run `go test -v ./examples/dashboard` for the SQLite example. To generate these methods in a fresh app, apply the [schema](../examples/dashboard/schema.sql), set `ORM_DATABASE`, and run `ormgen sync -model-queries` in the app directory. Sync writes one `queries_gen.go` per model package. It contains the column mappings, `Query(db)`, and typed `WithX` methods. Relationship fields such as `Checks []Check` stay on the models. Keep handwritten helpers beside the model or in another ordinary Go file. The shared ORM implements connection binding, batched loading, and nested traversal. If your package uses the earlier inline query blocks, run `ormgen sync` to migrate them. Sync removes those blocks and keeps handwritten methods. Converting an existing package replaces its sync-generated store, so migrate callers to model queries. Model queries support nested eager loading for schema-inferred relationships and explicit one-to-one and one-to-many relationships within a package. The store example also covers custom relationship hooks.
+Run `go -C gorm test -v ./examples/dashboard` for the SQLite example. To generate these methods in a fresh app, apply the [schema](../gorm/examples/dashboard/schema.sql), set `ORM_DATABASE`, and run `ormgen sync -model-queries` in the app directory. Sync writes one `queries_gen.go` per model package. It contains the column mappings, `Query(db)`, and typed `WithX` methods. Relationship fields such as `Checks []Check` stay on the models. Keep handwritten helpers beside the model or in another ordinary Go file. The shared ORM implements connection binding, batched loading, and nested traversal. If your package uses the earlier inline query blocks, run `ormgen sync` to migrate them. Sync removes those blocks and keeps handwritten methods. Converting an existing package replaces its sync-generated store, so migrate callers to model queries. Model queries support nested eager loading for schema-inferred relationships and explicit one-to-one and one-to-many relationships within a package. The store example also covers custom relationship hooks.
 
 If you used the previous POC, replace `q.Fields.Name.Eq(name)` with `Where("name = ?", name)` and `q.With(monitor.WithChecks())` with `q.WithChecks()`. For an existing map-based write, change `q.Update(ctx, id, columns)` to `q.UpdateByID(ctx, id, columns)`. For a struct update, call `q.Where("id = ?", id).Update(ctx, changes)` and check the affected-row count. Call key-scoped writes and `ByIDs` on the root query. Finish filtered queries with `All` or `ByID`.
 
@@ -151,11 +151,11 @@ rows, err := monitor.Query(db).WithChecks(
 ).Limit(3).All(ctx)
 ```
 
-This loads `Checks.Notes` and `Checks.Monitor.Checks`. Both branches share the first check batch. The query stops at the last field you requested, including when a path visits the same model again. In the [nested selection test](../examples/dashboard/nested_test.go), three monitors take five SELECTs on SQLite and PostgreSQL. Traversing the returned records uses the values already in memory.
+This loads `Checks.Notes` and `Checks.Monitor.Checks`. Both branches share the first check batch. The query stops at the last field you requested, including when a path visits the same model again. In the [nested selection test](../gorm/examples/dashboard/nested_test.go), three monitors take five SELECTs on SQLite and PostgreSQL. Traversing the returned records uses the values already in memory.
 
 ## Query a relationship without storing it on the record
 
-The [monitor model](../examples/fieldless/monitor.go) contains `ID`, `Name`, and `Enabled`. Its file also defines two methods on the monitor table. Use `Checks` when you have one monitor ID.
+The [monitor model](../gorm/examples/fieldless/monitor.go) contains `ID`, `Name`, and `Enabled`. Its file also defines two methods on the monitor table. Use `Checks` when you have one monitor ID.
 
 ```go
 checks, err := store.Monitors.Checks(ctx, monitorID)
@@ -173,7 +173,7 @@ PostgreSQL and MySQL load up to 2,048 distinct scalar IDs per SELECT. SQLite, co
 
 ## Declare relationships on the model
 
-[Monitor](../internal/testapp/models/monitor.go) and [Check](../internal/testapp/models/check.go) are ordinary Go structs. Each model can declare a `Relationships(*Store)` method in its own file. Each store invokes those methods during construction. The prototype exposes `HasMany` on the store. Sync checks the collection, child key, and inverse in direct calls inside `Relationships` and reports model or key mismatches at their source location. The Go compiler checks each argument’s role. Store construction checks their concrete types and ownership before installing either loader. The other three relationship forms use the existing typed package helpers.
+[Monitor](../gorm/internal/testapp/models/monitor.go) and [Check](../gorm/internal/testapp/models/check.go) are ordinary Go structs. Each model can declare a `Relationships(*Store)` method in its own file. Each store invokes those methods during construction. The prototype exposes `HasMany` on the store. Sync checks the collection, child key, and inverse in direct calls inside `Relationships` and reports model or key mismatches at their source location. The Go compiler checks each argument’s role. Store construction checks their concrete types and ownership before installing either loader. The other three relationship forms use the existing typed package helpers.
 
 ```go
 func (Monitor) Relationships(s *Store) {
@@ -187,7 +187,7 @@ func (Monitor) Relationships(s *Store) {
 
 `Check.Relationships` declares its own notes with the discriminator `"check"`. A monitor and a check can have the same numeric ID and receive different notes. The database migrations own foreign keys and uniqueness constraints. Write a join model explicitly to add or remove a tag.
 
-After changing the model fields, run `go generate ./internal/testapp/models`. One generated Go file supplies the typed columns and association destinations for the model package. The [generator directive](../internal/testapp/models/models.go) names the tables and the nonconventional SQL column `probe_ref` for `Check.MonitorID`. Relationship declarations use Go fields throughout. This example uses the offline generator. It derives the embedded relationship structs from the typed declarations and runs without a database or relationship YAML file.
+After changing the model fields, run `go -C gorm generate ./internal/testapp/models`. One generated Go file supplies the typed columns and association destinations for the model package. The [generator directive](../gorm/internal/testapp/models/models.go) names the tables and the nonconventional SQL column `probe_ref` for `Check.MonitorID`. Relationship declarations use Go fields throughout. This example uses the offline generator. It derives the embedded relationship structs from the typed declarations and runs without a database or relationship YAML file.
 
 ## Read and write
 
@@ -209,7 +209,7 @@ err := store.Transaction(ctx, func(ctx context.Context) error {
 })
 ```
 
-Use the callback context throughout the transaction. A successful insert sets the database-generated ID on the supplied record. Treat that ID as provisional until commit succeeds. Inserts write mapped non-key scalar fields, including their zero values. Updates write only the supplied assignments, so `store.Checks.Note.Set(nil)` explicitly clears a nullable column. Deletes are physical and key-scoped. Inserts and updates leave relationship fields alone. The [repository](../internal/testapp/monitoring/repository.go) returns a check only after commit succeeds.
+Use the callback context throughout the transaction. A successful insert sets the database-generated ID on the supplied record. Treat that ID as provisional until commit succeeds. Inserts write mapped non-key scalar fields, including their zero values. Updates write only the supplied assignments, so `store.Checks.Note.Set(nil)` explicitly clears a nullable column. Deletes are physical and key-scoped. Inserts and updates leave relationship fields alone. The [repository](../gorm/internal/testapp/monitoring/repository.go) returns a check only after commit succeeds.
 
 ## Use an existing GoForj transaction
 
@@ -226,13 +226,13 @@ In a GoForj app, `store.Transaction` now delegates to the existing registry. An 
 
 ## Reproduce the checks
 
-- `go test -race ./...` covers SQLite, generator validation, and five intentional compile failures.
+- `make test-race` covers SQLite, generator validation, and five intentional compile failures.
 - `./scripts/test-postgres` runs the same contract on SQLite and a temporary PostgreSQL 16 Docker container. Both engines exercise the four relationship forms, generated IDs, explicit zero and NULL writes, rollback, foreign key failures, and missing rows. The test counts two SELECTs on PostgreSQL and three on SQLite for 300 monitors with one collection.
 - `./scripts/test-forj` builds a pinned GoForj CLI with the [one-line experimental renderer change](../testdata/forj/omit-relationship-yaml.patch). It creates a SQLite API app in a temporary directory, generates that app's store from its own Go structs, rerenders it, checks generated parity and verifies both spellings of the relationship YAML file are absent. The script also uses the SQLite CLI to create a timestamped schema, scaffolds the model queries, and compares their files across a render and two syncs. The registry tests check nullable timestamps, scoped eager loading, and transaction rollback. Set `GOFORJ_CHECKOUT` to an existing framework clone containing the pinned revision to use local source.
-- `go vet ./...` checks all POC packages.
+- `make vet` checks all POC packages.
 
 ## Scope of the experiment
 
-The original experiment used integer keys and SQLite and PostgreSQL. The model-first API now also supports string and composite identities, keyset pagination and server defaults. The driver contracts run on SQLite, PostgreSQL and MySQL. See the README for current capabilities and the [repository migration guide](../README.md#migrate-a-repository-from-gorm-tags-or-relationship-yaml) before moving a legacy model.
+The original experiment used integer keys and SQLite and PostgreSQL. The model-first API now also supports string and composite identities, keyset pagination and server defaults. The driver contracts run on SQLite, PostgreSQL and MySQL. See the README for current capabilities and the [repository migration guide](../gorm/README.md#migrate-a-repository-from-gorm-tags-or-relationship-yaml) before moving a legacy model.
 
 The stock framework currently emits `.db-relationships.yaml` for its legacy model maker. The experimental renderer omits the starter file and leaves existing owner files alone. Port one repository at a time. Compare each legacy relationship with its typed declaration and verify its behavior before removing the app's old file. The POC includes no automatic conversion.

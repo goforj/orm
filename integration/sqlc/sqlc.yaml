@@ -1,0 +1,11 @@
+version: "2"
+sql:
+  - engine: sqlite
+    schema: ../catalog/schema.sql
+    queries: reports.sql
+    gen:
+      go:
+        out: reports
+        package: reports
+        sql_package: database/sql
+        omit_unused_structs: true

@@ -32,15 +32,16 @@ type updateParser struct {
 	file         *ast.File
 	structs      map[string]*ast.TypeSpec
 	owner        *model
+	method       string
 	active, seen map[string]bool
 }
 
 // discoverUpdates binds ModelPurposeUpdate structs after sync has resolved all model column overrides.
-func discoverUpdates(fset *token.FileSet, file *ast.File, models []model) error {
+func discoverUpdates(fset *token.FileSet, file *ast.File, models []model, method string) error {
 	structs := map[string]*ast.TypeSpec{}
 	existing := map[string]bool{}
 	for _, d := range file.Decls {
-		if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv != nil && fn.Name.Name == "ORMColumns" {
+		if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv != nil && fn.Name.Name == method {
 			receiver := fn.Recv.List[0].Type
 			if ptr, ok := receiver.(*ast.StarExpr); ok {
 				receiver = ptr.X
@@ -86,14 +87,14 @@ func discoverUpdates(fset *token.FileSet, file *ast.File, models []model) error 
 			continue
 		}
 		if existing[name] {
-			return fmt.Errorf("%s.ORMColumns already exists", name)
+			return fmt.Errorf("%s.%s already exists", name, method)
 		}
 		writer := "ormColumns" + name
 		for used[writer] {
 			writer += "_"
 		}
 		shape := updateShape{Name: name, Writer: writer}
-		parser := updateParser{fset: fset, file: file, structs: structs, owner: owner, active: map[string]bool{}, seen: map[string]bool{}}
+		parser := updateParser{fset: fset, file: file, structs: structs, owner: owner, method: method, active: map[string]bool{}, seen: map[string]bool{}}
 		if err := parser.collect(&shape, name, ""); err != nil {
 			return fmt.Errorf("%s: %s: %w", fset.Position(structs[name].Pos()), name, err)
 		}
@@ -158,8 +159,8 @@ func (p *updateParser) collect(out *updateShape, name, prefix string) error {
 			}
 		}
 		for _, id := range f.Names {
-			if id.Name == "ORMColumns" {
-				return fmt.Errorf("%s conflicts with generated method ORMColumns", name)
+			if id.Name == p.method {
+				return fmt.Errorf("%s conflicts with generated method %s", name, p.method)
 			}
 			col, ok := p.owner.fieldNamed(id.Name)
 			if !ok || !p.owner.writableField(col) {
@@ -188,8 +189,8 @@ func (p *updateParser) embed(out *updateShape, typ ast.Expr, name, prefix string
 	if !ok {
 		return fmt.Errorf("%s must embed a local struct or pointer to one", name)
 	}
-	if id.Name == "ORMColumns" {
-		return fmt.Errorf("%s conflicts with generated method ORMColumns", name)
+	if id.Name == p.method {
+		return fmt.Errorf("%s conflicts with generated method %s", name, p.method)
 	}
 	selector := prefix + id.Name
 	if !optional {

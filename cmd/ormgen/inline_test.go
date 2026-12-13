@@ -10,7 +10,7 @@ func TestRemoveInlineQueries(t *testing.T) {
 	before := "package accounts\n\nimport database \"gorm.io/gorm\"\n\n"
 	helper := "// use binds the account helper to a transaction.\nfunc use(db *database.DB) {}\n"
 	generated := queryBegin + "\nfunc (User) Query(db *database.DB) orm.Handle { panic(0) }\n" + queryEnd + "\n"
-	src := before + "import \"" + ormImport + "\"\n\ntype User struct { ID int64 }\n\n" + generated + "\n" + helper
+	src := before + "import \"" + compatImport + "\"\n\ntype User struct { ID int64 }\n\n" + generated + "\n" + helper
 	want := before + "type User struct { ID int64 }\n\n" + helper
 	clean, err := removeInlineQueries("user.go", []byte(src))
 	if err != nil || string(clean) != want {

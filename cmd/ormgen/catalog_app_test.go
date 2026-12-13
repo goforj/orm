@@ -78,7 +78,7 @@ func TestLabelPaths(t *testing.T) {
 					t.Error(err)
 				}
 			})
-			if err := scaffold(db, dir, table, spec.name); err != nil {
+			if err := scaffold(testCatalogDB(db), dir, table, spec.name); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -127,7 +127,7 @@ func TestBelongsTo(t *testing.T) {
 					t.Error(err)
 				}
 			})
-			if err := scaffold(db, dir, table, spec.name); err != nil {
+			if err := scaffold(testCatalogDB(db), dir, table, spec.name); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -152,7 +152,7 @@ func TestBelongsTo(t *testing.T) {
 		if err := syncModels(db, dir); err != nil {
 			t.Fatal(err)
 		}
-		if err := runSync(db, dir, true, syncOutput{check: true}); err != nil {
+		if err := runSync(testCatalogDB(db), dir, true, syncOutput{check: true}); err != nil {
 			t.Fatal(err)
 		}
 		if user != read("user.go") || strings.Contains(read("queries_gen.go"), "WithDevice") {
@@ -181,14 +181,14 @@ func TestOwnerMigration(t *testing.T) {
 		if err := db.Exec("CREATE TABLE " + table.sql + " (" + table.ddl + ")").Error; err != nil {
 			t.Fatal(err)
 		}
-		if err := scaffold(db, dir, table.sql, table.name); err != nil {
+		if err := scaffold(testCatalogDB(db), dir, table.sql, table.name); err != nil {
 			t.Fatal(err)
 		}
 	}
 	path := filepath.Join(dir, "roles.go")
 	write := func(body string) {
 		t.Helper()
-		src := "package catalog\nimport \"github.com/goforj/orm\"\nfunc (d Device) Relationships(r orm.Relations){" + body + "}\n"
+		src := "package catalog\nimport \"github.com/goforj/orm/gorm\"\nfunc (d Device) Relationships(r orm.Relations){" + body + "}\n"
 		if err := os.WriteFile(path, []byte(src), 0644); err != nil {
 			t.Fatal(err)
 		}
@@ -233,4 +233,54 @@ func TestOwnerMigration(t *testing.T) {
 	if err := syncMappings(db, dir, true); err != nil || bindings() != before {
 		t.Fatal("catalog inference did not round trip", err)
 	}
+}
+
+// TestNativeKeys compiles mappings from a migrated schema and exercises actual key writes.
+func TestNativeKeys(t *testing.T) {
+	testCatalog(t, func(t *testing.T, db *gorm.DB) {
+		dir := filepath.Join(t.TempDir(), "native")
+		prefix := fmt.Sprintf("native_%d_", time.Now().UnixNano())
+		identity := "INTEGER PRIMARY KEY"
+		body := "title TEXT NOT NULL,summary TEXT,body TEXT NOT NULL"
+		switch db.Name() {
+		case "mysql":
+			identity = "BIGINT PRIMARY KEY AUTO_INCREMENT"
+			body = "title TINYTEXT NOT NULL,summary MEDIUMTEXT,body LONGTEXT NOT NULL"
+		case "postgres":
+			identity = "BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY"
+		}
+		for _, spec := range []struct{ name, ddl string }{
+			{"Article", "id " + identity + ", " + body},
+			{"Owner", "owner_id BIGINT PRIMARY KEY DEFAULT 7, name VARCHAR(40) NOT NULL"},
+			{"Entry", "message TEXT NOT NULL, source BIGINT, FOREIGN KEY(source) REFERENCES " + prefix + "owner(owner_id)"},
+			{"External", "id BIGINT PRIMARY KEY, name VARCHAR(40) NOT NULL"},
+			{"Sample", "build_id VARCHAR(36) NOT NULL, sampled_on DATE NOT NULL, score BIGINT NOT NULL, PRIMARY KEY(build_id,sampled_on)"},
+		} {
+			table := prefix + strings.ToLower(spec.name)
+			if err := db.Exec("CREATE TABLE " + table + " (" + spec.ddl + ")").Error; err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := db.Exec("DROP TABLE " + table).Error; err != nil {
+					t.Error(err)
+				}
+			})
+			if err := scaffoldModel(testCatalogDB(db), dir, table, spec.name, spec.name == "Entry"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, check := range []bool{false, true} {
+			if err := runSync(testCatalogDB(db), dir, false, syncOutput{native: true, check: check}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		fixture, err := os.ReadFile("testdata/native_keys_test.go")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "native_keys_test.go"), fixture, 0600); err != nil {
+			t.Fatal(err)
+		}
+		runGeneratedApp(t, dir, db.Name())
+	})
 }

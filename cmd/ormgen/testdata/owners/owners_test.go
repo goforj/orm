@@ -1,7 +1,7 @@
 package catalog
 
 import (
-	"github.com/goforj/orm"
+	"github.com/goforj/orm/gorm"
 	"testing"
 )
 

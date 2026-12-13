@@ -1,0 +1,136 @@
+package main
+
+import (
+	"bytes"
+	"database/sql"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// TestSyncPreflight ensures a successful check means an application's bindings can still be used.
+func TestSyncPreflight(t *testing.T) {
+	root := t.TempDir()
+	schema := filepath.Join(root, "app.sqlite")
+	t.Setenv("ORM_DATABASE", schema)
+	db, err := sql.Open("sqlite", schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CREATE TABLE devices(id INTEGER PRIMARY KEY,Label TEXT NOT NULL, ignored TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "models")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "device.go")
+	const model = "package models\ntype Device struct{ID int64; Label string}\nfunc(Device)TableName()string{return \"devices\"}\n"
+	write := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(model)
+	if err := schemaCommand("sync", []string{"-dir", dir}); err != nil {
+		t.Fatal(err)
+	}
+	bindings := filepath.Join(dir, "queries_gen.go")
+	original, err := os.ReadFile(bindings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(model + "func local(){type Device struct {ID int64}}\n")
+	if err := schemaCommand("sync", []string{"-check", "-dir", dir}); err != nil {
+		t.Errorf("a function-local type changed the model: %v", err)
+	}
+	for _, tc := range []struct{ src, want string }{
+		{model + "type DeviceQuery struct{}", "DeviceQuery"},
+		{model + "var ormMappingDevice int", "ormMappingDevice"},
+		{strings.Replace(model, "Label string", "Label string\nOther string //orm:column label\n", 1), "Other"},
+	} {
+		write(tc.src)
+		if err := schemaCommand("sync", []string{"-dir", dir}); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("expected %s, got %v", tc.want, err)
+		}
+		if got, err := os.ReadFile(bindings); err != nil || !bytes.Equal(original, got) {
+			t.Fatal("rejected sync replaced working bindings", err)
+		}
+	}
+	write(model)
+	if _, err := db.Exec("ALTER TABLE devices DROP COLUMN label"); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"-check"}, {"-diff"}, nil} {
+		if err := schemaCommand("sync", append(args, "-dir", dir)); err == nil || !strings.Contains(err.Error(), "devices.label") {
+			t.Errorf("expected a missing column diagnostic, got %v", err)
+		}
+	}
+}
+
+// TestScaffoldFieldConflicts prevents creating models that cannot compile.
+func TestScaffoldFieldConflicts(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "models")
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, tc := range []struct{ table, columns, want string }{
+		{"things", "external_id TEXT,external__id TEXT", "ExternalID"},
+		{"records", "table_name TEXT", "TableName"},
+	} {
+		if _, err := db.Exec("CREATE TABLE " + tc.table + "(id INTEGER PRIMARY KEY," + tc.columns + ")"); err != nil {
+			t.Fatal(err)
+		}
+		if err := scaffold(&catalog{dialect: "sqlite", query: db.Query}, root, tc.table, "Item"); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("expected %s, got %v", tc.want, err)
+		}
+		if _, err := os.Stat(filepath.Join(root, "item.go")); !os.IsNotExist(err) {
+			t.Fatal("scaffold wrote an invalid model")
+		}
+	}
+}
+
+// TestNativePathCollision protects application declarations before a generated path is written.
+func TestNativePathCollision(t *testing.T) {
+	dir := t.TempDir()
+	schema := filepath.Join(dir, "db.sqlite")
+	t.Setenv("ORM_DATABASE", schema)
+	db, err := sql.Open("sqlite", schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CREATE TABLE devices(id INTEGER PRIMARY KEY); CREATE TABLE ports(id INTEGER PRIMARY KEY,device_id INTEGER NOT NULL REFERENCES devices(id))"); err != nil {
+		t.Fatal(err)
+	}
+	source := []byte(`package models
+type Device struct{ID int64}
+func(Device)TableName()string{return "devices"}
+type Port struct{ID int64;DeviceID int64}
+func(Port)TableName()string{return "ports"}
+var ormPathDevice_Ports int
+`)
+	if err := os.WriteFile(filepath.Join(dir, "model.go"), source, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := schemaCommand("sync", []string{"-dir", dir}); err == nil || !strings.Contains(err.Error(), "ormPathDevice_Ports") {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "queries_gen.go")); !os.IsNotExist(err) {
+		t.Fatal("generated despite conflict", err)
+	}
+}
+
+// TestNativePathNames distinguishes names that already contain the separator.
+func TestNativePathNames(t *testing.T) {
+	a := nativePathName(model{Name: "Team_User"}, queryLink{Collection: "Roles"})
+	b := nativePathName(model{Name: "Team"}, queryLink{Collection: "User_Roles"})
+	if a == b {
+		t.Fatal(a)
+	}
+}

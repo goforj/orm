@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/goforj/orm/examples/dashboard/uptime"
+	"github.com/goforj/orm/gorm/examples/dashboard/uptime"
 	"gorm.io/gorm"
 )
 

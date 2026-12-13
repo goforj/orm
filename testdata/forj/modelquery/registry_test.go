@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"example.com/ormdemo/internal/resources/database"
-	"github.com/goforj/orm"
+	"github.com/goforj/orm/gorm"
 	"gorm.io/gorm"
 )
 

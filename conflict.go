@@ -1,0 +1,437 @@
+package orm
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"slices"
+	"strings"
+)
+
+// Conflict specifies an exact unique key and the only fields to replace.
+type Conflict struct {
+	Columns []string
+	Update  []string
+}
+
+// UpsertMany handles a single conflict column and one replacement field.
+func (q Query[T]) UpsertMany(ctx context.Context, rows []T, target, update string) error {
+	return q.Upsert(ctx, rows, Conflict{Columns: []string{target}, Update: []string{update}})
+}
+
+// Upsert applies rows in input order without retrieving generated IDs or replaying callbacks.
+func (q Query[T]) Upsert(ctx context.Context, rows []T, c Conflict) error {
+	if err := q.conflictKey(c.Columns); err != nil {
+		return err
+	}
+	fields := q.model.insertColumns()
+	if len(c.Update) == 0 {
+		return errors.New("invalid upsert shape")
+	}
+	for i, k := range c.Update {
+		if !q.model.writable(k) || slices.Contains(c.Columns, k) || slices.Contains(c.Update[:i], k) {
+			return errors.New("invalid replacement")
+		}
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	return q.db.run(ctx, q.model.Name, "upsert", true, true, func(ctx context.Context, d DB, e *Event) error {
+		scoped, err := q.secure(ctx, d, true)
+		if err != nil {
+			return err
+		}
+		for _, k := range c.Update {
+			if scoped.protected(k) {
+				return ErrScope
+			}
+		}
+		table, err := d.table(q.model.Name)
+		if err != nil {
+			return err
+		}
+		suffix := ""
+		if d.cfg.Dialect == MySQL {
+			batch, err := scoped.mysqlConflict(ctx, table, c.Columns)
+			if err != nil {
+				return err
+			}
+			if batch {
+				return scoped.batchPrimary(ctx, e, table, rows, c)
+			}
+		} else {
+			keys, err := d.columns(c.Columns)
+			if err != nil {
+				return err
+			}
+			sets := make([]string, len(c.Update))
+			for i, k := range c.Update {
+				name, err := d.quote(k)
+				if err != nil {
+					return err
+				}
+				sets[i] = name + "=excluded." + name
+			}
+			suffix = " ON CONFLICT (" + keys + ") DO UPDATE SET " + strings.Join(sets, ",")
+			var guards []string
+			for _, rule := range scoped.rules {
+				col, _ := d.quote(rule.Column)
+				guards = append(guards, table+"."+col+"=excluded."+col)
+			}
+			if q.model.Deleted != "" {
+				col, _ := d.quote(q.model.Deleted)
+				guards = append(guards, table+"."+col+" IS NULL")
+			}
+			if len(guards) > 0 {
+				suffix += " WHERE " + strings.Join(guards, " AND ")
+			}
+		}
+		insert, err := q.insertInto(d, table, 1, false, suffix)
+		if err != nil {
+			return err
+		}
+		args := make([]any, len(fields))
+		for i := range rows {
+			match, err := scoped.bindConflict(&rows[i], args, c.Columns, d.cfg.Dialect == MySQL)
+			if err != nil {
+				return err
+			}
+			if d.cfg.Dialect == MySQL {
+				updated, err := match.replaceExisting(ctx, table, c.Update, args)
+				if err != nil {
+					return err
+				}
+				if updated {
+					e.Rows++
+					continue
+				}
+			}
+			result, err := d.conn().ExecContext(ctx, insert, args...)
+			if err != nil {
+				return err
+			}
+			n, err := result.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if n != 1 {
+				return ErrScope
+			}
+			e.Rows++
+		}
+		return nil
+	})
+}
+
+// replaceExisting avoids MySQL's implicit choice of any conflicting unique index.
+// A concurrent insert or a hidden key can fail the following INSERT, never redirect it.
+func (q Query[T]) replaceExisting(ctx context.Context, table string, cols []string, args []any) (bool, error) {
+	exists, err := q.conflictExists(ctx, table)
+	if err != nil || !exists {
+		return false, err
+	}
+	vals := make([]any, len(cols))
+	for i, col := range cols {
+		vals[i] = args[slices.Index(q.model.insertColumns(), col)]
+	}
+	return true, q.changeTable(ctx, q.db, &Event{}, table, "update", cols, vals)
+}
+
+// MySQLBatchConflicts opts this query into MySQL duplicate-key statements.
+// Use only on tables without insert or update triggers and with clientFoundRows
+// disabled so ignored duplicates count as zero. Secondary unique indexes, policy
+// and soft deletion still require locked lookups. Other dialects are unchanged.
+func (q Query[T]) MySQLBatchConflicts() Query[T] {
+	q.mysqlBatch = true
+	return q
+}
+
+// mysqlConflict restricts duplicate-key statements to an unambiguous assigned primary key.
+func (q Query[T]) mysqlConflict(ctx context.Context, table string, columns []string) (bool, error) {
+	primary, err := q.db.uniqueIndex(ctx, table, columns)
+	return primary && q.mysqlBatch && q.db.cfg.Policy == nil && q.model.Deleted == "" && slices.Equal(columns, q.model.keys()), err
+}
+
+// batchPrimary uses duplicate-key replacement only when no other unique index can redirect a write.
+func (q Query[T]) batchPrimary(ctx context.Context, e *Event, table string, rows []T, c Conflict) error {
+	sets := make([]string, len(c.Update))
+	for i, col := range c.Update {
+		name, err := q.db.quote(col)
+		if err != nil {
+			return err
+		}
+		sets[i] = name + "=VALUES(" + name + ")"
+	}
+	suffix := " ON DUPLICATE KEY UPDATE " + strings.Join(sets, ",")
+	return q.batchConflict(ctx, e, table, rows, c.Columns, suffix, false)
+}
+
+// batchConflict keeps all chunks in the same transaction. MySQL can report zero,
+// one or two affected rows for an upsert, so count accepted input records there.
+func (q Query[T]) batchConflict(ctx context.Context, e *Event, table string, rows []T, columns []string, suffix string, ignore bool) error {
+	d := q.db
+	width := len(q.model.insertColumns())
+	size := min(500, d.budget()/width, len(rows))
+	if size == 0 {
+		return errors.New("unsupported row width")
+	}
+	args := make([]any, width*size)
+	for group := range slices.Chunk(rows, size) {
+		for i := range group {
+			if _, err := q.bindConflict(&group[i], args[i*width:(i+1)*width], columns, false); err != nil {
+				return err
+			}
+		}
+		stmt, err := q.insertInto(d, table, len(group), false, suffix)
+		if err != nil {
+			return err
+		}
+		result, err := d.conn().ExecContext(ctx, stmt, args[:len(group)*width]...)
+		if err != nil {
+			return err
+		}
+		n := int64(len(group))
+		if ignore {
+			n, err = result.RowsAffected()
+			if err != nil {
+				return err
+			}
+		}
+		e.Rows += n
+	}
+	return nil
+}
+
+// uniqueIndex also works on connection-local temporary tables absent from information_schema.
+func (d DB) uniqueIndex(ctx context.Context, table string, keys []string) (bool, error) {
+	rows, err := d.conn().QueryContext(ctx, "SHOW INDEX FROM "+table)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	names, err := rows.Columns()
+	if err != nil {
+		return false, err
+	}
+	vals := make([]sql.NullString, len(names))
+	dest := make([]any, len(names))
+	for i := range vals {
+		dest[i] = &vals[i]
+	}
+	indexes := map[string]map[string]bool{}
+	for rows.Next() {
+		if err := rows.Scan(dest...); err != nil {
+			return false, err
+		}
+		var key, col string
+		unique, full := false, false
+		for i, n := range names {
+			switch n {
+			case "Key_name":
+				key = vals[i].String
+			case "Column_name":
+				col = vals[i].String
+			case "Non_unique":
+				unique = vals[i].String == "0"
+			case "Sub_part":
+				full = !vals[i].Valid
+			}
+		}
+		if !unique {
+			continue
+		}
+		if indexes[key] == nil {
+			indexes[key] = map[string]bool{}
+		}
+		if !full {
+			col = ""
+		}
+		indexes[key][col] = true
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	for _, idx := range indexes {
+		if len(idx) != len(keys) {
+			continue
+		}
+		valid := true
+		for _, key := range keys {
+			valid = valid && idx[key]
+		}
+		if valid {
+			return len(indexes) == 1 && indexes["PRIMARY"] != nil, nil
+		}
+	}
+	return false, errors.New("no matching unique index")
+}
+
+// conflictKey restricts conflict resolution to explicit insert values with no create callbacks.
+func (q Query[T]) conflictKey(columns []string) error {
+	if err := q.writable(false); err != nil {
+		return err
+	}
+	if len(columns) == 0 || createHooks(new(T)) {
+		return errors.New("invalid conflict operation")
+	}
+	fields := q.model.insertColumns()
+	for i, k := range columns {
+		if !slices.Contains(fields, k) || k == q.model.Deleted || slices.Contains(columns[:i], k) {
+			return errors.New("invalid conflict key")
+		}
+	}
+	return nil
+}
+
+// bindConflict freezes driver values so lookup and insertion agree even for stateful valuers.
+func (q Query[T]) bindConflict(row *T, args []any, columns []string, lookup bool) (Query[T], error) {
+	if q.model.ID != nil && *q.model.ID(row) != 0 {
+		return q, errors.New("conflict operation requires unset generated keys")
+	}
+	q.model.Values(row, args)
+	if err := q.validateValues(args); err != nil {
+		return q, err
+	}
+	for _, col := range columns {
+		i := slices.Index(q.model.insertColumns(), col)
+		v, err := driver.DefaultParameterConverter.ConvertValue(args[i])
+		if err != nil || nullValue(v) {
+			return q, errors.New("invalid conflict value")
+		}
+		args[i] = v
+		if lookup {
+			q = q.Where(col+" = ?", v)
+		}
+	}
+	return q, q.err
+}
+
+// FindOrCreate returns the visible winner of an exact unique key without replacing its values.
+// The defaults must pass write policy and the winner must also pass read policy.
+func (q Query[T]) FindOrCreate(ctx context.Context, defaults T, columns ...string) (T, error) {
+	var saved T
+	if err := q.conflictKey(columns); err != nil {
+		return saved, err
+	}
+	err := q.db.run(ctx, q.model.Name, "find_or_create", true, true, func(ctx context.Context, d DB, e *Event) error {
+		scoped, err := q.secure(ctx, d, true)
+		if err != nil {
+			return err
+		}
+		args := make([]any, len(q.model.insertColumns()))
+		match, err := scoped.bindConflict(&defaults, args, columns, true)
+		if err != nil {
+			return err
+		}
+		table, err := d.table(q.model.Name)
+		if err != nil {
+			return err
+		}
+		suffix := ""
+		if d.cfg.Dialect == MySQL {
+			if _, err := d.uniqueIndex(ctx, table, columns); err != nil {
+				return err
+			}
+		} else {
+			keys, err := d.columns(columns)
+			if err != nil {
+				return err
+			}
+			suffix = " ON CONFLICT (" + keys + ") DO NOTHING"
+		}
+		if err := match.findWinner(ctx, table, suffix, args, &saved); err != nil {
+			return err
+		}
+		e.Rows = 1
+		if hook, ok := any(&saved).(AfterFinder); ok {
+			return hook.AfterFind(ctx, d.callback(*e))
+		}
+		return nil
+	})
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	return saved, nil
+}
+
+// findWinner locks an existing MySQL key before inserting because any unique index can
+// trigger ON DUPLICATE KEY. All dialects read back database defaults on the pinned writer.
+func (q Query[T]) findWinner(ctx context.Context, table, suffix string, args []any, saved *T) error {
+	d := q.db
+	lookup, err := q.storedRow(ctx, table, saved)
+	if err != nil {
+		return err
+	}
+	if d.cfg.Dialect == MySQL {
+		if err := lookup(); err != sql.ErrNoRows {
+			return err
+		}
+	}
+	insert, err := q.insertInto(d, table, 1, false, suffix)
+	if err != nil {
+		return err
+	}
+	if _, err := d.conn().ExecContext(ctx, insert, args...); err != nil {
+		return err
+	}
+	err = lookup()
+	if err == sql.ErrNoRows {
+		return ErrScope
+	}
+	return err
+}
+
+// conflictLookup locks the exact key on the table already chosen for the insert.
+func (q Query[T]) conflictLookup(ctx context.Context, table, fields string) (string, []any, error) {
+	var b strings.Builder
+	b.WriteString("SELECT " + fields + " FROM " + table)
+	args, err := q.filtersSQL(ctx, &b, nil)
+	if err != nil {
+		return "", nil, err
+	}
+	if q.db.cfg.Dialect != SQLite {
+		b.WriteString(" FOR UPDATE")
+	}
+	return b.String(), args, nil
+}
+
+// storedRow prepares a scoped read on the original writer and physical table.
+func (q Query[T]) storedRow(ctx context.Context, table string, saved *T) (func() error, error) {
+	d := q.db
+	visible, err := q.secure(ctx, d, false)
+	if err != nil {
+		return nil, err
+	}
+	fields, err := d.columns(q.model.Columns)
+	if err != nil {
+		return nil, err
+	}
+	text, params, err := visible.conflictLookup(ctx, table, fields)
+	if err != nil {
+		return nil, err
+	}
+	dest := make([]any, len(q.model.Columns))
+	q.model.Bind(saved, dest)
+	return func() error {
+		rows, err := d.conn().QueryContext(ctx, text, params...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		if !rows.Next() {
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			return sql.ErrNoRows
+		}
+		if err := rows.Scan(dest...); err != nil {
+			return err
+		}
+		if rows.Next() {
+			return errors.New("ambiguous conflict key")
+		}
+		return rows.Err()
+	}, nil
+}

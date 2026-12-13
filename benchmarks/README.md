@@ -1,9 +1,75 @@
 # Database benchmarks
 
-These benchmarks compare GoForj, native GORM, and handwritten `database/sql` on the same schema for each workload. To measure SQLite in memory, run the following command from the repository root.
+## Measure client overhead
+
+Run the 19 client workloads from the repository root with Go 1.25 or newer, Make, Git and Python 3. The driver runs in memory, so you can run this suite without Docker or a database server.
 
 ```sh
-go test -run '^$' -bench BenchmarkDatabase -benchmem -benchtime=160x -count=9 -cpu=1 ./benchmarks
+make bench
+```
+
+Open the printed `file://` URL in a browser. Expand each section to see allocations, bytes and, for parallel workloads, throughput and garbage collection. The runner creates a new temporary directory for every run. Copy the directory before cleanup if you want to keep the results.
+
+| File | Contents |
+|---|---|
+| `index.html` | Browser report with medians, ranges and paired wins |
+| `summary.md` | Comparison table for a pull request |
+| `samples.csv` | Every sample, including iteration counts |
+| `environment.txt` | Revisions, Go and GORM versions, CPU and run settings |
+| `current-*.txt`, `base-*.txt` | Raw Go output for each run. Base files appear only in comparisons. |
+
+### Compare a change
+
+Use `BASE=HEAD` to compare local edits with the current commit. To compare a committed change with its parent, use `BASE=HEAD~1`. The comparison also requires `tar` and a locally available base revision.
+
+```sh
+make bench-compare BASE=HEAD
+```
+
+The defaults are five samples of 250 ms per case with four Go CPUs. For a longer comparison on an idle machine, run the following command.
+
+```sh
+make bench-compare BASE=HEAD~1 SAMPLES=10 BENCHTIME=1s BENCHCPU=4
+```
+
+### Reproduce the recorded comparison
+
+The [six-sample results](isolated/RESULTS.md) compare shared relationship paths at `94efbfb` with the previous runtime at `d0805ab`. Set `CURRENT` to benchmark a specific commit instead of local edits. The runner uses the same fixtures and dependencies from your checkout for both revisions. Skip the fetch if both commits are already available locally.
+
+```sh
+git fetch --no-tags https://github.com/goforj/orm.git 94efbfb7d103a8b92b7e853c803dbe5de178a92f
+GOTOOLCHAIN=go1.27.5 make bench-compare CURRENT=94efbfb BASE=d0805ab SAMPLES=6 BENCHTIME=200ms BENCHCPU=4
+```
+
+Check `environment.txt` for both revisions and the settings above. The original machine used an Apple M4 Max. The Wins column counts how many times native took less time than GORM in the same sample. The recorded run showed 6/6 for each of 19 workloads. Expect timings and win counts to vary with hardware and background activity.
+
+To compare the working tree against the same baseline later, run `make bench-compare BASE=d0805ab SAMPLES=6 BENCHTIME=200ms BENCHCPU=4` in a checkout that contains the base commit. The runner uses the working tree's fixtures, toolchain and GORM version for both clients. It handles the original `/native` import path. Both revisions must support the dashboard queries in the suite.
+
+### Interpret the results
+
+The runner alternates revision order and reverses client order between samples. Compare medians, ranges and paired wins. Treat a small gap with overlapping ranges as inconclusive. Go benchmarks with longer durations execute more iterations per sample. Results include result checks and exclude pool initialization, fixture construction and cache warmup.
+
+| Group | What it measures |
+|---|---|
+| Dispatch | Lookup and update of one monitor through the same in-memory `database/sql` driver. |
+| Build | Filter compilation and nested preload registration without execution. Projections and joins include dispatch to an empty result set. GORM uses an explicit join and native builds derived tables. |
+| Read | Scans of 1, 10, 100, 1,000 and 10,000 rows. Graphs have eight roots, two or three levels and 1, 4 or 16 children per owner at each level. |
+| Parallel | One lookup or a lookup followed by an update per operation. Workers share a pool. GC/Mop counts process-wide collections per million operations. Pause time is the total GC pause divided by completed operations. |
+
+The driver returns fixed rows and acknowledges updates without changing them. It performs no SQL evaluation, disk access, locking or network I/O. Fixture tests check every hydrated row, foreign key, query count and graph parameter count. Use the live database suites below to assess SQL behavior and end-to-end latency.
+
+To focus on one case, run a standard Go benchmark directly.
+
+```sh
+go -C benchmarks test -run '^$' -bench '^BenchmarkRead$/^graph-3x16$' -benchmem -count=5 -cpu=4 ./isolated
+```
+
+## Measure database operations
+
+The common CRUD, concurrent lookup and monitor traffic cases compare GoForj on GORM, plain GORM, handwritten `database/sql` and the [native backend](../README.md) on a shared schema. See the [measured results](../RESULTS.md) for client coverage and limits. To measure SQLite in memory, run the following command from the repository root.
+
+```sh
+go -C benchmarks test -run '^$' -bench BenchmarkDatabase -benchmem -benchtime=160x -count=9 -cpu=1 .
 ```
 
 To include PostgreSQL in a temporary Docker container, use the repository's test script.
@@ -17,7 +83,7 @@ To include PostgreSQL in a temporary Docker container, use the repository's test
 Run both write comparisons on the same indexed fixtures. Each operation starts inside an existing transaction. The timer includes SQL construction and savepoints. It excludes input generation and fixture reset.
 
 ```sh
-go test -run 'TestAtomicIngestion|TestMonitorEdits' -bench 'BenchmarkAtomicIngestion|BenchmarkMonitorEdits' -benchmem -benchtime=10x -cpu=1 ./benchmarks
+go -C benchmarks test -run 'TestAtomicIngestion|TestMonitorEdits' -bench 'BenchmarkAtomicIngestion|BenchmarkMonitorEdits' -benchmem -benchtime=10x -cpu=1 .
 ```
 
 `BenchmarkAtomicIngestion` inserts 2,048 checks and updates 128 monitors. Compare `callbacks` with `gorm_maps` to measure the cost of mapping rows for GORM create callbacks. Both build maps inside the timed operation, insert 128 checks per statement, and protect the inserts with a savepoint. Neither copies generated IDs into the input records.
@@ -39,7 +105,7 @@ The insert loop executes 32 inserts in the open transaction. The SQL and native 
 `BenchmarkWorkload` compares three clients on a two-column table with assigned string keys. Each run creates and drops a randomly named table so all four connections can see the same rows. Use a disposable database with permission to create tables. SQLite uses a private file.
 
 ```sh
-go test -run TestWorkload -bench BenchmarkWorkload -benchmem -benchtime=200x -count=3 -cpu=4 ./benchmarks
+go -C benchmarks test -run TestWorkload -bench BenchmarkWorkload -benchmem -benchtime=200x -count=3 -cpu=4 .
 ./scripts/test-postgres -run TestWorkload -bench 'BenchmarkWorkload/db=postgres' -benchmem -benchtime=200x -count=3 -cpu=4 ./benchmarks
 ./scripts/test-mysql -run TestWorkload -bench 'BenchmarkWorkload/db=mysql' -benchmem -benchtime=200x -count=3 -cpu=4 ./benchmarks
 ```
@@ -59,7 +125,7 @@ The concurrent SQLite fixtures use a private file in WAL mode so readers can kee
 Run fixed operation counts to compare one worker on one connection, eight workers on four connections, and eight workers on eight connections.
 
 ```sh
-go test -run TestMonitorTraffic -bench BenchmarkMonitorTraffic -benchmem -benchtime=1024x -count=6 -cpu=8 ./benchmarks
+go -C benchmarks test -run TestMonitorTraffic -bench BenchmarkMonitorTraffic -benchmem -benchtime=1024x -count=6 -cpu=8 .
 ./scripts/test-postgres -run TestMonitorTraffic -bench 'BenchmarkMonitorTraffic/postgres' -benchmem -benchtime=1024x -count=6 -cpu=8 ./benchmarks
 ./scripts/test-mysql -run TestMonitorTraffic -bench 'BenchmarkMonitorTraffic/mysql' -benchmem -benchtime=1024x -count=6 -cpu=8 ./benchmarks
 ```
@@ -71,7 +137,7 @@ One request in eight writes. All clients use the same transaction wrapper, inclu
 `BenchmarkScan` reads 10, 100, 1,000 and 10,000 rows in primary key order. The narrow projection reads an ID, nullable text and nullable binary data. The wide projection adds 30 integer columns. Each reader checks every field before timing starts and measures one driver query per page.
 
 ```sh
-go test -run TestScanPages -bench BenchmarkScan -benchmem -benchtime=10x -count=5 -cpu=1 ./benchmarks
+go -C benchmarks test -run TestScanPages -bench BenchmarkScan -benchmem -benchtime=10x -count=5 -cpu=1 .
 ./scripts/test-postgres -run TestScanPages -bench 'BenchmarkScan/db=postgres' -benchmem -benchtime=10x -count=5 -cpu=1 ./benchmarks
 ./scripts/test-mysql -run TestScanPages -bench 'BenchmarkScan/db=mysql' -benchmem -benchtime=10x -count=5 -cpu=1 ./benchmarks
 ```
@@ -81,7 +147,7 @@ Divide `allocs/op` by `rows/op` for allocations per row. The SQL reader reuses q
 Use `BenchmarkProjection` to compare GoForj result shapes on the same table. It reads one column with `Values`, three or 33 columns with `Project`, and all 33 columns with the model query. Each case reads 1, 32 or 1,000 rows in one statement.
 
 ```sh
-go test -run TestProjectedPages -bench BenchmarkProjection -benchmem -benchtime=100x -count=4 -cpu=1 ./benchmarks
+go -C benchmarks test -run TestProjectedPages -bench BenchmarkProjection -benchmem -benchtime=100x -count=4 -cpu=1 .
 ```
 
 ## Recursive reads
@@ -89,7 +155,7 @@ go test -run TestProjectedPages -bench BenchmarkProjection -benchmem -benchtime=
 `BenchmarkTree` follows two, three and five child edges from 17 roots. Each parent has two children. The fixture includes an extra level so the test can detect reads beyond the requested depth.
 
 ```sh
-go test -run TestTree -bench BenchmarkTree -benchmem -benchtime=50x -count=4 -cpu=1 ./benchmarks
+go -C benchmarks test -run TestTree -bench BenchmarkTree -benchmem -benchtime=50x -count=4 -cpu=1 .
 ./scripts/test-postgres -run TestTree -bench 'BenchmarkTree/db=postgres' -benchmem -benchtime=50x -count=4 -cpu=1 ./benchmarks
 ./scripts/test-mysql -run TestTree -bench 'BenchmarkTree/db=mysql' -benchmem -benchtime=50x -count=4 -cpu=1 ./benchmarks
 ```
@@ -101,7 +167,7 @@ Each implementation checks every node, its parent and sibling order before timin
 Run the membership benchmark to compare loading 300 owners and 1,500 links. The shared case reuses five tags. The unique case loads a different tag for every link. The filtered case returns one tag for 299 owners and an empty slice for the last owner.
 
 ```sh
-go test -run Membership -bench BenchmarkMemberships -benchmem -benchtime=40x -count=5 -cpu=1 ./benchmarks
+go -C benchmarks test -run Membership -bench BenchmarkMemberships -benchmem -benchtime=40x -count=5 -cpu=1 .
 ./scripts/test-postgres -run Membership -bench 'BenchmarkMemberships/db=postgres' -benchmem -benchtime=40x -count=5 -cpu=1 ./benchmarks
 ./scripts/test-mysql -run Membership -bench 'BenchmarkMemberships/db=mysql' -benchmem -benchtime=40x -count=5 -cpu=1 ./benchmarks
 ```
@@ -114,7 +180,7 @@ Run the same five operations on each engine with these commands.
 
 ```sh
 ops='op=(select1|filtered32|nested32|update32|insert32_bulk)$'
-go test -run TestGraphPages -bench "BenchmarkDatabase/db=sqlite/$ops" -benchmem -benchtime=160x -count=5 -cpu=1 ./benchmarks
+go -C benchmarks test -run TestGraphPages -bench "BenchmarkDatabase/db=sqlite/$ops" -benchmem -benchtime=160x -count=5 -cpu=1 .
 ./scripts/test-postgres -run TestGraphPages -bench "BenchmarkDatabase/db=postgres/$ops" -benchmem -benchtime=160x -count=5 -cpu=1 ./benchmarks
 ./scripts/test-mysql -run TestGraphPages -bench "BenchmarkDatabase/db=mysql/$ops" -benchmem -benchtime=160x -count=5 -cpu=1 ./benchmarks
 ```

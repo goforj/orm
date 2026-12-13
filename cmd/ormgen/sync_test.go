@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +16,16 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
+
+// schemaCommand sends requested patches to standard output for piping or review.
+func schemaCommand(command string, args []string) error {
+	return schemaCommandTo(command, args, os.Stdout)
+}
+
+// schemaCommandTo keeps diagnostic errors separate from the patch stream.
+func schemaCommandTo(command string, args []string, out io.Writer) error {
+	return schemaCommandWithOutput(command, args, out, os.Stderr)
+}
 
 // TestSchemaWorkflow exercises one-time scaffolding, source discovery and regeneration after migrations.
 func TestSchemaWorkflow(t *testing.T) {
@@ -65,9 +77,9 @@ func schemaWorkflow(t *testing.T, dialect gorm.Dialector) {
 	sql("CREATE TABLE settings (id INTEGER PRIMARY KEY, monitor_id INTEGER)")
 	sql("CREATE TABLE audits (id INTEGER PRIMARY KEY, monitor_id INTEGER NOT NULL, check_id INTEGER NOT NULL)")
 	for _, table := range []string{"monitors", "checks", "settings", "audits"} {
-		must(scaffold(db, dir, table, ""))
+		must(scaffold(testCatalogDB(db), dir, table, ""))
 	}
-	if err := scaffold(db, dir, "monitors", ""); err == nil {
+	if err := scaffold(testCatalogDB(db), dir, "monitors", ""); err == nil {
 		t.Fatal("overwrote existing model")
 	}
 	manual := "\n// Label is the name shown on the status page.\nfunc (m Monitor) Label() string { return m.Name }\n"
@@ -124,7 +136,7 @@ func TestGenerated(t *testing.T) {
 	runGeneratedApp(t, root, dialect.Name())
 	// Explicit names replace the inferred pair without editing any repo methods.
 	custom := "\n// Relationships names the monitor's check history.\nfunc (Monitor) Relationships(s *Store) { orm.HasMany(s.Monitors.History, s.Checks.MonitorID, s.Checks.Owner) }\n"
-	text := strings.Replace(first, "package uptime", "package uptime\n\nimport \"github.com/goforj/orm\"", 1)
+	text := strings.Replace(first, "package uptime", "package uptime\n\nimport \"github.com/goforj/orm/gorm\"", 1)
 	write(model("endpoints"), text+custom)
 	must(syncModels(db, root))
 	if body := read(model("endpoints")); !hasField(body, "History", "[]Check") || hasField(body, "Checks", "[]Check") || !strings.Contains(body, manual+repo) {
@@ -169,7 +181,7 @@ func TestDiscoveryErrors(t *testing.T) {
 	for _, table := range []string{"users", "tickets"} {
 		must(schemaCommand("make:model", []string{"-dir", dir, "-table", table}))
 	}
-	must(schemaCommand("sync", []string{"-dir", root}))
+	must(schemaCommand("sync", []string{"-store", "-dir", root}))
 	// A new column can introduce the key and both navigations in one migration.
 	must(db.Exec("ALTER TABLE tickets ADD COLUMN author_id INTEGER REFERENCES users(id)").Error)
 	must(schemaCommand("sync", []string{"-dir", root}))
@@ -191,7 +203,7 @@ func TestDiscoveryErrors(t *testing.T) {
 		t.Fatal("partial write after ambiguous migration")
 	}
 	must(db.Exec("CREATE TABLE pairs(x INTEGER,y INTEGER,PRIMARY KEY(x,y))").Error)
-	if err := scaffold(db, dir, "pairs", "Pair"); err == nil || !strings.Contains(err.Error(), "NOT NULL") {
+	if err := scaffold(testCatalogDB(db), dir, "pairs", "Pair"); err == nil || !strings.Contains(err.Error(), "NOT NULL") {
 		t.Fatal("ambiguous nullable composite key", err)
 	}
 }
@@ -214,7 +226,8 @@ func runGeneratedApp(t *testing.T, root, driver string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mod := fmt.Sprintf("module example.com/app\n\ngo 1.25.0\n\nrequire github.com/goforj/orm v0.0.0\nreplace github.com/goforj/orm => %s\n", filepath.ToSlash(filepath.Join(wd, "../..")))
+	mod := fmt.Sprintf("module example.com/app\n\ngo 1.25.0\n\nrequire github.com/goforj/orm/gorm v0.0.0\nreplace github.com/goforj/orm/gorm => %s\n", filepath.ToSlash(filepath.Join(wd, "../../gorm")))
+	mod += fmt.Sprintf("replace github.com/goforj/orm => %s\n", filepath.ToSlash(filepath.Join(wd, "../..")))
 	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte(mod), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +256,7 @@ func checkLogicalWorkflow(t *testing.T, db *gorm.DB, root, dir string) {
 	}
 	write := func(name, src string) { t.Helper(); must(os.WriteFile(filepath.Join(dir, name), []byte(src), 0644)) }
 	original := read("monitor.go")
-	src := strings.Replace(original, "package uptime", "package uptime\n\nimport \"github.com/goforj/orm\"", 1)
+	src := strings.Replace(original, "package uptime", "package uptime\n\nimport \"github.com/goforj/orm/gorm\"", 1)
 	write("monitor.go", src+`
 	// Relationships describes links that the database does not enforce.
 	func (Monitor) Relationships(s *Store) {
@@ -322,7 +335,7 @@ func TestMissingDeclaredKeys(t *testing.T) {
 	} {
 		t.Run(tc.message, func(t *testing.T) {
 			m := model{Name: "Check", SQL: "checks", Fields: tc.fields, ExplicitKeys: map[string]string{tc.name: tc.typ}}
-			if err := resolveDeclaredKeys(db, &m); err == nil || !strings.Contains(err.Error(), tc.message) {
+			if err := resolveDeclaredKeys(testCatalogDB(db), &m); err == nil || !strings.Contains(err.Error(), tc.message) {
 				t.Fatalf("expected %s: %v", tc.message, err)
 			}
 		})
@@ -346,7 +359,7 @@ func TestExternalKeyAfterMigration(t *testing.T) {
 		if err := db.Exec("CREATE TABLE " + spec.table + " (id INTEGER PRIMARY KEY)").Error; err != nil {
 			t.Fatal(err)
 		}
-		if err := scaffold(db, filepath.Join(root, spec.pkg), spec.table, ""); err != nil {
+		if err := scaffold(testCatalogDB(db), filepath.Join(root, spec.pkg), spec.table, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -382,7 +395,7 @@ func TestModelQuerySync(t *testing.T) {
 	must(db.Exec("CREATE TABLE users(id INTEGER PRIMARY KEY)").Error)
 	must(db.Exec("CREATE TABLE profiles(id INTEGER PRIMARY KEY, user_id INTEGER UNIQUE REFERENCES users(id))").Error)
 	for _, table := range []string{"users", "profiles"} {
-		must(scaffold(db, dir, table, ""))
+		must(scaffold(testCatalogDB(db), dir, table, ""))
 	}
 	must(syncModels(db, dir))
 	query := filepath.Join(dir, "queries_gen.go")
@@ -414,7 +427,7 @@ func TestModelQuerySync(t *testing.T) {
 	}
 	// Simulate a checkout with inline bindings and a helper the app added afterwards.
 	must(os.Remove(query))
-	first = bytes.Replace(first, []byte("package accounts\n"), []byte("package accounts\n\nimport \""+ormImport+"\"\n"), 1)
+	first = bytes.Replace(first, []byte("package accounts\n"), []byte("package accounts\n\nimport \""+compatImport+"\"\n"), 1)
 	helper := "\n// WithDetails loads the profile used on an account page.\nfunc (u User) WithDetails() orm.Load[User,int64] { return u.WithProfile() }\n"
 	inline := "\n" + queryBegin + "\nfunc (User) Query() {}\n" + queryEnd + "\n"
 	must(os.WriteFile(userFile, append(bytes.Clone(first), []byte(inline+helper)...), 0644))
@@ -454,7 +467,7 @@ func checkModelCollection(t *testing.T, db *gorm.DB, constrained bool) {
 		}
 	}
 	for _, name := range []string{"monitors", "checks"} {
-		must(scaffold(db, dir, name, ""))
+		must(scaffold(testCatalogDB(db), dir, name, ""))
 	}
 	read := func(name string) string {
 		t.Helper()
@@ -464,7 +477,7 @@ func checkModelCollection(t *testing.T, db *gorm.DB, constrained bool) {
 	}
 	write := func(name, src string) { t.Helper(); must(os.WriteFile(filepath.Join(dir, name), []byte(src), 0644)) }
 	original := read("monitor.go")
-	declared := strings.Replace(original, "package uptime", "package uptime\nimport \""+ormImport+"\"", 1) + "\nfunc (Monitor) Relationships(r orm.Relationships) { r.HasMany(Check{}.MonitorID, \"History\") }\n"
+	declared := strings.Replace(original, "package uptime", "package uptime\nimport \""+compatImport+"\"", 1) + "\nfunc (Monitor) Relationships(r orm.Relationships) { r.HasMany(Check{}.MonitorID, \"History\") }\n"
 	write("monitor.go", declared)
 	must(syncMappings(db, dir, true))
 	query := read("queries_gen.go")
@@ -517,7 +530,7 @@ func TestCollectionCatalog(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			child := &model{Name: "Check", SQL: "checks", Fields: []field{{Name: "MonitorID", SQL: tc.column, Kind: "scalar", Type: "*int64"}}}
-			rows, err := declaredKeys(db, child, tc.decls, tc.rows)
+			rows, err := declaredKeys(testCatalogDB(db), child, tc.decls, tc.rows)
 			if tc.want != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.want) {
 					t.Fatal(rows, err)
@@ -531,7 +544,7 @@ func TestCollectionCatalog(t *testing.T) {
 	}
 	child := &model{Name: "Check", SQL: "checks", Fields: []field{{Name: "Reference", SQL: "probe_ref", Kind: "scalar", Type: "*int64"}}}
 	decl.key = "ProbeRef"
-	if _, err := declaredKeys(db, child, []declaredLink{decl}, nil); err == nil || !strings.Contains(err.Error(), "use Check.Reference") {
+	if _, err := declaredKeys(testCatalogDB(db), child, []declaredLink{decl}, nil); err == nil || !strings.Contains(err.Error(), "use Check.Reference") {
 		t.Fatal(err)
 	}
 
@@ -556,12 +569,12 @@ func checkRoleDeclarations(t *testing.T, db *gorm.DB) {
 		must(db.Exec(sql).Error)
 	}
 	for _, table := range []string{"users", "tickets", "profiles", "follows"} {
-		must(scaffold(db, dir, table, ""))
+		must(scaffold(testCatalogDB(db), dir, table, ""))
 	}
 	path := filepath.Join(dir, "user.go")
 	src, err := os.ReadFile(path)
 	must(err)
-	user := strings.Replace(string(src), "package accounts", "package accounts\nimport \""+ormImport+"\"", 1)
+	user := strings.Replace(string(src), "package accounts", "package accounts\nimport \""+compatImport+"\"", 1)
 	user += `
 // Relationships separates tickets a user created from tickets assigned to them.
 func (u User) Relationships(r orm.Relationships) {
@@ -608,7 +621,7 @@ func TestMorphColumns(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			child := &model{Name: "Note", SQL: "notes", Fields: []field{key, {Name: "OwnerKind", SQL: tc.sql, Kind: "scalar", Type: tc.typ}}}
-			if _, err := declaredKeys(db, child, []declaredLink{link}, tc.rows); err == nil || !strings.Contains(err.Error(), tc.want) {
+			if _, err := declaredKeys(testCatalogDB(db), child, []declaredLink{link}, tc.rows); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatal(err)
 			}
 		})
@@ -669,4 +682,25 @@ type Native int
 			t.Fatalf("sync changed files for %s", key)
 		}
 	}
+}
+
+// testCatalogDB shares the fixture connection so in-memory SQLite schemas remain visible.
+func testCatalogDB(db *gorm.DB) *catalog {
+	conn := db.Statement.ConnPool.(interface {
+		Query(string, ...any) (*sql.Rows, error)
+	})
+	return &catalog{query: conn.Query, dialect: db.Dialector.Name()}
+}
+
+// syncModels exercises compatibility with packages created by the original store generator.
+func syncModels(db *gorm.DB, root string) error { return syncMappings(db, root, false) }
+
+// syncMappings chooses a legacy output for fixtures that compile against the root runtime.
+func syncMappings(db *gorm.DB, root string, queries bool) error {
+	return runSync(testCatalogDB(db), root, queries, syncOutput{store: !queries})
+}
+
+// scaffold writes a model once. TableName lets later runs discover it after a move.
+func scaffold(db *catalog, dir, table, name string) error {
+	return scaffoldModel(db, dir, table, name, false)
 }

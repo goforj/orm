@@ -14,7 +14,7 @@ import (
 	"testing"
 
 	"github.com/glebarez/sqlite"
-	"github.com/goforj/orm"
+	"github.com/goforj/orm/gorm"
 	"gorm.io/gorm"
 )
 

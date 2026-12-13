@@ -2,143 +2,111 @@ package orm
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"slices"
-
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
-// Pivot edits one owner's membership in a generated many-to-many relationship.
-type Pivot[K, T Key] struct {
-	db                                                     *gorm.DB
-	owner                                                  K
-	parent, primary, target, targetPrimary, join, from, to string
+// Pivot changes membership for one visible parent without changing either endpoint.
+type Pivot[K comparable] struct {
+	edit func(context.Context, []K, bool, bool) error
 }
 
-// JoinMembership binds a generated model method to its owner's join rows.
-func JoinMembership[K, T Key](db *gorm.DB, owner K, parent, primary, target, targetPrimary, join, from, to string) Pivot[K, T] {
-	return Pivot[K, T]{db, owner, parent, primary, target, targetPrimary, join, from, to}
-}
-
-// Attach adds missing members and preserves existing join rows and their metadata.
-func (p Pivot[K, T]) Attach(ctx context.Context, ids ...T) error {
-	return p.reconcile(ctx, ids, false)
-}
-
-// Detach removes only the owner's join rows for the supplied members.
-func (p Pivot[K, T]) Detach(ctx context.Context, ids ...T) error {
-	return p.withOwner(ctx, func(tx *gorm.DB) error { return p.remove(tx, ids) })
-}
-
-// Replace makes the supplied IDs the owner's complete membership in one transaction.
-func (p Pivot[K, T]) Replace(ctx context.Context, ids ...T) error {
-	return p.reconcile(ctx, ids, true)
-}
-
-// Clear removes all join rows for this owner while preserving the target records.
-func (p Pivot[K, T]) Clear(ctx context.Context) error {
-	return p.withOwner(ctx, func(tx *gorm.DB) error { return p.members(tx).Delete(map[string]any{}).Error })
-}
-
-// withOwner scopes each edit to one transaction or a savepoint in the caller's transaction.
-func (p Pivot[K, T]) withOwner(ctx context.Context, edit func(*gorm.DB) error) error {
-	return atomicWrite(ctx, p.db, func(tx *gorm.DB) error {
-		lock := clause.Locking{Strength: "UPDATE"}
-		var owner []K
-		if err := tx.Table(p.parent).Clauses(lock).Where(clause.Eq{Column: clause.Column{Name: p.primary}, Value: p.owner}).Pluck(p.primary, &owner).Error; err != nil {
-			return err
-		}
-		if len(owner) == 0 {
-			return fmt.Errorf("orm: pivot owner: %w", gorm.ErrRecordNotFound)
-		}
-		return edit(tx)
-	})
-}
-
-// members starts a fresh statement with the owner predicate on every pivot write.
-func (p Pivot[K, T]) members(tx *gorm.DB) *gorm.DB {
-	return tx.Table(p.join).Where(clause.Eq{Column: clause.Column{Name: p.from}, Value: p.owner})
-}
-
-// remove bounds each delete by both the owner and the driver's parameter budget.
-func (p Pivot[K, T]) remove(tx *gorm.DB, ids []T) error {
-	for batch := range slices.Chunk(ids, 256) {
-		if err := p.members(tx).Where(pivotFilter(p.to, batch)).Delete(map[string]any{}).Error; err != nil {
-			return err
-		}
+// apply rejects a zero pivot before dispatching any membership changes.
+func (p Pivot[K]) apply(ctx context.Context, ids []K, add, replace bool) error {
+	if p.edit == nil {
+		return errors.New("uninitialized pivot")
 	}
-	return nil
+	return p.edit(ctx, ids, add, replace)
 }
 
-// reconcile keeps the original join rows for retained members, including any app-owned pivot data.
-func (p Pivot[K, T]) reconcile(ctx context.Context, ids []T, replace bool) error {
-	if replace && len(ids) == 0 {
-		return p.Clear(ctx)
-	}
-	return p.withOwner(ctx, func(tx *gorm.DB) error {
-		var current []T
-		read := func() *gorm.DB { return p.members(tx).Clauses(clause.Locking{Strength: "UPDATE"}) }
-		if replace {
-			if err := read().Pluck(p.to, &current).Error; err != nil {
+// Attach adds each missing visible target once.
+func (p Pivot[K]) Attach(ctx context.Context, ids ...K) error { return p.apply(ctx, ids, true, false) }
+
+// Detach removes only the named targets. An empty list is a no-op.
+func (p Pivot[K]) Detach(ctx context.Context, ids ...K) error { return p.apply(ctx, ids, false, false) }
+
+// Replace reconciles visible memberships while leaving hidden targets untouched.
+func (p Pivot[K]) Replace(ctx context.Context, ids ...K) error { return p.apply(ctx, ids, true, true) }
+
+// Clear removes all visible targets from this owner.
+func (p Pivot[K]) Clear(ctx context.Context) error { return p.Replace(ctx) }
+
+// Membership verifies both ends inside a transaction before writing any links.
+func Membership[P, J, C any, A, B comparable](db DB, parent *Model[P], join *Model[J], child *Model[C], owner A, left, right string, source func(*J) B, makeLink func(A, B) J) Pivot[B] {
+	return Pivot[B]{edit: func(ctx context.Context, ids []B, add, replace bool) error {
+		if len(ids) == 0 && !replace {
+			return nil
+		}
+		var zero A
+		if owner == zero {
+			return errors.New("unset owner key")
+		}
+		return db.writeTransaction(ctx, parent.Name, func(tx DB) error {
+			root := parent.Query(tx).Where(parent.keys()[0]+" = ?", owner)
+			if tx.cfg.Dialect != SQLite {
+				root = root.ForUpdate()
+			}
+			if _, err := root.First(ctx); err != nil {
 				return err
 			}
-		} else {
-			for batch := range slices.Chunk(ids, 256) {
-				var part []T
-				if err := read().Where(pivotFilter(p.to, batch)).Pluck(p.to, &part).Error; err != nil {
+			q := join.Query(tx).Where(left+" = ?", owner)
+			rows, err := q.All(ctx)
+			if err != nil {
+				return err
+			}
+			have := make(map[B]bool, len(rows))
+			want := make(map[B]bool, len(ids))
+			keys := make([]any, 0, len(rows)+len(ids))
+			for _, id := range ids {
+				if !want[id] {
+					keys = append(keys, id)
+				}
+				want[id] = true
+			}
+			for i := range rows {
+				k := source(&rows[i])
+				if replace && !want[k] && !have[k] {
+					keys = append(keys, k)
+				}
+				have[k] = true
+			}
+			visible := map[B]bool{}
+			for group := range slices.Chunk(keys, 500) {
+				target := child.Query(tx).Where(child.keys()[0]+" IN ?", group...)
+				if tx.cfg.Dialect != SQLite {
+					target = target.ForUpdate()
+				}
+				found, err := Pluck[B](ctx, target, child.keys()[0])
+				if err != nil {
 					return err
 				}
-				current = append(current, part...)
+				for _, k := range found {
+					visible[k] = true
+				}
 			}
-		}
-		wanted := make(map[T]bool, len(ids))
-		for _, id := range ids {
-			wanted[id] = true
-		}
-		var remove []T
-		for _, id := range current {
-			if _, keep := wanted[id]; keep {
-				wanted[id] = false
-			} else if replace {
-				remove = append(remove, id)
+			var insert []J
+			for _, id := range ids {
+				if !visible[id] {
+					return ErrScope
+				}
+				if add && !have[id] {
+					insert = append(insert, makeLink(owner, id))
+					have[id] = true
+				}
 			}
-		}
-		if err := p.remove(tx, remove); err != nil {
-			return err
-		}
-		var add []T
-		for _, id := range ids {
-			if wanted[id] {
-				add = append(add, id)
-				wanted[id] = false
+			var remove []any
+			for _, r := range rows {
+				k := source(&r)
+				if visible[k] && (replace && !want[k] || !add && want[k]) {
+					remove = append(remove, k)
+				}
 			}
-		}
-		for batch := range slices.Chunk(add, 256) {
-			var found []T
-			if err := tx.Table(p.target).Clauses(clause.Locking{Strength: "SHARE"}).Where(pivotFilter(p.targetPrimary, batch)).Pluck(p.targetPrimary, &found).Error; err != nil {
-				return err
+			for group := range slices.Chunk(remove, 500) {
+				if _, err := q.Where(right+" IN ?", group...).Delete(ctx); err != nil {
+					return err
+				}
 			}
-			if len(found) != len(batch) {
-				return fmt.Errorf("orm: pivot target: %w", gorm.ErrRecordNotFound)
-			}
-			rows := make([]map[string]any, len(batch))
-			for i, id := range batch {
-				rows[i] = map[string]any{p.from: p.owner, p.to: id}
-			}
-			if err := tx.Table(p.join).Create(&rows).Error; err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-}
-
-// pivotFilter binds each ID while keeping the mapped column dialect-quoted.
-func pivotFilter[T Key](column string, ids []T) clause.IN {
-	out := make([]any, len(ids))
-	for i, id := range ids {
-		out[i] = id
-	}
-	return clause.IN{Column: clause.Column{Name: column}, Values: out}
+			return join.Query(tx).InsertManyWithoutIDs(ctx, insert)
+		})
+	}}
 }
