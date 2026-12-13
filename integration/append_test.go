@@ -107,7 +107,7 @@ func TestAppendReports(t *testing.T) {
 		t.Fatal("append-only subquery escaped its scope", err)
 	}
 	var r summary
-	groups, err := orm.GroupBy(q, &r, orm.Count(&r.Total)).All(ctx)
+	groups, err := orm.GroupBy(q, &r).Count(&r.Total).All(ctx)
 	if err != nil || !reflect.DeepEqual(groups, []summary{{"a", 2}}) {
 		t.Fatal(groups, err)
 	}
@@ -160,7 +160,7 @@ func TestKeylessCleanup(t *testing.T) {
 			}); !errors.Is(err, rollback) {
 				t.Fatal(err)
 			}
-			if n, err := q.Filter(device.Eq(7)).Filter(device.IsNotNull()).Delete(ctx); err != nil || n != 2 {
+			if n, err := q.Filter(device.Eq(7), device.IsNotNull()).Delete(ctx); err != nil || n != 2 {
 				t.Fatal(n, err)
 			}
 			if n, err := q.Count(ctx); err != nil || n != 2 {

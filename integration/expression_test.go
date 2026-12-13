@@ -40,7 +40,7 @@ func TestMappedExpressions(t *testing.T) {
 			if err != nil || len(loaded) != 2 || len(loaded[0].Checks) != 1 {
 				t.Fatal(loaded, err)
 			}
-			got, err := q.Filter(orm.Matches(name, "A")).Filter(orm.Compare(m.ID, orm.LT, m.OwnerID)).All(t.Context())
+			got, err := q.Filter(orm.Matches(name, "A"), orm.Compare(m.ID, orm.LT, m.OwnerID)).All(t.Context())
 			if err != nil || len(got) != 1 || got[0].Name != " a " {
 				t.Fatal(got, err)
 			}

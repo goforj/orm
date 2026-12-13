@@ -304,3 +304,21 @@ Compare the typed selectors with the original filter syntax. Both paths compile 
 ```sh
 go -C benchmarks test -run '^TestTypedFilter$' -bench '^BenchmarkFilterSyntax$' -benchmem -count=6 -cpu=4 .
 ```
+
+### Compare typed queries with GORM
+
+Run the two clients against the same fixture and transaction. The subquery selects 32 monitors and loads their checks. The update changes a status and increments a counter for 32 rows in one statement. The grouped report ranks counts in the [result comparison](shapes_test.go) and measures a page ordered by monitor ID in the [benchmark](report_test.go).
+
+```sh
+go -C benchmarks test -run '^Test(QueryShapes|WindowReport|TypedFilter)$' -bench '^Benchmark(TypedWorkloads|GroupedReport|FilterSyntax)$' -benchmem -count=6 -benchtime=350ms -cpu=4 .
+```
+
+The default database is in-memory SQLite. To check the results against disposable servers, run these commands from the repository root with Docker running.
+
+```sh
+./scripts/test-postgres ./benchmarks -run '^Test(QueryShapes|WindowReport)$' -count=1
+./scripts/test-mysql ./benchmarks -run '^Test(QueryShapes|WindowReport)$' -count=1
+./scripts/test-mysql --mariadb ./benchmarks -run '^Test(QueryShapes|WindowReport)$' -count=1
+```
+
+`TestWindowReport` compares explicit SQL in both clients. It does not measure the typed builder. Run timing comparisons without race instrumentation on an idle machine. Compare repeated samples and allocation counts before drawing conclusions.

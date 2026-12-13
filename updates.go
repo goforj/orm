@@ -1,40 +1,42 @@
 package orm
 
-import "context"
+import "slices"
 
-// Assignment pairs a typed model field with a replacement or arithmetic change.
+// Assignment binds a single replacement to its model. It is a Change just like a generated update.
 type Assignment[T any] struct {
 	model *Model[T]
 	name  string
 	value any
 }
 
-// Set assigns an explicit value, including false, zero or nil.
+// Set writes an explicit value, including false, zero or nil.
 func (c Column[T, V]) Set(value V) Assignment[T] {
 	return Assignment[T]{c.model, c.name, value}
 }
 
-// Increment adds a signed amount in the same statement as the other assignments.
-func Increment[T, V any](c Column[T, V], amount int64) Assignment[T] {
-	return Assignment[T]{c.model, c.name, delta{amount}}
+// Add changes a numeric column in the same statement as the other assignments.
+func (c Column[T, V]) Add(amount int64) Assignment[T] {
+	return Assignment[T]{c.model, c.name, increment(amount)}
 }
 
-// delta marks a request that still needs the mapping's numeric check.
-type delta struct{ value int64 }
+// Assignments keeps the mapping attached until the query checks the target.
+func (a Assignment[T]) Assignments(_ *T) ([]string, []any) {
+	return []string{a.name}, []any{a}
+}
 
-// Updates applies a runtime selection of typed assignments to a filtered set.
-// Use Update with a generated change struct when the fields are known in advance.
-func (q Query[T]) Updates(ctx context.Context, changes ...Assignment[T]) (int64, error) {
-	if len(changes) == 0 {
-		return 0, errColumn
+// Changes combines a runtime selection of columns for Update, UpdateOne or UpdateEach.
+// Use a plain change struct when the set of fields is fixed.
+func Changes[T any](fields ...Assignment[T]) Change[T] {
+	return changes[T](slices.Clone(fields))
+}
+
+type changes[T any] []Assignment[T]
+
+// Assignments allocates a fresh argument list so increments are reusable across writes.
+func (fields changes[T]) Assignments(_ *T) ([]string, []any) {
+	names, values := make([]string, len(fields)), make([]any, len(fields))
+	for i, field := range fields {
+		names[i], values[i] = field.name, field
 	}
-	names := make([]string, len(changes))
-	args := make([]any, len(changes))
-	for i, c := range changes {
-		if c.model == nil || c.model != q.model {
-			return 0, errColumn
-		}
-		names[i], args[i] = c.name, c.value
-	}
-	return q.modify(ctx, "update", names, args)
+	return names, values
 }

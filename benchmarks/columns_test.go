@@ -12,7 +12,7 @@ import (
 // typedFilter includes selector construction in the cost of compiling an ordinary query.
 func typedFilter(ctx context.Context, db orm.DB) (string, int, error) {
 	m := dashboard.Monitor{}.Columns()
-	return dashboard.Monitor{}.Query(db).Filter(m.Enabled.Eq(true)).Filter(m.ID.Gt(1)).Sort(m.Name.Asc()).Inspect(ctx)
+	return dashboard.Monitor{}.Query(db).Filter(m.Enabled.Eq(true), m.ID.Gt(1)).Sort(m.Name.Asc()).Inspect(ctx)
 }
 
 // TestTypedFilter checks the generated query against the released filter path and its allocation budget.
@@ -29,6 +29,7 @@ func TestTypedFilter(t *testing.T) {
 			t.Fatal(text, params, err)
 		}
 	})
+	// Race instrumentation can add a single allocation to the typed call.
 	if count > 8 {
 		t.Fatalf("typed filter used %.0f allocations, budget 8", count)
 	}

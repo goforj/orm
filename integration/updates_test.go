@@ -34,23 +34,23 @@ func TestUpdatesExplicitValues(t *testing.T) {
 					t.Fatal(got, err)
 				}
 			}
-			if n, err := q.WhereIDs(ids).Filter(m.Enabled.Eq(true)).Updates(t.Context(), m.LastStatus.Set("missed")); err != nil || n != 0 {
+			if n, err := q.WhereIDs(ids).Filter(m.Enabled.Eq(true)).Update(t.Context(), m.LastStatus.Set("missed")); err != nil || n != 0 {
 				t.Fatal(n, err)
 			}
-			if n, err := q.WhereID(rows[1].ID).Updates(t.Context(), m.OwnerID.Set(&owner), m.Enabled.Set(true)); err != nil || n != 1 {
+			if n, err := q.WhereID(rows[1].ID).Update(t.Context(), orm.Changes(m.OwnerID.Set(&owner), m.Enabled.Set(true))); err != nil || n != 1 {
 				t.Fatal(n, err)
 			}
-			if n, err := q.WhereID(rows[1].ID).Updates(t.Context(), m.LastStatus.Set("counted"), orm.Increment(m.OwnerID, 3)); err != nil || n != 1 {
+			if n, err := q.WhereID(rows[1].ID).Update(t.Context(), orm.Changes(m.LastStatus.Set("counted"), m.OwnerID.Add(3))); err != nil || n != 1 {
 				t.Fatal(n, err)
 			}
-			if _, err := q.WhereID(rows[1].ID).Updates(t.Context(), orm.Increment(m.OwnerID, -2)); err != nil {
+			if _, err := q.WhereID(rows[1].ID).Update(t.Context(), m.OwnerID.Add(-2)); err != nil {
 				t.Fatal(err)
 			}
 			got, err := q.ByID(t.Context(), rows[1].ID)
 			if err != nil || got.OwnerID == nil || *got.OwnerID != 8 || got.LastStatus != "counted" || !got.Enabled {
 				t.Fatal(got, err)
 			}
-			if n, err := q.WhereIDs(ids).Updates(t.Context(), m.Enabled.Set(true), m.OwnerID.Set(new(int64)), m.LastStatus.Set("")); err != nil || n != 2 {
+			if n, err := q.WhereIDs(ids).Update(t.Context(), orm.Changes(m.Enabled.Set(true), m.OwnerID.Set(new(int64)), m.LastStatus.Set(""))); err != nil || n != 2 {
 				t.Fatal(n, err)
 			}
 			got, err = q.ByID(t.Context(), rows[0].ID)
@@ -71,13 +71,13 @@ func TestUpdatesGuardrails(t *testing.T) {
 	}
 	filtered := q.WhereID(row.ID)
 	m := row.Columns()
-	for _, changes := range [][]orm.Assignment[dashboard.Monitor]{nil, {{}}, {m.ID.Set(2)}, {m.Name.Set("a"), m.Name.Set("b")}, {m.LastStatus.Set("bad"), orm.Increment(m.Name, 1)}, {orm.Increment(m.Enabled, 1)}} {
-		if n, err := filtered.Updates(t.Context(), changes...); err == nil || n != 0 {
+	for _, changes := range [][]orm.Assignment[dashboard.Monitor]{nil, {{}}, {m.ID.Set(2)}, {m.Name.Set("a"), m.Name.Set("b")}, {m.LastStatus.Set("bad"), m.Name.Add(1)}, {m.Enabled.Add(1)}} {
+		if n, err := filtered.Update(t.Context(), orm.Changes(changes...)); err == nil || n != 0 {
 			t.Fatal(n, err)
 		}
 	}
 	for _, unsafe := range []dashboard.MonitorQuery{q, filtered.Limit(1), filtered.Offset(1), filtered.OrderBy("name"), filtered.ForUpdate(), filtered.WithChecks(), filtered.Where("missing = ?", 1)} {
-		if n, err := unsafe.Updates(t.Context(), m.LastStatus.Set("bad")); err == nil || n != 0 {
+		if n, err := unsafe.Update(t.Context(), m.LastStatus.Set("bad")); err == nil || n != 0 {
 			t.Fatal(n, err)
 		}
 	}
@@ -95,15 +95,15 @@ func TestUpdatesVisibility(t *testing.T) {
 	}
 	q := catalog.Account{}.Query(db)
 	m := catalog.Account{}.Columns()
-	for _, change := range []orm.Assignment[catalog.Account]{m.TenantID.Set(2), orm.Increment(m.TenantID, 1), m.DeletedAt.Set(nil)} {
-		if _, err := q.WhereID(1).Updates(t.Context(), change); err == nil {
+	for _, change := range []orm.Assignment[catalog.Account]{m.TenantID.Set(2), m.TenantID.Add(1), m.DeletedAt.Set(nil)} {
+		if _, err := q.WhereID(1).Update(t.Context(), change); err == nil {
 			t.Fatal("protected assignment accepted")
 		}
 	}
-	if _, err := q.OnlyDeleted().WhereID(3).Updates(t.Context(), m.Name.Set("bad")); err == nil {
+	if _, err := q.OnlyDeleted().WhereID(3).Update(t.Context(), m.Name.Set("bad")); err == nil {
 		t.Fatal("deleted-only write accepted")
 	}
-	if n, err := q.WhereIDs([]int64{1, 2, 3}).Updates(t.Context(), m.Name.Set("updated"), orm.Increment(m.Version, 2)); err != nil || n != 1 {
+	if n, err := q.WhereIDs([]int64{1, 2, 3}).Update(t.Context(), orm.Changes(m.Name.Set("updated"), m.Version.Add(2))); err != nil || n != 1 {
 		t.Fatal(n, err)
 	}
 	var hidden, deleted string
@@ -139,11 +139,41 @@ func TestUpdatesHookRollback(t *testing.T) {
 	if err := q.Insert(t.Context(), &row); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := q.WhereID(row.ID).Updates(t.Context(), row.Columns().Enabled.Set(false), row.Columns().LastStatus.Set("changed")); n != 0 || !errors.Is(err, rejected) {
+	if n, err := q.WhereID(row.ID).Update(t.Context(), orm.Changes(row.Columns().Enabled.Set(false), row.Columns().LastStatus.Set("changed"))); n != 0 || !errors.Is(err, rejected) {
 		t.Fatal(n, err)
 	}
 	got, err := q.ByID(t.Context(), row.ID)
 	if err != nil || !got.Enabled || got.LastStatus != "up" || after != 1 {
 		t.Fatal(got, after, err)
+	}
+}
+
+// TestReusableChanges exercises the same change through keyed, batch and filtered updates.
+func TestReusableChanges(t *testing.T) {
+	ctx := t.Context()
+	q := dashboard.Monitor{}.Query(orm.Open(poolFor(t, orm.SQLite), orm.Config{Dialect: orm.SQLite}))
+	m := dashboard.Monitor{}.Columns()
+	owner := int64(7)
+	rows := []dashboard.Monitor{{Name: "first", OwnerID: &owner}, {Name: "second", OwnerID: &owner}}
+	if err := q.InsertMany(ctx, rows); err != nil {
+		t.Fatal(err)
+	}
+	fields := []orm.Assignment[dashboard.Monitor]{m.OwnerID.Add(1), m.Enabled.Set(true)}
+	change := orm.Changes(fields...)
+	fields[0] = m.Name.Set("changed")
+	if err := q.UpdateOne(ctx, rows[0].ID, change); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := q.UpdateEach(ctx, q.Edit(rows[0].ID, change), q.Edit(rows[1].ID, change)); err != nil || n != 2 {
+		t.Fatal(n, err)
+	}
+	if n, err := q.WhereID(rows[1].ID).Update(ctx, change); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	for _, row := range rows {
+		got, err := q.ByID(ctx, row.ID)
+		if err != nil || got.OwnerID == nil || *got.OwnerID != 9 || !got.Enabled || got.Name != row.Name {
+			t.Fatal(got, err)
+		}
 	}
 }

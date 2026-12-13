@@ -57,3 +57,13 @@ go test -race ./...
 # Reopen the file with the independent SQLite CLI after the generated application closes it.
 test "$(sqlite3 "$ORM_DATABASE" 'PRAGMA integrity_check')" = ok
 test "$(sqlite3 "$ORM_DATABASE" "SELECT count(*) FROM monitors WHERE last_status = 'down'")" = 2
+
+# Check each marked expression so a missing import cannot make the negative test pass.
+cp "$root/testdata/nativeapp/invalid.go.txt" invalid_test.go
+if go test -run '^$' . > "$tmp/invalid.log" 2>&1; then
+    echo 'invalid queries compiled' >&2
+    exit 1
+fi
+for line in $(awk '/\/\/ reject$/ {print NR}' invalid_test.go); do
+    grep -q "invalid_test.go:$line:" "$tmp/invalid.log" || { cat "$tmp/invalid.log" >&2; exit 1; }
+done

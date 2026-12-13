@@ -436,11 +436,14 @@ func (q Query[T]) changeTable(ctx context.Context, d DB, e *Event, name, op stri
 				b.WriteByte(',')
 			}
 			b.WriteString(id + "=")
-			if step, ok := values[i].(delta); ok {
-				if !q.model.numeric(col) {
+			if field, ok := values[i].(Assignment[T]); ok {
+				if field.model == nil || field.model != q.model || field.name != col {
+					return errColumn
+				}
+				if _, ok := field.value.(increment); ok && !q.model.numeric(col) {
 					return errors.New("expected numeric column")
 				}
-				values[i] = increment(step.value)
+				values[i] = field.value
 			}
 			if step, ok := values[i].(increment); ok {
 				b.WriteString(id + "+")

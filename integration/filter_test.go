@@ -131,3 +131,32 @@ func BenchmarkKeyPairRead(b *testing.B) {
 		})
 	}
 }
+
+// TestWhereNot keeps tenant policy outside nested alternatives and guards empty exclusions.
+func TestWhereNot(t *testing.T) {
+	pool, db := catalogDB(t)
+	if _, err := pool.Exec("INSERT INTO accounts(id,tenant_id,name,version) VALUES(1,1,'keep',1),(2,1,'skip',2),(3,2,'hidden',1)"); err != nil {
+		t.Fatal(err)
+	}
+	q := catalog.Account{}.Query(db)
+	c := catalog.Account{}.Columns()
+	matches := q.WhereNot(q.WhereAny(q.Filter(orm.Like(c.Name, "s%")), q.Filter(c.Version.Gt(2))))
+	rows, err := matches.All(t.Context())
+	if err != nil || len(rows) != 1 || rows[0].Name != "keep" {
+		t.Fatal(rows, err)
+	}
+	for _, empty := range []catalog.AccountQuery{q.WhereIDs(nil), q.Where("id IN ? OR id IN ?", []int64{}, []int64{}), q.WhereAny(q.Filter(c.ID.In()), q.WhereIDs(nil))} {
+		all := q.WhereNot(empty)
+		if n, err := all.Count(t.Context()); err != nil || n != 2 {
+			t.Fatal(n, err)
+		}
+		if _, err := all.Delete(t.Context()); err == nil {
+			t.Fatal("negated empty set authorized a write")
+		}
+	}
+	for _, bad := range []catalog.AccountQuery{q, q.Limit(1), q.Where("missing = ?", 1), q.OnlyDeleted().WhereID(1)} {
+		if _, err := q.WhereNot(bad).Count(t.Context()); err == nil {
+			t.Fatal("invalid branch accepted")
+		}
+	}
+}

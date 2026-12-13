@@ -196,7 +196,15 @@ func keyTuples(keys []string, values []any) predicate {
 
 // disjunction groups alternatives before mandatory scope predicates are appended.
 func disjunction(groups [][]predicate) predicate {
+	return groupPredicate(groups, false)
+}
+
+// groupPredicate preserves argument order when a nested branch contains subqueries.
+func groupPredicate(groups [][]predicate, negate bool) predicate {
 	return predicate{compile: func(ctx context.Context, d DB, b *strings.Builder, args []any) ([]any, error) {
+		if negate {
+			b.WriteString("NOT ")
+		}
 		b.WriteByte('(')
 		for j, group := range groups {
 			if j > 0 {
@@ -307,29 +315,57 @@ func (d DB) budget() int {
 // WhereAny groups filtered queries with OR before applying the outer filters and policy.
 // Build each branch from the same unpaged root. Empty branches cannot authorize a write.
 func (b Bound[T, K, Q]) WhereAny(branches ...querySource[T]) Q {
-	q := b.Query
+	return b.next(b.Query.branches(false, branches))
+}
+
+// WhereNot excludes a complete branch. Mandatory visibility predicates remain outside the negation.
+func (b Bound[T, K, Q]) WhereNot(branch querySource[T]) Q {
+	return b.next(b.Query.branches(true, []querySource[T]{branch}))
+}
+
+// impossible identifies explicit empty sets, even when a surrounding group is negated.
+func impossible(filters []predicate) bool {
+	for _, p := range filters {
+		if p.op == "empty" {
+			return true
+		}
+	}
+	return false
+}
+
+// branches validates every branch before deciding whether the group can restrict a write.
+func (q Query[T]) branches(negate bool, branches []querySource[T]) Query[T] {
 	if len(branches) == 0 {
 		q.err = errors.New("expected at least one branch")
-		return b.next(q)
+		return q
 	}
 	groups := make([][]predicate, 0, len(branches))
 	for _, branch := range branches {
 		if missingInput(branch) {
 			q.err = errors.New("missing filter branch")
-			return b.next(q)
+			return q
 		}
 		part := branch.queryHandle()
 		if part.err != nil {
 			q.err = part.err
-			return b.next(q)
+			return q
 		}
 		if part.model != q.model || part.db != q.db || part.deletedOnly != q.deletedOnly || len(part.filters) == 0 || part.limit >= 0 || part.offset != 0 || part.order != "" || part.lock || len(part.loads) > 0 {
 			q.err = errors.New("expected filtered branches from the same unpaged root")
-			return b.next(q)
+			return q
 		}
-		groups = append(groups, part.filters)
+		if !impossible(part.filters) {
+			groups = append(groups, part.filters)
+		}
 	}
-	return b.next(q.add(disjunction(groups)))
+	if len(groups) == 0 {
+		// NOT (id IN an empty set) matches everything and cannot authorize a mutation.
+		if negate {
+			return q
+		}
+		return q.add(predicate{op: "empty"})
+	}
+	return q.add(groupPredicate(groups, negate))
 }
 
 // whereDisjunction validates all alternatives before adding a grouped predicate.
@@ -346,12 +382,17 @@ func (q Query[T]) whereDisjunction(expr string, args []any) Query[T] {
 			q.err = item.err
 			return q
 		}
-		groups = append(groups, item.filters)
+		if !impossible(item.filters) {
+			groups = append(groups, item.filters)
+		}
 		args = args[n:]
 	}
 	if len(args) != 0 {
 		q.err = errors.New("extra predicate arguments")
 		return q
+	}
+	if len(groups) == 0 {
+		return q.add(predicate{op: "empty"})
 	}
 	// An empty exclusion matches everything. Validate all branches first,
 	// then drop the entire disjunction so it cannot authorize a write.

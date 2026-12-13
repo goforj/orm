@@ -2,6 +2,7 @@ package orm
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 )
 
@@ -10,6 +11,7 @@ type Condition[T any] struct {
 	model           *Model[T]
 	left, op, right string
 	args            []any
+	apply           func(Query[T]) Query[T]
 }
 
 // Eq compares this expression with a bound value of the field's Go type.
@@ -48,6 +50,11 @@ func (c Column[T, V]) NotIn(values ...V) Condition[T] { return c.compare("NOT IN
 // compare keeps the common comparison path independent of expression parsing.
 func (c Column[T, V]) compare(op string, args ...any) Condition[T] {
 	return Condition[T]{model: c.model, left: c.name, op: op, args: ownBuffers(args)}
+}
+
+// Like matches a text pattern using the database's wildcard and collation rules.
+func Like[T any, V ~string](c Column[T, V], pattern V) Condition[T] {
+	return c.compare("LIKE ?", pattern)
 }
 
 // Lower applies the database's case mapping.
@@ -104,39 +111,63 @@ func Compare[T, A, B any](a Column[T, A], op Operator, b Column[T, B]) Condition
 	return Condition[T]{model: a.model, left: a.name, op: ops[op], right: b.name}
 }
 
-// Filter applies a typed predicate while retaining prior scopes.
-func (q Query[T]) Filter(c Condition[T]) Query[T] {
-	if c.model == nil || q.model != c.model {
-		q.err = errColumn
-		return q
-	}
-	if c.right != "" {
-		return q.whereColumn(c.left, c.op, c.right)
-	}
-	if validIdentifier(c.left) && !strings.Contains(c.op, "(") {
-		if c.op == "IN ?" || c.op == "NOT IN ?" {
-			return q.set(c.left, c.args[0], c.op == "NOT IN ?")
+// Filter requires all supplied conditions and keeps earlier filters and visibility rules.
+func (q Query[T]) Filter(conditions ...Condition[T]) Query[T] {
+	// A single allocation holds ordinary comparisons without sharing writable space with the parent.
+	q.filters = slices.Grow(slices.Clip(q.filters), len(conditions))
+	for _, c := range conditions {
+		if c.model == nil || q.model != c.model {
+			q.err = errColumn
+			return q
 		}
-		return q.add(predicate{column: c.left, op: c.op, args: c.args})
+		if c.right != "" {
+			q = q.whereColumn(c.left, c.op, c.right)
+		} else if c.apply != nil {
+			q = c.apply(q)
+		} else if !validIdentifier(c.left) || strings.Contains(c.op, "(") {
+			q = q.expressionWhere(c)
+		} else if c.op == "IN ?" || c.op == "NOT IN ?" {
+			q = q.set(c.left, c.args[0], c.op == "NOT IN ?")
+		} else {
+			q.filters = append(q.filters, predicate{column: c.left, op: c.op, args: c.args})
+		}
 	}
-	return q.expressionWhere(c)
+	return q
+}
+
+// InQuery matches two columns of the same Go type without losing the generated query methods.
+func InQuery[P, C, V any](local Column[P, V], child querySource[C], foreign Column[C, V]) Condition[P] {
+	if missingInput(child) {
+		return Condition[P]{}
+	}
+	c := child.queryHandle()
+	if foreign.model == nil || foreign.model != c.model {
+		return Condition[P]{}
+	}
+	return Condition[P]{model: local.model, apply: func(q Query[P]) Query[P] {
+		if c.db != q.db {
+			q.err = errColumn
+			return q
+		}
+		return membership(q, local.name, c, foreign.name)
+	}}
 }
 
 // Filter preserves generated relationship methods on filtered queries.
-func (b Bound[T, K, Q]) Filter(c Condition[T]) Q { return b.next(b.Query.Filter(c)) }
+func (b Bound[T, K, Q]) Filter(c ...Condition[T]) Q { return b.next(b.Query.Filter(c...)) }
 
 // Filter constrains eager loads without changing the parent selection.
-func (p Path[P, C]) Filter(c Condition[C]) Path[P, C] {
+func (p Path[P, C]) Filter(c ...Condition[C]) Path[P, C] {
 	p = p.scoped()
-	p.child = p.child.Filter(c)
+	p.child = p.child.Filter(c...)
 	return p
 }
 
 // Filter retains the read and insert restrictions on append-only queries.
-func (a AppendQuery[T]) Filter(c Condition[T]) AppendQuery[T] { a.q = a.q.Filter(c); return a }
+func (a AppendQuery[T]) Filter(c ...Condition[T]) AppendQuery[T] { a.q = a.q.Filter(c...); return a }
 
 // Filter preserves filtered cleanup on explicitly keyless mappings.
-func (k KeylessQuery[T]) Filter(c Condition[T]) KeylessQuery[T] { k.q = k.q.Filter(c); return k }
+func (k KeylessQuery[T]) Filter(c ...Condition[T]) KeylessQuery[T] { k.q = k.q.Filter(c...); return k }
 
 // Ordering carries the model and direction of one sort expression.
 type Ordering[T any] struct {

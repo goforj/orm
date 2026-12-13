@@ -100,7 +100,7 @@ func TestExpressionValidation(t *testing.T) {
 	if q.Sort(foreign.Asc()).err == nil || q.Sort(deep.Desc()).err == nil {
 		t.Fatal("invalid order")
 	}
-	if _, err := q.Updates(t.Context(), foreign.Set("x")); err == nil {
+	if _, err := q.Update(t.Context(), foreign.Set("x")); err == nil {
 		t.Fatal("foreign change")
 	}
 	if _, err := q.Filter(Trim(name).NotIn()).Delete(t.Context()); err == nil {
@@ -142,5 +142,40 @@ func TestExpressionOrdering(t *testing.T) {
 				t.Fatal("batch cursor accepted", order)
 			}
 		}
+	}
+}
+
+// TestTypedMembership rejects mixed mappings or sessions before a predicate can authorize writes.
+func TestTypedMembership(t *testing.T) {
+	ctx := t.Context()
+	d := DB{cfg: &Config{Dialect: Postgres}}
+	m := Model[int]{Name: "items", Columns: []string{"id", "name"}}
+	other := m
+	id := BindColumn[int, int](&m, 0)
+	name := BindColumn[int, string](&m, 1)
+	q := m.Query(d)
+	var missing *Query[int]
+	for i, c := range []Condition[int]{
+		InQuery(id, missing, id),
+		InQuery(id, q, BindColumn[int, int](&other, 0)),
+		InQuery(id, m.Query(DB{cfg: &Config{Dialect: Postgres}}), id),
+		InQuery(id, q.Limit(1), id),
+		InQuery(id, q, Column[int, int]{}),
+	} {
+		if _, err := q.Filter(id.Gt(0), c).Delete(ctx); err == nil {
+			t.Fatalf("case %d allowed a write", i)
+		}
+	}
+	base := q.Filter(id.Gte(1), id.Lte(10))
+	branch := base.Filter(Like(Trim(name), "A%"), InQuery(id, q.Filter(name.Eq("x")), id))
+	text, args, err := branch.selectSQL(ctx, d, "*", false)
+	if err != nil || !strings.Contains(text, `TRIM("name") LIKE $3 AND "id" IN (SELECT "id" FROM "items" WHERE "name" = $4)`) || !reflect.DeepEqual(args, []any{1, 10, "A%", "x"}) {
+		t.Fatal(text, args, err)
+	}
+	if len(base.filters) != 2 || len(q.filters) != 0 {
+		t.Fatal("changed the reusable query")
+	}
+	if _, err := q.Filter().Delete(ctx); err == nil {
+		t.Fatal("zero conditions authorized deletion")
 	}
 }

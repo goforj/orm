@@ -1,6 +1,6 @@
 # GoForj ORM guide
 
-[Quick start](README.md#quick-start) · [Existing applications](#existing-applications) · [Relationships](#relationships) · [Read a graph](#read-a-graph) · [Write records](#write-records) · [Transactions and hooks](SESSIONS.md)
+[Quick start](README.md#quick-start) · [Existing applications](#existing-applications) · [Relationships](#relationships) · [Read a graph](#read-a-graph) · [Query shapes](#choose-a-query-shape) · [Write records](#write-records) · [Transactions and hooks](SESSIONS.md)
 
 ## Generate a model package
 
@@ -153,7 +153,7 @@ Use `orm.Value[string](ctx, alerts.OrderBy("id"), "name")` for one result. Both 
 
 ### Filter and sort with Go fields
 
-For typed selectors, add `//orm:columns` immediately above the model declaration and run `ormgen sync -native`. See [Monitor](dashboard/monitor.go) and its [generated selectors](dashboard/queries_gen.go). Ordinary updates with a change struct work without this directive.
+To filter by Go field name and value type, add `//orm:columns` immediately above the model declaration and run `ormgen sync -native`. See [Monitor](dashboard/monitor.go) and its [generated selectors](dashboard/queries_gen.go). Ordinary updates with a change struct work without this directive.
 
 To find a monitor by name, apply the same database functions to the column and the search value. The driver receives the search value as a bound argument.
 
@@ -163,6 +163,19 @@ name := orm.Lower(orm.Trim(m.Name))
 matches, err := active.Filter(orm.Matches(name, input)).
 	Sort(m.OwnerID.Asc().NullsLast(), m.ID.Asc()).
 	All(ctx)
+```
+
+Pass several conditions to `Filter` to require all of them. Start each alternative from the same unpaged query. `WhereAny` matches at least one alternative and `WhereNot` excludes the whole branch. Both preserve the session's visibility rules.
+
+```go
+monitors := dashboard.Monitor{}.Query(db)
+recent := monitors.Filter(m.ID.Gt(100), m.Enabled.Eq(true))
+unassigned := monitors.Filter(m.OwnerID.IsNull())
+internal := monitors.Filter(orm.Like(m.Name, "internal-%"))
+
+rows, err := monitors.WhereAny(recent, unassigned).
+	WhereNot(internal).
+	Sort(m.ID.Desc()).Limit(32).All(ctx)
 ```
 
 Use `Filter(orm.Compare(m.ID, orm.NE, m.OwnerID))` to compare mapped columns. Use plain columns for cursor pages and batches so the next cursor can read the sort keys from the model.
@@ -207,7 +220,7 @@ Use `Exists("HasFailures")` for a boolean. For `Sum`, `Avg`, `Min` and `Max`, pa
 
 ### Group checks by monitor
 
-To find monitors with repeated failures, filter the checks first. `GroupBy` groups by each exported result field that is not a measure. Here `MonitorID` selects `monitor_id`, and `Total` holds the count. `Having` and the sort methods refer to Go result fields.
+To rank all monitors by failures, filter the checks first. Applying the limit to a page of monitors before counting could exclude the monitor with the most failures. `GroupBy` groups by each exported result field that is not a measure. Here `MonitorID` selects `monitor_id`, and `Total` holds the count. `Having` and the sort methods refer to Go result fields.
 
 ```go
 type FailureCount struct {
@@ -218,30 +231,31 @@ type FailureCount struct {
 var r FailureCount
 c := dashboard.Check{}.Columns()
 failed := dashboard.Check{}.Query(db).Filter(c.Status.Eq("down"))
-rows, err := orm.GroupBy(failed, &r, orm.Count(&r.Total)).
-	Having(orm.AtLeast(&r.Total, 2)).
-	OrderBy(orm.Desc(&r.Total), orm.Asc(&r.MonitorID)).
+rows, err := orm.GroupBy(failed, &r).
+	Count(&r.Total).
+	Having(orm.Gte(&r.Total, 2)).
+	Sort(orm.Desc(&r.Total), orm.Asc(&r.MonitorID)).
 	Limit(32).All(ctx)
 ```
 
 The database returns one row per qualifying monitor in one statement. Use addresses from the same variable throughout the query. The ORM checks that each destination belongs to the report. It scans each result into a new row and leaves `r` untouched.
 
-`CountDistinct`, `Sum`, `Avg`, `Min` and `Max` take a mapped column and a destination. For example, add `LastID int64` to the report and pass `orm.Max(c.ID, &r.LastID)` alongside the count. Use pointer fields for nullable results. Mark application-only fields with `db:"-"`. See the [grouped report tests](integration/group_test.go).
+Use `failed.Count(ctx)` for one total. On a grouped query, `Count(&r.Total)` assigns the count to the report. For a distinct count, use `CountDistinct(c.Status, &r.Total)`. On a relationship path, `Count("Failures")` still names a field for `ProjectWith`.
+
+`Sum`, `Avg`, `Min` and `Max` use the matching report field. For example, a report with `MonitorID` and `ID` can call `Max(c.ID)` to select the largest check ID for each monitor. If the result field is named `LastID`, use `Max(orm.As(c.ID, &r.LastID))`. Use pointers for nullable results. Mark application-only fields with `db:"-"`. See the [grouped report tests](integration/group_test.go).
 
 ### Join or group separate queries
 
-Use `RelatedAggregate` when you need a map keyed by a foreign key. Use `Join` or `WhereSubquery` when you compose queries across packages.
+For a mapped relationship, `WhereHas` already knows the keys. For two independent queries, `InQuery` matches compatible columns and keeps generated relationship methods available. Both queries must use the same session.
 
 ```go
-checks := dashboard.Check{}.Query(db).Where("status = ?", "down")
-pairs, err := orm.Join(ctx, active, "id", checks, "monitor_id")
-matching := orm.WhereSubquery(active, "id", checks, "monitor_id")
-names, err := orm.Pluck[string](ctx, matching.OrderBy("id"), "name")
-counts, err := orm.RelatedAggregate[int64, int64](
-    ctx, active, "id", checks, "monitor_id", "count", "id",
-)
-lastID, err := orm.Aggregate[int64](ctx, checks, "max", "id")
+m, c := dashboard.Monitor{}.Columns(), dashboard.Check{}.Columns()
+checks := dashboard.Check{}.Query(db).Filter(c.Status.Eq("down"))
+matching := active.Filter(orm.InQuery(m.ID, checks, c.MonitorID))
+rows, err := matching.Sort(m.ID.Asc()).WithChecks().All(ctx)
 ```
+
+Here the subquery selects monitors with at least one failure. The eager load returns all visible checks for those monitors. To return just the matches, pass a filtered path to `With`.
 
 Use `JoinAs` when a report needs a few fields from each table. Both inputs can filter on columns omitted from the results. The join keys stay in SQL unless the result types include them.
 
@@ -272,7 +286,7 @@ pairs, err := orm.LeftJoinAs[Owner, OptionalCheck](ctx,
 )
 ```
 
-Joins and subqueries require the same session. Both inputs receive mandatory predicates. Missing groups have no map entry. An empty scalar aggregate returns a nil pointer. Use `Project` with a typed destination binder for a partial row. The [driver tests](integration/read_test.go) exercise subqueries, windows, counts, pagination and cancellation.
+Joins and subqueries require the same session. Both inputs receive mandatory predicates. `RelatedAggregate` omits missing groups from its map. An empty `Aggregate` returns a nil pointer. Use `Project` with a typed destination binder for a partial row. The [driver tests](integration/read_test.go) exercise subqueries, windows, counts, pagination and cancellation.
 
 ```go
 names, err := orm.Project(ctx, active, []string{"name"},
@@ -284,7 +298,25 @@ text, parameterCount, err := active.Limit(20).Inspect(ctx)
 
 `Each` holds a cursor through the callback. Avoid nested queries on the same connection. Use `Batches` for eager loads or callbacks that need the pool. It applies the offset once and records the last sort values before hooks and callbacks run. You can delete the rows you just processed without skipping the next batch. Use a transaction with suitable isolation if other writers can change the result set.
 
-`Inspect` returns parameterized root SQL and a count. Mapped identifiers, bound comparisons, grouped OR, sets and numeric deltas cover common operations. For other SQL use an application-owned statement, sqlc, or `DB.Raw` on a trusted unscoped writer. Raw SQL cannot infer model visibility rules.
+Use `Inspect` to see the parameterized root statement and its argument count.
+
+### Choose a query shape
+
+Start with a generated model query. `Filter` and `Sort` take typed selectors. Existing `Where` and `OrderBy` calls still accept their original strings. You can migrate one query at a time.
+
+| What the application needs | GoForj path | Example |
+| --- | --- | --- |
+| A single row, a page, or a stream | `WhereID`, `First`, `All`, `AllWithCount`, `Each`, `Batches` | [Reads](integration/read_test.go) |
+| Grouped conditions and composite keys | `Filter` for AND, `WhereAny` for OR, `WhereNot` for NOT, `WhereIDs` for whole keys | [Predicates](integration/filter_test.go) |
+| Nested eager loads, missing children, or a minimum count | `With`, `WhereHas`, `WhereMissing`, `WhereHasAtLeast` | [Relationship filters](integration/relationship_filter_test.go) |
+| Subquery membership, grouped reports, or ties at a page boundary | `InQuery`, `GroupBy`, `Having`, `Sort`, `Limit`, `Offset` | [Comparison with GORM](benchmarks/shapes_test.go) |
+| Selected fields, a distinct column, or aggregates per parent | `ProjectWith`, `DistinctValues`, `RelatedAggregate` | [Reports](integration/report_test.go) |
+| Equality joins on two filtered inputs | `Join`, `JoinAs`, `LeftJoinAs` | [Outer joins](integration/left_join_test.go) |
+| Insert, ignore duplicates, replace conflicts, or retrieve the stored row | `InsertMany`, `InsertOrIgnore`, `Upsert`, `UpsertReturning`, `FindOrCreate` | [Conflicts](integration/conflict_batch_test.go) |
+| Set zero values, increment counters, or edit different rows together | `Update`, `UpdateOne`, `UpdateEach`, `CompareAndSwap` | [Typed changes](integration/updates_test.go) |
+| Row locks, savepoints, or a shared transaction | `ForUpdate`, `SkipLocked`, `NoWait`, nested `Transaction`, `BindTx` | [Sessions](SESSIONS.md) |
+
+For arbitrary join conditions, derived tables, multi-column DISTINCT, unions, window functions or dialect-specific clauses, use an application-owned statement. [The window report](benchmarks/shapes_test.go) combines a common table expression, tuple membership and a window function with a typed Go result. It uses explicit SQL. `DB.Raw` rejects sessions with a policy, table router, resolver or shard. For scoped SQL, supply the visibility predicates and choose the connection explicitly. [Sharing a transaction with sqlc](SESSIONS.md#share-a-transaction-with-sqlc) shows how.
 
 ### Resume a page
 
@@ -325,7 +357,6 @@ err = monitors.UpdateOne(ctx, m.ID, dashboard.MonitorStatusUpdate{})
 n, err := monitors.WhereIDs(ids).Update(ctx, dashboard.MonitorEditUpdate{
     Assignment: &dashboard.Assignment{Enabled: false, OwnerID: nil},
 })
-err = monitors.UpdateByID(ctx, m.ID, map[string]any{"name": "edge-2"})
 ```
 
 `Insert` includes explicit zero values. Only named defaulted columns may be omitted. Reload to see database defaults. `Save` inserts when the generated ID is unset and otherwise replaces mutable fields on an existing row. A missing row returns `sql.ErrNoRows`.
@@ -344,7 +375,7 @@ check, err := orm.InsertRelated(ctx, monitors, monitorID,
     dashboard.Monitor{}.WithChecks(), dashboard.Check{Status: "down"})
 ```
 
-Use `UpdateOne` for a typed change to one key. Use `UpdateByID` when you only know the column names at runtime. Both keep earlier filters and return `sql.ErrNoRows` for missing, filtered or hidden rows. An unchanged value succeeds. On MySQL these calls lock the matching row with `SELECT ... FOR UPDATE` inside the writer transaction because the driver normally counts only changed rows.
+Use `UpdateOne` for a typed change to one key. It keeps earlier filters and returns `sql.ErrNoRows` for missing, filtered or hidden rows. An unchanged value succeeds. On MySQL this method locks the matching row with `SELECT ... FOR UPDATE` inside the writer transaction because the driver normally counts only changed rows.
 
 Use `WhereIDs` with a slice of IDs or generated compound keys. Each compound key matches one complete pair. An empty ID list matches no rows. An empty `WhereNotIn` list leaves the query unchanged, so it cannot authorize a bulk update or delete by itself. In an `OR` group, an empty exclusion makes the whole group true. Other filters and the application's visibility policy still apply.
 
@@ -367,7 +398,18 @@ n, err := monitors.WhereIDs(ids).Update(ctx, dashboard.MonitorUpdate{
 })
 ```
 
-When the fields vary at runtime, `Updates` accepts typed assignments. For example, `accounts.WhereIDs(ids).Updates(ctx, a.Name.Set(name), orm.Increment(a.Version, 1))` combines a replacement and an atomic increment using `a := catalog.Account{}.Columns()`. Both write methods require a filter and return the driver's affected count. MySQL can return zero for unchanged rows.
+For one field, pass a single assignment to `Update`. Use `orm.Changes` when the set of fields varies at runtime or you want to combine assignments with an atomic increment.
+
+```go
+accounts := catalog.Account{}.Query(db)
+a := catalog.Account{}.Columns()
+n, err := accounts.WhereIDs(ids).Update(ctx, orm.Changes(
+	a.Name.Set(name),
+	a.Version.Add(1),
+))
+```
+
+The same change works with `UpdateOne` and `UpdateEach`. The ORM checks numeric columns, protected fields and visibility before writing. `Update` requires a filter and returns the driver's affected count. MySQL can return zero for unchanged rows.
 
 For optimistic concurrency, pass the revision you read to `CompareAndSwap`.
 
