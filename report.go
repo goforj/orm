@@ -139,9 +139,28 @@ func correlated[T any](ctx context.Context, d DB, q Query[T], expr, remote, cond
 // Root fields match mapped columns ignoring case and underscores. Calculations name Go fields.
 func ProjectWith[R, T any](ctx context.Context, source querySource[T], calculations ...Calculation[T]) ([]R, error) {
 	q := source.queryHandle()
+	fields, err := reportFields[R](q, calculations)
+	if err != nil {
+		return nil, err
+	}
+	return read(ctx, q, fields.columns, fields.bind, nil, calculations, nil)
+}
+
+// projection pairs selected columns with their scan destinations in SQL order.
+type projection[R any] struct {
+	columns []string
+	bind    func(*R, []any)
+}
+
+// reportFields resolves names once for a projection or one side of a join.
+func reportFields[R, T any](q Query[T], calculations []Calculation[T]) (projection[R], error) {
+	var empty projection[R]
+	if q.err != nil {
+		return empty, q.err
+	}
 	typ := reflect.TypeFor[R]()
 	if typ.Kind() != reflect.Struct || len(q.loads) > 0 {
-		return nil, errors.New("expected a report struct and a query without eager loads")
+		return empty, errors.New("expected a report struct and a query without eager loads")
 	}
 	cols := make([]string, 0, typ.NumField())
 	indexes := make([]int, 0, typ.NumField())
@@ -149,7 +168,7 @@ func ProjectWith[R, T any](ctx context.Context, source querySource[T], calculati
 	for i, c := range calculations {
 		f, ok := typ.FieldByName(c.field)
 		if !ok || !f.IsExported() || len(f.Index) != 1 || c.compile == nil || slices.Contains(targets[:i], f.Index[0]) {
-			return nil, fmt.Errorf("invalid calculation field %q", c.field)
+			return empty, fmt.Errorf("invalid calculation field %q", c.field)
 		}
 		targets[i] = f.Index[0]
 	}
@@ -163,31 +182,31 @@ func ProjectWith[R, T any](ctx context.Context, source querySource[T], calculati
 		for _, col := range q.model.Columns {
 			if strings.EqualFold(strings.ReplaceAll(col, "_", ""), name) {
 				if column != "" {
-					return nil, fmt.Errorf("ambiguous report field %q", f.Name)
+					return empty, fmt.Errorf("ambiguous report field %q", f.Name)
 				}
 				column = col
 			}
 		}
 		if slices.Contains(targets, i) {
 			if column != "" {
-				return nil, fmt.Errorf("calculation would replace %q", column)
+				return empty, fmt.Errorf("calculation would replace %q", column)
 			}
 			continue
 		}
 		if column == "" {
-			return nil, fmt.Errorf("unknown report field %q", f.Name)
+			return empty, fmt.Errorf("unknown report field %q", f.Name)
 		}
 		cols = append(cols, column)
 		indexes = append(indexes, i)
 	}
 	indexes = append(indexes, targets...)
 	if len(indexes) == 0 {
-		return nil, errors.New("empty report")
+		return empty, errors.New("empty report")
 	}
-	return read(ctx, q, cols, func(r *R, dest []any) {
+	return projection[R]{cols, func(r *R, dest []any) {
 		v := reflect.ValueOf(r).Elem()
 		for i, field := range indexes {
 			dest[i] = v.Field(field).Addr().Interface()
 		}
-	}, nil, calculations, nil)
+	}}, nil
 }

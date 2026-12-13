@@ -190,19 +190,66 @@ func Join[L, R any](ctx context.Context, left querySource[L], local string, righ
 	if r.err != nil {
 		return nil, r.err
 	}
+	return joinRows(ctx, l, local, r, foreign, projection[L]{l.model.Columns, l.model.Bind}, projection[R]{r.model.Columns, r.model.Bind})
+}
+
+// JoinAs selects two report structs using the same column rules as ProjectWith.
+// Join keys may be omitted from either result. Model callbacks do not run on reports.
+func JoinAs[A, B, L, R any](ctx context.Context, left querySource[L], local string, right querySource[R], foreign string) ([]Joined[A, B], error) {
+	l, r := left.queryHandle(), right.queryHandle()
+	a, err := reportFields[A](l, nil)
+	if err != nil {
+		return nil, err
+	}
+	b, err := reportFields[B](r, nil)
+	if err != nil {
+		return nil, err
+	}
+	return joinRows(ctx, l, local, r, foreign, a, b)
+}
+
+// joinColumns qualifies each field so the join keys remain private to the derived tables.
+func (d DB) joinColumns(b *strings.Builder, alias string, columns []string, key string) error {
+	if slices.Contains(columns, key) {
+		b.WriteString(alias + ".*")
+		return nil
+	}
+	for i, col := range columns {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(alias)
+		b.WriteByte('.')
+		if err := d.writeIdentifier(b, col); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// joinRows keeps each side's mandatory predicates inside its own derived table.
+func joinRows[A, B, L, R any](ctx context.Context, l Query[L], local string, r Query[R], foreign string, left projection[A], right projection[B]) ([]Joined[A, B], error) {
 	if l.db != r.db || !slices.Contains(l.model.Columns, local) || !slices.Contains(r.model.Columns, foreign) {
 		return nil, errors.New("invalid join")
 	}
-	var out []Joined[L, R]
+	var out []Joined[A, B]
 	err := l.db.run(ctx, l.model.Name, "join", false, false, func(ctx context.Context, d DB, e *Event) error {
 		var b strings.Builder
-		b.WriteString("SELECT a.*,b.* FROM (")
-		args, err := derived(ctx, d, &b, l, nil)
+		b.WriteString("SELECT ")
+		if err := d.joinColumns(&b, "a", left.columns, local); err != nil {
+			return err
+		}
+		b.WriteByte(',')
+		if err := d.joinColumns(&b, "b", right.columns, foreign); err != nil {
+			return err
+		}
+		b.WriteString(" FROM (")
+		args, err := derived(ctx, d, &b, l, left.columns, local, nil)
 		if err != nil {
 			return err
 		}
 		b.WriteString(") AS a JOIN (")
-		args, err = derived(ctx, d, &b, r, args)
+		args, err = derived(ctx, d, &b, r, right.columns, foreign, args)
 		if err != nil {
 			return err
 		}
@@ -220,16 +267,16 @@ func Join[L, R any](ctx context.Context, left querySource[L], local string, righ
 			return err
 		}
 		defer rows.Close()
-		n := len(l.model.Columns)
-		dest := make([]any, n+len(r.model.Columns))
+		n := len(left.columns)
+		dest := make([]any, n+len(right.columns))
 		for rows.Next() {
-			var v Joined[L, R]
-			l.model.Bind(&v.Left, dest[:n])
-			r.model.Bind(&v.Right, dest[n:])
+			out = append(out, Joined[A, B]{})
+			v := &out[len(out)-1]
+			left.bind(&v.Left, dest[:n])
+			right.bind(&v.Right, dest[n:])
 			if err := rows.Scan(dest...); err != nil {
 				return err
 			}
-			out = append(out, v)
 			e.Rows++
 		}
 		return rows.Err()
@@ -241,7 +288,7 @@ func Join[L, R any](ctx context.Context, left querySource[L], local string, righ
 }
 
 // derived rejects windows that would otherwise move across the join boundary.
-func derived[T any](ctx context.Context, d DB, b *strings.Builder, q Query[T], args []any) ([]any, error) {
+func derived[T any](ctx context.Context, d DB, b *strings.Builder, q Query[T], selected []string, key string, args []any) ([]any, error) {
 	if q.limit >= 0 || q.offset != 0 || q.lock || q.order != "" || len(q.loads) > 0 {
 		return nil, errors.New("join needs filtered sources without windows")
 	}
@@ -253,11 +300,14 @@ func derived[T any](ctx context.Context, d DB, b *strings.Builder, q Query[T], a
 	if err != nil {
 		return nil, err
 	}
-	columns, err := d.columns(q.model.Columns)
-	if err != nil {
+	if !slices.Contains(selected, key) {
+		selected = append(slices.Clip(selected), key)
+	}
+	b.WriteString("SELECT ")
+	if err := d.writeColumns(b, selected); err != nil {
 		return nil, err
 	}
-	b.WriteString("SELECT " + columns + " FROM " + table)
+	b.WriteString(" FROM " + table)
 	return q.filtersSQL(ctx, b, args)
 }
 

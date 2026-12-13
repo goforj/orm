@@ -73,6 +73,27 @@ func TestPages(t *testing.T) {
 					t.Fatal(pair)
 				}
 			}
+			type owner struct{ Name string }
+			type state struct{ Status string }
+			slim, err := orm.JoinAs[owner, state](ctx, base, "id", c.Where("status = ?", "down"), "monitor_id")
+			if err != nil || len(slim) != 4 {
+				t.Fatal(err, len(slim))
+			}
+			for _, pair := range slim {
+				if pair.Left.Name == "" || pair.Right.Status != "down" {
+					t.Fatal(pair)
+				}
+			}
+			type unknown struct{ Missing int64 }
+			if _, err := orm.JoinAs[unknown, state](ctx, base, "id", c, "monitor_id"); err == nil {
+				t.Fatal("unknown owner field")
+			}
+			if _, err := orm.JoinAs[owner, unknown](ctx, base, "id", c, "monitor_id"); err == nil {
+				t.Fatal("unknown child field")
+			}
+			if _, err := orm.JoinAs[owner, state](ctx, base.Limit(1), "id", c, "monitor_id"); err == nil {
+				t.Fatal("lost window")
+			}
 			result, err := orm.Aggregate[int64](ctx, base, "max", "id")
 			if err != nil || result == nil || *result != 2 {
 				t.Fatal(result, err)
@@ -130,6 +151,11 @@ func TestGuardedExpressions(t *testing.T) {
 		t.Fatal(n, err)
 	}
 	profiles := catalog.Profile{}.Query(db)
+	type accountName struct{ Name string }
+	type profileTenant struct{ TenantID int64 }
+	if pairs, err := orm.JoinAs[accountName, profileTenant](ctx, q, "id", profiles, "account_id"); err != nil || len(pairs) != 0 {
+		t.Fatal(pairs, err)
+	}
 	if pairs, err := orm.Join(ctx, q, "id", profiles, "account_id"); err != nil || len(pairs) != 0 {
 		t.Fatal(pairs, err)
 	}
