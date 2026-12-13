@@ -8,6 +8,7 @@ Each module keeps Go 1.25. A root tag publishes only the root module. Run comman
 | `cmd/ormgen` | Generator and database drivers | `cmd/ormgen/vX.Y.Z` |
 | `gorm` | GORM compatibility | `gorm/vX.Y.Z` |
 | `plugins/dberrors` | Optional driver error classification, imports go-sql-driver/mysql | `plugins/dberrors/vX.Y.Z` |
+| `plugins/gormbridge` | Share a GORM pool or transaction during migration | `plugins/gormbridge/vX.Y.Z` |
 | `plugins/otel` | Optional tracer | `plugins/otel/vX.Y.Z` |
 | `plugins/prometheus` | Optional metrics | `plugins/prometheus/vX.Y.Z` |
 | `integration` | SQL drivers, catalog and sqlc tests | Test only |
@@ -23,6 +24,6 @@ go mod edit -require=github.com/goforj/orm/plugins/otel@v0.0.0 \
 Run `make vet test-race check-generated`, `make test-postgres test-mysql`, `make security`, `./scripts/test-native-app` and `./scripts/test-native-modules`.
 The module test uses a temporary file proxy and an empty module cache. It installs `ormgen`, generates a SQLite application and runs its tests without local replacements. The application loads nested relationships across pages and shares a transaction with sqlc. Separate consumers check the dependencies of the core, GORM adapter and each plugin. The local `v0.0.0` archives exist only for this test.
 
-For a release, run `./scripts/check-module-release . "$version"` first. It checks the module and prints a candidate tag without publishing. After the core is independently available, update the root requirement in each plugin and the local integration and comparison modules. Preserve the relative replacements. Run the preflight separately for each plugin. The checker rejects test-only modules and placeholder core versions, then tests each plugin in a disposable copy against its published dependency. Check `cmd/ormgen` and `gorm` independently. Pin the published GORM compatibility version in the benchmarks module.
+For a release, run `./scripts/check-module-release . "$version"` first. It checks the module and prints a candidate tag without publishing. After the core is independently available, update the root requirement in each plugin and the local integration and comparison modules. Preserve the relative replacements. Run the preflight separately for each plugin. The checker rejects test-only modules and placeholder core versions, then tests each plugin in a disposable copy against its published dependency. Check `cmd/ormgen` and `gorm` independently. Pin the published GORM compatibility and bridge versions in the benchmarks module.
 
 After an authorized release, verify each exact module version with `GOWORK=off go list -m -json "$module@$version"` outside the checkout and install it in a clean consumer. Verify the resolved module path, version and absence of replacements. Do not infer nested module availability from a root release.

@@ -6,7 +6,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 root = Path(__file__).resolve().parents[1]
 proxy = Path(sys.argv[1])
-for suffix in ("", "cmd/ormgen", "gorm", "plugins/dberrors", "plugins/otel", "plugins/prometheus"):
+for suffix in ("", "cmd/ormgen", "gorm", "plugins/dberrors", "plugins/gormbridge", "plugins/otel", "plugins/prometheus"):
     directory = root / suffix
     module = "github.com/goforj/orm" + ("/" + suffix if suffix else "")
     manifest = (directory / "go.mod").read_text()

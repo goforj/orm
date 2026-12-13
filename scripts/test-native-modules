@@ -14,7 +14,7 @@ go version -m "$tmp/bin/ormgen" > "$tmp/binary"
 if grep "gorm.io/" "$tmp/binary"; then exit 1; fi
 awk '$1=="mod" && $2=="github.com/goforj/orm/cmd/ormgen" && $3=="v0.0.0" {found=1} END {exit !found}' "$tmp/binary"
 "$root/scripts/test-native-app" "$tmp/bin/ormgen" v0.0.0
-for component in native gorm plugins/dberrors plugins/otel plugins/prometheus; do
+for component in native gorm plugins/dberrors plugins/gormbridge plugins/otel plugins/prometheus; do
     dir="$tmp/${component##*/}"
     mkdir "$dir"
     cd "$dir"
@@ -40,7 +40,12 @@ for component in native gorm plugins/dberrors plugins/otel plugins/prometheus; d
         expected=$(go -C "$root/$component" list -m -f '{{.Version}}' "$base")
     fi
     test "$(go list -m -f '{{.Version}}:{{if .Replace}}local{{end}}' "$base")" = "$expected:"
-    if grep -E '^(gorm.io/|github.com/goforj/orm/gorm$|github.com/jackc/pgx|modernc.org/sqlite)' modules || {
+    if [ "$component" = plugins/gormbridge ]; then
+        grep -q '^gorm.io/gorm$' modules
+    elif grep '^gorm.io/gorm$' modules; then
+        exit 1
+    fi
+    if grep -E '^(gorm.io/driver/|github.com/goforj/orm/gorm$|github.com/jackc/pgx|modernc.org/sqlite)' modules || {
         [ "$component" != plugins/dberrors ] && grep -q '^github.com/go-sql-driver/' modules
     }; then
         echo 'unexpected database dependency' >&2

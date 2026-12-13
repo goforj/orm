@@ -31,6 +31,30 @@ return tx.Commit()
 
 The [integration test](integration/sqlc_test.go) checks both directions, tenant isolation, commit and rollback. The [report SQL](integration/sqlc/reports.sql) contains its own tenant and deletion predicates. An ORM policy cannot rewrite statements sent by another client. The caller must open the borrowed transaction on the intended writer and shard. This example uses [sqlc WithTx](https://docs.sqlc.dev/en/latest/howto/transactions.html) and does not require a sqlc runtime dependency. To regenerate the fixture, run `sqlc generate` with sqlc v1.31.1 from `integration/sqlc`. The pgx-native sqlc target expects a different transaction type.
 
+## Migrate one GORM operation
+
+Import `github.com/goforj/orm/plugins/gormbridge` in the application that still calls GORM. The bridge uses the application's driver. The root ORM module has no GORM dependency.
+
+Keep the transaction in the existing service. Pass the transaction to `Borrow` before adding query conditions. Both writes below roll back if either fails.
+
+```go
+return legacy.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+    db, err := gormbridge.Borrow(tx)
+    if err != nil {
+        return err
+    }
+    monitors := dashboard.Monitor{}.Query(db)
+    if _, err := monitors.WhereID(id).UpdateColumn(ctx, "enabled", false); err != nil {
+        return err
+    }
+    return tx.Exec("DELETE FROM checks WHERE monitor_id = ?", id).Error
+})
+```
+
+The [transaction tests](benchmarks/bridge_test.go) cover ordinary and prepared sessions. GORM retains ownership of the pool and transaction. Pass the request context to each native operation.
+
+Only the connection transfers. Apply tenant predicates, scopes and callbacks explicitly on the native side. The bridge rejects built filters, dry runs and unsupported connection wrappers. It cannot detect deferred GORM scopes. For a native policy or resolver, configure `orm.Open` directly and share a caller-owned SQL transaction with `BindTx`.
+
 ## Own the transaction in GoForj
 
 Use the callback session for every operation that belongs to the transaction. `ForUpdate` requires an existing PostgreSQL or MySQL transaction. A transaction created internally for a hook would release the lock before the caller could use it. The query rejects that case before running hooks. On a server database this example locks a row, updates it, and releases prepared statements before commit.
