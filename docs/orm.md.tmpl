@@ -10,7 +10,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License MIT"></a>
   <a href="https://github.com/goforj/orm/actions/workflows/ci.yml"><img src="https://github.com/goforj/orm/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/goforj/orm/actions/workflows/security.yml"><img src="https://github.com/goforj/orm/actions/workflows/security.yml/badge.svg" alt="Security"></a>
-  <a href="https://go.dev"><img src="https://img.shields.io/badge/core-1.25%2B-blue?logo=go" alt="Core requires Go 1.25 or newer"></a>
+  <a href="https://go.dev"><img src="https://img.shields.io/badge/core-1.27%2B-blue?logo=go" alt="Core requires Go 1.27 or newer"></a>
 </p>
 
 <p align="center">
@@ -25,6 +25,8 @@
 
 ## Quick start
 
+**These examples use the unreleased checkout and Go 1.27.** For the published API, see [v0.1.0](https://github.com/goforj/orm/tree/v0.1.0). Go 1.27 lets a query infer its report type without a generated method for every result.
+
 Load up to 50 enabled monitors in descending ID order, along with their check histories. The query returns a `[]dashboard.Monitor`. Each monitor carries its checks in a Go slice.
 
 With an open SQLite pool and a request context, use the [dashboard models](dashboard) to build the query.
@@ -35,7 +37,7 @@ With an open SQLite pool and a request context, use the [dashboard models](dashb
 
 For a nonempty page, the ORM runs **two queries**. The first selects the monitors. The second fetches checks for all their IDs. The limit applies to monitors, so a monitor with 100 checks still occupies one place on the page. Reading `monitor.Checks` makes no database calls.
 
-Run the [complete example](integration/examples/quickstart/main.go) from the repository root with Go 1.26 or newer. It creates an in-memory [SQLite](https://github.com/goforj/sqlite) database, records a check, then loads the notes below.
+Run the [complete example](integration/examples/quickstart/main.go) from the repository root with Go 1.27 or newer. It creates an in-memory [SQLite](https://github.com/goforj/sqlite) database, records a check, then loads the notes below.
 
 ```sh
 go -C integration run ./examples/quickstart
@@ -70,16 +72,17 @@ This example runs four queries, one each for monitors, checks, check notes, and 
 
 ## Generate a model package
 
-The install commands below select the published v0.1.0 release. The [query cookbook](#query-cookbook) tracks this checkout, including typed columns, grouped reports, and selected updates added after v0.1.0. Run those examples from the repository with its matching generator.
+The native runtime uses only the standard library. Keep your existing `database/sql` pool and driver. Use the same checkout for the generator and the runtime so the generated bindings match the available selectors.
 
-The core uses only the Go standard library and supports Go 1.25. Keep your existing `database/sql` pool and driver. The generator requires Go 1.26 or newer.
-
-Run these commands from your app module to add the runtime and install the CLI. If you used the preview imports, follow the [migration guide](GUIDE.md#existing-applications).
+From your app module, set `repo` to the path of this checkout and run the following commands. For an older app, see the [migration guide](GUIDE.md#existing-applications).
 
 ```sh
-go get goforj.dev/orm@v0.1.0
-go install goforj.dev/orm/cmd/ormgen@v0.1.0
+repo=/path/to/orm
+go mod edit -require=goforj.dev/orm@v0.0.0 -replace="goforj.dev/orm=$repo"
+go -C "$repo/cmd/ormgen" install .
 ```
+
+For the published version, follow the [v0.1.0 instructions](https://github.com/goforj/orm/tree/v0.1.0#generate-a-model-package). Remove the local replacement before switching to a published version.
 
 ### Start with your tables
 
@@ -110,6 +113,8 @@ In `internal/uptime/check.go`, use the same note fields with the owner kind `"ch
 
 ### Preview and apply the changes
 
+Add `//orm:columns` directly above the `Monitor` and `Check` struct declarations to generate the selectors used below.
+
 Run these commands from the app's module root. Review the diff before you apply it.
 
 ```sh
@@ -137,17 +142,7 @@ The quick start inserts the monitor before it reads the page. With the same `db`
 {{insert}}
 ```
 
-Each check adds a history row and changes the monitor's last status. This walkthrough uses the v0.1.0 update type. With the typed selectors in this checkout, you can instead [select fields on a regular model](#update-selected-fields). Add this [update type](dashboard/monitor.go) to `internal/uptime/monitor.go` to change only the status column. An empty string clears the status. Other fields keep their values.
-
-```go
-{{change}}
-```
-
-Run sync again after you add the type. The generator writes the `Assignments` method that `UpdateOne` needs.
-
-```sh
-ormgen sync -dir internal/uptime
-```
+Each check adds a history row and changes only the monitor's last status. Use the generated `LastStatus` selector to assign the new value directly. An empty string clears the status.
 
 Add [RecordCheck](dashboard/check.go) to `internal/uptime/check.go` and import `context`. The function uses `tx` for both writes. If the monitor is missing, `UpdateOne` returns `sql.ErrNoRows` and the transaction rolls back the new check.
 
@@ -331,13 +326,13 @@ Keep unmatched parents with a left join. A nil child ID distinguishes an absent 
 
 ### Select fields and values
 
-Pass a pointer to a slice of structs to `Scan`. The database returns only the columns that match exported fields. For example, a card with `ID` and `Name` reads two columns.
+Choose the result type with `Report[Card]()`. The exported fields determine which columns the database reads. This query returns a `[]Card` containing just the IDs and names.
 
 ```go
 {{project}}
 ```
 
-`Scan` replaces the slice after the query and callbacks succeed. A successful empty query gives you an empty slice. On error the previous contents stay intact. Use `All` for full models and eager loads.
+For one card, call `active.Report[Card]().First(ctx)`. An empty result returns `sql.ErrNoRows` from `First` and an empty slice from `All`. A scan or callback error discards partial results. Use `active.All(ctx)` for full models and eager loads.
 
 Rename a result, transform a column, and supply a fallback for SQL NULL. Use addresses from one result variable.
 
@@ -383,7 +378,7 @@ Count failed checks without loading any checks. The `down` filter changes which 
 {{countpath}}
 ```
 
-To count two subsets of the same relationship, give each count its own field. `Report(&h)` identifies the fields. `Scan` writes the results into `health` and leaves `h` alone.
+To count two subsets of the same relationship, give each count its own field. `Report(&h)` infers the row type from `h`. The field addresses select the aliases. `All` returns a `[]Health` and leaves `h` untouched.
 
 ```go
 {{parent}}
@@ -419,13 +414,13 @@ Use a report for several measures or a different sort. `GroupBy` checks that the
 
 Use the same result variable throughout. The [aggregate tests](integration/group_test.go) also exercise sums, averages, nullable results, empty inputs, and grouped pagination.
 
-Get the largest matching check ID for each monitor. A monitor without failures has a nil `ChecksMax`. The same pattern works for `WithMin`, `WithSum` and `WithAvg`. Use a nullable field for each result.
+Get the largest matching check ID for each monitor. A monitor without failures has a nil `ChecksMax`. The same pattern works for `WithMin`, `WithSum` and `WithAvg`. Use a pointer to the child field type for sums and extrema, and `*float64` for averages. Sums and averages accept only numeric columns.
 
 ```go
 {{relatedagg}}
 ```
 
-The generated path supplies the field name. If your bindings predate this feature, run `ormgen sync -native` with the matching generator, or use an explicit alias such as `Report(&h).WithCount(down, &h.Failures)`. The query checks the child column against the relationship mapping before execution.
+The generated path supplies the field name. If your bindings predate this feature, run `ormgen sync -native` with the matching generator, or use an explicit alias such as `Report(&h).WithCount(down, &h.Failures)`. The compiler checks that the child selector belongs to the path’s child type. The query checks the mapping and inferred output field before reading rows.
 
 ### Insert rows and children
 
@@ -517,7 +512,7 @@ On a model without a soft-delete column, a filtered delete removes matching rows
 
 These examples use the [catalog schema](integration/catalog/schema.sql). The session applies [tenant policy](integration/catalog_test.go) for tenant 1. The database supplies a default version of 1.
 
-Ask the database to supply a default and return the stored value. Use `InsertWithDefaults` when you only need the generated identity.
+Ask the database to supply a default and return the stored value. Use `accounts.Defaults(a.Version).Insert(ctx, &account)` when you only need the generated identity.
 
 ```go
 {{defaults}}
@@ -733,7 +728,7 @@ Run `make bench` in the checkout for a local browser report. The [benchmark guid
 
 ## Development
 
-Run the example and repository checks from the checkout with Go 1.26 or newer.
+Run the example and repository checks from the checkout with Go 1.27 or newer.
 
 ```sh
 make example

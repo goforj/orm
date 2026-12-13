@@ -13,14 +13,14 @@ type Group[T any] struct {
 
 // Groups counts visible rows by one or more model columns.
 type Groups[T any] struct {
-	report     Report[T]
+	report     Report[T, T]
 	keys       []string
 	descending bool
 }
 
 // GroupBy groups matching rows before applying group filters and pagination.
 func (q Query[T]) GroupBy(first column[T], more ...column[T]) Groups[T] {
-	return Groups[T]{report: Report[T]{source: q.groupSource()}, keys: q.columnNames(first, more)}
+	return Groups[T]{report: Report[T, T]{source: q.groupSource()}, keys: q.columnNames(first, more)}
 }
 
 // GroupBy counts duplicate entries even when the model has no identity.
@@ -30,7 +30,7 @@ func (a AppendQuery[T]) GroupBy(first column[T], more ...column[T]) Groups[T] {
 
 // HavingAtLeast excludes groups with fewer than n matching rows.
 func (g Groups[T]) HavingAtLeast(n int64) Groups[T] {
-	g.report = g.report.Having(comparison{field: 0, op: ">=", value: n})
+	g.report = g.report.addHaving(comparison{field: 0, op: ">=", value: n})
 	return g
 }
 
@@ -69,13 +69,25 @@ func (g Groups[T]) Count(ctx context.Context) ([]Group[T], error) {
 		g.report.order = append(g.report.order, reportOrder{field: i + 1})
 	}
 	fields := make([]any, len(q.model.Columns))
-	var out []Group[T]
+	return readGroups(ctx, g.report, g.plan, func(row *Group[T], p groupPlan, dest []any) {
+		q.model.Bind(&row.Key, fields)
+		dest[0] = &row.Count
+		for i, pos := range p.indexes {
+			dest[i+1] = fields[pos]
+		}
+	})
+}
+
+// readGroups shares cursor and callback handling across model counts and custom reports.
+func readGroups[T, S, R any](ctx context.Context, g Report[T, S], plan func(DB) (groupPlan, error), bind func(*R, groupPlan, []any)) ([]R, error) {
+	q := g.source
+	var out []R
 	err := q.db.run(ctx, q.model.Name, "aggregate", false, false, func(ctx context.Context, d DB, e *Event) error {
-		p, err := g.plan(d)
+		p, err := plan(d)
 		if err != nil {
 			return err
 		}
-		text, args, err := g.report.statement(ctx, d, p)
+		text, args, err := g.statement(ctx, d, p)
 		if err != nil {
 			return err
 		}
@@ -84,22 +96,21 @@ func (g Groups[T]) Count(ctx context.Context) ([]Group[T], error) {
 			return err
 		}
 		defer rows.Close()
-		out = make([]Group[T], 0, min(256, max(0, q.limit)))
+		out = make([]R, 0, max(q.hint, min(256, q.limit)))
 		dest := make([]any, len(p.expressions))
 		for rows.Next() {
-			out = append(out, Group[T]{})
-			row := &out[len(out)-1]
-			q.model.Bind(&row.Key, fields)
-			dest[0] = &row.Count
-			for i, pos := range p.indexes {
-				dest[i+1] = fields[pos]
-			}
+			var zero R
+			out = append(out, zero)
+			bind(&out[len(out)-1], p, dest)
 			if err := rows.Scan(dest...); err != nil {
 				return err
 			}
 		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
 		e.Rows = int64(len(out))
-		return rows.Err()
+		return afterFind(ctx, d, e, out)
 	})
 	if err != nil {
 		return nil, err

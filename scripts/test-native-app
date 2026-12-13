@@ -17,7 +17,7 @@ cd "$tmp"
 mkdir app
 cd app
 go mod init example.com/app
-go mod edit -go=1.26.0 -require=goforj.dev/orm@"${2:-v0.0.0}"
+go mod edit -go=1.27.0 -require=goforj.dev/orm@"${2:-v0.0.0}"
 if [ "$#" -eq 0 ]; then go mod edit -replace="goforj.dev/orm=$root"; fi
 go mod edit -require="goforj.dev/sqlite@$sqlite_version"
 export ORM_DATABASE="$tmp/app.sqlite"

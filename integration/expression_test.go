@@ -95,21 +95,74 @@ func TestComputedFields(t *testing.T) {
 			}
 			priority := m.OwnerID.Coalesce(m.ID)
 			var r, other item
-			rows, err := orm.ProjectWith[item](ctx, q.Filter(priority.Gt(1)).Sort(priority.Asc(), m.ID.Desc()),
-				m.Name.Trim().Lower().SelectAs(&r, &r.Label), m.OwnerID.OrDefault(42, &r, &r.Owner), priority.SelectAs(&r, &r.Priority))
+			rows, err := q.Filter(priority.Gt(1)).Sort(priority.Asc(), m.ID.Desc()).Report(&r).
+				Field(m.Name.Trim().Lower(), &r.Label).OrDefault(m.OwnerID, 42, &r.Owner).Field(priority, &r.Priority).All(ctx)
 			if err != nil || len(rows) != 2 || rows[0] != (item{"b", 42, 2}) || rows[1] != (item{"a", 7, 7}) {
 				t.Fatal(rows, err)
 			}
-			for _, target := range []any{nil, (*item)(nil), r, &other, &r.Label} {
-				if _, err := orm.ProjectWith[item](ctx, q, m.Name.SelectAs(target, &r.Label)); err == nil {
-					t.Fatalf("accepted invalid destination %T", target)
-				}
+			if _, err := q.Report(&r).Field(m.Name, &other.Label).All(ctx); err == nil {
+				t.Fatal("accepted foreign destination")
 			}
 			for _, expr := range []string{"COALESCE(owner_id,unknown)", "COALESCE(owner_id,0)", "COALESCE(id,name,owner_id)", "COALESCE(id,?)", "COALESCE(id,)", "COALESCE(id,owner_id))", "COALESCE(id,owner_id);DELETE"} {
 				if _, err := q.OrderBy(expr).All(ctx); err == nil {
 					t.Fatal(expr)
 				}
 			}
+		})
+	}
+}
+
+// TestExpressionReads checks computed values and nullable extrema without relying on driver conversions.
+func TestExpressionReads(t *testing.T) {
+	for _, dialect := range []orm.Dialect{orm.SQLite, orm.Postgres, orm.MySQL} {
+		t.Run(string(dialect), func(t *testing.T) {
+			ctx := t.Context()
+			pool := poolFor(t, dialect)
+			if _, err := pool.Exec("INSERT INTO monitors(id,name,enabled,owner_id) VALUES(1,' API ',true,7),(2,'Web',true,NULL),(3,'api',false,NULL)"); err != nil {
+				t.Fatal(err)
+			}
+			db := orm.Open(pool, orm.Config{Dialect: dialect})
+			q := dashboard.Monitor{}.Query(db)
+			m := dashboard.Monitor{}.Columns()
+			normalized := m.Name.Trim().Lower()
+			if values, err := normalized.From(q.Sort(m.ID.Asc())).All(ctx); err != nil || len(values) != 3 || values[0] != "api" || values[1] != "web" {
+				t.Fatal(values, err)
+			}
+			if first, err := normalized.From(q.WhereID(1)).First(ctx); err != nil || first != "api" {
+				t.Fatal(first, err)
+			}
+			if values, err := normalized.From(q.Sort(normalized.Asc())).Distinct(ctx); err != nil || len(values) != 2 || values[0] != "api" {
+				t.Fatal(values, err)
+			}
+			if _, err := normalized.From(q.Sort(m.ID.Asc())).Distinct(ctx); err == nil {
+				t.Fatal("distinct ordered by an unrelated key")
+			}
+			if _, err := normalized.From(q.WithChecks()).All(ctx); err == nil {
+				t.Fatal("scalar read with eager loads")
+			}
+			if value, err := normalized.From(q).Min(ctx); err != nil || value == nil || *value != "api" {
+				t.Fatal(value, err)
+			}
+			if maxOwner, err := m.OwnerID.From(q).Max(ctx); err != nil || maxOwner == nil || *maxOwner != 7 {
+				t.Fatal(maxOwner, err)
+			}
+			for _, source := range []dashboard.MonitorQuery{q.WhereID(99), q.WhereID(2)} {
+				if minOwner, err := m.OwnerID.From(source).Min(ctx); err != nil || minOwner != nil {
+					t.Fatal(minOwner, err)
+				}
+			}
+			if owner, err := m.OwnerID.Coalesce(m.ID).From(q.WhereID(2)).First(ctx); err != nil || owner != 2 {
+				t.Fatal(owner, err)
+			}
+			if _, err := pool.Exec("INSERT INTO checks(id,monitor_id,status) VALUES(1,1,'API')"); err != nil {
+				t.Fatal(err)
+			}
+			c := dashboard.Check{}.Columns()
+			statuses := c.Status.Lower().From(dashboard.Check{}.Query(db))
+			if count, err := q.Filter(normalized.InQuery(statuses)).Count(ctx); err != nil || count != 2 {
+				t.Fatal(count, err)
+			}
+
 		})
 	}
 }

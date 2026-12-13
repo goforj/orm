@@ -69,9 +69,8 @@ func TestScanReport(t *testing.T) {
 				ChecksCount                     int64
 				ChecksExists                    bool
 			}
-			var rows []summary
-			base := q.WithCount(down).WithExists(down)
-			err := base.WithSum(down, c.ID).WithMin(down, c.ID).WithMax(down, c.ID).WithAvg(down, c.ID).Scan(ctx, &rows)
+			base := q.Report[summary]().WithCount(down).WithExists(down)
+			rows, err := base.WithSum(down, c.ID).WithMin(down, c.ID).WithMax(down, c.ID).WithAvg(down, c.ID).All(ctx)
 			one, three, four, mean := int64(1), int64(3), int64(4), float64(2)
 			want := []summary{{&four, &one, &three, &mean, "first", 2, true}, {Name: "second"}}
 			if err != nil || reads != 1 || !reflect.DeepEqual(rows, want) {
@@ -82,8 +81,7 @@ func TestScanReport(t *testing.T) {
 				ChecksCount int64
 			}
 			var sampleLabel label
-			var labels []label
-			err = q.WithCount(down).Scan(ctx, &labels, m.Name.Upper().SelectAs(&sampleLabel, &sampleLabel.Title))
+			labels, err := q.Report(&sampleLabel).WithCount(down).Field(m.Name.Upper(), &sampleLabel.Title).All(ctx)
 			if err != nil || !reflect.DeepEqual(labels, []label{{"FIRST", 2}, {"SECOND", 0}}) {
 				t.Fatal(labels, err)
 			}
@@ -91,8 +89,7 @@ func TestScanReport(t *testing.T) {
 				ChecksExists bool
 				ChecksCount  int64
 			}
-			var short []counts
-			if err := base.Scan(ctx, &short); err != nil || !reflect.DeepEqual(short, []counts{{true, 2}, {}}) {
+			if short, err := q.Report[counts]().WithCount(down).WithExists(down).All(ctx); err != nil || !reflect.DeepEqual(short, []counts{{true, 2}, {}}) {
 				t.Fatal(short, err)
 			}
 			type result struct {
@@ -100,8 +97,7 @@ func TestScanReport(t *testing.T) {
 				Last        *int64
 			}
 			var sample result
-			var aliases []result
-			err = q.Report(&sample).WithExists(down, &sample.HasFailures).WithMax(down, orm.As(c.ID, &sample.Last)).Scan(ctx, &aliases)
+			aliases, err := q.Report(&sample).WithExists(down, &sample.HasFailures).WithMax(down, c.ID, &sample.Last).All(ctx)
 			if err != nil || !reflect.DeepEqual(aliases, []result{{true, &three}, {}}) || sample != (result{}) {
 				t.Fatal(aliases, err, sample)
 			}
@@ -109,7 +105,7 @@ func TestScanReport(t *testing.T) {
 	}
 }
 
-// TestScanErrors ensures invalid bindings cannot silently change a query or replace caller data.
+// TestScanErrors ensures invalid bindings fail before execution.
 func TestScanErrors(t *testing.T) {
 	ctx := t.Context()
 	db := orm.Open(poolFor(t, orm.SQLite), orm.Config{Dialect: orm.SQLite})
@@ -123,25 +119,19 @@ func TestScanErrors(t *testing.T) {
 	var r, other row
 	base := q.Report(&r)
 	count := base.Count(&r.Total)
-	rows := []row{{"original", 42}}
-	for i, dest := range []any{nil, rows, (*[]row)(nil), &r, new([]int64), new([]*row), new([]struct{}), new([]struct{ Missing int })} {
-		if err := q.Scan(ctx, dest); err == nil {
-			t.Fatalf("accepted destination %d", i)
-		}
-	}
-	for i, report := range []orm.Report[dashboard.Monitor]{
-		{}, q.Report(nil), q.Report(&r.Name), q.Report((*row)(nil)), q.Report(new(struct{ Name string })),
+	for i, report := range []orm.Report[dashboard.Monitor, row]{
+		{}, q.Report(&r, &other), q.Report((*row)(nil)),
 		base.WithCount(path, &other.Total), base.WithCount(path, nil), base.WithCount(path, &r.Total, &r.Total),
-		base.WithCount(nil, &r.Total), base.WithCount(orm.Path[dashboard.Monitor, dashboard.Check]{}, &r.Total),
-		base.WithCount(path, &r.Total).WithCount(path, &r.Total), q.WithCount(path.Named("")),
-		base.WithSum(path, nil), base.WithMin(path, m.ID), base.WithAvg(path, orm.Column[dashboard.Check, int64]{}),
-		base.WithMax(path, (*orm.Column[dashboard.Check, int64])(nil)), base.WithMax(path, c.ID.As(&other.Total)),
+		base.WithCount(orm.Path[dashboard.Monitor, dashboard.Check]{}, &r.Total),
+		base.WithCount(path, &r.Total).WithCount(path, &r.Total), base.WithCount(path.Named("")),
+		base.WithSum[dashboard.Check, int64](path, nil), base.WithAvg(path, orm.Column[dashboard.Check, int64]{}),
+		base.WithMax(path, (*orm.Column[dashboard.Check, int64])(nil)), base.WithMax(path, c.ID, new(*int64)),
 		count.GroupBy(nil), count.GroupBy(m.ID), count.GroupBy(m.Name, m.ID), count.GroupBy(m.Name, m.Name),
 		count.GroupBy(m.Name).GroupBy(m.Name), base.GroupBy(m.Name), count.WithCount(path),
 		q.WithChecks().Report(&r).WithCount(path, &r.Total), q.Limit(1).Report(&r).Count(&r.Total),
 		q.Limit(-1).Report(&r).WithCount(path, &r.Total), base.WithCount(path.Limit(1), &r.Total),
 	} {
-		if err := report.Scan(ctx, &rows); err == nil || !reflect.DeepEqual(rows, []row{{"original", 42}}) {
+		if rows, err := report.All(ctx); err == nil || rows != nil {
 			t.Fatalf("case %d got %v %v", i, rows, err)
 		}
 	}
@@ -160,7 +150,7 @@ func (r *vetoRow) AfterFind(context.Context, orm.DB) error {
 	return nil
 }
 
-// TestScanAtomic verifies that late conversion and hook failures preserve the previous slice.
+// TestScanAtomic verifies that late conversion and hook failures discard all results.
 func TestScanAtomic(t *testing.T) {
 	ctx := t.Context()
 	pool := poolFor(t, orm.SQLite)
@@ -171,19 +161,70 @@ func TestScanAtomic(t *testing.T) {
 	m := dashboard.Monitor{}.Columns()
 	q := dashboard.Monitor{}.Query(db).Sort(m.ID.Asc())
 	type row struct{ Name int }
-	type results []row
-	rows := results{{42}}
-	if err := q.Scan(ctx, &rows); err == nil || !reflect.DeepEqual(rows, results{{42}}) {
+	if rows, err := q.Report[row]().All(ctx); err == nil || rows != nil {
 		t.Fatal(rows, err)
 	}
-	original := []vetoRow{{42}}
-	if err := q.Scan(ctx, &original); !errors.Is(err, errVeto) || !reflect.DeepEqual(original, []vetoRow{{42}}) {
-		t.Fatal(original, err)
-	}
-	if err := q.Limit(1).Scan(ctx, &rows); err != nil || !reflect.DeepEqual(rows, results{{1}}) {
+	if rows, err := q.Report[vetoRow]().All(ctx); !errors.Is(err, errVeto) || rows != nil {
 		t.Fatal(rows, err)
 	}
-	if err := q.Limit(0).Scan(ctx, &rows); err != nil || rows == nil || len(rows) != 0 {
+	if first, err := q.Report[row]().First(ctx); err != nil || first.Name != 1 {
+		t.Fatal(first, err)
+	}
+	if rows, err := q.Limit(0).Report[row]().All(ctx); err != nil || rows == nil || len(rows) != 0 {
 		t.Fatal(rows, err)
+	}
+	if _, err := q.Limit(0).Report[row]().First(ctx); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal(err)
+	}
+}
+
+// TestReportBinding checks inferred types before the driver can coerce numbers into text.
+func TestReportBinding(t *testing.T) {
+	ctx := t.Context()
+	pool := poolFor(t, orm.SQLite)
+	if _, err := pool.Exec("INSERT INTO monitors(id,name,enabled,last_status) VALUES(1,'API',true,'up'); INSERT INTO checks(id,monitor_id,status) VALUES(3,1,'down')"); err != nil {
+		t.Fatal(err)
+	}
+	q := dashboard.Monitor{}.Query(orm.Open(pool, orm.Config{Dialect: orm.SQLite}))
+	m, c := dashboard.Monitor{}.Columns(), dashboard.Check{}.Columns()
+	path := dashboard.Monitor{}.WithChecks()
+	type bad struct{ ChecksMax string }
+	if rows, err := q.Report[bad]().WithMax(path, c.ID).All(ctx); err == nil || rows != nil {
+		t.Fatal(rows, err)
+	}
+	type scanned struct{ ChecksMax sql.NullInt64 }
+	if got, err := q.Report[scanned]().WithMax(path, c.ID).First(ctx); err != nil || !got.ChecksMax.Valid || got.ChecksMax.Int64 != 3 {
+		t.Fatal(got, err)
+	}
+	type wrong struct{ ID string }
+	if _, err := q.Report[wrong]().Max(m.ID).All(ctx); err == nil {
+		t.Fatal("accepted text maximum for an integer column")
+	}
+	var r struct {
+		Name    string
+		OwnerID int64
+	}
+	base := q.Report(&r)
+	row, err := base.Field(m.Name.Lower(), &r.Name).OrDefault(m.OwnerID, 42, &r.OwnerID).First(ctx)
+	if err != nil || row.Name != "api" || row.OwnerID != 42 {
+		t.Fatal(row, err)
+	}
+	if _, err := base.Field(m.Name, &r.Name).Field(m.Name.Lower(), &r.Name).All(ctx); err == nil {
+		t.Fatal("accepted duplicate target")
+	}
+	if _, err := base.Field[string](nil, &r.Name).All(ctx); err == nil {
+		t.Fatal("accepted missing expression")
+	}
+	if _, err := base.OrDefault[int64](nil, 0, &r.OwnerID).All(ctx); err == nil {
+		t.Fatal("accepted missing fallback column")
+	}
+	if _, err := base.Max(m.ID, &r.OwnerID, &r.OwnerID).All(ctx); err == nil {
+		t.Fatal("accepted multiple aliases")
+	}
+	if _, err := q.Report[struct{}]().First(ctx); err == nil || errors.Is(err, sql.ErrNoRows) {
+		t.Fatal(err)
+	}
+	if got, err := q.Report[struct{ ID int64 }]().Max(m.ID).First(ctx); err != nil || got.ID != 1 {
+		t.Fatal(got, err)
 	}
 }

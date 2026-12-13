@@ -91,3 +91,24 @@ func (q Query[T]) columnNames(first column[T], more []column[T]) []string {
 	}
 	return names
 }
+
+// number limits arithmetic to primitive numeric fields and their named Go types.
+type number interface {
+	~int | ~int8 | ~int16 | ~int32 | ~int64 | ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64 | ~uintptr | ~float32 | ~float64
+}
+
+// NumberColumn exposes arithmetic only on generated numeric fields.
+type NumberColumn[T any, V number] struct{ Column[T, V] }
+
+// BindNumberColumn keeps arithmetic tied to the scanner's field ordinal.
+func BindNumberColumn[T any, V number](model *Model[T], position int) NumberColumn[T, V] {
+	return NumberColumn[T, V]{BindColumn[T, V](model, position)}
+}
+
+// NullableNumberColumn preserves NULL in reads and arithmetic.
+type NullableNumberColumn[T any, V number] struct{ NullableColumn[T, V] }
+
+// BindNullableNumberColumn retains the non-null type for sums and extrema.
+func BindNullableNumberColumn[T any, V number](model *Model[T], position int) NullableNumberColumn[T, V] {
+	return NullableNumberColumn[T, V]{BindNullableColumn[T, V](model, position)}
+}

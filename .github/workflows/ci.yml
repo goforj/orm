@@ -7,24 +7,24 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        go: ['1.25.x', '1.26.x', stable]
+        go: ['1.26.x', '1.27.x', stable]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: ${{ matrix.go }}
           cache-dependency-path: "**/go.sum"
-      - name: Test modules that support Go 1.25
-        if: matrix.go == '1.25.x'
+      - name: Test the standalone generator and GORM adapter
+        if: matrix.go == '1.26.x'
         env:
           GOTOOLCHAIN: local
         run: |
-          for module in . plugins/dberrors plugins/gormbridge plugins/prometheus; do
-            go -C "$module" vet ./...
-            go -C "$module" test -race ./...
-          done
+          go -C cmd/ormgen vet ./...
+          go -C cmd/ormgen build -o "$RUNNER_TEMP/ormgen" .
+          go -C gorm vet ./...
+          go -C gorm test -race ./...
       - name: Test all modules and clean consumers
-        if: matrix.go != '1.25.x'
+        if: matrix.go != '1.26.x'
         env:
           GOTOOLCHAIN: local
         run: |

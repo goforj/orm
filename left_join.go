@@ -9,8 +9,8 @@ import (
 
 // InnerJoinAs pairs projected rows on two keys with matching Go value types.
 // Each filtered source keeps its own visibility rules.
-func InnerJoinAs[A, B, L, R, V any](ctx context.Context, left querySource[L], local comparableColumn[L, V], right querySource[R], foreign comparableColumn[R, V]) ([]Joined[A, B], error) {
-	l, r := left.queryHandle(), right.queryHandle()
+func (left Query[L]) InnerJoinAs[A, B, R, V any](ctx context.Context, local comparableColumn[L, V], right querySource[R], foreign comparableColumn[R, V]) ([]Joined[A, B], error) {
+	l, r := left, right.queryHandle()
 	return JoinAs[A, B](ctx, l, columnName(l.model, local), r, columnName(r.model, foreign))
 }
 
@@ -23,8 +23,8 @@ func InnerJoinAs[A, B, L, R, V any](ctx context.Context, left querySource[L], lo
 // sql.Scanner through its address. Scanner implementations must accept nil.
 // Include a non-null right key as a nullable field to distinguish a missing row
 // from a matching row whose selected values are all NULL. Result order is unspecified.
-func LeftJoinAs[A, B, L, R, V any](ctx context.Context, left querySource[L], local comparableColumn[L, V], right querySource[R], foreign comparableColumn[R, V]) ([]Joined[A, B], error) {
-	l, r := left.queryHandle(), right.queryHandle()
+func (left Query[L]) LeftJoinAs[A, B, R, V any](ctx context.Context, local comparableColumn[L, V], right querySource[R], foreign comparableColumn[R, V]) ([]Joined[A, B], error) {
+	l, r := left, right.queryHandle()
 	a, err := reportFields[A](l, nil)
 	if err != nil {
 		return nil, err

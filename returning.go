@@ -205,3 +205,21 @@ func requiredValue(target reflect.Type, value reflect.Value, bound driver.Value)
 	}
 	return reflect.Value{}, ErrScope
 }
+
+// DefaultInsert limits omitted fields to a single insert operation.
+type DefaultInsert[T any] struct{ source Query[T] }
+
+// Defaults asks the database to supply selected fields declared with defaults.
+func (q Query[T]) Defaults(first column[T], more ...column[T]) DefaultInsert[T] {
+	return DefaultInsert[T]{q.omitDefaults(q.columnNames(first, more))}
+}
+
+// InsertReturning reads the stored row after database defaults and triggers run.
+func (i DefaultInsert[T]) InsertReturning(ctx context.Context, row T) (T, error) {
+	return i.source.InsertReturning(ctx, row)
+}
+
+// Insert writes back the generated identity only after the insert succeeds.
+func (i DefaultInsert[T]) Insert(ctx context.Context, row *T) error {
+	return i.source.Insert(ctx, row)
+}

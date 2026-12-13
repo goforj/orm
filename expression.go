@@ -265,7 +265,7 @@ func orderTerms(text string) iter.Seq[string] {
 // COALESCE(column,?) accepts a single bound fallback value. Other expressions take no values.
 func (source *Model[T]) selectAs(expression, field string, values ...any) Calculation[T] {
 	args := cloneArgs(values)
-	return Calculation[T]{field: field, compile: func(_ context.Context, d DB, m *Model[T], preceding []any) (string, []any, error) {
+	return Calculation[T]{field: field, allowMapped: true, compile: func(_ context.Context, d DB, m *Model[T], preceding []any) (string, []any, error) {
 		if source == nil || source != m {
 			return "", nil, errColumn
 		}

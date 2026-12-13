@@ -136,8 +136,7 @@ func TestPivotReport(t *testing.T) {
 				page := a.Query(db).Where("id > ?", 0).OrderBy("id")
 				got, err := orm.ProjectWith[report](ctx, page, a.WithTags().Where("label = ?", "active").Count("Tags"))
 				var r report
-				var scanned []report
-				if scanErr := page.Report(&r).WithCount(a.WithTags().Where("label = ?", "active"), &r.Tags).Scan(ctx, &scanned); scanErr != nil || !reflect.DeepEqual(scanned, got) {
+				if scanned, scanErr := page.Report(&r).WithCount(a.WithTags().Where("label = ?", "active"), &r.Tags).All(ctx); scanErr != nil || !reflect.DeepEqual(scanned, got) {
 					t.Fatal(key, scanned, scanErr)
 				}
 				want := int64(0)

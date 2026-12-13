@@ -1,6 +1,6 @@
 module goforj.dev/orm/plugins/gormbridge
 
-go 1.25.0
+go 1.27.0
 
 require (
 	goforj.dev/orm v0.1.0

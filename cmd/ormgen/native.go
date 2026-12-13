@@ -105,11 +105,20 @@ func renderNative(pkg string, models []model) ([]byte, error) {
 
 // columnBinding chooses method sets from Go declarations without adding per-field methods.
 func (m *model) columnBinding(f field) (string, string) {
-	if elem, ok := strings.CutPrefix(f.Type, "*"); ok {
-		return "NullableColumn", elem
+	elem, nullable := strings.CutPrefix(f.Type, "*")
+	switch m.keyBase(elem) {
+	case "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr", "byte", "rune", "float32", "float64":
+		if nullable {
+			return "NullableNumberColumn", elem
+		}
+		return "NumberColumn", elem
+	case "string":
+		if !nullable {
+			return "TextColumn", elem
+		}
 	}
-	if m.keyBase(f.Type) == "string" {
-		return "TextColumn", f.Type
+	if nullable {
+		return "NullableColumn", elem
 	}
 	return "Column", f.Type
 }

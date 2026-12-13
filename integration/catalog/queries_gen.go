@@ -11,20 +11,20 @@ type AccountQuery struct {
 
 // ormAccountColumns names scalar fields in scan order.
 type ormAccountColumns struct {
-	ID        orm.Column[Account, int64]
-	TenantID  orm.Column[Account, int64]
+	ID        orm.NumberColumn[Account, int64]
+	TenantID  orm.NumberColumn[Account, int64]
 	Name      orm.TextColumn[Account, string]
-	Version   orm.Column[Account, int64]
+	Version   orm.NumberColumn[Account, int64]
 	DeletedAt orm.Column[Account, orm.DeletedAt]
 }
 
 // Columns returns typed selectors for Account without opening a session.
 func (Account) Columns() ormAccountColumns {
 	return ormAccountColumns{
-		ID:        orm.BindColumn[Account, int64](&ormMappingAccount, 0),
-		TenantID:  orm.BindColumn[Account, int64](&ormMappingAccount, 1),
+		ID:        orm.BindNumberColumn[Account, int64](&ormMappingAccount, 0),
+		TenantID:  orm.BindNumberColumn[Account, int64](&ormMappingAccount, 1),
 		Name:      orm.BindTextColumn[Account, string](&ormMappingAccount, 2),
-		Version:   orm.BindColumn[Account, int64](&ormMappingAccount, 3),
+		Version:   orm.BindNumberColumn[Account, int64](&ormMappingAccount, 3),
 		DeletedAt: orm.BindColumn[Account, orm.DeletedAt](&ormMappingAccount, 4),
 	}
 }
@@ -161,18 +161,18 @@ type ProfileQuery struct {
 
 // ormProfileColumns names scalar fields in scan order.
 type ormProfileColumns struct {
-	ID          orm.Column[Profile, int64]
-	AccountID   orm.NullableColumn[Profile, int64]
-	TenantID    orm.Column[Profile, int64]
+	ID          orm.NumberColumn[Profile, int64]
+	AccountID   orm.NullableNumberColumn[Profile, int64]
+	TenantID    orm.NumberColumn[Profile, int64]
 	Description orm.NullableColumn[Profile, string]
 }
 
 // Columns returns typed selectors for Profile without opening a session.
 func (Profile) Columns() ormProfileColumns {
 	return ormProfileColumns{
-		ID:          orm.BindColumn[Profile, int64](&ormMappingProfile, 0),
-		AccountID:   orm.BindNullableColumn[Profile, int64](&ormMappingProfile, 1),
-		TenantID:    orm.BindColumn[Profile, int64](&ormMappingProfile, 2),
+		ID:          orm.BindNumberColumn[Profile, int64](&ormMappingProfile, 0),
+		AccountID:   orm.BindNullableNumberColumn[Profile, int64](&ormMappingProfile, 1),
+		TenantID:    orm.BindNumberColumn[Profile, int64](&ormMappingProfile, 2),
 		Description: orm.BindNullableColumn[Profile, string](&ormMappingProfile, 3),
 	}
 }
@@ -233,7 +233,7 @@ type TagQuery struct {
 // ormTagColumns names scalar fields in scan order.
 type ormTagColumns struct {
 	ID       orm.TextColumn[Tag, string]
-	TenantID orm.Column[Tag, int64]
+	TenantID orm.NumberColumn[Tag, int64]
 	Label    orm.TextColumn[Tag, string]
 }
 
@@ -241,7 +241,7 @@ type ormTagColumns struct {
 func (Tag) Columns() ormTagColumns {
 	return ormTagColumns{
 		ID:       orm.BindTextColumn[Tag, string](&ormMappingTag, 0),
-		TenantID: orm.BindColumn[Tag, int64](&ormMappingTag, 1),
+		TenantID: orm.BindNumberColumn[Tag, int64](&ormMappingTag, 1),
 		Label:    orm.BindTextColumn[Tag, string](&ormMappingTag, 2),
 	}
 }

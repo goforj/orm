@@ -302,14 +302,7 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 				}
 			}
 		}
-		if _, ok := any((*R)(nil)).(AfterFinder); ok {
-			for i := range result {
-				if err := any(&result[i]).(AfterFinder).AfterFind(ctx, d.callback(*e)); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
+		return afterFind(ctx, d, e, result)
 	})
 	if err != nil {
 		return nil, err
@@ -327,15 +320,19 @@ func (q Query[T]) First(ctx context.Context) (T, error) {
 	if q.limit != 0 {
 		q.limit = 1
 	}
-	rows, err := q.All(ctx)
-	if len(rows) == 0 {
-		var zero T
-		if err == nil {
-			err = sql.ErrNoRows
-		}
-		return zero, err
+	return firstRow(q.All(ctx))
+}
+
+// firstRow preserves execution errors and distinguishes an empty page from a zero value.
+func firstRow[R any](rows []R, err error) (R, error) {
+	if len(rows) > 0 {
+		return rows[0], err
 	}
-	return rows[0], err
+	var zero R
+	if err == nil {
+		err = sql.ErrNoRows
+	}
+	return zero, err
 }
 
 // ByID keeps all caller predicates on a key lookup.
@@ -404,4 +401,16 @@ func (q Query[T]) stableOrder() Query[T] {
 		}
 	}
 	return q
+}
+
+// afterFind publishes complete results to callbacks only after the cursor succeeds.
+func afterFind[R any](ctx context.Context, d DB, e *Event, result []R) error {
+	if _, ok := any((*R)(nil)).(AfterFinder); ok {
+		for i := range result {
+			if err := any(&result[i]).(AfterFinder).AfterFind(ctx, d.callback(*e)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

@@ -17,7 +17,7 @@ func BenchmarkFailureReport(b *testing.B) {
 		Failures int64
 	}
 	for _, d := range databaseDialects() {
-		for _, backend := range []string{"goforj", "native", "scan"} {
+		for _, backend := range []string{"goforj", "native", "report"} {
 			b.Run(d.Name()+"/"+backend, func(b *testing.B) {
 				tx := writeFixture(b, d)
 				if err := tx.Exec("UPDATE checks SET status='down' WHERE monitor_id>1").Error; err != nil {
@@ -30,11 +30,9 @@ func BenchmarkFailureReport(b *testing.B) {
 						m := dashboard.Monitor{}
 						page := m.Query(db).Where("enabled = ?", true).OrderBy("id").Limit(32)
 						failed := m.WithChecks().Where("status = ?", "down")
-						if backend == "scan" {
+						if backend == "report" {
 							var r summary
-							var rows []summary
-							err := page.Report(&r).WithCount(failed, &r.Failures).Scan(ctx, &rows)
-							return rows, err
+							return page.Report(&r).WithCount(failed, &r.Failures).All(ctx)
 						}
 						return orm.ProjectWith[summary](ctx, page, failed.Count("Failures"))
 					}
@@ -103,9 +101,7 @@ func BenchmarkGroupedReport(b *testing.B) {
 						var r result
 						c := dashboard.Check{}.Columns()
 						q := dashboard.Check{}.Query(db).Filter(c.Status.Eq("ok"))
-						var rows []result
-						err := q.Report(&r).GroupBy(c.MonitorID).Count(&r.Total).Having(orm.Gte(&r.Total, 2)).Sort(orm.Asc(&r.MonitorID)).Limit(32).Scan(ctx, &rows)
-						return rows, err
+						return q.Report(&r).GroupBy(c.MonitorID).Count(&r.Total).HavingAtLeast(&r.Total, 2).OrderBy(&r.MonitorID).Limit(32).All(ctx)
 					case "gorm":
 						var out []result
 						err := tx.WithContext(ctx).Table("checks").Select("monitor_id, COUNT(*) AS total").Where("status = ?", "ok").Group("monitor_id").Having("COUNT(*) >= ?", 2).Order("monitor_id").Limit(32).Find(&out).Error
@@ -154,7 +150,7 @@ func BenchmarkProjectionScan(b *testing.B) {
 		Name string
 	}
 	for _, d := range databaseDialects() {
-		for _, api := range []string{"project", "scan"} {
+		for _, api := range []string{"project", "report"} {
 			b.Run(d.Name()+"/"+api, func(b *testing.B) {
 				tx := writeFixture(b, d)
 				ctx, db := b.Context(), nativeSession(tx)
@@ -164,9 +160,7 @@ func BenchmarkProjectionScan(b *testing.B) {
 					if api == "project" {
 						return orm.ProjectWith[card](ctx, q)
 					}
-					var rows []card
-					err := q.Scan(ctx, &rows)
-					return rows, err
+					return q.Report[card]().All(ctx)
 				}
 				rows, err := read()
 				if err != nil || len(rows) != 32 {

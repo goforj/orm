@@ -149,7 +149,18 @@ func Aggregate[R, T any](ctx context.Context, source querySource[T], function, c
 	if q.err != nil {
 		return nil, q.err
 	}
-	if !slices.Contains(q.model.Columns, column) || q.limit >= 0 || q.offset != 0 || q.order != "" || q.lock || len(q.loads) > 0 {
+	if q.model == nil || !slices.Contains(q.model.Columns, column) {
+		return nil, errColumn
+	}
+	return aggregateValue[R](ctx, q, function, column)
+}
+
+// aggregateValue accepts mapped scalar expressions from typed selectors.
+func aggregateValue[R, T any](ctx context.Context, q Query[T], function, column string) (*R, error) {
+	if q.err != nil {
+		return nil, q.err
+	}
+	if !mappedScalar(column, q.model.Columns) || q.limit >= 0 || q.offset != 0 || q.order != "" || q.lock || len(q.loads) > 0 {
 		return nil, errors.New("invalid aggregate source")
 	}
 	function = strings.ToUpper(function)
@@ -164,11 +175,9 @@ func Aggregate[R, T any](ctx context.Context, source querySource[T], function, c
 		if err != nil {
 			return err
 		}
-		name, err := d.quote(column)
-		if err != nil {
-			return err
-		}
-		query, args, err := q.selectSQL(ctx, d, function+"("+name+")", true)
+		var name strings.Builder
+		d.writeScalar(&name, column)
+		query, args, err := q.selectSQL(ctx, d, function+"("+name.String()+")", true)
 		if err != nil {
 			return err
 		}
@@ -222,25 +231,25 @@ func Value[R, T any](ctx context.Context, source querySource[T], column string) 
 	if q.limit != 0 {
 		q.limit = 1
 	}
-	var zero R
-	rows, err := Pluck[R](ctx, q, column)
-	if err != nil {
-		return zero, err
-	}
-	if len(rows) == 0 {
-		return zero, sql.ErrNoRows
-	}
-	return rows[0], nil
+	return firstRow(Pluck[R](ctx, q, column))
 }
 
 // DistinctValues applies the page after deduplication. Only the selected column can order it.
 func DistinctValues[R, T any](ctx context.Context, source querySource[T], column string) ([]R, error) {
 	q := source.queryHandle()
-	if q.lock || q.order != "" && q.order != column && q.order != column+" DESC" {
-		return nil, errors.New("distinct values require an unlocked query ordered by the selected column")
+	if err := q.checkDistinct(column); err != nil {
+		return nil, err
 	}
 	q.distinct = true
 	return Pluck[R](ctx, q, column)
+}
+
+// checkDistinct keeps a distinct page ordered only by its selected expression.
+func (q Query[T]) checkDistinct(column string) error {
+	if q.lock || q.order != "" && q.order != column && q.order != column+" DESC" {
+		return errors.New("distinct values require an unlocked query ordered by the selected column")
+	}
+	return nil
 }
 
 type lockWait uint8

@@ -28,9 +28,12 @@ Retrieval,native,Read one typed value,value,ColumnReads,Row,ColumnReads,
 Retrieval,native,Read a single column,pluck,ColumnReads,Pluck,ColumnReads,
 Retrieval,native,Remove duplicate values,distinct,ColumnReads,Distinct,ColumnReads,
 Selection,native,Project a subset into a report,project,CookbookReads,Select Scan,,ProjectionScan
-Selection,native,Preserve the destination on conversion or callback failure,,ScanAtomic,,,
+Selection,native,Discard partial reports on conversion or callback failure,,ScanAtomic,,,
 Selection,native,Reject invalid aliases and mismatched report types,,ScanErrors,,,
 Selection,native,Alias a computed field and bind a fallback,alias,ComputedFields,MapColumns,,
+Selection,native,Project a computed field under its original mapped name,,ReportBinding,,,
+Selection,native,Read a computed scalar directly or as a subquery,,ExpressionReads,,,
+Selection,native,Read the first typed report row and preserve a zero limit,,ScanAtomic,,,
 Selection,partial,Use an explicit result instead of a dynamic exclusion list,,Reports,Omit,,
 Selection,partial,Use a scan callback for caller controlled cursor access,,EachBindingOwnership,ScanRows,,
 Ordering,native,Order by fallback values and break ties,nullorder,ComputedFields,Order,,
@@ -41,11 +44,13 @@ Pagination,native,Continue with compound keys,,CompoundCursor,,,
 Pagination,native,Keep policy constraints outside cursor alternatives,,ScopedPages,,,
 Aggregation,native,Count rows without loading them,count,QuerySemantics,Count,ColumnReads,
 Aggregation,native,Read a nullable minimum or maximum,scalar,ComputedFields,,ColumnReads,
+Aggregation,native,Return a single pointer for nullable extrema on empty and mixed inputs,,ExpressionReads,,,
+Aggregation,native,Reject incompatible inferred aggregate destinations,,ReportBinding,,,
 Aggregation,native,Count distinct non-null owners,nullagg,QuerySemantics,Distinct Count,QuerySemantics,
 Aggregation,native,Rank groups and filter by count,rank,QueryShapes,Group Having Count,QueryShapes,GroupedReport
 Aggregation,native,Group by more than one field,multiple,GroupedReport,,,
 Aggregation,native,Count duplicate keyless rows,duplicates,AppendReports,,,
-Aggregation,partial,Use report field helpers for custom grouped filters and ordering,summary,GroupedReport,,QueryShapes,GroupedReport
+Aggregation,native,Filter and sort grouped measures by typed report fields,summary,GroupedReport,,QueryShapes,GroupedReport
 Aggregation,native,Compute a sum and a fractional average,averages,GroupedReport,,,
 Aggregation,native,Infer the count field from a filtered path,countpath,ScanReport,,,
 Aggregation,native,Count two subsets of one path under separate aliases,parent,CookbookReads,,,FailureReport
@@ -91,7 +96,7 @@ Relationship writes,partial,Set a foreign key through an explicit model update,,
 Relationship writes,excluded,Require explicit graph writes to avoid implicit cascades,,,,,
 Inserts,native,Insert rows and publish generated IDs,many,WriteParity,Create CreateInBatches,WriteParity,Database
 Inserts,native,Skip ID readback for ingestion,noids,AtomicIngestion,,,AtomicIngestion
-Inserts,partial,Choose database defaults by mapped name,defaults,ExplicitDefaults,,,
+Inserts,native,Choose database defaults by typed selector,defaults,TypedWriteOptions,,,
 Inserts,native,Read back trigger effects inside the writer transaction,,StoredKeys,,,
 Inserts,native,Roll back a later chunk without publishing earlier IDs,,MySQLBatchRollback,,,
 Inserts,native,Abort a batch on a failing trigger,,SQLiteBatchTrigger,,,
@@ -100,7 +105,7 @@ Updates,native,Change one row by identity,one,WriteParity,Update UpdateColumn,Wr
 Updates,native,Apply different changes to a batch,eachupdate,ReusableChanges,,,UpdateEach
 Updates,native,Combine a replacement with an atomic increment,increment,UpdatesExplicitValues,,,TypedWorkloads
 Updates,native,Save a complete record without an implicit insert,save,TypedHooks,Save,,
-Updates,partial,Check a named revision column for stale edits,cas,Revision,,,
+Updates,native,Check a typed revision column for stale edits,cas,TypedWriteOptions,,,
 Updates,native,Roll back changes when a hook vetoes the operation,,UpdatesHookRollback,,,
 Conflicts,native,Find a visible winner or insert defaults,findcreate,FindOrCreate,FirstOrCreate,,
 Conflicts,partial,Initialize an absent record in Go and explicitly choose when to write,,FindOrCreate,FirstOrInit Attrs Assign,,

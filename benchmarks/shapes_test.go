@@ -34,9 +34,8 @@ func TestQueryShapes(t *testing.T) {
 			}
 			var r result
 			failed := checks.Filter(c.Status.Eq("down"))
-			var got []result
-			err := failed.Report(&r).GroupBy(c.MonitorID).Count(&r.Total).Having(orm.Gte(&r.Total, 2)).
-				Sort(orm.Desc(&r.Total), orm.Asc(&r.MonitorID)).Limit(3).Scan(ctx, &got)
+			got, err := failed.Report(&r).GroupBy(c.MonitorID).Count(&r.Total).HavingAtLeast(&r.Total, 2).
+				OrderByDesc(&r.Total).OrderBy(&r.MonitorID).Limit(3).All(ctx)
 			if err != nil || !slices.Equal(got, want) || !slices.Equal(got, []result{{33, 4}, {2, 3}, {3, 3}}) {
 				t.Fatal(got, want, err)
 			}
@@ -282,8 +281,7 @@ func TestQuerySemantics(t *testing.T) {
 			}
 			type totals struct{ Owners int64 }
 			var r totals
-			var report []totals
-			err = q.Report(&r).CountDistinct(m.OwnerID, &r.Owners).Scan(ctx, &report)
+			report, err := q.Report(&r).CountDistinct(m.OwnerID, &r.Owners).All(ctx)
 			if err != nil || len(report) != 1 || report[0].Owners != distinct {
 				t.Fatal(report, distinct, err)
 			}
@@ -318,9 +316,9 @@ func TestJoinVisibility(t *testing.T) {
 				}
 				var rows []orm.Joined[parent, match]
 				if kind == "LEFT" {
-					rows, err = orm.LeftJoinAs[parent, match](ctx, left, m.ID, right, c.MonitorID)
+					rows, err = left.LeftJoinAs[parent, match](ctx, m.ID, right, c.MonitorID)
 				} else {
-					rows, err = orm.InnerJoinAs[parent, match](ctx, left, m.ID, right, c.MonitorID)
+					rows, err = left.InnerJoinAs[parent, match](ctx, m.ID, right, c.MonitorID)
 				}
 				if err != nil {
 					t.Fatal(err)

@@ -129,6 +129,10 @@ func membership[P, C any](q Query[P], local string, c Query[C], column string) Q
 
 // matchCount groups only for thresholds above one. A pivot counts distinct target keys.
 func matchCount[P, C any](q Query[P], local string, c Query[C], column string, minimum int, distinct string) Query[P] {
+	if c.model == nil || !slices.Contains(q.model.Columns, local) || !slices.Contains(c.model.Columns, column) {
+		q.err = errColumn
+		return q
+	}
 	test, err := membershipPredicate(q.model.Columns, local, c, column, minimum, distinct)
 	if err != nil {
 		q.err = err
@@ -146,7 +150,7 @@ func membershipPredicate[C any](columns []string, local string, c Query[C], colu
 	if c.err != nil {
 		return predicate{}, c.err
 	}
-	if !slices.Contains(columns, local) || !slices.Contains(c.model.Columns, column) || c.limit >= 0 || c.offset != 0 || c.lock || len(c.loads) > 0 || c.order != "" {
+	if !mappedScalar(local, columns) || !mappedScalar(column, c.model.Columns) || c.limit >= 0 || c.offset != 0 || c.lock || len(c.loads) > 0 || c.order != "" {
 		return predicate{}, errors.New("invalid membership subquery")
 	}
 	test := predicate{compile: func(ctx context.Context, d DB, b *strings.Builder, args []any) ([]any, error) {
@@ -158,17 +162,13 @@ func membershipPredicate[C any](columns []string, local string, c Query[C], colu
 		if err != nil {
 			return nil, err
 		}
-		col, err := d.quote(column)
-		if err != nil {
-			return nil, err
-		}
-		if err := d.writeIdentifier(b, local); err != nil {
-			return nil, err
-		}
+		d.writeScalar(b, local)
 		if minimum == 0 {
 			b.WriteString(" NOT")
 		}
-		b.WriteString(" IN (SELECT " + col + " FROM " + table)
+		b.WriteString(" IN (SELECT ")
+		d.writeScalar(b, column)
+		b.WriteString(" FROM " + table)
 		args, err = inner.filtersSQL(ctx, b, args)
 		if err != nil {
 			return nil, err
@@ -182,7 +182,9 @@ func membershipPredicate[C any](columns []string, local string, c Query[C], colu
 				}
 				count = "DISTINCT " + name
 			}
-			b.WriteString(" GROUP BY " + col + " HAVING COUNT(" + count + ") >= ")
+			b.WriteString(" GROUP BY ")
+			d.writeScalar(b, column)
+			b.WriteString(" HAVING COUNT(" + count + ") >= ")
 			d.writeParam(b, len(args)+1)
 			args = append(args, minimum)
 		}

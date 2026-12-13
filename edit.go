@@ -122,3 +122,24 @@ func (b Bound[T, K, Q]) UpdateByID(ctx context.Context, id K, values map[string]
 	_, err := b.byKey(id).modifyChecked(ctx, "update", cols, args, requireRow)
 	return err
 }
+
+// VersionedEdit limits a revision check to one keyed update.
+type VersionedEdit[T any, K comparable, Q any] struct {
+	source   Bound[T, K, Q]
+	column   string
+	revision int64
+}
+
+// AtVersion requires the current revision to match and increments it on success.
+func (b Bound[T, K, Q]) AtVersion(column valueColumn[T, int64], revision int64) VersionedEdit[T, K, Q] {
+	var name string
+	if !missingInput(column) {
+		name = columnName(b.model, column.scalar())
+	}
+	return VersionedEdit[T, K, Q]{b, name, revision}
+}
+
+// UpdateOne returns ErrConflict when the row or revision is no longer visible.
+func (v VersionedEdit[T, K, Q]) UpdateOne(ctx context.Context, id K, change Change[T]) error {
+	return v.source.CompareAndSwap(ctx, id, v.column, v.revision, change)
+}

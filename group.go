@@ -2,6 +2,7 @@ package orm
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"reflect"
@@ -10,76 +11,44 @@ import (
 	"strings"
 )
 
+// Report describes a read-only projection. Its field pointers identify output columns.
+type Report[T, R any] struct {
+	source       Query[T]
+	result       *R
+	calculations []Calculation[T]
+	keys         []string
+	measures     []measure[T]
+	having       []comparison
+	order        []reportOrder
+	paged        bool
+}
+
 // measure keeps the source and destination together through report planning.
 type measure[T any] struct {
 	function, column string
+	expected         reflect.Type
 	model            *Model[T]
 	field            any
 }
 
-// As assigns an aggregate to a different report field of the same type.
-func (c Column[T, V]) As(field *V) measure[T] {
-	return measure[T]{model: c.model, column: c.name, field: field}
-}
-
-// As binds a result whose type differs from the input, such as a nullable maximum or a fractional average.
-func As[T, V, R any](source valueColumn[T, V], field *R) measure[T] {
-	if missingInput(source) {
-		return measure[T]{}
-	}
-	c := source.scalar()
-	return measure[T]{model: c.model, column: c.name, field: field}
-}
-
-type resultColumn[T any] interface{ result() measure[T] }
-
-// result lets an unaliased aggregate reuse the report's column mapping.
-func (c Column[T, V]) result() measure[T] { return measure[T]{model: c.model, column: c.name} }
-
-// result keeps explicit report aliases separate from model columns.
-func (m measure[T]) result() measure[T] { return m }
-
 // Count counts every visible row, including rows with null values.
-func (g Report[T]) Count(field *int64) Report[T] {
+func (g Report[T, R]) Count(field *int64) Report[T, R] {
 	return g.appendMeasure(measure[T]{function: "COUNT", field: field})
 }
 
 // CountDistinct excludes duplicate and null values.
-func (g Report[T]) CountDistinct(c column[T], field *int64) Report[T] {
+func (g Report[T, R]) CountDistinct(c column[T], field *int64) Report[T, R] {
 	return g.appendMeasure(measure[T]{function: "COUNT DISTINCT", model: g.source.model, column: columnName(g.source.model, c), field: field})
 }
 
-// Sum totals non-null values in each group.
-func (g Report[T]) Sum(c resultColumn[T]) Report[T] { return g.aggregate("SUM", c) }
-
-// Avg averages non-null values in each group.
-func (g Report[T]) Avg(c resultColumn[T]) Report[T] { return g.aggregate("AVG", c) }
-
-// Min selects the smallest non-null value in each group.
-func (g Report[T]) Min(c resultColumn[T]) Report[T] { return g.aggregate("MIN", c) }
-
-// Max selects the largest non-null value in each group.
-func (g Report[T]) Max(c resultColumn[T]) Report[T] { return g.aggregate("MAX", c) }
-
-// aggregate preserves earlier queries when a report is reused with different measures.
-func (g Report[T]) aggregate(fn string, c resultColumn[T]) Report[T] {
-	if missingInput(c) {
-		g.source.err = errColumn
-		return g
-	}
-	m := c.result()
-	m.function = fn
-	return g.appendMeasure(m)
-}
-
 // appendMeasure keeps derived reports independent of their parent.
-func (g Report[T]) appendMeasure(m measure[T]) Report[T] {
+func (g Report[T, R]) appendMeasure(m measure[T]) Report[T, R] {
 	g.measures = append(slices.Clip(g.measures), m)
 	return g
 }
 
 // GroupBy checks that the selected keys match the non-aggregate fields in the report.
-func (g Report[T]) GroupBy(first column[T], more ...column[T]) Report[T] {
+func (g Report[T, R]) GroupBy(first column[T], more ...column[T]) Report[T, R] {
 	if g.keys != nil {
 		g.source.err = errors.New("duplicate group by")
 	}
@@ -102,26 +71,8 @@ type comparison struct {
 	value any
 }
 
-// Eq selects groups whose measure is equal to the supplied value.
-func Eq[V any](field *V, value V) comparison { return comparison{field, "=", value} }
-
-// Ne selects groups whose measure is different from the supplied value.
-func Ne[V any](field *V, value V) comparison { return comparison{field, "<>", value} }
-
-// Gte selects groups whose measure is at least the supplied value.
-func Gte[V any](field *V, value V) comparison { return comparison{field, ">=", value} }
-
-// Lte selects groups whose measure is at most the supplied value.
-func Lte[V any](field *V, value V) comparison { return comparison{field, "<=", value} }
-
-// Lt selects groups whose measure is less than the supplied value.
-func Lt[V any](field *V, value V) comparison { return comparison{field, "<", value} }
-
-// Gt selects groups whose measure is greater than the supplied value.
-func Gt[V any](field *V, value V) comparison { return comparison{field, ">", value} }
-
-// Having requires every supplied comparison to match the group.
-func (g Report[T]) Having(c comparison) Report[T] {
+// addHaving owns the value so a retained query cannot observe later buffer changes.
+func (g Report[T, R]) addHaving(c comparison) Report[T, R] {
 	c.value = ownBuffers([]any{c.value})[0]
 	g.having = append(slices.Clip(g.having), c)
 	return g
@@ -133,26 +84,14 @@ type reportOrder struct {
 	desc  bool
 }
 
-// Asc sorts report values from lowest to highest.
-func Asc[V any](field *V) reportOrder { return reportOrder{field, false} }
-
-// Desc sorts report values from highest to lowest.
-func Desc[V any](field *V) reportOrder { return reportOrder{field, true} }
-
-// Sort uses subsequent fields to break ties between groups.
-func (g Report[T]) Sort(first reportOrder, more ...reportOrder) Report[T] {
-	g.order = append(append(slices.Clip(g.order), first), more...)
-	return g
-}
-
 // Limit bounds the number of groups returned after filtering.
-func (g Report[T]) Limit(n int) Report[T] {
+func (g Report[T, R]) Limit(n int) Report[T, R] {
 	g.source = g.source.Limit(n)
 	return g
 }
 
 // Offset skips groups after sorting.
-func (g Report[T]) Offset(n int) Report[T] {
+func (g Report[T, R]) Offset(n int) Report[T, R] {
 	if n < 0 {
 		g.source.err = errors.New("negative offset")
 	}
@@ -186,11 +125,14 @@ type groupPlan struct {
 }
 
 // plan resolves the result shape once per execution, before acquiring a cursor.
-func (g Report[T]) plan(d DB) (groupPlan, error) {
+func (g Report[T, R]) plan(d DB) (groupPlan, error) {
 	var p groupPlan
-	typ := reflect.TypeOf(g.result).Elem()
+	typ := reflect.TypeFor[R]()
 	n := typ.NumField()
 	dest := reflect.ValueOf(g.result).Elem()
+	if !dest.IsValid() {
+		dest = reflect.New(typ).Elem()
+	}
 	p.fields = make([]any, 0, n)
 	p.expressions = make([]string, 0, n)
 	p.keys = make([]string, 0, max(0, n-len(g.measures)))
@@ -217,6 +159,9 @@ func (g Report[T]) plan(d DB) (groupPlan, error) {
 			}
 			if m.function != "COUNT" && m.model != g.source.model {
 				return p, errColumn
+			}
+			if m.expected != nil && f.Type != m.expected && f.Type != reflect.PointerTo(m.expected) && !reflect.PointerTo(f.Type).Implements(reflect.TypeFor[sql.Scanner]()) {
+				return p, fmt.Errorf("incompatible result field %q for %s", f.Name, m.function)
 			}
 			if expr != "" || used[j] {
 				return p, fmt.Errorf("duplicate measure %q", f.Name)
@@ -259,7 +204,7 @@ func (g Report[T]) plan(d DB) (groupPlan, error) {
 }
 
 // statement repeats aggregate expressions in HAVING because PostgreSQL cannot use a select alias there.
-func (g Report[T]) statement(ctx context.Context, d DB, p groupPlan) (string, []any, error) {
+func (g Report[T, R]) statement(ctx context.Context, d DB, p groupPlan) (string, []any, error) {
 	q, err := g.source.secure(ctx, d, false)
 	if err != nil {
 		return "", nil, err

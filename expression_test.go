@@ -193,7 +193,7 @@ func TestTypedMembership(t *testing.T) {
 // TestInvalidColumnQuery checks every terminal operation before a missing source reaches the driver.
 func TestInvalidColumnQuery(t *testing.T) {
 	ctx := t.Context()
-	var values ColumnQuery[int, string]
+	var values ColumnQuery[int, string, string]
 	if _, err := values.First(ctx); err != errColumn {
 		t.Fatal(err)
 	}

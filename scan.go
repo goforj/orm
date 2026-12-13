@@ -2,289 +2,209 @@ package orm
 
 import (
 	"context"
-	"database/sql"
+
 	"errors"
 	"reflect"
 	"slices"
 )
 
-// Report describes a read-only projection. Its field pointers identify output columns.
-type Report[T any] struct {
-	source       Query[T]
-	result       any
-	calculations []Calculation[T]
-	keys         []string
-	measures     []measure[T]
-	having       []comparison
-	order        []reportOrder
-	paged        bool
-}
-
-// Report binds field addresses for aliases and aggregates without writing into sample.
-func (q Query[T]) Report(sample any) Report[T] {
-	v := reflect.ValueOf(sample)
-	if q.err == nil && (v.Kind() != reflect.Pointer || v.IsNil() || v.Elem().Kind() != reflect.Struct) {
-		q.err = errors.New("expected a pointer to a report struct")
-	}
-	return Report[T]{source: q, result: sample, paged: q.limit >= 0 || q.offset != 0}
-}
-
-// Scan selects the exported fields of a result slice, including optional computed columns.
-// Use All to load models and their relationships.
-func (q Query[T]) Scan(ctx context.Context, dest any, calculations ...Calculation[T]) error {
-	return Report[T]{source: q, calculations: calculations}.Scan(ctx, dest)
-}
-
-// Scan replaces a slice of report structs only after the cursor and callbacks succeed.
-func (g Report[T]) Scan(ctx context.Context, dest any, calculations ...Calculation[T]) error {
-	if len(calculations) != 0 {
-		g.calculations = append(slices.Clip(g.calculations), calculations...)
-	}
-	q := g.source
+// Report selects a result type directly or infers it from a sample used for field addresses.
+// The sample is never modified.
+func (q Query[T]) Report[R any](sample ...*R) Report[T, R] {
+	g := Report[T, R]{source: q, paged: q.limit >= 0 || q.offset != 0}
 	if q.err != nil {
-		return q.err
-	}
-	v := reflect.ValueOf(dest)
-	if q.model == nil || v.Kind() != reflect.Pointer || v.IsNil() || v.Elem().Kind() != reflect.Slice || v.Elem().Type().Elem().Kind() != reflect.Struct {
-		return errors.New("expected a pointer to a slice of report structs")
-	}
-	slice := v.Elem().Type()
-	typ := slice.Elem()
-	if g.result != nil && reflect.TypeOf(g.result).Elem() != typ {
-		return errors.New("scan row must match the report struct")
-	}
-	var cols []string
-	var indexes []int
-	op := "select"
-	grouped := len(g.measures) > 0 || g.keys != nil || len(g.having) > 0 || len(g.order) > 0
-	if grouped {
-		if g.result == nil || len(g.measures) == 0 || len(g.calculations) != 0 || g.paged || q.lock || q.order != "" || len(q.loads) > 0 {
-			return errors.New("grouped reports require measures on an unpaged, unordered query without loads, calculations or locks")
-		}
-		op = "aggregate"
-	} else {
-		var err error
-		cols, indexes, err = q.reportLayout(typ, g.calculations)
-		if err != nil {
-			return err
-		}
-	}
-	var out reflect.Value
-	err := q.db.run(ctx, q.model.Name, op, q.lock, false, func(ctx context.Context, d DB, e *Event) error {
-		var text string
-		var args []any
-		var err error
-		if grouped {
-			p, planErr := g.plan(d)
-			if planErr != nil {
-				return planErr
-			}
-			indexes = p.indexes
-			text, args, err = g.statement(ctx, d, p)
-		} else {
-			secured, secureErr := q.secure(ctx, d, false)
-			if secureErr != nil {
-				return secureErr
-			}
-			text, args, err = secured.selectFields(ctx, d, "", false, cols, g.calculations)
-		}
-		if err != nil {
-			return err
-		}
-		rows, err := d.conn().QueryContext(ctx, text, args...)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		out, err = scanRows(rows, slice, indexes, max(q.hint, min(256, q.limit)))
-		if err != nil {
-			return err
-		}
-		e.Rows = int64(out.Len())
-		if reflect.PointerTo(typ).Implements(reflect.TypeFor[AfterFinder]()) {
-			for i := range out.Len() {
-				if err := out.Index(i).Addr().Interface().(AfterFinder).AfterFind(ctx, d.callback(*e)); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	})
-	if err == nil {
-		v.Elem().Set(out)
-	}
-	return err
-}
-
-// scanRows grows a private slice in place so reflection needs no per-row allocation.
-func scanRows(rows *sql.Rows, slice reflect.Type, indexes []int, capacity int) (reflect.Value, error) {
-	out := reflect.New(slice).Elem()
-	out.Grow(capacity)
-	fields := make([]any, len(indexes))
-	for rows.Next() {
-		n := out.Len()
-		if n == out.Cap() {
-			out.Grow(1)
-		}
-		out.SetLen(n + 1)
-		bindReport(out.Index(n), indexes, fields)
-		if err := rows.Scan(fields...); err != nil {
-			return reflect.Value{}, err
-		}
-	}
-	if out.IsNil() {
-		out = reflect.MakeSlice(slice, 0, 0)
-	}
-	return out, rows.Err()
-}
-
-// reportPath keeps the owner type visible while allowing different children on one report.
-type reportPath[T any] interface {
-	loadError() error
-	relatedCalculation(string, string, relatedInput, string) Calculation[T]
-}
-
-// relatedInput admits only column selectors and their typed aliases.
-type relatedInput interface{ relatedField() any }
-
-// relatedField uses the generated relationship name for an unaliased calculation.
-func (c Column[T, V]) relatedField() any { return nil }
-
-// relatedField preserves the alias chosen by the caller.
-func (m measure[T]) relatedField() any { return m.field }
-
-// relatedCalculation checks the child mapping before compiling a correlated subquery.
-func (p Path[P, C]) relatedCalculation(fn, suffix string, input relatedInput, field string) Calculation[P] {
-	var column string
-	if input != nil {
-		c, ok := input.(resultColumn[C])
-		if !ok || missingInput(c) {
-			return Calculation[P]{}
-		}
-		m := c.result()
-		if m.model == nil || m.model != p.child.model {
-			return Calculation[P]{}
-		}
-		column = m.column
-	}
-	if field == "" {
-		if p.name == "" {
-			return Calculation[P]{}
-		}
-		field = p.name + suffix
-	}
-	return p.calculation(fn, column, field)
-}
-
-// related binds an explicit alias to this report or leaves the generated default intact.
-func (g Report[T]) related(path reportPath[T], fn, suffix string, input relatedInput, field any) Report[T] {
-	if g.source.err != nil {
 		return g
 	}
-	if missingInput(path) {
-		g.source.err = errors.New("expected a relationship path")
-		return g
+	if reflect.TypeFor[R]().Kind() != reflect.Struct || len(sample) > 1 || len(sample) == 1 && sample[0] == nil {
+		g.source.err = errors.New("expected a report struct and at most one non-nil sample")
+	} else if len(sample) == 1 {
+		g.result = sample[0]
 	}
-	if err := path.loadError(); err != nil {
-		g.source.err = err
-		return g
-	}
-	var name string
-	if field != nil {
-		name = reportFieldName(g.result, field)
-		if name == "" {
-			g.source.err = errors.New("expected an exported field from this report")
-			return g
-		}
-	}
-	calc := path.relatedCalculation(fn, suffix, input, name)
-	if calc.compile == nil {
-		g.source.err = errors.New("expected a named relationship or report alias and a matching child column")
-		return g
-	}
-	g.calculations = append(slices.Clip(g.calculations), calc)
 	return g
 }
 
-// WithCount selects the number of visible children into the relationship's Count field.
-func (q Query[T]) WithCount(path reportPath[T]) Report[T] {
-	return Report[T]{source: q}.WithCount(path)
-}
+// Report projects append-only rows without assuming a primary key.
+func (a AppendQuery[T]) Report[R any](sample ...*R) Report[T, R] { return a.q.Report(sample...) }
 
-// WithExists selects whether the relationship has a visible match.
-func (q Query[T]) WithExists(path reportPath[T]) Report[T] {
-	return Report[T]{source: q}.WithExists(path)
-}
-
-// WithCount optionally directs the count into an int64 field on the report.
-func (g Report[T]) WithCount(path reportPath[T], field ...*int64) Report[T] {
-	return withTarget(g, path, "COUNT", "Count", field)
-}
-
-// WithExists optionally directs the existence check into a bool field on the report.
-func (g Report[T]) WithExists(path reportPath[T], field ...*bool) Report[T] {
-	return withTarget(g, path, "EXISTS", "Exists", field)
-}
-
-// withTarget distinguishes omitted aliases from invalid or multiple pointers.
-func withTarget[T, V any](g Report[T], path reportPath[T], fn, suffix string, fields []*V) Report[T] {
-	var field any
-	switch len(fields) {
-	case 0:
-	case 1:
-		field = fields[0]
-	default:
-		g.source.err = errors.New("expected at most one report field")
-		return g
+// First returns sql.ErrNoRows for an empty report, including an explicit zero limit.
+func (g Report[T, R]) First(ctx context.Context) (R, error) {
+	if g.source.limit != 0 {
+		g.source.limit = 1
 	}
-	return g.related(path, fn, suffix, nil, field)
+	return firstRow(g.All(ctx))
 }
 
-// withValue resolves the alias only after checking for a typed nil selector.
-func (g Report[T]) withValue(path reportPath[T], fn, suffix string, input relatedInput) Report[T] {
-	if missingInput(input) {
+// All returns complete report rows or a single error, including any callback failure.
+func (g Report[T, R]) All(ctx context.Context) ([]R, error) {
+	q := g.source
+	if q.err != nil {
+		return nil, q.err
+	}
+	if q.model == nil {
+		return nil, errColumn
+	}
+	if len(g.measures) == 0 && g.keys == nil && len(g.having) == 0 && len(g.order) == 0 {
+		return ProjectWith[R](ctx, q, g.calculations...)
+	}
+	if len(g.measures) == 0 || len(g.calculations) != 0 || g.paged || q.lock || q.order != "" || len(q.loads) > 0 {
+		return nil, errors.New("grouped reports require measures on an unpaged, unordered query without loads, calculations or locks")
+	}
+	return readGroups(ctx, g, g.plan, func(row *R, p groupPlan, dest []any) {
+		bindReport(reflect.ValueOf(row).Elem(), p.indexes, dest)
+	})
+}
+
+// Field projects a typed expression into the selected field, even when its name matches a column.
+func (g Report[T, R]) Field[V any](source valueColumn[T, V], field *V) Report[T, R] {
+	if missingInput(source) {
 		g.source.err = errColumn
 		return g
 	}
-	return g.related(path, fn, suffix, input, input.relatedField())
+	c := source.scalar()
+	return g.calculate(c.model.selectAs(c.name, reportFieldName(g.result, field)))
 }
 
-// WithSum totals visible child values for each parent.
-func (q Query[T]) WithSum(path reportPath[T], input relatedInput) Report[T] {
-	return Report[T]{source: q}.WithSum(path, input)
+// OrDefault substitutes a bound fallback for a null input.
+func (g Report[T, R]) OrDefault[V any](source valueColumn[T, *V], fallback V, field *V) Report[T, R] {
+	if missingInput(source) {
+		g.source.err = errColumn
+		return g
+	}
+	c := source.scalar()
+	return g.calculate(c.model.selectAs("COALESCE("+c.name+",?)", reportFieldName(g.result, field), fallback))
 }
 
-// WithSum adds a related sum to this projection, preserving SQL NULL for empty sets.
-func (g Report[T]) WithSum(path reportPath[T], input relatedInput) Report[T] {
-	return g.withValue(path, "SUM", "Sum", input)
+// calculate keeps independently derived projections from sharing writable slice capacity.
+func (g Report[T, R]) calculate(c Calculation[T]) Report[T, R] {
+	g.calculations = append(slices.Clip(g.calculations), c)
+	return g
 }
 
-// WithAvg selects the average visible child value per parent.
-func (q Query[T]) WithAvg(path reportPath[T], input relatedInput) Report[T] {
-	return Report[T]{source: q}.WithAvg(path, input)
+// WithCount counts matching children, including zero when no children are visible.
+func (g Report[T, R]) WithCount[C any](path Path[T, C], field ...*int64) Report[T, R] {
+	return g.related(path, "COUNT", "Count", nil, field)
 }
 
-// WithAvg adds a related average to this projection, preserving SQL NULL for empty sets.
-func (g Report[T]) WithAvg(path reportPath[T], input relatedInput) Report[T] {
-	return g.withValue(path, "AVG", "Avg", input)
+// WithExists reports whether at least one child matches.
+func (g Report[T, R]) WithExists[C any](path Path[T, C], field ...*bool) Report[T, R] {
+	return g.related(path, "EXISTS", "Exists", nil, field)
 }
 
-// WithMin selects the minimum visible child value per parent.
-func (q Query[T]) WithMin(path reportPath[T], input relatedInput) Report[T] {
-	return Report[T]{source: q}.WithMin(path, input)
+// WithSum preserves SQL NULL for an empty set of child values.
+func (g Report[T, R]) WithSum[C any, V number](path Path[T, C], c comparableColumn[C, V], field ...**V) Report[T, R] {
+	return g.related(path, "SUM", "Sum", c, field)
 }
 
-// WithMin adds a related minimum to this projection, preserving SQL NULL for empty sets.
-func (g Report[T]) WithMin(path reportPath[T], input relatedInput) Report[T] {
-	return g.withValue(path, "MIN", "Min", input)
+// WithAvg returns a nullable average even when the source contains integers.
+func (g Report[T, R]) WithAvg[C any, V number](path Path[T, C], c comparableColumn[C, V], field ...**float64) Report[T, R] {
+	return g.related(path, "AVG", "Avg", c, field)
 }
 
-// WithMax selects the maximum visible child value per parent.
-func (q Query[T]) WithMax(path reportPath[T], input relatedInput) Report[T] {
-	return Report[T]{source: q}.WithMax(path, input)
+// WithMin selects the smallest non-null child value.
+func (g Report[T, R]) WithMin[C, V any](path Path[T, C], c comparableColumn[C, V], field ...**V) Report[T, R] {
+	return g.related(path, "MIN", "Min", c, field)
 }
 
-// WithMax adds a related maximum to this projection, preserving SQL NULL for empty sets.
-func (g Report[T]) WithMax(path reportPath[T], input relatedInput) Report[T] {
-	return g.withValue(path, "MAX", "Max", input)
+// WithMax selects the largest non-null child value.
+func (g Report[T, R]) WithMax[C, V any](path Path[T, C], c comparableColumn[C, V], field ...**V) Report[T, R] {
+	return g.related(path, "MAX", "Max", c, field)
+}
+
+// related validates inferred field types before database/sql can silently convert a result.
+func (g Report[T, R]) related[C, V any](p Path[T, C], fn, suffix string, c column[C], fields []*V) Report[T, R] {
+	if g.source.err != nil {
+		return g
+	}
+	if err := p.loadError(); err != nil {
+		g.source.err = err
+		return g
+	}
+	var column string
+	if fn != "COUNT" && fn != "EXISTS" {
+		column = columnName(p.child.model, c)
+		if column == "" {
+			g.source.err = errColumn
+			return g
+		}
+	}
+	var name string
+	switch len(fields) {
+	case 0:
+		if p.name != "" {
+			name = p.name + suffix
+		}
+	case 1:
+		name = reportFieldName(g.result, fields[0])
+	}
+	if name == "" {
+		g.source.err = errors.New("expected a named relationship or one exported field from this report")
+		return g
+	}
+	calc := p.calculation(fn, column, name)
+	calc.expected = reflect.TypeFor[V]()
+	return g.calculate(calc)
+}
+
+// InsertRelated checks the owner's visibility and derives the child's foreign key.
+func (b Bound[T, K, Q]) InsertRelated[C any](ctx context.Context, id K, path Path[T, C], child C) (C, error) {
+	return InsertRelated(ctx, b, id, path, child)
+}
+
+// Sum totals non-null numeric values in each group.
+func (g Report[T, R]) Sum[V number](c comparableColumn[T, V], field ...*V) Report[T, R] {
+	return g.aggregate("SUM", c, field)
+}
+
+// Avg averages non-null numeric values in each group.
+func (g Report[T, R]) Avg[V number](c comparableColumn[T, V], field ...*float64) Report[T, R] {
+	return g.aggregate("AVG", c, field)
+}
+
+// Min selects the smallest non-null value in each group.
+func (g Report[T, R]) Min[V any](c comparableColumn[T, V], field ...*V) Report[T, R] {
+	return g.aggregate("MIN", c, field)
+}
+
+// Max selects the largest non-null value in each group.
+func (g Report[T, R]) Max[V any](c comparableColumn[T, V], field ...*V) Report[T, R] {
+	return g.aggregate("MAX", c, field)
+}
+
+// aggregate infers the output from the column unless the caller supplies one alias.
+func (g Report[T, R]) aggregate[V any](fn string, c column[T], fields []*V) Report[T, R] {
+	m := measure[T]{function: fn, model: g.source.model, column: columnName(g.source.model, c), expected: reflect.TypeFor[V]()}
+	if len(fields) > 1 || m.column == "" {
+		g.source.err = errColumn
+		return g
+	}
+	if len(fields) == 1 {
+		m.field = fields[0]
+	}
+	return g.appendMeasure(m)
+}
+
+// Having restricts groups by a typed comparison against one measure.
+func (g Report[T, R]) Having[V any](field *V, op Operator, value V) Report[T, R] {
+	if op == 0 || int(op) >= len(comparisonOps) {
+		g.source.err = errors.New("invalid comparison operator")
+		return g
+	}
+	return g.addHaving(comparison{field, comparisonOps[op], value})
+}
+
+// HavingAtLeast includes groups whose selected measure reaches the threshold.
+func (g Report[T, R]) HavingAtLeast[V any](field *V, value V) Report[T, R] {
+	return g.Having(field, GE, value)
+}
+
+// OrderBy appends an ascending group sort key.
+func (g Report[T, R]) OrderBy[V any](field *V) Report[T, R] {
+	g.order = append(slices.Clip(g.order), reportOrder{field, false})
+	return g
+}
+
+// OrderByDesc appends a descending group sort key.
+func (g Report[T, R]) OrderByDesc[V any](field *V) Report[T, R] {
+	g.order = append(slices.Clip(g.order), reportOrder{field, true})
+	return g
 }

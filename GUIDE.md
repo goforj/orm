@@ -4,7 +4,9 @@
 
 ## Generate a model package
 
-To try local changes, build the generator from your ORM checkout. Run these commands in your application module and set `repo` to the absolute checkout path. For a remote install, use the [installation commands](README.md#generate-a-model-package) instead.
+The native examples use this checkout and Go 1.27. The [published guide](https://github.com/goforj/orm/blob/v0.1.0/GUIDE.md) covers v0.1.0.
+
+To try local changes, build the generator from your ORM checkout. Run these commands in your application module and set `repo` to the absolute checkout path. Use the matching generator for the version you import.
 
 ```sh
 repo=/path/to/orm
@@ -31,7 +33,7 @@ Run `sync -check` in CI against a database with your migrations applied. Models 
 
 The generator accepts `-driver sqlite` and a file path in `ORM_DATABASE`. Your application chooses its own SQLite driver. Keep `orm.SQLite` as the dialect when changing drivers.
 
-With Go 1.26 or newer, run `go get goforj.dev/sqlite@v1.0.0` and import `goforj.dev/sqlite`. The [quick start](integration/examples/quickstart/main.go) uses `sql.Open(sqlite.DriverName, ":memory:")`. For a persistent database, pass a filename instead. Use the driver's constant because the name `"sqlite"` can refer to another registered driver.
+With Go 1.27 or newer, run `go get goforj.dev/sqlite@v1.0.0` and import `goforj.dev/sqlite`. The [quick start](integration/examples/quickstart/main.go) uses `sql.Open(sqlite.DriverName, ":memory:")`. For a persistent database, pass a filename instead. Use the driver's constant because the name `"sqlite"` can refer to another registered driver.
 
 For GORM, import `goforj.dev/sqlite/gorm` and keep calling `gorm.Open(sqlite.Open(path))`. If you already supply a pool to the ORM, you can continue using your existing driver.
 
@@ -72,7 +74,7 @@ latest, err := entries.Where("source = ?", sourceID).
     OrderByDesc("recorded_at").First(ctx)
 ```
 
-Use `Scan`, `GroupBy`, or `Pluck` to report on entries without inventing a key. An append-only query has no identity lookup, update, or delete methods. A parent can load these rows with `HasMany`. Supply an explicit order before limiting each collection. If two timestamps match, either row can come first. Add a unique key in the database if the application needs to address one specific entry.
+Use `Report`, `GroupBy`, or a column’s `From` method to report on entries without inventing a key. An append-only query has no identity lookup, update, or delete methods. A parent can load these rows with `HasMany`. Supply an explicit order before limiting each collection. If two timestamps match, either row can come first. Add a unique key in the database if the application needs to address one specific entry.
 
 For a table that needs retention cleanup, opt in with `ormgen make:model -table entries -dir internal/logs -keyless` or put `//orm:keyless` above an existing model. Use a matching runtime and generator, then run `ormgen sync`. This mode generates column selectors and allows filtered deletion. For example, `entries.Filter(Entry{}.Columns().Source.Eq(sourceID)).Delete(ctx)` removes every visible match, including duplicates. An unfiltered delete fails. Neither mode allows a key lookup, an update, or an upsert.
 
@@ -189,11 +191,10 @@ type Label struct {
 }
 
 var label Label
-var labels []Label
-err := active.Scan(ctx, &labels,
-	m.Name.Trim().SelectAs(&label, &label.DisplayName),
-	m.OwnerID.OrDefault(0, &label, &label.DisplayOwner),
-)
+labels, err := active.Report(&label).
+	Field(m.Name.Trim(), &label.DisplayName).
+	OrDefault(m.OwnerID, 0, &label.DisplayOwner).
+	All(ctx)
 ```
 
 ### Count failures on a page
@@ -211,8 +212,7 @@ m := dashboard.Monitor{}.Columns()
 c := dashboard.Check{}.Columns()
 page := dashboard.Monitor{}.Query(db).Filter(m.Enabled.Eq(true)).Sort(m.ID.Asc()).Limit(32)
 failed := dashboard.Monitor{}.WithChecks().Filter(c.Status.Eq("down"))
-var rows []Summary
-err := page.WithCount(failed).Scan(ctx, &rows)
+rows, err := page.Report[Summary]().WithCount(failed).All(ctx)
 ```
 
 The field name comes from the generated relationship. Regenerate older bindings with `ormgen sync -native` to use inferred names. To keep a result field called `Failures`, bind it directly. This works with older bindings too.
@@ -223,13 +223,12 @@ type Health struct {
 	Failures int64
 }
 var h Health
-var health []Health
-err := page.Report(&h).WithCount(failed, &h.Failures).Scan(ctx, &health)
+health, err := page.Report(&h).WithCount(failed, &h.Failures).All(ctx)
 ```
 
-`Scan` reads only the selected fields and leaves the destination intact on error. For a plain projection, omit `WithCount` and pass a slice of structs containing just the mapped fields. The released `ProjectWith` function remains available.
+For a plain projection, call `page.Report[Card]().All(ctx)` or `page.Report[Card]().First(ctx)`. The released `ProjectWith` function remains available.
 
-Root fields match mapped columns without regard to case or underscores. For example, `LastStatus` selects `last_status`. Unknown fields, duplicate destinations and attempts to replace a root column return an error. An index on `checks(monitor_id, status)` supports this lookup.
+Root fields match mapped columns without regard to case or underscores. For example, `LastStatus` selects `last_status`. A computed `Field` can reuse the mapped name. Unknown fields, duplicate destinations and relationship calculations that replace a mapped column return an error. An index on `checks(monitor_id, status)` supports this lookup.
 
 Use `page.WithExists(failed)` with a `ChecksExists bool` field. For a child value, pass its column to `WithSum`, `WithAvg`, `WithMin` or `WithMax`. For example, `page.WithMax(failed, c.ID)` needs a nullable field such as `ChecksMax *int64` when a monitor has no failures. Apply ordering and pagination to the root. A calculation accepts filtered relationships and rejects child ordering, limits and nested loads. The [report tests](integration/report_test.go) cover scoped pivots and polymorphic owners.
 
@@ -263,18 +262,17 @@ type FailureSummary struct {
 }
 
 var r FailureSummary
-var rows []FailureSummary
-err := failed.Report(&r).GroupBy(c.MonitorID).
+rows, err := failed.Report(&r).GroupBy(c.MonitorID).
 	Count(&r.Total).
-	Max(c.ID.As(&r.LastID)).
-	Having(orm.Gte(&r.Total, 2)).
-	Sort(orm.Desc(&r.Total), orm.Asc(&r.MonitorID)).
-	Limit(32).Scan(ctx, &rows)
+	Max(c.ID, &r.LastID).
+	HavingAtLeast(&r.Total, 2).
+	OrderByDesc(&r.Total).OrderBy(&r.MonitorID).
+	Limit(32).All(ctx)
 ```
 
 Use field addresses from the same variable throughout the query. The ORM scans each result into a new row and leaves `r` untouched. For a distinct count, use `CountDistinct(c.Status, &r.Total)`.
 
-`Sum`, `Avg`, `Min` and `Max` use the matching report field. For example, a report with `MonitorID` and `ID` can call `Max(c.ID)` to select the largest check ID for each monitor. If the result field is named `LastID`, use `Max(c.ID.As(&r.LastID))`. Use pointers for nullable results. Mark application-only fields with `db:"-"`. See the [grouped report tests](integration/group_test.go).
+`Sum`, `Avg`, `Min` and `Max` use the matching report field. For example, a report with `MonitorID` and `ID` can call `Max(c.ID)` to select the largest check ID for each monitor. If the result field is named `LastID`, use `Max(c.ID, &r.LastID)`. Use pointers for nullable results. Mark application-only fields with `db:"-"`. See the [grouped report tests](integration/group_test.go).
 
 ### Join or group separate queries
 
@@ -295,7 +293,7 @@ Use `InnerJoinAs` when a report needs a few fields from each table. Both inputs 
 type Owner struct{ Name string }
 type Failure struct{ Status string }
 
-pairs, err := orm.InnerJoinAs[Owner, Failure](ctx, active, m.ID, checks, c.MonitorID)
+pairs, err := active.InnerJoinAs[Owner, Failure](ctx, m.ID, checks, c.MonitorID)
 if err != nil {
     return err
 }
@@ -312,8 +310,8 @@ type OptionalCheck struct {
     Status *string
 }
 
-pairs, err := orm.LeftJoinAs[Owner, OptionalCheck](ctx,
-	active, dashboard.Monitor{}.Columns().ID,
+pairs, err := active.LeftJoinAs[Owner, OptionalCheck](ctx,
+	 dashboard.Monitor{}.Columns().ID,
 	checks, dashboard.Check{}.Columns().MonitorID,
 )
 ```
@@ -342,10 +340,10 @@ Start with a generated model query. `Filter` and `Sort` take typed selectors. Ex
 | Grouped conditions and composite keys | `Filter` for AND, `WhereAny` for OR, `WhereNot` for NOT, `WhereIDs` for whole keys | [Predicates](integration/filter_test.go) |
 | Nested eager loads, missing children, or a minimum count | `With`, `WhereHas`, `WhereMissing`, `WhereHasAtLeast` | [Relationship filters](integration/relationship_filter_test.go) |
 | Subquery membership, grouped reports, or ties at a page boundary | `InQuery`, `GroupBy`, `Having`, `Sort`, `Limit`, `Offset` | [Comparison with GORM](benchmarks/shapes_test.go) |
-| Selected fields, a distinct column, or aggregates per parent | `Scan`, `Distinct`, `WithCount`, `WithMax` | [Reports](integration/report_test.go) |
+| Selected fields, a distinct column, or aggregates per parent | `Report`, `Distinct`, `WithCount`, `WithMax` | [Reports](integration/report_test.go) |
 | Equality joins on two filtered inputs | `Join`, `InnerJoinAs`, `LeftJoinAs` | [Outer joins](integration/left_join_test.go) |
 | Insert, ignore duplicates, replace conflicts, or retrieve the stored row | `InsertMany`, `InsertOrIgnore`, `Upsert`, `UpsertReturning`, `FindOrCreate` | [Conflicts](integration/conflict_batch_test.go) |
-| Set zero values, increment counters, or edit different rows together | `Select`, `Update`, `UpdateOne`, `UpdateEach`, `CompareAndSwap` | [Typed changes](integration/updates_test.go) |
+| Set zero values, increment counters, or edit different rows together | `Select`, `Update`, `UpdateOne`, `UpdateEach`, `AtVersion` | [Typed changes](integration/updates_test.go) |
 | Row locks, savepoints, or a shared transaction | `ForUpdate`, `SkipLocked`, `NoWait`, nested `Transaction`, `BindTx` | [Sessions](SESSIONS.md) |
 
 For arbitrary join conditions, derived tables, multi-column DISTINCT, unions, window functions or dialect-specific clauses, use an application-owned statement. [The window report](benchmarks/shapes_test.go) combines a common table expression, tuple membership and a window function with a typed Go result. It uses explicit SQL. `DB.Raw` rejects sessions with a policy, table router, resolver or shard. For scoped SQL, supply the visibility predicates and choose the connection explicitly. [Sharing a transaction with sqlc](SESSIONS.md#share-a-transaction-with-sqlc) shows how.
@@ -376,19 +374,13 @@ The query orders equal names by primary key. It reads one extra row to detect an
 
 ## Write records
 
-Declare a plain update struct in the model package and regenerate. Its fields specify which columns change. An embedded pointer group includes those fields only when the group is present. A nil value inside a selected group writes NULL.
-
-```go
-type MonitorStatusUpdate struct{ LastStatus string }
-```
+Choose defaulted columns for an insert and use a field assignment for a single change.
 
 ```go
 m := dashboard.Monitor{Name: "edge"}
-err := monitors.InsertWithDefaults(ctx, &m, "enabled", "last_status")
-err = monitors.UpdateOne(ctx, m.ID, dashboard.MonitorStatusUpdate{})
-n, err := monitors.WhereIDs(ids).Update(ctx, dashboard.MonitorEditUpdate{
-    Assignment: &dashboard.Assignment{Enabled: false, OwnerID: nil},
-})
+cols := m.Columns()
+err := monitors.Defaults(cols.Enabled, cols.LastStatus).Insert(ctx, &m)
+err = monitors.UpdateOne(ctx, m.ID, cols.LastStatus.Set(""))
 ```
 
 `Insert` includes explicit zero values. Only named defaulted columns may be omitted. Reload to see database defaults. `Save` inserts when the generated ID is unset and otherwise replaces mutable fields on an existing row. A missing row returns `sql.ErrNoRows`.
@@ -396,14 +388,14 @@ n, err := monitors.WhereIDs(ids).Update(ctx, dashboard.MonitorEditUpdate{
 Use `InsertReturning` to read the stored row on the writer before commit. The insert and reload share one physical table and one create event. The reload applies read policy and runs `AfterFind`.
 
 ```go
-account, err := catalog.Account{}.Query(db).InsertReturning(ctx,
-    catalog.Account{TenantID: 1, Name: "edge"}, "version")
+account, err := catalog.Account{}.Query(db).Defaults(catalog.Account{}.Columns().Version).
+    InsertReturning(ctx, catalog.Account{TenantID: 1, Name: "edge"})
 ```
 
 Use `InsertRelated` to create a direct child. It checks the owner under read and write policy, fills the foreign key and enforces equality conditions such as the owner kind. Conflicting values fail. The owner and child share the owner's writer and transaction. A veto on `create_related` rolls back the child.
 
 ```go
-check, err := orm.InsertRelated(ctx, monitors, monitorID,
+check, err := monitors.InsertRelated(ctx, monitorID,
     dashboard.Monitor{}.WithChecks(), dashboard.Check{Status: "down"})
 ```
 
@@ -439,16 +431,16 @@ n, err := accounts.WhereIDs(ids).Update(ctx, change)
 
 The same change works with `UpdateOne` and `UpdateEach`. The ORM checks numeric columns, protected fields and visibility before writing. `Update` requires a filter and returns the driver's affected count. MySQL can return zero for unchanged rows.
 
-For optimistic concurrency, pass the revision you read to `CompareAndSwap`.
+For optimistic concurrency, pass the revision you read to `AtVersion`. A successful write increments it. A stale revision returns `orm.ErrConflict`.
 
 ```go
 accounts := catalog.Account{}.Query(db)
-err := accounts.CompareAndSwap(ctx, id, "version", expected,
-    catalog.AccountNameUpdate{Name: "renamed"})
-n, err := accounts.WhereIDs(ids).Add(ctx, "version", 1)
+fields := catalog.Account{}.Columns()
+err := accounts.AtVersion(fields.Version, expected).UpdateOne(ctx, id, fields.Name.Set("renamed"))
+n, err := accounts.WhereIDs(ids).Update(ctx, fields.Version.Add(1))
 n, err = accounts.UpdateEach(ctx,
-    accounts.Edit(a, catalog.AccountNameUpdate{Name: "first"}),
-    accounts.Edit(b, catalog.AccountNameUpdate{Name: "second"}),
+    accounts.Edit(a, fields.Name.Set("first")),
+    accounts.Edit(b, fields.Name.Set("second")),
 )
 ```
 

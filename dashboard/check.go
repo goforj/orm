@@ -34,6 +34,6 @@ func RecordCheck(ctx context.Context, db orm.DB, monitorID int64, status string)
 		if err := check.Query(tx).Insert(ctx, &check); err != nil {
 			return err
 		}
-		return Monitor{}.Query(tx).UpdateOne(ctx, monitorID, MonitorStatusUpdate{LastStatus: status})
+		return Monitor{}.Query(tx).UpdateOne(ctx, monitorID, Monitor{}.Columns().LastStatus.Set(status))
 	})
 }

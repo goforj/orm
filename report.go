@@ -2,6 +2,7 @@ package orm
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"reflect"
@@ -11,8 +12,10 @@ import (
 
 // Calculation maps a typed relationship to an exported field on a report row.
 type Calculation[P any] struct {
-	field   string
-	compile func(context.Context, DB, *Model[P], []any) (string, []any, error)
+	field       string
+	allowMapped bool
+	expected    reflect.Type
+	compile     func(context.Context, DB, *Model[P], []any) (string, []any, error)
 }
 
 // Count includes parents with zero visible matches.
@@ -186,6 +189,9 @@ func (q Query[T]) reportLayout(typ reflect.Type, calculations []Calculation[T]) 
 		if !ok || !f.IsExported() || len(f.Index) != 1 || c.compile == nil || slices.Contains(targets[:i], f.Index[0]) {
 			return nil, nil, fmt.Errorf("invalid calculation field %q", c.field)
 		}
+		if c.expected != nil && f.Type != c.expected && !reflect.PointerTo(f.Type).Implements(reflect.TypeFor[sql.Scanner]()) {
+			return nil, nil, fmt.Errorf("expected %s for %s, got %s", c.expected, f.Name, f.Type)
+		}
 		targets[i] = f.Index[0]
 	}
 	for i := range typ.NumField() {
@@ -197,8 +203,8 @@ func (q Query[T]) reportLayout(typ reflect.Type, calculations []Calculation[T]) 
 		if err != nil {
 			return nil, nil, err
 		}
-		if slices.Contains(targets, i) {
-			if column != "" {
+		if pos := slices.Index(targets, i); pos >= 0 {
+			if column != "" && !calculations[pos].allowMapped {
 				return nil, nil, fmt.Errorf("calculation would replace %q", column)
 			}
 			continue

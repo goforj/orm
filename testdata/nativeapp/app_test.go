@@ -109,11 +109,15 @@ func TestMonitorHistory(t *testing.T) {
 	}
 	c := dashboard.Check{}.Columns()
 	down := dashboard.Monitor{}.WithChecks().Filter(c.Status.Eq("down"))
-	var counts []struct{ ChecksCount int64 }
-	if err := q.WithCount(down).Scan(ctx, &counts); err != nil || len(counts) != 2 || counts[0].ChecksCount != 1 || counts[1].ChecksCount != 1 {
+	type summary struct {
+		ChecksCount int64
+		ChecksMax   *int64
+	}
+	counts, err := q.Report[summary]().WithCount(down).WithMax(down, c.ID).All(ctx)
+	if err != nil || len(counts) != 2 || counts[0].ChecksCount != 1 || counts[1].ChecksCount != 1 || counts[0].ChecksMax == nil || counts[1].ChecksMax == nil {
 		t.Fatal(counts, err)
 	}
-	history := q.OrderBy("id").Limit(1).WithChecks(dashboard.Check{}.WithNotes())
+	history := q.Sort(dashboard.Monitor{}.Columns().ID.Asc()).Limit(1).WithChecks(dashboard.Check{}.WithNotes())
 	var last *dashboard.Monitor
 	for i, name := range []string{"api", "web"} {
 		page, more, err := history.PageAfter(ctx, last)

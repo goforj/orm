@@ -50,7 +50,6 @@ render(
     nested=snippet(example, "nested"),
     insert=snippet(example, "insert"),
     model=declaration("dashboard/monitor.go", "type Monitor struct"),
-    change=declaration("dashboard/monitor.go", "type MonitorStatusUpdate "),
     check_notes=declaration("dashboard/check.go", "func (Check) Relationships("),
     record=declaration("dashboard/check.go", "func RecordCheck("),
     relationships=declaration("dashboard/monitor.go", "func (Monitor) Relationships("),

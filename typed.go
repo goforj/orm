@@ -122,14 +122,15 @@ func (c NullableColumn[T, V]) Compare(op Operator, other comparableColumn[T, V])
 	return Column[T, V]{model: c.model, name: c.name}.Compare(op, other)
 }
 
+var comparisonOps = [...]string{"", "=", "<>", "<", "<=", ">", ">="}
+
 // Compare compares columns of the same model and underlying value type.
 func (a Column[T, V]) Compare(op Operator, other comparableColumn[T, V]) Condition[T] {
 	right := columnName(a.model, other)
-	ops := [...]string{"", "=", "<>", "<", "<=", ">", ">="}
-	if op == 0 || int(op) >= len(ops) || right == "" {
+	if op == 0 || int(op) >= len(comparisonOps) || right == "" {
 		return Condition[T]{}
 	}
-	return Condition[T]{model: a.model, left: a.name, op: ops[op], right: right}
+	return Condition[T]{model: a.model, left: a.name, op: comparisonOps[op], right: right}
 }
 
 // Filter requires all supplied conditions and keeps earlier filters and visibility rules.
@@ -229,24 +230,6 @@ func (p Path[P, C]) Sort(keys ...Ordering[C]) Path[P, C] {
 
 // Sort orders append-only entries without assuming a primary key.
 func (a AppendQuery[T]) Sort(keys ...Ordering[T]) AppendQuery[T] { a.q = a.q.Sort(keys...); return a }
-
-// SelectAs binds a computed expression to an exported field of the report.
-func (c Column[T, V]) SelectAs(report any, field *V) Calculation[T] {
-	return selectField(c.model, c.name, report, field)
-}
-
-// OrDefault substitutes a bound value for a nullable field in a projection.
-func (c NullableColumn[T, V]) OrDefault(value V, report any, field *V) Calculation[T] {
-	return selectField(c.model, "COALESCE("+c.name+",?)", report, field, value)
-}
-
-// selectField resolves a report destination by identity without reading its contents.
-func selectField[T, V any](model *Model[T], expr string, report any, field *V, args ...any) Calculation[T] {
-	if name := reportFieldName(report, field); name != "" {
-		return model.selectAs(expr, name, args...)
-	}
-	return Calculation[T]{}
-}
 
 // reportFieldName checks pointer identity so a similarly shaped struct cannot supply an alias.
 func reportFieldName(report, field any) string {

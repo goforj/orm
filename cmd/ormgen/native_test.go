@@ -248,14 +248,17 @@ func TestNativeLayout(t *testing.T) {
 	}
 }
 
-// TestColumnBinding restricts string methods to declarations with known string types.
+// TestColumnBinding restricts text and numeric methods to known underlying types.
 func TestColumnBinding(t *testing.T) {
-	m := model{keyBases: map[string]string{"State": "string", "Alias": "State"}}
+	m := model{keyBases: map[string]string{"State": "string", "Alias": "State", "Counter": "uint32"}}
 	for _, test := range []struct{ input, kind, value string }{
 		{"string", "TextColumn", "string"},
 		{"Alias", "TextColumn", "Alias"},
 		{"*State", "NullableColumn", "State"},
-		{"*int64", "NullableColumn", "int64"},
+		{"*int64", "NullableNumberColumn", "int64"},
+		{"Counter", "NumberColumn", "Counter"},
+		{"*Counter", "NullableNumberColumn", "Counter"},
+		{"float64", "NumberColumn", "float64"},
 		{"sql.NullString", "Column", "sql.NullString"},
 		{"bool", "Column", "bool"},
 	} {

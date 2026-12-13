@@ -79,7 +79,7 @@ func TestUpdatesGuardrails(t *testing.T) {
 			t.Fatal(n, err)
 		}
 	}
-	for _, changes := range [][]orm.Assignment[dashboard.Monitor]{nil, {{}}, {m.ID.Set(2)}, {m.Name.Set("a"), m.Name.Set("b")}, {m.LastStatus.Set("bad"), m.Name.Add(1)}, {m.Enabled.Add(1)}} {
+	for _, changes := range [][]orm.Assignment[dashboard.Monitor]{nil, {{}}, {m.ID.Set(2)}, {m.Name.Set("a"), m.Name.Set("b")}, {m.LastStatus.Set("bad"), orm.NumberColumn[dashboard.Monitor, int64]{}.Add(1)}} {
 		if n, err := filtered.Update(t.Context(), orm.Changes(changes...)); err == nil || n != 0 {
 			t.Fatal(n, err)
 		}
@@ -200,5 +200,38 @@ func TestReusableChanges(t *testing.T) {
 		if err != nil || got.OwnerID == nil || *got.OwnerID != 9 || !got.Enabled || got.Name != row.Name {
 			t.Fatal(got, err)
 		}
+	}
+}
+
+// TestTypedWriteOptions checks stale revisions and invalid selectors before any write can escape.
+func TestTypedWriteOptions(t *testing.T) {
+	ctx := t.Context()
+	_, db := catalogDB(t)
+	q := catalog.Account{}.Query(db)
+	a := catalog.Account{}.Columns()
+	row := catalog.Account{TenantID: 1, Name: "api"}
+	for _, bad := range []orm.DefaultInsert[catalog.Account]{q.Defaults(a.Name), q.Defaults(a.Version, a.Version), q.Defaults(nil)} {
+		if _, err := bad.InsertReturning(ctx, row); err == nil {
+			t.Fatal("accepted invalid default selector")
+		}
+	}
+	if err := q.Defaults(a.Version).Insert(ctx, &row); err != nil || row.ID == 0 {
+		t.Fatal(row, err)
+	}
+	if err := q.AtVersion(nil, 1).UpdateOne(ctx, row.ID, a.Name.Set("bad")); err == nil {
+		t.Fatal("missing version selector")
+	}
+	if err := q.AtVersion(a.ID, 1).UpdateOne(ctx, row.ID, a.Name.Set("bad")); err == nil {
+		t.Fatal("used primary key as revision")
+	}
+	version := q.AtVersion(a.Version, 1)
+	if err := version.UpdateOne(ctx, row.ID, a.Name.Set("updated")); err != nil {
+		t.Fatal(err)
+	}
+	if err := version.UpdateOne(ctx, row.ID, a.Name.Set("stale")); !errors.Is(err, orm.ErrConflict) {
+		t.Fatal(err)
+	}
+	if got, err := q.ByID(ctx, row.ID); err != nil || got.Name != "updated" || got.Version != 2 {
+		t.Fatal(got, err)
 	}
 }

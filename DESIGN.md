@@ -11,9 +11,9 @@ Put each operation where a caller would look for it in autocomplete.
 | Intent | Preferred expression | Why |
 | --- | --- | --- |
 | Exclude names | `active.Filter(m.Name.NotLike("internal-%"))` | Only text fields offer pattern matching. |
-| Read a subset | `active.Scan(ctx, &rows)` | The slice element type determines the projection. |
-| Count matching children | `active.WithCount(down).Scan(ctx, &rows)` | The path identifies both the relationship and the default result field. |
-| Name a count | `active.Report(&h).WithCount(down, &h.Failures).Scan(ctx, &rows)` | The field address names a specific result on this report. |
+| Read a subset | `active.Report[Card]().All(ctx)` | The result type determines the projection. |
+| Count matching children | `active.Report[Overview]().WithCount(down).All(ctx)` | The path identifies both the relationship and the default result field. |
+| Name a count | `active.Report(&h).WithCount(down, &h.Failures).All(ctx)` | The field address names a specific result on this report. |
 | Read a column | `c.Status.From(checks).Distinct(ctx)` | The field supplies its result type and mapped name. |
 | Match related rows | `active.WhereHas(down).With(down).All(ctx)` | The same path can qualify parents and filter children. |
 | Match unrelated rows | `m.ID.InQuery(c.MonitorID.From(failed))` | The compiler checks the model and projected type. |
@@ -22,7 +22,7 @@ Put each operation where a caller would look for it in autocomplete.
 
 Use ordinary Go result structs. Let the ORM own SQL compilation, hydration, and policy enforcement. Generate only model bindings and navigation that Go cannot infer. Adding a column should not add a family of filter or sort methods. Generated files must remain formatted, documented, and stable after a second sync.
 
-A package function needs a reason. A join introduces two models and two report types. Use the destination slice to identify a custom projection. A plain integer report field has no methods for ordering or comparison. These cases need separate review. Keep existing public signatures compatible with released callers.
+Use a generic method when the query owns the operation and the result or child type varies. For example, `page.Report(&r)` infers a result from one binding variable and `page.Report[Card]()` needs no variable. Keep count, sort and alias operations on the report. Preserve released package functions for existing callers. Review any new package function against a concrete call site.
 
 Use explicit SQL when the caller needs a database-specific expression. Bind values, identify who enforces tenant visibility, and preserve transaction ownership. Never report a raw query as support for the corresponding typed operation.
 

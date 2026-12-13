@@ -2,9 +2,14 @@ package contract
 
 import (
 	"go/ast"
+
+	"go/importer"
 	"go/parser"
 	"go/token"
+	"go/types"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,13 +20,11 @@ import (
 func TestPackageFunctions(t *testing.T) {
 	classes := []string{
 		// Session construction and generated bindings.
-		"Open Bind AppendOnly Keyless BindColumn BindTextColumn BindNullableColumn Chain Logging Replicas MySQLBatchConnector",
-		// Operations spanning models or introducing a new result type.
-		"InnerJoinAs LeftJoinAs InsertRelated",
-		// Ordinary Go struct fields cannot implement methods. Changes accepts a dynamic slice.
-		"Eq Ne Gt Gte Lt Lte Asc Desc As Changes",
+		"Open Bind AppendOnly Keyless BindColumn BindTextColumn BindNullableColumn BindNumberColumn BindNullableNumberColumn Chain Logging Replicas MySQLBatchConnector",
+		// Changes accepts a runtime slice of heterogeneous assignments.
+		"Changes",
 		// Released functions retained for existing callers and generated models.
-		"ProjectWith Aggregate Value DistinctValues Related Through WhereSubquery Join JoinAs RelatedAggregate Project Pluck Membership",
+		"InsertRelated ProjectWith Aggregate Value DistinctValues Related Through WhereSubquery Join JoinAs RelatedAggregate Project Pluck Membership",
 	}
 	want := strings.Fields(strings.Join(classes, " "))
 	var got []string
@@ -54,11 +57,8 @@ func TestPackageFunctions(t *testing.T) {
 
 // reviewed records exceptions by exact recipe so they cannot spread to other examples.
 var reviewed = map[string]string{
-	"inner": "InnerJoinAs", "left": "LeftJoinAs",
-	"summary": "Gte Desc Asc",
-	"child":   "InsertRelated", "profile": "InsertRelated",
+	"open":       "Open",
 	"appendonly": "AppendOnly", "cleanup": "Keyless", "route": "Open Replicas",
-	"cas": "CompareAndSwap:string", "defaults": "InsertReturning:string",
 }
 
 // reviewCalls looks through explicit type arguments and distinguishes data values from mapped names.
@@ -90,9 +90,9 @@ func reviewCalls(body string) ([]string, error) {
 			return true
 		}
 		switch name {
-		case "Where", "OrderBy", "OrderByDesc", "WhereColumn", "WhereIn", "WhereNotIn", "WhereNull", "WhereNotNull", "UpsertMany":
+		case "Where", "WhereColumn", "WhereIn", "WhereNotIn", "WhereNull", "WhereNotNull", "UpsertMany":
 			calls = append(calls, name)
-		case "Count", "Exists", "FindOrCreate", "InsertOrIgnore", "InsertReturning", "InsertWithDefaults", "CompareAndSwap", "Min", "Max", "Sum", "Avg":
+		case "OrderBy", "OrderByDesc", "Count", "Exists", "FindOrCreate", "InsertOrIgnore", "InsertReturning", "InsertWithDefaults", "CompareAndSwap", "Min", "Max", "Sum", "Avg":
 			for _, arg := range call.Args {
 				if literal, ok := arg.(*ast.BasicLit); ok && literal.Kind == token.STRING {
 					calls = append(calls, name+":string")
@@ -107,29 +107,31 @@ func reviewCalls(body string) ([]string, error) {
 
 // TestCookbookDX enforces the call sites shipped in the README, including unchanged exceptions.
 func TestCookbookDX(t *testing.T) {
-	const path = root + "/integration/cookbook_test.go"
-	_, file := parse(t, path)
-	for _, imp := range file.Imports {
-		if imp.Path.Value == `"goforj.dev/orm"` && imp.Name != nil {
-			t.Fatal("use the canonical orm import in the cookbook")
-		}
-	}
-	source, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
 	seen := map[string]bool{}
-	for _, part := range strings.Split(string(source), "// readme:begin ")[1:] {
-		name, rest, _ := strings.Cut(part, "\n")
-		body, _, ok := strings.Cut(rest, "// readme:end "+name+"\n")
-		if !ok || seen[name] {
-			t.Fatalf("malformed recipe %s", name)
+	for _, path := range []string{root + "/integration/cookbook_test.go", root + "/integration/examples/quickstart/main.go"} {
+		_, file := parse(t, path)
+		for _, imp := range file.Imports {
+			if imp.Path.Value == `"goforj.dev/orm"` && imp.Name != nil {
+				t.Fatal("use the canonical orm import in the cookbook")
+			}
 		}
-		seen[name] = true
-		got, err := reviewCalls(body)
-		want := strings.Fields(reviewed[name])
-		if err != nil || !slices.Equal(got, want) {
-			t.Errorf("%s needs DX review: saw %v, approved %v, parse error %v", name, got, want, err)
+		source, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, part := range strings.Split(string(source), "// readme:begin ")[1:] {
+			name, rest, _ := strings.Cut(part, "\n")
+			body, _, ok := strings.Cut(rest, "// readme:end "+name+"\n")
+			if !ok || seen[name] {
+				t.Fatalf("malformed recipe %s", name)
+			}
+			seen[name] = true
+			got, err := reviewCalls(body)
+			want := strings.Fields(reviewed[name])
+			if err != nil || !slices.Equal(got, want) {
+				t.Errorf("%s needs DX review: saw %v, approved %v, parse error %v", name, got, want, err)
+			}
 		}
 	}
 	for name := range reviewed {
@@ -146,6 +148,8 @@ func TestReviewCalls(t *testing.T) {
 		`q.Filter(orm.NotLike(m.Name, "internal-%"))`: "NotLike",
 		`orm.Pluck[string](ctx, q, "name")`:           "Pluck",
 		`orm.JoinAs[A,B](ctx, q, "id", c, "id")`:      "JoinAs",
+		`q.Report(&r).OrderByDesc(&r.Total)`:          "",
+		`q.OrderByDesc("id")`:                         "OrderByDesc:string",
 		`q.Where(predicate, true)`:                    "Where",
 		`q.InsertOrIgnore(ctx, rows, "name")`:         "InsertOrIgnore:string",
 	} {
@@ -156,6 +160,35 @@ func TestReviewCalls(t *testing.T) {
 	}
 	if _, err := reviewCalls("q.("); err == nil {
 		t.Fatal("malformed example accepted")
+	}
+}
+
+// TestQuerySurface includes promoted generic methods, which reflect.Type.NumMethod omits.
+func TestQuerySurface(t *testing.T) {
+	const path = "goforj.dev/orm/dashboard"
+	data, err := exec.Command("go", "list", "-deps", "-export", "-f", "{{.ImportPath}}={{.Export}}", path).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	archives := map[string]string{}
+	for line := range strings.Lines(string(data)) {
+		name, archive, _ := strings.Cut(strings.TrimSpace(line), "=")
+		archives[name] = archive
+	}
+	imp := importer.ForCompiler(token.NewFileSet(), "gc", func(name string) (io.ReadCloser, error) { return os.Open(archives[name]) })
+	pkg, err := imp.Import(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	methods := types.NewMethodSet(pkg.Scope().Lookup("MonitorQuery").Type())
+	var exported []string
+	for i := range methods.Len() {
+		if method := methods.At(i).Obj(); method.Exported() {
+			exported = append(exported, method.Name())
+		}
+	}
+	if len(exported) > 67 || !slices.Contains(exported, "Report") {
+		t.Fatalf("review MonitorQuery's %d exported methods: %v", len(exported), exported)
 	}
 }
 

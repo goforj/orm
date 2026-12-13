@@ -34,15 +34,14 @@ func TestGroupedReport(t *testing.T) {
 			var r report
 			c := dashboard.Monitor{}.Columns()
 			base := q.Report(&r).GroupBy(c.LastStatus, c.Enabled).Count(&r.Total)
-			groups := base.Sum(c.ID.As(&r.Sum)).
-				Min(c.ID.As(&r.First)).
-				Max(c.ID.As(&r.Last)).
+			groups := base.Sum(c.ID, &r.Sum).
+				Min(c.ID, &r.First).
+				Max(c.ID, &r.Last).
 				CountDistinct(c.Name, &r.Distinct).
-				Avg(orm.As(c.ID, &r.Mean)).
-				Sort(orm.Desc(&r.Total), orm.Asc(&r.LastStatus))
-			filtered := groups.Having(orm.Gte(&r.Total, 2)).Having(orm.Lt(&r.Sum, 9))
-			var got []report
-			err := filtered.Scan(ctx, &got)
+				Avg(c.ID, &r.Mean).
+				OrderByDesc(&r.Total).OrderBy(&r.LastStatus)
+			filtered := groups.HavingAtLeast(&r.Total, 2).Having(&r.Sum, orm.LT, 9)
+			got, err := filtered.All(ctx)
 			want := []report{{2, "down", true, 8, 3, 5, 2, 4, nil}, {2, "up", true, 3, 1, 2, 2, 1.5, nil}}
 			if err != nil || !reflect.DeepEqual(got, want) || len(events) != 1 || events[0].Rows != 2 || events[0].Operation != "aggregate" {
 				t.Fatal(got, err, events)
@@ -65,28 +64,24 @@ func TestGroupedReport(t *testing.T) {
 			if err != nil || none == nil || len(none) != 0 {
 				t.Fatal(none, err)
 			}
-			var page []report
-			err = groups.Limit(1).Offset(1).Scan(ctx, &page)
+			page, err := groups.Limit(1).Offset(1).All(ctx)
 			if err != nil || !reflect.DeepEqual(page, want[1:]) {
 				t.Fatal(page, err)
 			}
-			var last []report
-			err = groups.Offset(2).Scan(ctx, &last)
+			last, err := groups.Offset(2).All(ctx)
 			if err != nil || len(last) != 1 || last[0].Total != 1 || last[0].Enabled {
 				t.Fatal(last, err)
 			}
-			var empty []report
-			err = groups.Limit(0).Scan(ctx, &empty)
+			empty, err := groups.Limit(0).All(ctx)
 			if err != nil || empty == nil || len(empty) != 0 {
 				t.Fatal(empty, err)
 			}
 			type scalar struct {
 				Total int64
-				Last  *int64
+				ID    *int64
 			}
 			var result scalar
-			var totals []scalar
-			err = q.Filter(c.ID.Lt(0)).Report(&result).Count(&result.Total).Max(orm.As(c.ID, &result.Last)).Scan(ctx, &totals)
+			totals, err := q.Filter(c.ID.Lt(0)).Report(&result).Count(&result.Total).Max(c.ID).All(ctx)
 			if err != nil || !reflect.DeepEqual(totals, []scalar{{0, nil}}) {
 				t.Fatal(totals, err)
 			}
@@ -118,18 +113,17 @@ func TestGroupedVisibility(t *testing.T) {
 			t.Fatal(got, err)
 		}
 	}
-	report := q.Filter(c.Version.Gt(0)).Report(&r).Max(c.Version).Having(orm.Gte(&r.Version, 1))
-	var got []latest
-	err = report.Scan(ctx, &got)
+	report := q.Filter(c.Version.Gt(0)).Report(&r).Max(c.Version).HavingAtLeast(&r.Version, 1)
+	got, err := report.All(ctx)
 	if err != nil || !reflect.DeepEqual(got, []latest{{1, 2}}) {
 		t.Fatal(got, err)
 	}
-	if err := (catalog.Account{}).Query(db.Shard("missing")).Report(&r).Max(c.Version).Scan(ctx, &got); !errors.Is(err, orm.ErrScope) {
+	if _, err := (catalog.Account{}).Query(db.Shard("missing")).Report(&r).Max(c.Version).All(ctx); !errors.Is(err, orm.ErrScope) {
 		t.Fatal(err)
 	}
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	if err := report.Scan(cancelled, &got); !errors.Is(err, context.Canceled) {
+	if _, err := report.All(cancelled); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 }
@@ -144,26 +138,26 @@ func TestGroupedErrors(t *testing.T) {
 		Total int64
 	}
 	var r, other row
-	var rows []row
+
 	total := &r.Total
 	group := q.Report(&r).Count(total)
-	for i, g := range []orm.Report[catalog.Account]{
+	for i, g := range []orm.Report[catalog.Account, row]{
 		{}, q.Report(&r), q.Report(&r).Count(total).Count(total), q.Report(&r).Count(&other.Total), q.Report((*row)(nil)).Count(total),
-		q.Report(&r).Sum(orm.As(orm.Column[catalog.Account, int64]{}, &r.Total)), group.Max(orm.As((*orm.TextColumn[catalog.Account, string])(nil), &r.Name)), group.CountDistinct(nil, &r.Total), group.Max(nil), group.Max(catalog.Account{}.Columns().ID),
+		q.Report(&r).Sum(orm.Column[catalog.Account, int64]{}, &r.Total), group.Max((*orm.TextColumn[catalog.Account, string])(nil), &r.Name), group.CountDistinct(nil, &r.Total), group.Max[int64](nil), group.Max(catalog.Account{}.Columns().ID),
 		q.WithTags().Report(&r).Count(total), q.OrderBy("id").Report(&r).Count(total), q.Offset(1).Report(&r).Count(total), q.Limit(1).Report(&r).Count(total), q.ForUpdate().Report(&r).Count(total),
-		q.Where("missing = ?", 1).Report(&r).Count(total), group.Limit(-1), group.Offset(-1),
-		group.Having(orm.Eq(&r.Name, "bad")), group.Having(orm.Eq((*int64)(nil), 1)), group.Having(orm.Gt(&other.Total, 1)),
-		group.Sort(orm.Asc(&other.Name)), group.Sort(orm.Desc((*int64)(nil))),
+		q.Where("missing = ?", 1).Report(&r).Count(total), group.Having(total, 0, 1), group.Limit(-1), group.Offset(-1),
+		group.Having(&r.Name, orm.EQ, "bad"), group.Having((*int64)(nil), orm.EQ, 1), group.Having(&other.Total, orm.GT, 1),
+		group.OrderBy(&other.Name), group.OrderByDesc((*int64)(nil)),
 	} {
-		if err := g.Scan(ctx, &rows); err == nil {
+		if _, err := g.All(ctx); err == nil {
 			t.Fatalf("case %d accepted", i)
 		}
 	}
-	if err := q.Report(new(string)).Count(total).Scan(ctx, &rows); err == nil {
+	if _, err := q.Report(new(string)).Count(total).All(ctx); err == nil {
 		t.Fatal("accepted scalar report")
 	}
 	var unknown struct{ Unknown, Total int64 }
-	if err := q.Report(&unknown).Count(&unknown.Total).Scan(ctx, new([]struct{ Unknown, Total int64 })); err == nil {
+	if _, err := q.Report(&unknown).Count(&unknown.Total).All(ctx); err == nil {
 		t.Fatal("accepted unknown key")
 	}
 	if _, err := pool.Exec("INSERT INTO accounts(id,tenant_id,name) VALUES (1,1,'text')"); err != nil {
@@ -173,18 +167,14 @@ func TestGroupedErrors(t *testing.T) {
 		Name  int
 		Total int64
 	}
-	var bad []struct {
-		Name  int
-		Total int64
-	}
-	if err := q.Report(&invalid).Count(&invalid.Total).Scan(ctx, &bad); err == nil || bad != nil {
+	if bad, err := q.Report(&invalid).Count(&invalid.Total).All(ctx); err == nil || bad != nil {
 		t.Fatal("partial results after scan error", bad, err)
 	}
 	many := make([]int, 999)
-	if err := q.WhereIn("id", many).Report(&r).Count(total).Having(orm.Gte(&r.Total, 1)).Scan(ctx, &rows); err == nil {
+	if _, err := q.WhereIn("id", many).Report(&r).Count(total).HavingAtLeast(&r.Total, 1).All(ctx); err == nil {
 		t.Fatal("ignored aggregate parameter budget")
 	}
-	if err := group.Having(orm.Lte(&r.Total, 1)).Having(orm.Ne(&r.Total, 2)).Scan(ctx, &rows); err != nil || len(rows) != 1 {
+	if rows, err := group.Having(&r.Total, orm.LE, 1).Having(&r.Total, orm.NE, 2).All(ctx); err != nil || len(rows) != 1 {
 		t.Fatal(rows, err)
 	}
 }
@@ -195,7 +185,7 @@ func TestAmbiguousGroup(t *testing.T) {
 	q := catalog.Account{}.Query(db)
 	var r struct{ ID, Id int64 }
 	c := catalog.Account{}.Columns()
-	if err := q.Report(&r).Max(c.ID).Min(c.Version).Scan(t.Context(), new([]struct{ ID, Id int64 })); err == nil {
+	if _, err := q.Report(&r).Max(c.ID).Min(c.Version).All(t.Context()); err == nil {
 		t.Fatal("ambiguous projection")
 	}
 }

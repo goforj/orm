@@ -1,6 +1,6 @@
 # Module boundaries
 
-The core, database errors, GORM bridge and Prometheus modules support Go 1.25. The tracing plugin requires Go 1.26 for OpenTelemetry v1.47.0. The generator, GORM adapter, integration suite and benchmarks require Go 1.26 because they use `goforj.dev/sqlite` v1.0.0. Use Go 1.26 or later for repository-wide commands. A root tag publishes only the root module. Run commands below from the repository root.
+The native ORM uses generic methods for typed reports, joins and related inserts. The core, plugins, integration suite and benchmarks require Go 1.27. Use Go 1.27 or newer for repository-wide commands. The standalone generator and GORM adapter still build with Go 1.26. Generator tests compile native apps against this checkout, so run them with Go 1.27. A root tag publishes only the root module. Run commands below from the repository root.
 
 | Directory | Purpose | Tag convention |
 |---|---|---|

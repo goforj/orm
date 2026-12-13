@@ -10,7 +10,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License MIT"></a>
   <a href="https://github.com/goforj/orm/actions/workflows/ci.yml"><img src="https://github.com/goforj/orm/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/goforj/orm/actions/workflows/security.yml"><img src="https://github.com/goforj/orm/actions/workflows/security.yml/badge.svg" alt="Security"></a>
-  <a href="https://go.dev"><img src="https://img.shields.io/badge/core-1.25%2B-blue?logo=go" alt="Core requires Go 1.25 or newer"></a>
+  <a href="https://go.dev"><img src="https://img.shields.io/badge/core-1.27%2B-blue?logo=go" alt="Core requires Go 1.27 or newer"></a>
 </p>
 
 <p align="center">
@@ -25,15 +25,18 @@
 
 ## Quick start
 
+**These examples use the unreleased checkout and Go 1.27.** For the published API, see [v0.1.0](https://github.com/goforj/orm/tree/v0.1.0). Go 1.27 lets a query infer its report type without a generated method for every result.
+
 Load up to 50 enabled monitors in descending ID order, along with their check histories. The query returns a `[]dashboard.Monitor`. Each monitor carries its checks in a Go slice.
 
 With an open SQLite pool and a request context, use the [dashboard models](dashboard) to build the query.
 
 ```go
 db := orm.Open(pool, orm.Config{Dialect: orm.SQLite})
+m := dashboard.Monitor{}.Columns()
 active := dashboard.Monitor{}.Query(db).
-	Where("enabled = ?", true).
-	OrderByDesc("id")
+	Filter(m.Enabled.Eq(true)).
+	Sort(m.ID.Desc())
 monitors, err := active.Limit(50).
 	WithChecks().
 	All(ctx)
@@ -51,7 +54,7 @@ for _, monitor := range monitors {
 
 For a nonempty page, the ORM runs **two queries**. The first selects the monitors. The second fetches checks for all their IDs. The limit applies to monitors, so a monitor with 100 checks still occupies one place on the page. Reading `monitor.Checks` makes no database calls.
 
-Run the [complete example](integration/examples/quickstart/main.go) from the repository root with Go 1.26 or newer. It creates an in-memory [SQLite](https://github.com/goforj/sqlite) database, records a check, then loads the notes below.
+Run the [complete example](integration/examples/quickstart/main.go) from the repository root with Go 1.27 or newer. It creates an in-memory [SQLite](https://github.com/goforj/sqlite) database, records a check, then loads the notes below.
 
 ```sh
 go -C integration run ./examples/quickstart
@@ -105,16 +108,17 @@ This example runs four queries, one each for monitors, checks, check notes, and 
 
 ## Generate a model package
 
-The install commands below select the published v0.1.0 release. The [query cookbook](#query-cookbook) tracks this checkout, including typed columns, grouped reports, and selected updates added after v0.1.0. Run those examples from the repository with its matching generator.
+The native runtime uses only the standard library. Keep your existing `database/sql` pool and driver. Use the same checkout for the generator and the runtime so the generated bindings match the available selectors.
 
-The core uses only the Go standard library and supports Go 1.25. Keep your existing `database/sql` pool and driver. The generator requires Go 1.26 or newer.
-
-Run these commands from your app module to add the runtime and install the CLI. If you used the preview imports, follow the [migration guide](GUIDE.md#existing-applications).
+From your app module, set `repo` to the path of this checkout and run the following commands. For an older app, see the [migration guide](GUIDE.md#existing-applications).
 
 ```sh
-go get goforj.dev/orm@v0.1.0
-go install goforj.dev/orm/cmd/ormgen@v0.1.0
+repo=/path/to/orm
+go mod edit -require=goforj.dev/orm@v0.0.0 -replace="goforj.dev/orm=$repo"
+go -C "$repo/cmd/ormgen" install .
 ```
+
+For the published version, follow the [v0.1.0 instructions](https://github.com/goforj/orm/tree/v0.1.0#generate-a-model-package). Remove the local replacement before switching to a published version.
 
 ### Start with your tables
 
@@ -149,6 +153,8 @@ func (Check) Relationships(r orm.Relationships) {
 ```
 
 ### Preview and apply the changes
+
+Add `//orm:columns` directly above the `Monitor` and `Check` struct declarations to generate the selectors used below.
 
 Run these commands from the app's module root. Review the diff before you apply it.
 
@@ -190,17 +196,7 @@ if err := monitor.Query(db).Insert(ctx, &monitor); err != nil {
 }
 ```
 
-Each check adds a history row and changes the monitor's last status. This walkthrough uses the v0.1.0 update type. With the typed selectors in this checkout, you can instead [select fields on a regular model](#update-selected-fields). Add this [update type](dashboard/monitor.go) to `internal/uptime/monitor.go` to change only the status column. An empty string clears the status. Other fields keep their values.
-
-```go
-type MonitorStatusUpdate struct{ LastStatus string }
-```
-
-Run sync again after you add the type. The generator writes the `Assignments` method that `UpdateOne` needs.
-
-```sh
-ormgen sync -dir internal/uptime
-```
+Each check adds a history row and changes only the monitor's last status. Use the generated `LastStatus` selector to assign the new value directly. An empty string clears the status.
 
 Add [RecordCheck](dashboard/check.go) to `internal/uptime/check.go` and import `context`. The function uses `tx` for both writes. If the monitor is missing, `UpdateOne` returns `sql.ErrNoRows` and the transaction rolls back the new check.
 
@@ -211,7 +207,7 @@ func RecordCheck(ctx context.Context, db orm.DB, monitorID int64, status string)
 		if err := check.Query(tx).Insert(ctx, &check); err != nil {
 			return err
 		}
-		return Monitor{}.Query(tx).UpdateOne(ctx, monitorID, MonitorStatusUpdate{LastStatus: status})
+		return Monitor{}.Query(tx).UpdateOne(ctx, monitorID, Monitor{}.Columns().LastStatus.Set(status))
 	})
 }
 ```
@@ -421,7 +417,7 @@ Return a pair for each matching check. An inner join can repeat a monitor. Use a
 ```go
 type Service struct{ Name string }
 type Failure struct{ Status string }
-pairs, err := orm.InnerJoinAs[Service, Failure](ctx, active, m.ID, failed, c.MonitorID)
+pairs, err := active.InnerJoinAs[Service, Failure](ctx, m.ID, failed, c.MonitorID)
 ```
 
 Both join keys must belong to their source models and share a Go value type. For complete models, the existing `Join` function accepts mapped column names.
@@ -433,23 +429,22 @@ type OptionalCheck struct {
 	ID     *int64
 	Status *string
 }
-allPairs, err := orm.LeftJoinAs[Service, OptionalCheck](ctx, active, m.ID, failed, c.MonitorID)
+allPairs, err := active.LeftJoinAs[Service, OptionalCheck](ctx, m.ID, failed, c.MonitorID)
 ```
 
 ### Select fields and values
 
-Pass a pointer to a slice of structs to `Scan`. The database returns only the columns that match exported fields. For example, a card with `ID` and `Name` reads two columns.
+Choose the result type with `Report[Card]()`. The exported fields determine which columns the database reads. This query returns a `[]Card` containing just the IDs and names.
 
 ```go
 type Card struct {
 	ID   int64
 	Name string
 }
-var cards []Card
-err = active.Sort(m.ID.Asc()).Scan(ctx, &cards)
+cards, err := active.Sort(m.ID.Asc()).Report[Card]().All(ctx)
 ```
 
-`Scan` replaces the slice after the query and callbacks succeed. A successful empty query gives you an empty slice. On error the previous contents stay intact. Use `All` for full models and eager loads.
+For one card, call `active.Report[Card]().First(ctx)`. An empty result returns `sql.ErrNoRows` from `First` and an empty slice from `All`. A scan or callback error discards partial results. Use `active.All(ctx)` for full models and eager loads.
 
 Rename a result, transform a column, and supply a fallback for SQL NULL. Use addresses from one result variable.
 
@@ -459,10 +454,10 @@ type Label struct {
 	Owner int64
 }
 var label Label
-var labels []Label
-err = active.Sort(m.ID.Asc()).Scan(ctx, &labels,
-	m.Name.Upper().SelectAs(&label, &label.Title),
-	m.OwnerID.OrDefault(int64(0), &label, &label.Owner))
+labels, err := active.Sort(m.ID.Asc()).Report(&label).
+	Field(m.Name.Upper(), &label.Title).
+	OrDefault(m.OwnerID, 0, &label.Owner).
+	All(ctx)
 ```
 
 Read a single value from one matching row.
@@ -496,8 +491,7 @@ Count distinct owners without transferring their IDs. With no grouping fields, t
 ```go
 type Distinct struct{ Owners int64 }
 var result Distinct
-var distinct []Distinct
-err = active.Report(&result).CountDistinct(m.OwnerID, &result.Owners).Scan(ctx, &distinct)
+distinct, err := active.Report(&result).CountDistinct(m.OwnerID, &result.Owners).All(ctx)
 ```
 
 Count failed checks without loading any checks. The `down` filter changes which checks count. The relationship name supplies the field name, so `Checks` maps to `ChecksCount`. Search stays in the result with a count of zero.
@@ -507,11 +501,10 @@ type Overview struct {
 	Name        string
 	ChecksCount int64
 }
-var overview []Overview
-err = active.Sort(m.ID.Asc()).WithCount(down).Scan(ctx, &overview)
+overview, err := active.Sort(m.ID.Asc()).Report[Overview]().WithCount(down).All(ctx)
 ```
 
-To count two subsets of the same relationship, give each count its own field. `Report(&h)` identifies the fields. `Scan` writes the results into `health` and leaves `h` alone.
+To count two subsets of the same relationship, give each count its own field. `Report(&h)` infers the row type from `h`. The field addresses select the aliases. `All` returns a `[]Health` and leaves `h` untouched.
 
 ```go
 type Health struct {
@@ -520,11 +513,10 @@ type Health struct {
 }
 up := dashboard.Monitor{}.WithChecks().Filter(c.Status.Eq("up"))
 var h Health
-var health []Health
-err = active.Sort(m.ID.Asc()).Report(&h).
+health, err := active.Sort(m.ID.Asc()).Report(&h).
 	WithCount(down, &h.Failures).
 	WithCount(up, &h.Successes).
-	Scan(ctx, &health)
+	All(ctx)
 ```
 
 On MySQL, use a regular child table for two counts on the same path. MySQL rejects repeated references to a temporary table in one statement.
@@ -536,8 +528,7 @@ type Alert struct {
 	Name         string
 	ChecksExists bool
 }
-var alerts []Alert
-err = active.Sort(m.ID.Asc()).WithExists(down).Scan(ctx, &alerts)
+alerts, err := active.Sort(m.ID.Asc()).Report[Alert]().WithExists(down).All(ctx)
 ```
 
 Rank all matching groups before limiting the result. This returns one row per monitor with at least two failures.
@@ -566,31 +557,29 @@ type Summary struct {
 	Total, States, FirstID, LastID int64
 }
 var r Summary
-var report []Summary
-err = checks.Report(&r).GroupBy(c.MonitorID).
+report, err := checks.Report(&r).GroupBy(c.MonitorID).
 	Count(&r.Total).
 	CountDistinct(c.Status, &r.States).
-	Min(c.ID.As(&r.FirstID)).
-	Max(c.ID.As(&r.LastID)).
-	Having(orm.Gte(&r.Total, 2)).
-	Sort(orm.Desc(&r.Total), orm.Asc(&r.MonitorID)).
-	Scan(ctx, &report)
+	Min(c.ID, &r.FirstID).
+	Max(c.ID, &r.LastID).
+	HavingAtLeast(&r.Total, 2).
+	OrderByDesc(&r.Total).OrderBy(&r.MonitorID).
+	All(ctx)
 ```
 
 Use the same result variable throughout. The [aggregate tests](integration/group_test.go) also exercise sums, averages, nullable results, empty inputs, and grouped pagination.
 
-Get the largest matching check ID for each monitor. A monitor without failures has a nil `ChecksMax`. The same pattern works for `WithMin`, `WithSum` and `WithAvg`. Use a nullable field for each result.
+Get the largest matching check ID for each monitor. A monitor without failures has a nil `ChecksMax`. The same pattern works for `WithMin`, `WithSum` and `WithAvg`. Use a pointer to the child field type for sums and extrema, and `*float64` for averages. Sums and averages accept only numeric columns.
 
 ```go
 type Latest struct {
 	ID        int64
 	ChecksMax *int64
 }
-var lastFailures []Latest
-err = active.Sort(m.ID.Asc()).WithMax(down, c.ID).Scan(ctx, &lastFailures)
+lastFailures, err := active.Sort(m.ID.Asc()).Report[Latest]().WithMax(down, c.ID).All(ctx)
 ```
 
-The generated path supplies the field name. If your bindings predate this feature, run `ormgen sync -native` with the matching generator, or use an explicit alias such as `Report(&h).WithCount(down, &h.Failures)`. The query checks the child column against the relationship mapping before execution.
+The generated path supplies the field name. If your bindings predate this feature, run `ormgen sync -native` with the matching generator, or use an explicit alias such as `Report(&h).WithCount(down, &h.Failures)`. The compiler checks that the child selector belongs to the path’s child type. The query checks the mapping and inferred output field before reading rows.
 
 ### Insert rows and children
 
@@ -609,7 +598,7 @@ err := monitors.InsertMany(ctx, batch)
 Insert a check through a visible owner. The relationship supplies the foreign key.
 
 ```go
-check, err := orm.InsertRelated(ctx, monitors, batch[0].ID,
+check, err := monitors.InsertRelated(ctx, batch[0].ID,
 	dashboard.Monitor{}.WithChecks(), dashboard.Check{Status: "down"})
 ```
 
@@ -705,13 +694,13 @@ removed, err := monitors.WhereID(saved.ID).Delete(ctx)
 
 These examples use the [catalog schema](integration/catalog/schema.sql). The session applies [tenant policy](integration/catalog_test.go) for tenant 1. The database supplies a default version of 1.
 
-Ask the database to supply a default and return the stored value. Use `InsertWithDefaults` when you only need the generated identity.
+Ask the database to supply a default and return the stored value. Use `accounts.Defaults(a.Version).Insert(ctx, &account)` when you only need the generated identity.
 
 ```go
 accounts := catalog.Account{}.Query(db)
 a := catalog.Account{}.Columns()
-account, err := accounts.InsertReturning(ctx,
-	catalog.Account{TenantID: 1, Name: "Operations"}, "version")
+account, err := accounts.Defaults(a.Version).InsertReturning(ctx,
+	catalog.Account{TenantID: 1, Name: "Operations"})
 ```
 
 Increment a counter in the same statement as a replacement. This avoids a read followed by a stale write.
@@ -724,7 +713,7 @@ changed, err := accounts.WhereID(account.ID).Update(ctx, change)
 Require a known revision. A stale revision returns `orm.ErrConflict`. A successful edit increments the revision.
 
 ```go
-err = accounts.CompareAndSwap(ctx, account.ID, "version", 2, a.Name.Set("Infra"))
+err = accounts.AtVersion(a.Version, 2).UpdateOne(ctx, account.ID, a.Name.Set("Infra"))
 ```
 
 For each tenant, put the sum in `Total` and the average in the matching `Version` field. The [catalog](integration/catalog) session exposes only the authorized tenant.
@@ -736,11 +725,10 @@ type Versions struct {
 	Version  float64
 }
 var versions Versions
-var stats []Versions
-err = accounts.Report(&versions).GroupBy(a.TenantID).
-	Sum(a.Version.As(&versions.Total)).
+stats, err := accounts.Report(&versions).GroupBy(a.TenantID).
+	Sum(a.Version, &versions.Total).
 	Avg(a.Version).
-	Scan(ctx, &stats)
+	All(ctx)
 ```
 
 ### Edit relationships and composite keys
@@ -767,7 +755,7 @@ link, err := catalog.Membership{}.Query(db).ByID(ctx, key)
 Create a one-to-one child and load the inverse relationship alongside the tag collection.
 
 ```go
-_, err = orm.InsertRelated(ctx, accounts, account.ID,
+_, err = accounts.InsertRelated(ctx, account.ID,
 	catalog.Account{}.WithProfile(), catalog.Profile{TenantID: 1})
 ```
 
@@ -1029,7 +1017,7 @@ Run `make bench` in the checkout for a local browser report. The [benchmark guid
 
 ## Development
 
-Run the example and repository checks from the checkout with Go 1.26 or newer.
+Run the example and repository checks from the checkout with Go 1.27 or newer.
 
 ```sh
 make example

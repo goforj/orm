@@ -18,7 +18,12 @@ func (c Column[T, V]) Set(value V) Assignment[T] {
 }
 
 // Add changes a numeric column in the same statement as the other assignments.
-func (c Column[T, V]) Add(amount int64) Assignment[T] {
+func (c NumberColumn[T, V]) Add(amount int64) Assignment[T] {
+	return Assignment[T]{c.model, c.name, increment(amount)}
+}
+
+// Add increments a present numeric value and preserves SQL NULL.
+func (c NullableNumberColumn[T, V]) Add(amount int64) Assignment[T] {
 	return Assignment[T]{c.model, c.name, increment(amount)}
 }
 
