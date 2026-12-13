@@ -20,7 +20,8 @@ go mod edit -require=github.com/goforj/orm/plugins/otel@v0.0.0 \
   -replace="github.com/goforj/orm/plugins/otel=$repo/plugins/otel"
 ```
 
-Run `make vet test-race check-generated`, `make test-postgres test-mysql`, `make security`, `./scripts/test-native-app` and `./scripts/test-native-modules`. The module test stages isolated archives in a disposable file proxy and builds fresh consumers with no replacement directives. These local versions provide no evidence of publication.
+Run `make vet test-race check-generated`, `make test-postgres test-mysql`, `make security`, `./scripts/test-native-app` and `./scripts/test-native-modules`.
+The module test uses a temporary file proxy and an empty module cache. It installs `ormgen`, generates a SQLite application and runs its tests without local replacements. The application loads nested relationships across pages and shares a transaction with sqlc. Separate consumers check the dependencies of the core, GORM adapter and each plugin. The local `v0.0.0` archives exist only for this test.
 
 For a release, run `./scripts/check-module-release . "$version"` first. It checks the module and prints a candidate tag without publishing. After the core is independently available, update the root requirement in each plugin and the local integration and comparison modules. Preserve the relative replacements. Run the preflight separately for each plugin. The checker rejects test-only modules and placeholder core versions, then tests each plugin in a disposable copy against its published dependency. Check `cmd/ormgen` and `gorm` independently. Pin the published GORM compatibility version in the benchmarks module.
 

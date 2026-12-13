@@ -25,19 +25,22 @@ Build the generator from this checkout. Both the generator and native applicatio
 
 ```sh
 repo=/path/to/orm
-go -C "$repo/cmd/ormgen" build -o "$repo/ormgen" .
+bin=$(mktemp -d)
+go -C "$repo/cmd/ormgen" build -o "$bin/ormgen" .
 go mod edit -require=github.com/goforj/orm@v0.0.0 \
   -replace="github.com/goforj/orm=$repo"
 export ORM_DATABASE=/path/to/app.sqlite
-"$repo/ormgen" make:model -dir internal/uptime -table monitors
-"$repo/ormgen" make:model -dir internal/uptime -table checks
-"$repo/ormgen" sync -diff -dir internal/uptime
-"$repo/ormgen" sync -dir internal/uptime
+"$bin/ormgen" make:model -dir internal/uptime -table monitors
+"$bin/ormgen" make:model -dir internal/uptime -table checks
+"$bin/ormgen" sync -diff -dir internal/uptime
+"$bin/ormgen" sync -dir internal/uptime
 go mod tidy
-"$repo/ormgen" sync -check -dir internal/uptime
+"$bin/ormgen" sync -check -dir internal/uptime
 ```
 
 Use `-driver postgres` or `-driver mysql` on each command with a matching DSN. Skip scaffolding for existing models. Sync discovers literal `TableName` methods and uses the live schema. It writes marked navigation fields and one `queries_gen.go` per package. Keep your own methods outside generated regions.
+
+Run `sync -check` in CI against a database with your migrations applied. Models can omit columns. Each mapped scalar field must point to an existing column, and two fields cannot share one column. If a migration renamed a column, update the field or add a trailing comment such as `//orm:column display_name` and preview the change with `sync -diff`.
 
 ### Existing applications
 

@@ -184,14 +184,18 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 		}
 	}
 	structs := map[string]*ast.StructType{}
-	ast.Inspect(file, func(n ast.Node) bool {
-		if spec, ok := n.(*ast.TypeSpec); ok {
+	for _, decl := range file.Decls {
+		group, ok := decl.(*ast.GenDecl)
+		if !ok || group.Tok != token.TYPE {
+			continue
+		}
+		for _, item := range group.Specs {
+			spec := item.(*ast.TypeSpec)
 			if st, ok := spec.Type.(*ast.StructType); ok {
 				structs[spec.Name.Name] = st
 			}
 		}
-		return true
-	})
+	}
 	bases := keyBases(file)
 	var out []model
 	for _, mapping := range names {

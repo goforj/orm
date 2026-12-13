@@ -1,6 +1,9 @@
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // mapColumnBehavior derives write permissions from the live schema each time sync runs.
 func mapColumnBehavior(db *catalog, m *model) error {
@@ -8,43 +11,50 @@ func mapColumnBehavior(db *catalog, m *model) error {
 	if err != nil {
 		return err
 	}
-	for _, f := range m.Fields {
-		if f.Mapper != "SoftDeleteField" {
-			continue
+	// PostgreSQL preserves the case of quoted names. SQLite and MySQL fold column names.
+	key := func(name string) string {
+		if db.dialect == "postgres" {
+			return name
 		}
-		valid := false
-		for _, c := range rows {
-			if c.name == f.SQL {
-				typ, err := scalarType(c)
-				valid = err == nil && typ == "*time.Time"
-				break
-			}
-		}
-		if !valid {
-			return fmt.Errorf("%s.%s: soft deletion requires a nullable timestamp column", m.Name, f.Name)
-		}
+		return strings.ToLower(name)
 	}
-	for _, row := range rows {
-		var mapper string
-		switch {
-		case row.computed:
-			mapper = "GeneratedField"
-		case row.hasDefault:
-			mapper = "DefaultField"
-		default:
+	columns := make(map[string]catalogColumn, len(rows))
+	for _, col := range rows {
+		columns[key(col.name)] = col
+	}
+	used := make(map[string]string, len(m.Fields))
+	for i := range m.Fields {
+		f := &m.Fields[i]
+		if f.Kind != "scalar" {
 			continue
 		}
-		for i, f := range m.Fields {
-			if f.Kind == "scalar" && f.SQL == row.name && f.SQL != m.KeySQL {
-				if f.Mapper == "SoftDeleteField" {
-					if row.computed {
-						return fmt.Errorf("%s.%s: soft deletion requires a writable timestamp", m.Name, f.Name)
-					}
-					break
-				}
-				m.Fields[i].Mapper = mapper
-				break
+		name := key(f.SQL)
+		col, found := columns[name]
+		if prev, ok := used[name]; ok {
+			return fmt.Errorf("%s.%s and %s.%s both map to %s.%s", m.Name, prev, m.Name, f.Name, m.SQL, f.SQL)
+		}
+		used[name] = f.Name
+		if f.Mapper == "SoftDeleteField" {
+			typ, err := scalarType(col)
+			if !found || err != nil || typ != "*time.Time" {
+				return fmt.Errorf("%s.%s: soft deletion requires a nullable timestamp column at %s.%s", m.Name, f.Name, m.SQL, f.SQL)
 			}
+			if col.computed {
+				return fmt.Errorf("%s.%s: soft deletion requires a writable timestamp", m.Name, f.Name)
+			}
+			continue
+		}
+		if !found {
+			return fmt.Errorf("%s.%s maps to missing column %s.%s. Check the migration or set //orm:column on the field", m.Name, f.Name, m.SQL, f.SQL)
+		}
+		if f.SQL == m.KeySQL {
+			continue
+		}
+		switch {
+		case col.computed:
+			f.Mapper = "GeneratedField"
+		case col.hasDefault:
+			f.Mapper = "DefaultField"
 		}
 	}
 	return nil

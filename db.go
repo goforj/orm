@@ -247,14 +247,19 @@ func (d DB) run(ctx context.Context, table, op string, write, atomic bool, fn fu
 		for _, begin := range d.cfg.Observers {
 			next, end := begin(ctx, event)
 			ctx = next
-			defer func() { end(event, time.Since(start), err == nil) }()
+			// A later observer can panic during setup or teardown, outside the query itself.
+			defer func() {
+				v := recover()
+				end(event, time.Since(start), v == nil && err == nil)
+				if v != nil {
+					panic(v)
+				}
+			}()
 		}
 	}
 	if h.Observe != nil {
 		start := time.Now()
 		defer func() { h.Observe(event, time.Since(start), err) }()
-	}
-	if len(d.cfg.Observers) > 0 || h.Observe != nil {
 		defer func() {
 			if v := recover(); v != nil {
 				err = errors.New("orm: operation panicked")

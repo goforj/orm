@@ -155,6 +155,7 @@ func scaffold(db *catalog, dir, table, name string) error {
 	}
 	var body strings.Builder
 	importTime := ""
+	fieldNames := map[string]string{}
 	for _, col := range cols {
 		typ, err := scalarType(col)
 		if err != nil {
@@ -178,6 +179,13 @@ func scaffold(db *catalog, dir, table, name string) error {
 		} else if len(keys) == 1 && fieldName == "ID" {
 			return fmt.Errorf("%s.id conflicts with the model ID for %s", table, keys[0])
 		}
+		if fieldName == "TableName" {
+			return fmt.Errorf("%s.%s conflicts with the TableName method. Declare a model with a different field name and //orm:column %s", table, col.name, col.name)
+		}
+		if prev, ok := fieldNames[fieldName]; ok {
+			return fmt.Errorf("%s.%s and %s.%s both map to %s. Declare distinct fields with //orm:column overrides", table, prev, table, col.name, fieldName)
+		}
+		fieldNames[fieldName] = col.name
 		fmt.Fprintf(&body, "%s %s", fieldName, typ)
 		if strings.ToLower(wordBoundary.ReplaceAllString(fieldName, "${1}_${2}")) != col.name {
 			if !identifier.MatchString(col.name) {
@@ -524,6 +532,13 @@ func planPackage(db *catalog, dir string, p *packageSource, known map[string]str
 		}
 	}
 	if queries {
+		for _, m := range models {
+			for _, name := range []string{m.Name + "Query", "ormMapping" + m.Name} {
+				if packageNameUsed(p.file, name) {
+					return nil, fmt.Errorf("%s: %s conflicts with the generated query for %s", dir, name, m.Name)
+				}
+			}
+		}
 		method := "ORMColumns"
 		if native {
 			method = "Assignments"

@@ -4,14 +4,19 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 export GOWORK=off
 tmp=$(mktemp -d /tmp/orm-app.XXXXXX)
 trap 'rm -rf "$tmp"' EXIT
-go -C "$root/cmd/ormgen" build -o "$tmp/ormgen" .
+case $# in
+    0) go -C "$root/cmd/ormgen" build -o "$tmp/ormgen" . ;;
+    2) cp "$1" "$tmp/ormgen" ;;
+    *) echo "usage: $0 [installed-ormgen core-version]" >&2; exit 2 ;;
+esac
 go version -m "$tmp/ormgen" >"$tmp/modules"
 if grep "gorm.io/" "$tmp/modules"; then exit 1; fi
 cd "$tmp"
 mkdir app
 cd app
 go mod init example.com/app
-go mod edit -go=1.25.0 -require=github.com/goforj/orm@v0.0.0 -replace="github.com/goforj/orm=$root"
+go mod edit -go=1.25.0 -require=github.com/goforj/orm@"${2:-v0.0.0}"
+if [ "$#" -eq 0 ]; then go mod edit -replace="github.com/goforj/orm=$root"; fi
 go mod edit -require="github.com/glebarez/go-sqlite@$(awk '$1=="github.com/glebarez/go-sqlite"{print $2}' "$root/integration/go.mod")"
 export ORM_DATABASE="$tmp/app.sqlite"
 sqlite3 "$ORM_DATABASE" < "$root/integration/catalog/schema.sql"
@@ -36,40 +41,13 @@ cp -R internal "$tmp/snapshot"
 "$tmp/ormgen" sync
 "$tmp/ormgen" sync -check
 diff -ru "$tmp/snapshot" internal
-cat > app_test.go <<'GO'
-package app_test
-
-import (
-    "database/sql"
-    "os"
-    "testing"
-
-    "example.com/app/internal/audit"
-    "example.com/app/internal/catalog"
-    _ "github.com/glebarez/go-sqlite"
-    "github.com/goforj/orm"
-)
-
-// TestDomains checks a cross-package foreign key without an import cycle.
-func TestDomains(t *testing.T) {
-    pool, err := sql.Open("sqlite", os.Getenv("ORM_DATABASE"))
-    if err != nil { t.Fatal(err) }
-    defer pool.Close()
-    db := orm.Open(pool,orm.Config{Dialect:orm.SQLite})
-    ctx := t.Context()
-    a := catalog.Account{Name:"demo",TenantID:1}
-    if err := a.Query(db).Insert(ctx,&a); err != nil { t.Fatal(err) }
-    accounts := a.Query(db)
-    if err := accounts.UpdateOne(ctx,a.ID,catalog.AccountNameUpdate{}); err != nil { t.Fatal(err) }
-    if n,err := accounts.UpdateEach(ctx,accounts.Edit(a.ID,catalog.AccountNameUpdate{Name:"renamed"})); err != nil || n != 1 { t.Fatal(n,err) }
-    e := audit.Event{AccountID:a.ID,Title:"created"}
-    if err := e.Query(db).Insert(ctx,&e); err != nil { t.Fatal(err) }
-    pairs, err := orm.Join(ctx,a.Query(db),"id",e.Query(db),"account_id")
-    if err != nil || len(pairs)!=1 || !pairs[0].Right.Custom() || pairs[0].Left.ID != a.ID || pairs[0].Left.Name != "renamed" { t.Fatal(pairs,err) }
-}
-GO
+cp -R "$root/integration/sqlc/reports" internal/reports
+cp "$root/testdata/nativeapp/app_test.go" .
 go mod tidy
+if [ "$#" -eq 2 ]; then
+    test "$(go list -m -f '{{.Version}}:{{if .Replace}}local{{end}}' github.com/goforj/orm)" = "$2:"
+fi
 go list -deps -test ./... >"$tmp/deps"
-if grep '^gorm.io/' "$tmp/deps"; then exit 1; fi
+if grep -E '^(gorm\.io/|github.com/(jackc/pgx|go-sql-driver/mysql))' "$tmp/deps"; then exit 1; fi
 go vet ./...
 go test -race ./...
