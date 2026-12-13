@@ -30,7 +30,7 @@ func TestNativeDiscovery(t *testing.T) {
 	}
 	path := filepath.Join(dir, "team.go")
 	src := []byte(`package domain
-import "github.com/goforj/orm"
+import "goforj.dev/orm"
 type Team struct {
  ID int64
 }
@@ -42,6 +42,15 @@ type User struct {
 }
 func (User) TableName() string {return "users"}
 `)
+	for _, old := range []string{"github.com/goforj/orm", "github.com/goforj/orm/gorm", "github.com/goforj/orm/native"} {
+		previous := bytes.ReplaceAll(src, []byte(ormImport), []byte(old))
+		if err := os.WriteFile(path, previous, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := syncModels(db, dir); err == nil || !strings.Contains(err.Error(), old) || !strings.Contains(err.Error(), ormImport) {
+			t.Fatalf("expected migration guidance for %s, got %v", old, err)
+		}
+	}
 	preview := bytes.ReplaceAll(src, []byte(ormImport), []byte(ormImport+"/native"))
 	preview = bytes.ReplaceAll(preview, []byte("orm.Relationships"), []byte("native.Relationships"))
 	if err := os.WriteFile(path, preview, 0600); err != nil {

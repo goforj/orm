@@ -1,6 +1,6 @@
 package catalog
 
-import "github.com/goforj/orm/gorm"
+import "goforj.dev/orm/gorm"
 
 // Relationships keeps a project's own labels distinct from labels on its tickets.
 func (Project) Relationships(r orm.Relationships) {

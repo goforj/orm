@@ -5,10 +5,10 @@ import (
 	"context"
 	"time"
 
-	"github.com/goforj/orm"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
+	"goforj.dev/orm"
 )
 
 // Observe creates client spans without recording bind arguments or raw errors.

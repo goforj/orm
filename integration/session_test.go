@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/orm"
-	"github.com/goforj/orm/dashboard"
+	"goforj.dev/orm"
+	"goforj.dev/orm/dashboard"
 )
 
 // TestPreparedLifetime exercises reuse, overflow, cancellation, isolation and scope expiry.

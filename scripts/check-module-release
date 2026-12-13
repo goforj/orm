@@ -15,7 +15,7 @@ case "$module" in
     gorm|cmd/ormgen) tag=$module/$version ;;
     plugins/dberrors|plugins/gormbridge|plugins/otel|plugins/prometheus)
         tag=$module/$version
-        base=github.com/goforj/orm
+        base=goforj.dev/orm
         required=$(go -C "$module" list -m -f '{{.Version}}' "$base")
         if [ "$required" = v0.0.0 ]; then
             echo "Pin a published root version in $module/go.mod before tagging" >&2

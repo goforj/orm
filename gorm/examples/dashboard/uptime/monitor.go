@@ -1,7 +1,7 @@
 // Package uptime owns monitors and their check histories.
 package uptime
 
-import "github.com/goforj/orm/gorm"
+import "goforj.dev/orm/gorm"
 
 // Monitor describes an endpoint and its optional owner.
 type Monitor struct {

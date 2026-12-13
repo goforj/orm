@@ -1,13 +1,13 @@
-module github.com/goforj/orm/integration
+module goforj.dev/orm/integration
 
 go 1.25.0
 
 require (
 	github.com/glebarez/go-sqlite v1.21.2
 	github.com/go-sql-driver/mysql v1.10.2
-	github.com/goforj/orm v0.0.0
-	github.com/goforj/orm/plugins/dberrors v0.0.0
 	github.com/jackc/pgx/v5 v5.10.0
+	goforj.dev/orm v0.0.0
+	goforj.dev/orm/plugins/dberrors v0.0.0
 )
 
 require (
@@ -28,6 +28,6 @@ require (
 	modernc.org/sqlite v1.23.1 // indirect
 )
 
-replace github.com/goforj/orm => ..
+replace goforj.dev/orm => ..
 
-replace github.com/goforj/orm/plugins/dberrors => ../plugins/dberrors
+replace goforj.dev/orm/plugins/dberrors => ../plugins/dberrors

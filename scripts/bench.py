@@ -12,7 +12,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = ROOT / "benchmarks"
-PACKAGE = "github.com/goforj/orm"
+PACKAGE = "goforj.dev/orm"
 METRICS = ("ns/op", "B/op", "allocs/op", "ops/s", "GC/Mop", "pause-ns/op")
 
 
@@ -32,11 +32,10 @@ def build(tmp, label, ref):
         subprocess.run(["tar", "-xf", "-", "-C", runtime], input=archive, check=True)
         if (runtime / "native/go.mod").exists():
             runtime /= "native"
-    legacy = (runtime / "go.mod").read_text().splitlines()[0] == "module " + PACKAGE + "/native"
-    module = PACKAGE + "/native" if legacy else PACKAGE
+    module = (runtime / "go.mod").read_text().splitlines()[0].split()[1]
     for path in (MODULE / "isolated").glob("*.go"):
         text = path.read_text()
-        if legacy:
+        if module != PACKAGE:
             text = text.replace(f'"{PACKAGE}"', f'orm "{module}"')
             text = text.replace(f'"{PACKAGE}/dashboard"', f'"{module}/dashboard"')
         (src / path.name).write_text(text)

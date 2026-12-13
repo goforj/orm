@@ -10,7 +10,7 @@ checkout: enabled=false, checks=1, check #1=down
 
 The POC's `ormgen make:model` command scaffolds a Go struct from an existing table. Its `TableName() string` method identifies the table. After a migration, `ormgen sync` scans the app for those methods and reads foreign keys from the database. Both commands run locally. The shipped GoForj CLI still uses its existing model maker.
 
-For an app with a migrated SQLite database, build the prototype from this checkout, then run it from the app directory. The example assumes tables named `monitors` and `checks` with integer primary keys. The app module must resolve `github.com/goforj/orm/gorm` for the generated store to compile.
+For an app with a migrated SQLite database, build the prototype from this checkout, then run it from the app directory. The example assumes tables named `monitors` and `checks` with integer primary keys. The app module must resolve `goforj.dev/orm/gorm` for the generated store to compile.
 
 ```sh
 go -C cmd/ormgen build -o /tmp/ormgen .

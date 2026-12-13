@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/go-sql-driver/mysql"
-	"github.com/goforj/orm/gorm"
+	"goforj.dev/orm/gorm"
 	"gorm.io/gorm"
 )
 

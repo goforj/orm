@@ -4,9 +4,9 @@ package wrongtypes
 import (
 	"context"
 
-	"github.com/goforj/orm/gorm/examples/dashboard/uptime"
-	"github.com/goforj/orm/gorm/examples/fieldless"
-	"github.com/goforj/orm/gorm/internal/testapp/models"
+	"goforj.dev/orm/gorm/examples/dashboard/uptime"
+	"goforj.dev/orm/gorm/examples/fieldless"
+	"goforj.dev/orm/gorm/internal/testapp/models"
 )
 
 // rejected demonstrates mismatched keys, predicates, updates, and navigations.

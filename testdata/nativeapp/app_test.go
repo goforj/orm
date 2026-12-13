@@ -13,7 +13,7 @@ import (
 	"example.com/app/internal/reports"
 
 	_ "github.com/glebarez/go-sqlite"
-	"github.com/goforj/orm"
+	"goforj.dev/orm"
 )
 
 // appDB limits the pool so a query escaping the caller's transaction cannot silently succeed.

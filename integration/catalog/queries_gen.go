@@ -2,7 +2,7 @@
 // ormgen: schema sync
 package catalog
 
-import "github.com/goforj/orm"
+import "goforj.dev/orm"
 
 // AccountQuery builds queries for accounts.
 type AccountQuery struct {

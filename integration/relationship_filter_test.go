@@ -3,9 +3,9 @@ package integration_test
 import (
 	"testing"
 
-	"github.com/goforj/orm"
-	"github.com/goforj/orm/dashboard"
-	"github.com/goforj/orm/integration/catalog"
+	"goforj.dev/orm"
+	"goforj.dev/orm/dashboard"
+	"goforj.dev/orm/integration/catalog"
 )
 
 // TestRelationshipFilters distinguishes child counts from matching grandchild counts.

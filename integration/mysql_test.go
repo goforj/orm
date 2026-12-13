@@ -11,8 +11,8 @@ import (
 	"testing"
 
 	"github.com/go-sql-driver/mysql"
-	"github.com/goforj/orm"
-	"github.com/goforj/orm/dashboard"
+	"goforj.dev/orm"
+	"goforj.dev/orm/dashboard"
 )
 
 // mysqlWriter keeps session settings on one connection and isolates trigger DDL.

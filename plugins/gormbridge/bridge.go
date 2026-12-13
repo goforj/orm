@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/goforj/orm"
+	"goforj.dev/orm"
 	"gorm.io/gorm"
 )
 

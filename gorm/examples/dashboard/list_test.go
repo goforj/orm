@@ -7,8 +7,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/goforj/orm/gorm/examples/dashboard"
-	"github.com/goforj/orm/gorm/examples/dashboard/uptime"
+	"goforj.dev/orm/gorm/examples/dashboard"
+	"goforj.dev/orm/gorm/examples/dashboard/uptime"
 	"gorm.io/gorm"
 )
 

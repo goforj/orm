@@ -1,4 +1,4 @@
-module github.com/goforj/orm/gorm
+module goforj.dev/orm/gorm
 
 go 1.25.0
 

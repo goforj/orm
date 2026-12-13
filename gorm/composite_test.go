@@ -3,7 +3,7 @@ package orm_test
 import (
 	"testing"
 
-	"github.com/goforj/orm/gorm"
+	"goforj.dev/orm/gorm"
 )
 
 // TestCompositeMapping rejects incomplete identities before a partial key can match multiple rows.

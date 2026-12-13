@@ -1,12 +1,52 @@
-"""Project the executable query and model declaration into the README."""
+"""Generate both READMEs from their tested programs and models."""
+import re
 from pathlib import Path
 from textwrap import dedent
 
 root = Path(__file__).resolve().parents[1]
-query = (root / "gorm/examples/quickstart/main.go").read_text()
-query = query.split("// readme:begin query\n", 1)[1].split("// readme:end query", 1)[0]
-model = (root / "gorm/examples/dashboard/uptime/monitor.go").read_text()
-start = model.index("func (Monitor) Relationships")
-declarations = model[start:model.index("\n}", start) + 2]
-template = (root / "docs/readme.md.tmpl").read_text()
-(root / "gorm/README.md").write_text(template.replace("{{query}}", dedent(query.rstrip())).replace("{{declarations}}", declarations))
+
+
+def snippet(source, name):
+    """Read a single marked block from a runnable example."""
+    start = f"// readme:begin {name}\n"
+    end = f"// readme:end {name}"
+    if source.count(start) != 1 or source.count(end) != 1:
+        raise ValueError(f"Missing or duplicate example markers for {name}")
+    block, found, _ = source.split(start)[1].partition(end)
+    if not found or not block.strip():
+        raise ValueError(f"Empty or reversed example markers for {name}")
+    return dedent(block.rstrip())
+
+
+def function(path, signature):
+    """Extract a complete formatted Go function including its closing brace."""
+    text = (root / path).read_text()
+    start = text.index(signature)
+    return text[start:text.index("\n}", start) + 2]
+
+
+def render(template, destination, **blocks):
+    """Require one placeholder for each example in the template."""
+    text = (root / template).read_text()
+    markers = re.findall(r"\{\{(\w+)\}\}", text)
+    if sorted(markers) != sorted(blocks):
+        raise ValueError(f"Unexpected or missing examples in {template}: {markers}")
+    for name, block in blocks.items():
+        text = text.replace("{{" + name + "}}", block)
+    (root / destination).write_text(text)
+
+
+example = (root / "integration/examples/quickstart/main.go").read_text()
+session = snippet(example, "open") + "\n"
+render(
+    "docs/orm.md.tmpl", "README.md",
+    read=session + snippet(example, "read"),
+    insert=session + snippet(example, "insert"),
+    record=function("dashboard/check.go", "func RecordCheck("),
+    relationships=function("dashboard/monitor.go", "func (Monitor) Relationships("),
+)
+render(
+    "docs/readme.md.tmpl", "gorm/README.md",
+    query=snippet((root / "gorm/examples/quickstart/main.go").read_text(), "query"),
+    declarations=function("gorm/examples/dashboard/uptime/monitor.go", "func (Monitor) Relationships("),
+)

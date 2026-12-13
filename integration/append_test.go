@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/goforj/orm"
+	"goforj.dev/orm"
 )
 
 type logEntry struct {

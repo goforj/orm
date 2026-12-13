@@ -1,7 +1,7 @@
 // Package catalog exercises model generation with both inferred and declared relationships.
 package catalog
 
-import "github.com/goforj/orm"
+import "goforj.dev/orm"
 
 // Account records a tenant's versioned resource.
 type Account struct {

@@ -7,12 +7,12 @@ trap 'chmod -R u+w "$tmp"; rm -rf "$tmp"' EXIT
 python3 "$root/scripts/module-proxy.py" "$tmp/proxy"
 export GOMODCACHE="$tmp/cache"
 export GOPROXY="file://$tmp/proxy,$(go env GOPROXY)"
-export GONOSUMDB="github.com/goforj/orm"
-base=github.com/goforj/orm
+export GONOSUMDB="goforj.dev/orm"
+base=goforj.dev/orm
 GOBIN="$tmp/bin" go install "$base/cmd/ormgen@v0.0.0"
 go version -m "$tmp/bin/ormgen" > "$tmp/binary"
 if grep "gorm.io/" "$tmp/binary"; then exit 1; fi
-awk '$1=="mod" && $2=="github.com/goforj/orm/cmd/ormgen" && $3=="v0.0.0" {found=1} END {exit !found}' "$tmp/binary"
+awk '$1=="mod" && $2=="goforj.dev/orm/cmd/ormgen" && $3=="v0.0.0" {found=1} END {exit !found}' "$tmp/binary"
 "$root/scripts/test-native-app" "$tmp/bin/ormgen" v0.0.0
 for component in native gorm plugins/dberrors plugins/gormbridge plugins/otel plugins/prometheus; do
     dir="$tmp/${component##*/}"
@@ -45,7 +45,7 @@ for component in native gorm plugins/dberrors plugins/gormbridge plugins/otel pl
     elif grep '^gorm.io/gorm$' modules; then
         exit 1
     fi
-    if grep -E '^(gorm.io/driver/|github.com/goforj/orm/gorm$|github.com/jackc/pgx|modernc.org/sqlite)' modules || {
+    if grep -E '^(gorm.io/driver/|goforj.dev/orm/gorm$|github.com/jackc/pgx|modernc.org/sqlite)' modules || {
         [ "$component" != plugins/dberrors ] && grep -q '^github.com/go-sql-driver/' modules
     }; then
         echo 'unexpected database dependency' >&2

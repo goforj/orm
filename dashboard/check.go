@@ -3,7 +3,7 @@ package dashboard
 import (
 	"context"
 
-	"github.com/goforj/orm"
+	"goforj.dev/orm"
 )
 
 // Check records a monitor observation.

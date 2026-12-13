@@ -4,7 +4,7 @@ package fieldless
 import (
 	"context"
 
-	"github.com/goforj/orm/gorm"
+	"goforj.dev/orm/gorm"
 )
 
 //go:generate go run -C ../../../cmd/ormgen . -dir $PWD -model Monitor=monitors -model Check=monitor_checks -column Check.MonitorID=probe_ref

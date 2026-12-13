@@ -15,8 +15,8 @@ cd "$tmp"
 mkdir app
 cd app
 go mod init example.com/app
-go mod edit -go=1.25.0 -require=github.com/goforj/orm@"${2:-v0.0.0}"
-if [ "$#" -eq 0 ]; then go mod edit -replace="github.com/goforj/orm=$root"; fi
+go mod edit -go=1.25.0 -require=goforj.dev/orm@"${2:-v0.0.0}"
+if [ "$#" -eq 0 ]; then go mod edit -replace="goforj.dev/orm=$root"; fi
 go mod edit -require="github.com/glebarez/go-sqlite@$(awk '$1=="github.com/glebarez/go-sqlite"{print $2}' "$root/integration/go.mod")"
 export ORM_DATABASE="$tmp/app.sqlite"
 sqlite3 "$ORM_DATABASE" < "$root/integration/catalog/schema.sql"
@@ -45,7 +45,7 @@ cp -R "$root/integration/sqlc/reports" internal/reports
 cp "$root/testdata/nativeapp/app_test.go" .
 go mod tidy
 if [ "$#" -eq 2 ]; then
-    test "$(go list -m -f '{{.Version}}:{{if .Replace}}local{{end}}' github.com/goforj/orm)" = "$2:"
+    test "$(go list -m -f '{{.Version}}:{{if .Replace}}local{{end}}' goforj.dev/orm)" = "$2:"
 fi
 go list -deps -test ./... >"$tmp/deps"
 if grep -E '^(gorm\.io/|github.com/(jackc/pgx|go-sql-driver/mysql))' "$tmp/deps"; then exit 1; fi

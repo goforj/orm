@@ -22,7 +22,11 @@ generate:
 	./scripts/generate
 
 check-generated: generate
-	git diff --exit-code -- gorm/README.md gorm/examples gorm/internal/testapp/models dashboard integration/catalog
+	git diff --exit-code -- README.md gorm/README.md gorm/examples gorm/internal/testapp/models dashboard integration/catalog
+
+.PHONY: example
+example:
+	go -C integration run ./examples/quickstart
 
 .PHONY: bench bench-compare
 bench:

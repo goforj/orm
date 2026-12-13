@@ -1,6 +1,6 @@
 package models
 
-import "github.com/goforj/orm/gorm"
+import "goforj.dev/orm/gorm"
 
 // CheckID identifies one observation.
 type CheckID int64

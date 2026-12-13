@@ -17,8 +17,8 @@ Each module keeps Go 1.25. A root tag publishes only the root module. Run comman
 The CLI remains installable independently. Local sibling requirements use `v0.0.0` and relative replacements to test this checkout. A consumer ignores replacements inside dependencies. For local plugin development add a replacement for the core and one for the selected plugin in the application. Use tagged requirements once published.
 
 ```sh
-go mod edit -require=github.com/goforj/orm/plugins/otel@v0.0.0 \
-  -replace="github.com/goforj/orm/plugins/otel=$repo/plugins/otel"
+go mod edit -require=goforj.dev/orm/plugins/otel@v0.0.0 \
+  -replace="goforj.dev/orm/plugins/otel=$repo/plugins/otel"
 ```
 
 Run `make vet test-race check-generated`, `make test-postgres test-mysql`, `make security`, `./scripts/test-native-app` and `./scripts/test-native-modules`.

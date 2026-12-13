@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/goforj/orm/dashboard"
+	"goforj.dev/orm/dashboard"
 )
 
 // monitor mirrors the generated model's navigation slots for a fair allocation comparison.

@@ -5,9 +5,9 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/goforj/orm"
-	"github.com/goforj/orm/dashboard"
-	"github.com/goforj/orm/integration/catalog"
+	"goforj.dev/orm"
+	"goforj.dev/orm/dashboard"
+	"goforj.dev/orm/integration/catalog"
 )
 
 // TestFindOrCreate checks generated IDs, competing indexes, policy and transaction rollback.

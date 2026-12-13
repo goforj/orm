@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/orm"
-	"github.com/goforj/orm/dashboard"
-	"github.com/goforj/orm/integration/catalog"
-	"github.com/goforj/orm/plugins/dberrors"
+	"goforj.dev/orm"
+	"goforj.dev/orm/dashboard"
+	"goforj.dev/orm/integration/catalog"
+	"goforj.dev/orm/plugins/dberrors"
 )
 
 // TestReturningRoute requires one writer resolution and a single table mapping per insert.

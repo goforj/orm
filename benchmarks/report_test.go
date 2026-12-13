@@ -3,10 +3,10 @@ package benchmarks
 import (
 	"testing"
 
-	"github.com/goforj/orm"
-	"github.com/goforj/orm/dashboard"
-	legacy "github.com/goforj/orm/gorm"
-	"github.com/goforj/orm/gorm/examples/dashboard/uptime"
+	"goforj.dev/orm"
+	"goforj.dev/orm/dashboard"
+	legacy "goforj.dev/orm/gorm"
+	"goforj.dev/orm/gorm/examples/dashboard/uptime"
 )
 
 // BenchmarkFailureReport compares a page with filtered counts through the two generated APIs.

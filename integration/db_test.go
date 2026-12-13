@@ -12,9 +12,9 @@ import (
 
 	_ "github.com/glebarez/go-sqlite"
 	_ "github.com/go-sql-driver/mysql"
-	"github.com/goforj/orm"
-	"github.com/goforj/orm/dashboard"
 	_ "github.com/jackc/pgx/v5/stdlib"
+	"goforj.dev/orm"
+	"goforj.dev/orm/dashboard"
 )
 
 // poolFor isolates tables on one connection so a leaked cursor stalls the test.

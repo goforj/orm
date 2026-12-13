@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/goforj/orm/gorm"
+	"goforj.dev/orm/gorm"
 )
 
 // BenchmarkProjection measures struct and single-column destinations on the same fixture as BenchmarkScan.

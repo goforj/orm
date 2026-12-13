@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/orm"
-	"github.com/goforj/orm/dashboard"
-	"github.com/goforj/orm/integration/catalog"
+	"goforj.dev/orm"
+	"goforj.dev/orm/dashboard"
+	"goforj.dev/orm/integration/catalog"
 )
 
 // TestNativeCursors compares each window with the driver's native ordering of ties and nulls.

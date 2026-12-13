@@ -1,6 +1,6 @@
 package models
 
-import "github.com/goforj/orm/gorm"
+import "goforj.dev/orm/gorm"
 
 // MonitorID identifies a monitored endpoint.
 type MonitorID int64

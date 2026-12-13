@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/goforj/orm"
-	"github.com/goforj/orm/dashboard"
-	"github.com/goforj/orm/integration/catalog"
+	"goforj.dev/orm"
+	"goforj.dev/orm/dashboard"
+	"goforj.dev/orm/integration/catalog"
 )
 
 // TestConflictBatches compares insert counts, idempotence and rollback with the same records on every dialect.

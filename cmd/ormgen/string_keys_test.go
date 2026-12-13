@@ -66,7 +66,7 @@ func checkStringKeys(t *testing.T, db *gorm.DB) {
 	src = strings.Replace(src, "import \"time\"", "", 1)
 	src = strings.Replace(src, "*time.Time", "orm.DeletedAt", 1)
 	src += "\n// DeviceID identifies a device by its public slug.\ntype DeviceID string\n"
-	src = strings.Replace(src, "package catalog", "package catalog\nimport \"github.com/goforj/orm/gorm\"", 1)
+	src = strings.Replace(src, "package catalog", "package catalog\nimport \"goforj.dev/orm/gorm\"", 1)
 	src += "\nfunc (Device) Relationships(r orm.Relationships){r.HasMany(Event{}.DeviceID);r.ManyToMany(Event{},Membership{}.DeviceID,Membership{}.EventID, \"LinkedEvents\")}\n"
 	if err := os.WriteFile(path, []byte(src), 0644); err != nil {
 		t.Fatal(err)

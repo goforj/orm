@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/goforj/orm/gorm/examples/dashboard"
+	"goforj.dev/orm/gorm/examples/dashboard"
 	"gorm.io/gorm"
 )
 

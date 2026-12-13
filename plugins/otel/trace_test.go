@@ -5,10 +5,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/orm"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
+	"goforj.dev/orm"
 )
 
 type captured struct {

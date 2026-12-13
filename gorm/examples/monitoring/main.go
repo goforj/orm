@@ -7,9 +7,9 @@ import (
 	"log"
 
 	"github.com/glebarez/sqlite"
-	"github.com/goforj/orm/gorm/internal/fixture"
-	"github.com/goforj/orm/gorm/internal/testapp/models"
-	"github.com/goforj/orm/gorm/internal/testapp/monitoring"
+	"goforj.dev/orm/gorm/internal/fixture"
+	"goforj.dev/orm/gorm/internal/testapp/models"
+	"goforj.dev/orm/gorm/internal/testapp/monitoring"
 	"gorm.io/gorm"
 )
 

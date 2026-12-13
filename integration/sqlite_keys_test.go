@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/goforj/orm"
-	"github.com/goforj/orm/dashboard"
+	"goforj.dev/orm"
+	"goforj.dev/orm/dashboard"
 )
 
 // TestSQLiteBatchKeys checks both sides of the threshold and tables where rowid is unrelated.

@@ -66,7 +66,7 @@ func TestMySQLSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	source := strings.Replace(string(code), "package monitoring", "package monitoring\nimport \"github.com/goforj/orm/gorm\"", 1)
+	source := strings.Replace(string(code), "package monitoring", "package monitoring\nimport \"goforj.dev/orm/gorm\"", 1)
 	source += "\nfunc (Monitor) Relationships(r orm.Relationships) { r.HasMany(Check{}.MonitorID); r.ManyToMany(Monitor{}, Edge{}.SourceID, Edge{}.TargetID, \"Peers\") }\n"
 	if err := os.WriteFile(monitorFile, []byte(source), 0644); err != nil {
 		t.Fatal(err)
