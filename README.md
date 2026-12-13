@@ -55,7 +55,24 @@ During local development, require and replace the compatibility module separatel
 
 Plain `sync` remembers an existing generated backend. If your build discards generated files, pin the mode in the generation command. To switch a GORM package to SQL, preview `ormgen sync -native -diff -dir internal/uptime`, then repeat without `-diff`. Move callers, relationship declarations and hooks together. Pass an ORM session to `Query` and check for `sql.ErrNoRows`. Restore the package and its callers together to roll back.
 
-Outside a transaction, you can reuse the pool returned by `gormDB.DB()`. Opening a session on that pool does not enlist queries in a GORM transaction.
+Outside a transaction, reuse the pool returned by `gormDB.DB()`. Inside a GORM transaction, [borrow the active transaction](SESSIONS.md#migrate-one-gorm-operation) with `gormbridge.Borrow(tx)`. Opening a new session on the pool would run queries outside the transaction.
+
+### Assigned keys and append-only tables
+
+Sync checks how the database supplies primary keys. Leave a generated ID unset when inserting. For an assigned key, provide the value even when the schema declares a literal default. A composite key can include a `DATE` column represented by `time.Time`. The [round-trip tests](cmd/ormgen/testdata/native_keys_test.go) cover all three cases.
+
+For a log with no primary key, run `ormgen make:model -table entries -dir internal/logs -append-only` followed by `ormgen sync -dir internal/logs`. The generator marks the type with `//orm:append-only`. Use the same directive above an existing struct.
+
+```go
+entries := Entry{}.Query(db)
+if err := entries.Insert(ctx, &entry); err != nil {
+    return err
+}
+latest, err := entries.Where("source = ?", sourceID).
+    OrderByDesc("recorded_at").First(ctx)
+```
+
+An append-only query has no identity lookup, update, or delete methods. A parent can load these rows with `HasMany`. Supply an explicit order before limiting each collection. If two timestamps match, either row can come first. Add a unique key in the database if the application needs to address one specific entry.
 
 ### Relationships
 
@@ -166,6 +183,21 @@ counts, err := orm.RelatedAggregate[int64, int64](
 lastID, err := orm.Aggregate[int64](ctx, checks, "max", "id")
 ```
 
+Use `JoinAs` when a report needs a few fields from each table. Both inputs can filter on columns omitted from the results. The join keys stay in SQL unless the result types include them.
+
+```go
+type Owner struct{ Name string }
+type Failure struct{ Status string }
+
+pairs, err := orm.JoinAs[Owner, Failure](ctx, active, "id", checks, "monitor_id")
+if err != nil {
+    return err
+}
+for _, pair := range pairs {
+    fmt.Println(pair.Left.Name, pair.Right.Status)
+}
+```
+
 Joins and subqueries require the same session. Both inputs receive mandatory predicates. Missing groups have no map entry. An empty scalar aggregate returns a nil pointer. Use `Project` with a typed destination binder for a partial row. The [driver tests](integration/read_test.go) exercise subqueries, windows, counts, pagination and cancellation.
 
 ```go
@@ -271,6 +303,18 @@ Choose one import path per batch. Exact inserts publish keys after the operation
 
 SQLite starts with `RETURNING`. For at least 32 rows without record hooks, the runtime checks the physical table inside the writer transaction after the first insert. If the mapped key aliases SQLite's rowid, each remaining insert supplies its own ID. Other cases keep `RETURNING`, including when the driver cannot inspect the schema. [SQLite tests](integration/sqlite_keys_test.go) cover trigger gaps, ignored inserts and alternate key definitions.
 
+Use `InsertOrIgnore` to keep the first row for each unique key. Omit the columns for an assigned primary key. The operation returns an error for a hidden conflict and rolls back earlier chunks if a later write fails.
+
+```go
+tags := catalog.Tag{}.Query(db)
+err := tags.InsertOrIgnore(ctx, []catalog.Tag{
+    {ID: "urgent", TenantID: 1, Label: "Urgent"},
+    {ID: "urgent", TenantID: 1, Label: "Priority"},
+})
+```
+
+If the key was absent, the stored label is `Urgent`. The operation event counts inserted rows. SQLite and PostgreSQL batch unscoped inserts with a specific conflict target. Scoped tables require extra visibility checks.
+
 Use `FindOrCreate` when the existing row should win. Here the database has a unique index on `(tenant_id, name)`. An existing account keeps its current version.
 
 ```go
@@ -283,6 +327,8 @@ saved, err := accounts.FindOrCreate(ctx, catalog.Account{
 Pass an unfiltered query, non-null key values and an unset generated ID. The writer transaction checks both read and write policies and returns the stored row after `AfterFind`. A hidden or soft-deleted winner causes an error. Models with create or save hooks require an explicit insert. On MySQL, competing inserts can return a duplicate-key or deadlock error.
 
 Upserts apply input order without publishing IDs. PostgreSQL and SQLite guard the conflict update. MySQL validates a full unique index, reads the selected key under lock and updates or inserts. Concurrent collisions and deadlocks can return driver errors. The runtime never replays a transaction callback.
+
+For a MySQL import, `tags.MySQLBatchConflicts().InsertOrIgnore(ctx, rows)` and `tags.MySQLBatchConflicts().Upsert(ctx, rows, conflict)` opt into duplicate-key statements. Only opt in after verifying the table has no insert or update triggers and the driver has `clientFoundRows` disabled. A no-op update can fire triggers and matched-row counts can include duplicates. The runtime checks the unique indexes on each call. It falls back to locked lookups unless the assigned primary key is the sole unique index, the target matches it in order, and neither policy nor soft deletion applies.
 
 ```go
 links := account.EditTags(db)

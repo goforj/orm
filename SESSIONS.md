@@ -166,7 +166,7 @@ func (m *Monitor) BeforeCreate(_ context.Context, _ orm.DB) error {
 | DeleteRecord | BeforeDelete, AfterDelete |
 | Model page | AfterFind after the cursor closes and children attach |
 | Update, UpdateOne, UpdateByID, UpdateEach, CompareAndSwap, DeleteWhere, Restore, counters and pivot set writes | Operation callbacks only |
-| No-ID import and upsert | Operation callbacks, models with create or save callbacks rejected |
+| No-ID import, upsert and conflict-ignore | Operation callbacks, models with create or save callbacks rejected |
 
 `Each` skips `AfterFind`. Model reads with `Batches`, `PageAfter` and `AllAfter` run it on visible rows. Projections and joins are separate read shapes. A before hook may normalize a pending value. Re-entry into the same table and operation through the supplied hook session fails with `ErrRecursion`. An after hook can still veto the transaction. Use an outbox for external effects. Pending records are shallow copies, so pointer mutations outside the row cannot be rolled back.
 
