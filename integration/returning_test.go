@@ -252,6 +252,19 @@ func TestReturningHooks(t *testing.T) {
 	if got, err := q.InsertReturning(ctx, returningRow{Status: "ok"}); err != nil || got.Status != "ok!" {
 		t.Fatal(got, err)
 	}
+	if _, err := pool.Exec("CREATE UNIQUE INDEX uq_checks_monitor ON checks(monitor_id)"); err != nil {
+		t.Fatal(err)
+	}
+	key := orm.Conflict{Columns: []string{"monitor_id"}, Update: []string{"status"}}
+	if got, err := q.UpsertReturning(ctx, returningRow{Status: "reject"}, key); !errors.Is(err, orm.ErrScope) || got.ID != 0 {
+		t.Fatal(got, err)
+	}
+	if got, err := q.First(ctx); err != nil || got.Status != "ok!" {
+		t.Fatal(got, err)
+	}
+	if got, err := q.UpsertReturning(ctx, returningRow{Status: "changed"}, key); err != nil || got.Status != "changed!" {
+		t.Fatal(got, err)
+	}
 }
 
 type returningRow struct {

@@ -288,3 +288,11 @@ To reproduce these medians, run the MySQL benchmark against a disposable local c
 ```sh
 ./scripts/test-mysql -run '^$' -bench 'BenchmarkDatabase/db=mysql' -benchmem -benchtime=160x -count=5 -cpu=1 ./benchmarks
 ```
+
+### Upsert replacements
+
+Measure one and 100 conflicting writes against the same SQLite unique index. Each iteration flips the stored flag on every row. These cases exercise plain `Upsert` without the extra read that `UpsertReturning` requests.
+
+```sh
+go -C integration test -run '^$' -bench '^BenchmarkUpsert$' -benchmem -count=6 -cpu=4 .
+```

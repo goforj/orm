@@ -56,6 +56,11 @@ func (q Query[T]) reloadInserted(ctx context.Context, table string, row *T, args
 		}
 		q = q.Where(key+" = ?", value)
 	}
+	return q.reloadStored(ctx, table, row, e)
+}
+
+// reloadStored checks read visibility before exposing database defaults or running AfterFind.
+func (q Query[T]) reloadStored(ctx context.Context, table string, row *T, e *Event) error {
 	var stored T
 	lookup, err := q.storedRow(ctx, table, &stored)
 	if err != nil {

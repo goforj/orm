@@ -22,6 +22,24 @@ func (q Query[T]) UpsertMany(ctx context.Context, rows []T, target, update strin
 
 // Upsert applies rows in input order without retrieving generated IDs or replaying callbacks.
 func (q Query[T]) Upsert(ctx context.Context, rows []T, c Conflict) error {
+	return q.upsert(ctx, rows, c, nil)
+}
+
+// UpsertReturning applies one replacement and reloads the visible row by its exact
+// conflict key on the same writer. A failed read or AfterFind rolls back the write.
+// As with Upsert, the input must have no generated ID or model create hooks.
+func (q Query[T]) UpsertReturning(ctx context.Context, row T, c Conflict) (T, error) {
+	var saved T
+	if err := q.upsert(ctx, []T{row}, c, &saved); err != nil {
+		var zero T
+		return zero, err
+	}
+	return saved, nil
+}
+
+// upsert keeps the conflict rules identical for imports and single-row writes.
+// Only a returning write needs to retain the lookup predicates on every dialect.
+func (q Query[T]) upsert(ctx context.Context, rows []T, c Conflict, saved *T) error {
 	if err := q.conflictKey(c.Columns); err != nil {
 		return err
 	}
@@ -57,7 +75,7 @@ func (q Query[T]) Upsert(ctx context.Context, rows []T, c Conflict) error {
 			if err != nil {
 				return err
 			}
-			if batch {
+			if batch && saved == nil {
 				return scoped.batchPrimary(ctx, e, table, rows, c)
 			}
 		} else {
@@ -92,33 +110,36 @@ func (q Query[T]) Upsert(ctx context.Context, rows []T, c Conflict) error {
 			return err
 		}
 		args := make([]any, len(fields))
+		lookup := saved != nil || d.cfg.Dialect == MySQL
 		for i := range rows {
-			match, err := scoped.bindConflict(&rows[i], args, c.Columns, d.cfg.Dialect == MySQL)
+			match, err := scoped.bindConflict(&rows[i], args, c.Columns, lookup)
 			if err != nil {
 				return err
 			}
+			var updated bool
 			if d.cfg.Dialect == MySQL {
-				updated, err := match.replaceExisting(ctx, table, c.Update, args)
+				updated, err = match.replaceExisting(ctx, table, c.Update, args)
 				if err != nil {
 					return err
 				}
-				if updated {
-					e.Rows++
-					continue
+			}
+			if !updated {
+				result, err := d.conn().ExecContext(ctx, insert, args...)
+				if err != nil {
+					return err
+				}
+				n, err := result.RowsAffected()
+				if err != nil {
+					return err
+				}
+				if n != 1 {
+					return ErrScope
 				}
 			}
-			result, err := d.conn().ExecContext(ctx, insert, args...)
-			if err != nil {
-				return err
-			}
-			n, err := result.RowsAffected()
-			if err != nil {
-				return err
-			}
-			if n != 1 {
-				return ErrScope
-			}
 			e.Rows++
+			if saved != nil {
+				return match.reloadStored(ctx, table, saved, e)
+			}
 		}
 		return nil
 	})

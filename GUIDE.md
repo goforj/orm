@@ -404,7 +404,19 @@ saved, err := accounts.FindOrCreate(ctx, catalog.Account{
 
 Pass an unfiltered query, non-null key values and an unset generated ID. The writer transaction checks both read and write policies and returns the stored row after `AfterFind`. A hidden or soft-deleted winner causes an error. Models with create or save hooks require an explicit insert. On MySQL, competing inserts can return a duplicate-key or deadlock error.
 
-Upserts apply input order without publishing IDs. PostgreSQL and SQLite guard the conflict update. MySQL validates a full unique index, reads the selected key under lock and updates or inserts. Concurrent collisions and deadlocks can return driver errors. The runtime never replays a transaction callback.
+Use `UpsertReturning` when you need the stored row after an insert or replacement. The database must enforce a unique key on the conflict columns.
+
+```go
+saved, err := accounts.UpsertReturning(ctx, catalog.Account{
+    TenantID: 1, Name: "edge", Version: 2,
+}, orm.Conflict{
+    Columns: []string{"tenant_id", "name"}, Update: []string{"version"},
+})
+```
+
+An existing account keeps its ID. A new account gets a generated ID. Both paths reload by the same conflict key on the writer before commit. A failed read policy check or `AfterFind` rolls back the write. As with `Upsert`, leave generated IDs unset and supply timestamps yourself if needed. Models with create or save hooks require an explicit insert.
+
+Batch upserts apply input order without publishing IDs. PostgreSQL and SQLite guard the conflict update. MySQL validates a full unique index, reads the selected key under lock and updates or inserts. Concurrent collisions and deadlocks can return driver errors. The runtime never replays a transaction callback.
 
 For a MySQL import, `tags.MySQLBatchConflicts().InsertOrIgnore(ctx, rows)` and `tags.MySQLBatchConflicts().Upsert(ctx, rows, conflict)` opt into duplicate-key statements. Only opt in after verifying the table has no insert or update triggers and the driver has `clientFoundRows` disabled. A no-op update can fire triggers and matched-row counts can include duplicates. The runtime checks the unique indexes on each call. It falls back to locked lookups unless the assigned primary key is the sole unique index, the target matches it in order, and neither policy nor soft deletion applies.
 
