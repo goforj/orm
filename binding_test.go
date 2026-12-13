@@ -144,3 +144,29 @@ func TestIncompleteBindings(t *testing.T) {
 		t.Fatal("zero path")
 	}
 }
+
+// TestReportColumn preserves existing case folding while avoiding allocations on wide ASCII catalogs.
+func TestReportColumn(t *testing.T) {
+	for _, tc := range []struct {
+		name, col string
+		match     bool
+	}{
+		{"LastStatus", "last_status", true},
+		{"ID", "_i__d_", true},
+		{"Status", "status_code", false},
+		{"StatusCode", "status", false},
+		{"Status", "state", false},
+		{"Key", "k_ey", true},
+	} {
+		if reportColumn(tc.name, tc.col) != tc.match {
+			t.Fatal(tc)
+		}
+	}
+	if n := testing.AllocsPerRun(100, func() {
+		if !reportColumn("LastBackupAttempt", "last_backup_attempt") {
+			t.Fatal("no match")
+		}
+	}); n != 0 {
+		t.Fatal(n)
+	}
+}

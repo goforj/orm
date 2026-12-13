@@ -180,7 +180,7 @@ func reportFields[R, T any](q Query[T], calculations []Calculation[T]) (projecti
 		name := strings.ReplaceAll(f.Name, "_", "")
 		var column string
 		for _, col := range q.model.Columns {
-			if strings.EqualFold(strings.ReplaceAll(col, "_", ""), name) {
+			if reportColumn(name, col) {
 				if column != "" {
 					return empty, fmt.Errorf("ambiguous report field %q", f.Name)
 				}
@@ -209,4 +209,19 @@ func reportFields[R, T any](q Query[T], calculations []Calculation[T]) (projecti
 			dest[i] = v.Field(field).Addr().Interface()
 		}
 	}}, nil
+}
+
+// reportColumn compares a field stripped of underscores to a mapped column without
+// allocating a normalized copy of every column in a wide table.
+func reportColumn(name, column string) bool {
+	if strings.IndexFunc(name, func(r rune) bool { return r > 127 }) >= 0 {
+		return strings.EqualFold(name, strings.ReplaceAll(column, "_", ""))
+	}
+	for part := range strings.SplitSeq(column, "_") {
+		if len(name) < len(part) || !strings.EqualFold(name[:len(part)], part) {
+			return false
+		}
+		name = name[len(part):]
+	}
+	return name == ""
 }
