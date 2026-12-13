@@ -22,6 +22,7 @@ func invalidQueries(ctx context.Context, db orm.DB) {
 	q.Select(c.Status)                                       // reject
 	q.Select(m.Enabled).Update(ctx, dashboard.Check{})       // reject
 	q.GroupBy(c.MonitorID)                                   // reject
+	orm.NotLike(m.Enabled, "internal-%")                     // reject
 	var r struct{ Total int64 }
 	orm.GroupBy(q, &r).Max(c.ID)      // reject
 	orm.GroupBy(q, &r).Count("Total") // reject

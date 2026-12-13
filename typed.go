@@ -57,6 +57,11 @@ func Like[T any, V ~string](c Column[T, V], pattern V) Condition[T] {
 	return c.compare("LIKE ?", pattern)
 }
 
+// NotLike excludes matching text using the same wildcard and collation rules as Like.
+func NotLike[T any, V ~string](c Column[T, V], pattern V) Condition[T] {
+	return c.compare("NOT LIKE ?", pattern)
+}
+
 // Lower applies the database's case mapping.
 func Lower[T any, V ~string](c Column[T, V]) Column[T, V] { c.name = "LOWER(" + c.name + ")"; return c }
 

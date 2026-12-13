@@ -13,13 +13,22 @@ import (
 
 // TestCookbookReads checks the README against a graph with ties, a nullable owner and an empty branch.
 func TestCookbookReads(t *testing.T) {
+	for _, dialect := range []orm.Dialect{orm.SQLite, orm.Postgres, orm.MySQL} {
+		t.Run(string(dialect), func(t *testing.T) {
+			cookbookReads(t, dialect)
+		})
+	}
+}
+
+// cookbookReads runs the same README operations with each driver's parameter and scan rules.
+func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	ctx := t.Context()
-	pool := poolFor(t, orm.SQLite)
-	db := orm.Open(pool, orm.Config{Dialect: orm.SQLite})
+	pool := poolFor(t, dialect)
+	db := orm.Open(pool, orm.Config{Dialect: dialect})
 	for _, stmt := range []string{
 		"INSERT INTO monitors VALUES (1,'Checkout',true,'down',9),(2,'Search',true,'up',NULL),(3,'Worker',false,'idle',NULL)",
 		"INSERT INTO checks VALUES (1,1,'up'),(2,1,'down'),(3,1,'down'),(4,2,'up')",
-		"CREATE TABLE notes(id INTEGER PRIMARY KEY,owner_id INTEGER,owner_kind TEXT,body TEXT)",
+		"CREATE TEMPORARY TABLE notes(id INTEGER PRIMARY KEY,owner_id INTEGER,owner_kind TEXT,body TEXT)",
 		"INSERT INTO notes VALUES(1,3,'check','timeout'),(2,1,'monitor','primary')",
 	} {
 		if _, err := pool.ExecContext(ctx, stmt); err != nil {
@@ -88,7 +97,7 @@ func TestCookbookReads(t *testing.T) {
 			monitors.Filter(m.ID.Between(1, 2), orm.Like(m.Name, "Che%")),
 			monitors.Filter(m.OwnerID.IsNull()),
 		).
-		WhereNot(monitors.Filter(m.LastStatus.In("idle", "paused"))).
+		Filter(m.LastStatus.NotIn("idle", "paused")).
 		All(ctx)
 	// readme:end predicates
 	if err != nil || len(matches) != 2 {
@@ -201,6 +210,20 @@ func TestCookbookReads(t *testing.T) {
 		t.Fatalf("missing failed, error %v", err)
 	}
 
+	// readme:begin public
+	public := active.Filter(orm.NotLike(m.Name, "internal-%"))
+	incidents, err := public.WhereHas(down).
+		Sort(m.ID.Desc()).Limit(32).
+		WithChecks().All(ctx)
+	// readme:end public
+	if err != nil || len(incidents) != 1 || incidents[0].Name != "Checkout" || len(incidents[0].Checks) != 3 {
+		t.Fatal(incidents, err)
+	}
+	excluded, err := active.Filter(orm.NotLike(orm.Lower(m.Name), "check%")).WhereHas(down).All(ctx)
+	if err != nil || len(excluded) != 0 {
+		t.Fatal(excluded, err)
+	}
+
 	// readme:begin hasnested
 	annotated := down.WhereHas(dashboard.Check{}.WithNotes())
 	flagged, err := monitors.WhereHas(annotated).All(ctx)
@@ -309,15 +332,24 @@ func TestCookbookReads(t *testing.T) {
 
 	// readme:begin parent
 	type Health struct {
+		Name     string
+		Failures int64
+	}
+	health, err := orm.ProjectWith[Health](ctx, active.Sort(m.ID.Asc()), down.Count("Failures"))
+	// readme:end parent
+	if err != nil || len(health) != 2 || health[0].Failures != 2 || health[1].Failures != 0 {
+		t.Fatal(health, err)
+	}
+
+	// readme:begin presence
+	type Alert struct {
 		Name        string
-		Failures    int64
 		HasFailures bool
 	}
-	health, err := orm.ProjectWith[Health](ctx, active.Sort(m.ID.Asc()),
-		down.Count("Failures"), down.Exists("HasFailures"))
-	// readme:end parent
-	if err != nil || len(health) != 2 || health[0].Failures != 2 || !health[0].HasFailures || health[1].Failures != 0 {
-		t.Fatalf("parent failed, error %v", err)
+	alerts, err := orm.ProjectWith[Alert](ctx, active.Sort(m.ID.Asc()), down.Exists("HasFailures"))
+	// readme:end presence
+	if err != nil || len(alerts) != 2 || !alerts[0].HasFailures || alerts[1].HasFailures {
+		t.Fatal(alerts, err)
 	}
 
 	// readme:begin rank
@@ -368,9 +400,18 @@ func TestCookbookReads(t *testing.T) {
 
 // TestCookbookWrites checks stored values after selected updates, bulk edits and conflicts.
 func TestCookbookWrites(t *testing.T) {
+	for _, dialect := range []orm.Dialect{orm.SQLite, orm.Postgres, orm.MySQL} {
+		t.Run(string(dialect), func(t *testing.T) {
+			cookbookWrites(t, dialect)
+		})
+	}
+}
+
+// cookbookWrites runs the same README operations with each driver's parameter and scan rules.
+func cookbookWrites(t *testing.T, dialect orm.Dialect) {
 	ctx := t.Context()
-	pool := poolFor(t, orm.SQLite)
-	db := orm.Open(pool, orm.Config{Dialect: orm.SQLite})
+	pool := poolFor(t, dialect)
+	db := orm.Open(pool, orm.Config{Dialect: dialect})
 	monitors := dashboard.Monitor{}.Query(db)
 	checks := dashboard.Check{}.Query(db)
 	m := dashboard.Monitor{}.Columns()

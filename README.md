@@ -226,7 +226,7 @@ The examples share query variables within each section. Each snippet shows the o
 
 ### Start with the model
 
-Run the [cookbook tests](integration/cookbook_test.go) from this checkout with `go -C integration test -run Cookbook -count=1 .`. The tests use in-memory SQLite. The lock example runs only with a disposable server. Run `./scripts/test-postgres ./integration -run TestCookbookLocks` or `./scripts/test-mysql ./integration -run TestCookbookLocks` with Docker.
+Run the [cookbook tests](integration/cookbook_test.go) from this checkout with `go -C integration test -run Cookbook -count=1 .`. The default run uses in-memory SQLite. To run the portable reads and writes plus the server-only lock example, use `./scripts/test-postgres ./integration -run TestCookbook` or `./scripts/test-mysql ./integration -run TestCookbook` with Docker.
 
 Start with `ctx`, an open `db`, and two [dashboard models](dashboard). The fixture has two enabled monitors and one disabled monitor. Checkout has three checks, Search has one, and Worker has none.
 
@@ -291,7 +291,7 @@ matches, err := active.
 		monitors.Filter(m.ID.Between(1, 2), orm.Like(m.Name, "Che%")),
 		monitors.Filter(m.OwnerID.IsNull()),
 	).
-	WhereNot(monitors.Filter(m.LastStatus.In("idle", "paused"))).
+	Filter(m.LastStatus.NotIn("idle", "paused")).
 	All(ctx)
 ```
 
@@ -390,6 +390,15 @@ Find monitors without any checks. A filtered path would test only the matching c
 untested, err := monitors.WhereMissing(dashboard.Monitor{}.WithChecks()).All(ctx)
 ```
 
+To show all checks for public monitors with a failure, reuse `active` and the `down` path. The relationship supplies the join keys. Only the parent filter uses `down`.
+
+```go
+public := active.Filter(orm.NotLike(m.Name, "internal-%"))
+incidents, err := public.WhereHas(down).
+	Sort(m.ID.Desc()).Limit(32).
+	WithChecks().All(ctx)
+```
+
 Require a matching grandchild without loading the graph.
 
 ```go
@@ -399,7 +408,7 @@ flagged, err := monitors.WhereHas(annotated).All(ctx)
 
 ### Subqueries and joins
 
-Use a single-column membership subquery when both sides share the same session. The inner and outer columns must have compatible Go types.
+Prefer `WhereHas` for a declared relationship. For independent queries on the same session, use a single-column membership subquery. The inner and outer columns must have compatible Go types.
 
 ```go
 affected, err := active.Filter(orm.InQuery(m.ID, failed, c.MonitorID)).All(ctx)
@@ -488,12 +497,20 @@ Add counts to a root page without loading children. Search stays in the result w
 
 ```go
 type Health struct {
+	Name     string
+	Failures int64
+}
+health, err := orm.ProjectWith[Health](ctx, active.Sort(m.ID.Asc()), down.Count("Failures"))
+```
+
+If the page only needs a yes or no answer, use an existence check instead of counting every failure.
+
+```go
+type Alert struct {
 	Name        string
-	Failures    int64
 	HasFailures bool
 }
-health, err := orm.ProjectWith[Health](ctx, active.Sort(m.ID.Asc()),
-	down.Count("Failures"), down.Exists("HasFailures"))
+alerts, err := orm.ProjectWith[Alert](ctx, active.Sort(m.ID.Asc()), down.Exists("HasFailures"))
 ```
 
 Rank all matching groups before limiting the result. This returns one row per monitor with at least two failures.

@@ -171,10 +171,9 @@ Pass several conditions to `Filter` to require all of them. Start each alternati
 monitors := dashboard.Monitor{}.Query(db)
 recent := monitors.Filter(m.ID.Gt(100), m.Enabled.Eq(true))
 unassigned := monitors.Filter(m.OwnerID.IsNull())
-internal := monitors.Filter(orm.Like(m.Name, "internal-%"))
+public := monitors.Filter(orm.NotLike(m.Name, "internal-%"))
 
-rows, err := monitors.WhereAny(recent, unassigned).
-	WhereNot(internal).
+rows, err := public.WhereAny(recent, unassigned).
 	Sort(m.ID.Desc()).Limit(32).All(ctx)
 ```
 

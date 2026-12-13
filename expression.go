@@ -95,7 +95,9 @@ func (q Query[T]) expressionWhere(c Condition[T]) Query[T] {
 			args[i] = values.Index(i).Interface()
 		}
 	} else if len(args) == 1 {
-		op, rhs, _ = strings.Cut(op, " ")
+		// Split before the operand so compound operators such as NOT LIKE stay intact.
+		pos := strings.LastIndexByte(op, ' ')
+		op, rhs = op[:pos], op[pos+1:]
 	}
 	args = cloneArgs(args)
 	return q.add(predicate{compile: func(_ context.Context, d DB, b *strings.Builder, preceding []any) ([]any, error) {
