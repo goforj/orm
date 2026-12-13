@@ -527,6 +527,8 @@ err = active.Sort(m.ID.Asc()).Report(&h).
 	Scan(ctx, &health)
 ```
 
+On MySQL, use a regular child table for two counts on the same path. MySQL rejects repeated references to a temporary table in one statement.
+
 If the page only needs a yes or no answer, use an existence check instead of counting every failure.
 
 ```go

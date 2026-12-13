@@ -389,6 +389,8 @@ To count two subsets of the same relationship, give each count its own field. `R
 {{parent}}
 ```
 
+On MySQL, use a regular child table for two counts on the same path. MySQL rejects repeated references to a temporary table in one statement.
+
 If the page only needs a yes or no answer, use an existence check instead of counting every failure.
 
 ```go

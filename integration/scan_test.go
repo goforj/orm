@@ -2,13 +2,40 @@ package integration_test
 
 import (
 	"context"
+	"crypto/rand"
+	"database/sql"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"goforj.dev/orm"
 	"goforj.dev/orm/dashboard"
 )
+
+// reportDB snapshots seeded checks because MySQL cannot reopen a temporary table
+// for two correlated expressions in the same statement.
+func reportDB(t *testing.T, pool *sql.DB, cfg orm.Config) orm.DB {
+	t.Helper()
+	if cfg.Dialect == orm.MySQL {
+		table := "report_checks_" + strings.ToLower(rand.Text())
+		if _, err := pool.Exec("CREATE TABLE " + table + " AS SELECT * FROM checks"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := pool.Exec("DROP TABLE " + table); err != nil {
+				t.Error(err)
+			}
+		})
+		cfg.Table = func(_, name string) (string, error) {
+			if name == "checks" {
+				return table, nil
+			}
+			return name, nil
+		}
+	}
+	return orm.Open(pool, cfg)
+}
 
 // TestScanReport checks filtered aggregates, nullable results, and independent branches.
 func TestScanReport(t *testing.T) {
@@ -25,7 +52,7 @@ func TestScanReport(t *testing.T) {
 				}
 			}
 			var reads int
-			db := orm.Open(pool, orm.Config{Dialect: dialect, Hooks: orm.Hooks{After: func(_ context.Context, _ orm.DB, e orm.Event) error {
+			db := reportDB(t, pool, orm.Config{Dialect: dialect, Hooks: orm.Hooks{After: func(_ context.Context, _ orm.DB, e orm.Event) error {
 				reads++
 				if e.Rows != 2 || e.Operation != "select" {
 					t.Fatal(e)

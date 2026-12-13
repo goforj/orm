@@ -24,7 +24,6 @@ func TestCookbookReads(t *testing.T) {
 func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	ctx := t.Context()
 	pool := poolFor(t, dialect)
-	db := orm.Open(pool, orm.Config{Dialect: dialect})
 	for _, stmt := range []string{
 		"INSERT INTO monitors VALUES (1,'Checkout',true,'down',9),(2,'Search',true,'up',NULL),(3,'Worker',false,'idle',NULL)",
 		"INSERT INTO checks VALUES (1,1,'up'),(2,1,'down'),(3,1,'down'),(4,2,'up')",
@@ -35,6 +34,8 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 			t.Fatal(err)
 		}
 	}
+
+	db := reportDB(t, pool, orm.Config{Dialect: dialect})
 
 	// readme:begin models
 	monitors := dashboard.Monitor{}.Query(db)
