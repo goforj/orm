@@ -186,6 +186,9 @@ func emitNativePath(b *bytes.Buffer, m model, l queryLink) {
 	if l.Inverse {
 		fmt.Fprintf(b, ".OnOwner(%q,%q,%q)", l.Column, l.KindColumn, l.KindValue)
 	}
+	if !l.Inverse && l.ChildKey == "" {
+		b.WriteString(".WithoutIdentity()")
+	}
 	if !l.Inverse && l.KindField != "" {
 		fmt.Fprintf(b, ".Where(%q,%q)", l.KindColumn+" = ?", l.KindValue)
 	}

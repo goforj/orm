@@ -196,7 +196,9 @@ func (q Query[T]) selectFields(ctx context.Context, d DB, projection string, agg
 		if err != nil {
 			return "", nil, err
 		}
-		q = q.stableOrder()
+		if !q.appendOnly {
+			q = q.stableOrder()
+		}
 		b.WriteString(",ROW_NUMBER() OVER (PARTITION BY " + col + " ORDER BY ")
 		q.writeOrder(&b, d)
 		b.WriteString(") AS __orm_position")

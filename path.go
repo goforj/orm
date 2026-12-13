@@ -29,7 +29,16 @@ func (p Path[P, C]) loadError() error {
 	if p.link == nil {
 		return errors.New("uninitialized relationship path")
 	}
+	if p.child.appendOnly && p.limit > 0 && p.child.order == "" {
+		return errors.New("keyless relationship limit requires explicit ordering")
+	}
 	return p.child.err
+}
+
+// WithoutIdentity marks a keyless child so eager loads never infer a key or reload an insert.
+func (p Path[P, C]) WithoutIdentity() Path[P, C] {
+	p.child.appendOnly = true
+	return p
 }
 
 // Where constrains children without filtering the selected parents.

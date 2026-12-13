@@ -92,6 +92,9 @@ func InsertRelated[P, C any, K comparable](ctx context.Context, source ownerSour
 	if err := path.loadError(); err != nil {
 		return zero, err
 	}
+	if path.child.appendOnly {
+		return zero, errors.New("cannot reload an inserted keyless child")
+	}
 	if path.local != "" || path.through != nil || path.limit >= 0 || path.child.order != "" || len(path.child.loads) > 0 || len(owner.model.keys()) != 1 {
 		return zero, errors.New("expected a direct child relationship")
 	}

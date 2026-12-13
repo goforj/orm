@@ -54,8 +54,21 @@ func TestRoundTrip(t *testing.T) {
 	if err := owner.Query(db).Insert(ctx, &owner); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := owner.Query(db).ByID(ctx, 42); err != nil || got != owner {
+	if got, err := owner.Query(db).ByID(ctx, 42); err != nil || got.ID != owner.ID || got.Name != owner.Name {
 		t.Fatal(got, err)
+	}
+	if _, err := orm.InsertRelated(ctx, owner.Query(db), owner.ID, owner.WithEntries(), Entry{Message: "other"}); err == nil {
+		t.Fatal("keyless readback")
+	}
+	if _, err := owner.Query(db).With(owner.WithEntries().Limit(1)).All(ctx); err == nil {
+		t.Fatal("unordered keyless limit")
+	}
+	if err := entries.InsertMany(ctx, []Entry{{Message: "alpha", Source: &owner.ID}, {Message: "beta", Source: &owner.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := owner.Query(db).With(owner.WithEntries(Entry{}.WithOwner()).OrderByDesc("message").Limit(1)).ByID(ctx, owner.ID)
+	if err != nil || len(loaded.Entries) != 1 || loaded.Entries[0].Message != "beta" || loaded.Entries[0].Owner == nil || loaded.Entries[0].Owner.ID != owner.ID {
+		t.Fatal(loaded, err)
 	}
 	external := External{ID: 91, Name: "manual"}
 	if err := external.Query(db).Insert(ctx, &external); err != nil {

@@ -250,9 +250,9 @@ func TestNativeKeys(t *testing.T) {
 			identity = "BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY"
 		}
 		for _, spec := range []struct{ name, ddl string }{
-			{"Entry", "source BIGINT, message TEXT NOT NULL"},
 			{"Article", "id " + identity + ", " + body},
 			{"Owner", "owner_id BIGINT PRIMARY KEY DEFAULT 7, name VARCHAR(40) NOT NULL"},
+			{"Entry", "message TEXT NOT NULL, source BIGINT, FOREIGN KEY(source) REFERENCES " + prefix + "owner(owner_id)"},
 			{"External", "id BIGINT PRIMARY KEY, name VARCHAR(40) NOT NULL"},
 			{"Sample", "build_id VARCHAR(36) NOT NULL, sampled_on DATE NOT NULL, score BIGINT NOT NULL, PRIMARY KEY(build_id,sampled_on)"},
 		} {
