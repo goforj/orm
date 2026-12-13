@@ -95,6 +95,8 @@ func (Account) Relationships(r orm.Relationships) {
 
 The [generated bindings](dashboard/queries_gen.go) contain scan destinations, write fields, keys, update shapes and named paths. Query compilation and execution stay in the module. No store, relationship YAML, registration call or relationship tag is required. Keep bidirectional paths in one package. Across domains, use scalar foreign keys and compose a join or subquery at the call site. [Fresh application test](scripts/test-native-app)
 
+Generated paths share key mappings and fixed predicates. Each query keeps its own nested loads, filters, ordering and limits. Existing native bindings still work. To pick up the shared paths, update the runtime and generator together, then run `ormgen sync -dir internal/uptime` with your model directory.
+
 ## Read a graph
 
 The examples use the checked-in dashboard and catalog packages, a caller-owned pool and a request context. Each snippet shows one operation. Handle its error before using the result.
@@ -127,7 +129,7 @@ annotated := monitor.WithChecks().Where("status = ?", "down").
 flagged, err := active.WhereHasAtLeast(annotated, 2).With(annotated).All(ctx)
 ```
 
-Use `annotated.Count("Failures")` in `ProjectWith` to count the same checks. To also fetch notes, start with `monitor.WithChecks(dashboard.Check{}.WithNotes())`. A nested load by itself preserves checks without notes. Keep nested loads out of calculations.
+Use `annotated.Count("Failures")` in `ProjectWith` to count the same checks. To also fetch notes, pass `annotated.With(dashboard.Check{}.WithNotes())` to the query’s `With` method. The original `annotated` path stays available for counts. A nested load by itself preserves checks without notes. Keep nested loads out of calculations.
 
 Use `active.WhereMissing(annotated)` to find monitors with no such check. A missing or null reference also qualifies. Every nested path must match the same immediate child. Many-to-many filters count distinct visible targets. Keep ordering and limits on the separate load path.
 

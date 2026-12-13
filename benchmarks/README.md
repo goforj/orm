@@ -8,13 +8,13 @@ Run the isolated suite from the repository root with Go, Git and Python 3. It ne
 make bench
 ```
 
-Compare the working tree with an earlier commit. The following revision produced the original four-client measurements. The runner builds both runtimes with today's fixture code, Go toolchain and GORM dependency. It handles the original `/native` import path. Fetch the revision first if your clone is shallow. Both versions must support the dashboard queries in this suite.
+Compare the working tree with an earlier commit. The following revision predates shared relationship paths. The runner builds both runtimes with today's fixture code, Go toolchain and GORM dependency. It handles the original `/native` import path. Fetch the revision first if your clone is shallow. Both versions must support the dashboard queries in this suite.
 
 ```sh
-make bench-compare BASE=632704f
+make bench-compare BASE=d0805ab SAMPLES=6 BENCHTIME=200ms
 ```
 
-See the [six-sample comparison](isolated/RESULTS.md) for one historical run. Its working tree changes added the harness and documentation. The runtime matched `ddbd45b`.
+The [six-sample comparison](isolated/RESULTS.md) used runtime `94efbfb`. Registering a nested preload took 136 ns and 80 bytes per operation, down from 420 ns and 944 bytes. GORM took 186 ns and 1,008 bytes. The largest three-level graph took 217 µs on native and 218 µs on the previous revision. Setup accounted for only a small part of that read.
 
 The defaults are five samples of 250 ms per case with four Go CPUs. For a longer comparison on an idle machine, use the following command.
 
