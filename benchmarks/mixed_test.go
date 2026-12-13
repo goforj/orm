@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
+	"goforj.dev/sqlite/gorm"
 	"gorm.io/gorm"
 )
 

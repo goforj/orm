@@ -27,6 +27,14 @@ In the dashboard example, edit [monitor.go](dashboard/monitor.go) and [check.go]
 
 Run `sync -check` in CI against a database with your migrations applied. Models can omit columns. Each mapped scalar field must point to an existing column, and two fields cannot share one column. If a migration renamed a column, update the field or add a trailing comment such as `//orm:column display_name` and preview the change with `sync -diff`.
 
+### SQLite connections
+
+The generator accepts `-driver sqlite` and a file path in `ORM_DATABASE`. Your application chooses its own SQLite driver. Keep `orm.SQLite` as the dialect when changing drivers.
+
+With Go 1.26 or newer, run `go get goforj.dev/sqlite@v1.0.0` and import `goforj.dev/sqlite`. The [quick start](integration/examples/quickstart/main.go) uses `sql.Open(sqlite.DriverName, ":memory:")`. For a persistent database, pass a filename instead. Use the driver's constant because the name `"sqlite"` can refer to another registered driver.
+
+For GORM, import `goforj.dev/sqlite/gorm` and keep calling `gorm.Open(sqlite.Open(path))`. If you already supply a pool to the ORM, you can continue using your existing driver.
+
 ### Existing applications
 
 The module path changed before the first release. Replace the prefix `github.com/goforj/orm` with `goforj.dev/orm` in application imports, module requirements, replacements and generator commands. Keep suffixes such as `/plugins/gormbridge`. Choose the row that matches your current code. Update handwritten files first, then regenerate the bindings with the matching generator.

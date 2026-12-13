@@ -714,7 +714,7 @@ Use `errors.Is(err, gorm.ErrRecordNotFound)` for missing records. Open GORM with
 
 ## Compatibility
 
-GoForj ORM is a development preview for Go 1.25 and later. CI exercises Go 1.25.x and the current stable Go release. Use the generator built from the [matching checkout](../README.md#generate-a-model-package). Run this command from your application module.
+The GORM adapter requires Go 1.26 or later. CI exercises Go 1.26.x and the current stable Go release. Use the generator built from the [matching checkout](../README.md#generate-a-model-package). Run this command from your application module.
 
 ```sh
 "$repo/ormgen" sync -model-queries -dir ./internal
@@ -722,7 +722,7 @@ GoForj ORM is a development preview for Go 1.25 and later. CI exercises Go 1.25.
 
 | Engine tested | Go driver | Local contract |
 | --- | --- | --- |
-| SQLite 3.41.2 | `github.com/glebarez/sqlite` v1.11.0 | `make test-race` |
+| SQLite 3.54.1 | `goforj.dev/sqlite/gorm` v1.0.0 | `make test-race` |
 | PostgreSQL 16.16 | `gorm.io/driver/postgres` v1.6.3 | `make test-postgres` |
 | MySQL 8.4.13 | `gorm.io/driver/mysql` v1.6.0 | `make test-mysql` |
 
@@ -734,4 +734,4 @@ The module uses GORM v1.31.2. Existing generated queries can pick up shared runt
 - [Dashboard query with nested preloads](examples/dashboard/dashboard.go)
 - [Transactional store example](examples/monitoring/main.go)
 
-Run `make test`, `make vet`, and `make check-generated` from the checkout. Run `make test-postgres` and `make test-mysql` with Docker for the PostgreSQL and MySQL contracts. The module requires Go 1.25 or later. Regeneration of the example schema uses the SQLite CLI.
+Run `make test`, `make vet`, and `make check-generated` from the checkout. Run `make test-postgres` and `make test-mysql` with Docker for the PostgreSQL and MySQL contracts. Regeneration of the example schema uses the SQLite CLI.

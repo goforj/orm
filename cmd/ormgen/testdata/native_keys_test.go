@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	_ "github.com/glebarez/go-sqlite"
 	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"goforj.dev/orm"
+	"goforj.dev/sqlite"
 )
 
 // TestRoundTrip checks that literal defaults and generated identities do not overwrite each other.
@@ -20,6 +20,8 @@ func TestRoundTrip(t *testing.T) {
 	dialect := orm.Dialect(driver)
 	dsn := os.Getenv("ORM_KEY_SQLITE")
 	switch driver {
+	case "sqlite":
+		driver = sqlite.DriverName
 	case "mysql":
 		dsn = os.Getenv("ORM_MYSQL_DSN")
 	case "postgres":

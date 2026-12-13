@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/glebarez/sqlite"
+	"goforj.dev/sqlite/gorm"
 	"gorm.io/gorm"
 )
 
@@ -121,7 +121,7 @@ func TestSyncBackendSelection(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "app.db")
 	t.Setenv("ORM_DATABASE", path)
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlite.DriverName, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +203,7 @@ func TestSyncBackendSelection(t *testing.T) {
 
 // TestSQLiteRowID checks that only an actual rowid alias can receive last_insert_rowid().
 func TestSQLiteRowID(t *testing.T) {
-	pool, err := sql.Open("sqlite", ":memory:")
+	pool, err := sql.Open(sqlite.DriverName, ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/glebarez/sqlite"
+	"goforj.dev/sqlite/gorm"
 	"gorm.io/gorm"
 )
 

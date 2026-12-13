@@ -12,14 +12,14 @@ import (
 	"example.com/app/internal/monitoring/dashboard"
 	"example.com/app/internal/reports"
 
-	_ "github.com/glebarez/go-sqlite"
 	"goforj.dev/orm"
+	"goforj.dev/sqlite"
 )
 
 // appDB limits the pool so a query escaping the caller's transaction cannot silently succeed.
 func appDB(t *testing.T) (context.Context, *sql.DB, orm.DB) {
 	t.Helper()
-	pool, err := sql.Open("sqlite", os.Getenv("ORM_DATABASE"))
+	pool, err := sql.Open(sqlite.DriverName, os.Getenv("ORM_DATABASE"))
 	if err != nil {
 		t.Fatal(err)
 	}

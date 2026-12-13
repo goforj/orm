@@ -8,7 +8,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License MIT"></a>
   <a href="https://github.com/goforj/orm/actions/workflows/ci.yml"><img src="https://github.com/goforj/orm/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/goforj/orm/actions/workflows/security.yml"><img src="https://github.com/goforj/orm/actions/workflows/security.yml/badge.svg" alt="Security"></a>
-  <a href="https://go.dev"><img src="https://img.shields.io/badge/go-1.25%2B-blue?logo=go" alt="Go 1.25 or newer"></a>
+  <a href="https://go.dev"><img src="https://img.shields.io/badge/core-1.25%2B-blue?logo=go" alt="Core requires Go 1.25 or newer"></a>
 </p>
 
 <p align="center">
@@ -21,14 +21,14 @@
 
 ## Quick start
 
-Load enabled monitors and their check histories. Run the [SQLite example](integration/examples/quickstart/main.go) from the repository root with Go 1.25 or newer. No database server is required.
+Load enabled monitors and their check histories. Run the [SQLite example](integration/examples/quickstart/main.go) from the repository root with Go 1.26 or newer. No database server is required.
 
 ```sh
 go -C integration run ./examples/quickstart
 # Checkout up
 ```
 
-The example creates an in-memory database, inserts a monitor and records a check. With an open SQLite pool, the read uses `goforj.dev/orm` and the [dashboard models](dashboard).
+The example uses [GoForj SQLite](https://github.com/goforj/sqlite) to create an in-memory database. It inserts a monitor and records a check. With an open SQLite pool, the read uses `goforj.dev/orm` and the [dashboard models](dashboard).
 
 ```go
 {{read}}
@@ -38,7 +38,7 @@ A nonempty page takes two queries, one for the monitors and one for their checks
 
 ## Generate a model package
 
-The ORM is in preview. From your application's Go module, install the runtime and generator from the same branch.
+The ORM is in preview. The generator requires Go 1.26. Applications using the core with their own driver can stay on Go 1.25. From your application's Go module, install the runtime and generator from the same branch.
 
 ```sh
 go get goforj.dev/orm@main
