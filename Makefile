@@ -30,4 +30,4 @@ bench:
 
 bench-compare:
 	@test -n "$$BASE" || { echo 'Usage: make bench-compare BASE=<git-revision>'; exit 1; }
-	python3 scripts/bench.py --base "$$BASE"
+	python3 scripts/bench.py --base "$$BASE" --current "$$CURRENT"

@@ -2,25 +2,50 @@
 
 ## Measure client overhead
 
-Run the isolated suite from the repository root with Go, Git and Python 3. It needs no server or Docker. The runner prints a local link to a browser report. Open the expandable rows for allocations, bytes, throughput and garbage collection. Each run saves the raw Go output, environment details, a Markdown summary and a CSV beside the report in a new temporary directory.
+Run the 19 client workloads from the repository root with Go 1.25 or newer, Make, Git and Python 3. The driver runs in memory, so you can run this suite without Docker or a database server.
 
 ```sh
 make bench
 ```
 
-Compare the working tree with an earlier commit. The following revision predates shared relationship paths. The runner builds both runtimes with today's fixture code, Go toolchain and GORM dependency. It handles the original `/native` import path. Fetch the revision first if your clone is shallow. Both versions must support the dashboard queries in this suite.
+Open the printed `file://` URL in a browser. Expand each section to see allocations, bytes and, for parallel workloads, throughput and garbage collection. The runner creates a new temporary directory for every run. Copy the directory before cleanup if you want to keep the results.
+
+| File | Contents |
+|---|---|
+| `index.html` | Browser report with medians, ranges and paired wins |
+| `summary.md` | Comparison table for a pull request |
+| `samples.csv` | Every sample, including iteration counts |
+| `environment.txt` | Revisions, Go and GORM versions, CPU and run settings |
+| `current-*.txt`, `base-*.txt` | Raw Go output for each run. Base files appear only in comparisons. |
+
+### Compare a change
+
+Use `BASE=HEAD` to compare local edits with the current commit. To compare a committed change with its parent, use `BASE=HEAD~1`. The comparison also requires `tar` and a locally available base revision.
 
 ```sh
-make bench-compare BASE=d0805ab SAMPLES=6 BENCHTIME=200ms
+make bench-compare BASE=HEAD
 ```
 
-The [six-sample comparison](isolated/RESULTS.md) used runtime `94efbfb`. Registering a nested preload took 136 ns and 80 bytes per operation, down from 420 ns and 944 bytes. GORM took 186 ns and 1,008 bytes. The largest three-level graph took 217 µs on native and 218 µs on the previous revision. Setup accounted for only a small part of that read.
-
-The defaults are five samples of 250 ms per case with four Go CPUs. For a longer comparison on an idle machine, use the following command.
+The defaults are five samples of 250 ms per case with four Go CPUs. For a longer comparison on an idle machine, run the following command.
 
 ```sh
 make bench-compare BASE=HEAD~1 SAMPLES=10 BENCHTIME=1s BENCHCPU=4
 ```
+
+### Reproduce the recorded comparison
+
+The [six-sample results](isolated/RESULTS.md) compare shared relationship paths at `94efbfb` with the previous runtime at `d0805ab`. Set `CURRENT` to benchmark a specific commit instead of local edits. The runner uses the same fixtures and dependencies from your checkout for both revisions. Skip the fetch if both commits are already available locally.
+
+```sh
+git fetch --no-tags https://github.com/goforj/orm.git refs/pull/99/head
+GOTOOLCHAIN=go1.27.5 make bench-compare CURRENT=94efbfb BASE=d0805ab SAMPLES=6 BENCHTIME=200ms BENCHCPU=4
+```
+
+Check `environment.txt` for both revisions and the settings above. The original machine used an Apple M4 Max. The Wins column counts how many times native took less time than GORM in the same sample. The recorded run showed 6/6 for each of 19 workloads. Expect timings and win counts to vary with hardware and background activity.
+
+To compare the working tree against the same baseline later, run `make bench-compare BASE=d0805ab SAMPLES=6 BENCHTIME=200ms BENCHCPU=4` in a checkout that contains the base commit. The runner uses the working tree's fixtures, toolchain and GORM version for both clients. It handles the original `/native` import path. Both revisions must support the dashboard queries in the suite.
+
+### Interpret the results
 
 The runner alternates revision order and reverses client order between samples. Compare medians, ranges and paired wins. Treat a small gap with overlapping ranges as inconclusive. Go benchmarks with longer durations execute more iterations per sample. Results include result checks and exclude pool initialization, fixture construction and cache warmup.
 

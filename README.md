@@ -17,7 +17,9 @@ monitors, err := dashboard.Monitor{}.Query(db).
 
 After checking `err`, iterate over `monitors[i].Checks` without issuing more queries. A nonempty page takes two reads.
 
-[Transactions and hooks](SESSIONS.md) · [Benchmarks](RESULTS.md) · [Modules](MODULES.md) · [GORM compatibility](gorm/README.md)
+[Transactions and hooks](SESSIONS.md) · [Run benchmarks](benchmarks/README.md) · [Database results](RESULTS.md) · [Modules](MODULES.md) · [GORM compatibility](gorm/README.md)
+
+Run `make bench` from the repository root to compare GoForj, GORM and raw SQL without a database server. Open the printed `file://` link in your browser. See [how to reproduce the 19-workload comparison](benchmarks/README.md#reproduce-the-recorded-comparison).
 
 ## Generate a model package
 

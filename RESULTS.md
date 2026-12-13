@@ -1,5 +1,7 @@
 # Native backend measurements
 
+For the 19 client workloads measured without a database server, see the [isolated results](benchmarks/isolated/RESULTS.md) and [reproduction instructions](benchmarks/README.md#reproduce-the-recorded-comparison). The measurements below include database execution.
+
 Native used fewer bytes and allocations than GoForj on GORM in all 30 cases and fewer than direct GORM in 28. Median latency was lower in 24 cases against GoForj on GORM and 25 against direct GORM. Server timing varied widely. Native beat direct GORM in at least five of six samples in 12 cases. Direct GORM had lower median latency for 32-row bulk inserts on all three engines. The native path retrieves exact generated keys. Check the guarantees your application needs before choosing a batch strategy.
 
 ## Method

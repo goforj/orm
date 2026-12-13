@@ -56,17 +56,31 @@ def build(tmp, label, ref):
 def parse(log):
     """Keep every sample and reject incomplete benchmark output."""
     rows = {}
+    pending = None
     for line in log.splitlines():
-        if not line.startswith("Benchmark"):
+        fields = line.split()
+        if line.startswith("Benchmark"):
+            if pending:
+                raise ValueError(f"Missing results for {pending}")
+            if len(fields) == 1:
+                # Go prints the name before running the benchmark. Driver logs can split the row.
+                pending = fields[0]
+                continue
+        elif pending and len(fields) >= 3 and fields[0].isdigit() and fields[2] == "ns/op":
+            fields.insert(0, pending)
+            pending = None
+        else:
             continue
-        name, iterations, *values = line.split()
+        name, iterations, *values = fields
+        if len(values) % 2:
+            raise ValueError(line)
         key = re.sub(r"-\d+$", "", name[len("Benchmark"):])
         metrics = dict(zip(values[1::2], map(float, values[::2])))
         required = METRICS if key.startswith("Parallel/") else METRICS[:3]
         if key in rows or not all(k in metrics for k in required):
             raise ValueError(line)
         rows[key] = dict(metrics, iterations=int(iterations))
-    if not rows or "PASS" not in log.splitlines():
+    if pending or not rows or "PASS" not in log.splitlines():
         raise ValueError("No complete benchmark run")
     return rows
 
@@ -74,7 +88,10 @@ def parse(log):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base")
+    parser.add_argument("--current")
     args = parser.parse_args()
+    if args.current and not args.base:
+        parser.error("--current requires --base")
     os.environ["GOWORK"] = "off"
     count = int(os.getenv("SAMPLES", "5"))
     duration = os.getenv("BENCHTIME", "250ms")
@@ -82,16 +99,19 @@ def main():
     if min(count, cpu) < 1:
         parser.error("SAMPLES and BENCHCPU must be positive")
     refs = {"current": None}
-    if args.base:
-        refs["base"] = output("git", "rev-parse", "--verify", "--end-of-options", args.base + "^{commit}")
+    for label, revision in (("current", args.current), ("base", args.base)):
+        if revision:
+            refs[label] = output("git", "rev-parse", "--verify", "--end-of-options", revision + "^{commit}")
     dest = Path(tempfile.mkdtemp(prefix="orm-bench.", dir="/tmp"))
     print("Results", dest, flush=True)
     head = output("git", "rev-parse", "HEAD")
     if output("git", "status", "--porcelain"):
         head += " (working tree changes)"
-    metadata = [f"Current {head}", *([f"Base {refs['base']}"] if args.base else []),
+    metadata = [f"Current {refs['current'] or head}", *([f"Base {refs['base']}"] if args.base else []),
                 output("go", "version"), f"{count} samples, {duration} each, GOMAXPROCS={cpu}",
                 output("go", "-C", str(MODULE), "list", "-m", "gorm.io/gorm")]
+    if args.current:
+        metadata.append(f"Harness {head}")
     runs = {label: [] for label in refs}
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
         binaries = {label: build(Path(tmp), label, ref) for label, ref in refs.items()}
