@@ -4,7 +4,7 @@
 
 ## Generate a model package
 
-To try local changes, build the generator from your ORM checkout. Run these commands in your application module and set `repo` to the absolute checkout path. For a remote install, use the [preview commands](README.md#generate-a-model-package) instead.
+To try local changes, build the generator from your ORM checkout. Run these commands in your application module and set `repo` to the absolute checkout path. For a remote install, use the [installation commands](README.md#generate-a-model-package) instead.
 
 ```sh
 repo=/path/to/orm
