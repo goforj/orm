@@ -94,3 +94,43 @@ func TestScaffoldFieldConflicts(t *testing.T) {
 		}
 	}
 }
+
+// TestNativePathCollision protects application declarations before a generated path is written.
+func TestNativePathCollision(t *testing.T) {
+	dir := t.TempDir()
+	schema := filepath.Join(dir, "db.sqlite")
+	t.Setenv("ORM_DATABASE", schema)
+	db, err := sql.Open("sqlite", schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CREATE TABLE devices(id INTEGER PRIMARY KEY); CREATE TABLE ports(id INTEGER PRIMARY KEY,device_id INTEGER NOT NULL REFERENCES devices(id))"); err != nil {
+		t.Fatal(err)
+	}
+	source := []byte(`package models
+type Device struct{ID int64}
+func(Device)TableName()string{return "devices"}
+type Port struct{ID int64;DeviceID int64}
+func(Port)TableName()string{return "ports"}
+var ormPathDevice_Ports int
+`)
+	if err := os.WriteFile(filepath.Join(dir, "model.go"), source, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := schemaCommand("sync", []string{"-dir", dir}); err == nil || !strings.Contains(err.Error(), "ormPathDevice_Ports") {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "queries_gen.go")); !os.IsNotExist(err) {
+		t.Fatal("generated despite conflict", err)
+	}
+}
+
+// TestNativePathNames distinguishes names that already contain the separator.
+func TestNativePathNames(t *testing.T) {
+	a := nativePathName(model{Name: "Team_User"}, queryLink{Collection: "Roles"})
+	b := nativePathName(model{Name: "Team"}, queryLink{Collection: "User_Roles"})
+	if a == b {
+		t.Fatal(a)
+	}
+}

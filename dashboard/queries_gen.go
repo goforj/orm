@@ -27,29 +27,33 @@ func (Check) Query(db orm.DB) CheckQuery {
 	return orm.Bind(db, &ormMappingCheck, nil, func(q orm.Bound[Check, int64, CheckQuery]) CheckQuery { return CheckQuery{q} })
 }
 
+var ormPathCheck_Monitor = orm.Related(&ormMappingMonitor, ormMappingMonitor.Columns[0], func(p *Check) *int64 { return &p.MonitorID }, func(c *Monitor) *int64 { return &c.ID }, func(p *Check, v []Monitor) {
+	p.Monitor = nil
+	if len(v) > 0 {
+		p.Monitor = &v[0]
+	}
+}).OnOwner("monitor_id", "", "")
+
 // WithMonitor selects the related rows and their descendants.
 func (Check) WithMonitor(paths ...orm.Load[Monitor]) orm.Path[Check, Monitor] {
-	return orm.Related(&ormMappingMonitor, ormMappingMonitor.Columns[0], func(p *Check) *int64 { return &p.MonitorID }, func(c *Monitor) *int64 { return &c.ID }, func(p *Check, v []Monitor) {
-		p.Monitor = nil
-		if len(v) > 0 {
-			p.Monitor = &v[0]
-		}
-	}, paths...).OnOwner("monitor_id", "", "")
+	return ormPathCheck_Monitor.With(paths...)
 }
 
 // WithMonitor adds the path to a reusable query.
 func (q CheckQuery) WithMonitor(paths ...orm.Load[Monitor]) CheckQuery {
-	return q.With(Check{}.WithMonitor(paths...))
+	return q.With(ormPathCheck_Monitor.With(paths...))
 }
+
+var ormPathCheck_Notes = orm.Related(&ormMappingNote, "owner_id", func(p *Check) *int64 { return &p.ID }, func(c *Note) *int64 { return &c.OwnerID }, func(p *Check, v []Note) { p.Notes = v }).Where("owner_kind = ?", "check")
 
 // WithNotes selects the related rows and their descendants.
 func (Check) WithNotes(paths ...orm.Load[Note]) orm.Path[Check, Note] {
-	return orm.Related(&ormMappingNote, "owner_id", func(p *Check) *int64 { return &p.ID }, func(c *Note) *int64 { return &c.OwnerID }, func(p *Check, v []Note) { p.Notes = v }, paths...).Where("owner_kind = ?", "check")
+	return ormPathCheck_Notes.With(paths...)
 }
 
 // WithNotes adds the path to a reusable query.
 func (q CheckQuery) WithNotes(paths ...orm.Load[Note]) CheckQuery {
-	return q.With(Check{}.WithNotes(paths...))
+	return q.With(ormPathCheck_Notes.With(paths...))
 }
 
 // MonitorQuery keeps the model's named paths on a filtered query.
@@ -107,24 +111,28 @@ func (v MonitorStatusUpdate) Assignments(_ *Monitor) (cols []string, values []an
 	return
 }
 
+var ormPathMonitor_Checks = orm.Related(&ormMappingCheck, "monitor_id", func(p *Monitor) *int64 { return &p.ID }, func(c *Check) *int64 { return &c.MonitorID }, func(p *Monitor, v []Check) { p.Checks = v })
+
 // WithChecks selects the related rows and their descendants.
 func (Monitor) WithChecks(paths ...orm.Load[Check]) orm.Path[Monitor, Check] {
-	return orm.Related(&ormMappingCheck, "monitor_id", func(p *Monitor) *int64 { return &p.ID }, func(c *Check) *int64 { return &c.MonitorID }, func(p *Monitor, v []Check) { p.Checks = v }, paths...)
+	return ormPathMonitor_Checks.With(paths...)
 }
 
 // WithChecks adds the path to a reusable query.
 func (q MonitorQuery) WithChecks(paths ...orm.Load[Check]) MonitorQuery {
-	return q.With(Monitor{}.WithChecks(paths...))
+	return q.With(ormPathMonitor_Checks.With(paths...))
 }
+
+var ormPathMonitor_Notes = orm.Related(&ormMappingNote, "owner_id", func(p *Monitor) *int64 { return &p.ID }, func(c *Note) *int64 { return &c.OwnerID }, func(p *Monitor, v []Note) { p.Notes = v }).Where("owner_kind = ?", "monitor")
 
 // WithNotes selects the related rows and their descendants.
 func (Monitor) WithNotes(paths ...orm.Load[Note]) orm.Path[Monitor, Note] {
-	return orm.Related(&ormMappingNote, "owner_id", func(p *Monitor) *int64 { return &p.ID }, func(c *Note) *int64 { return &c.OwnerID }, func(p *Monitor, v []Note) { p.Notes = v }, paths...).Where("owner_kind = ?", "monitor")
+	return ormPathMonitor_Notes.With(paths...)
 }
 
 // WithNotes adds the path to a reusable query.
 func (q MonitorQuery) WithNotes(paths ...orm.Load[Note]) MonitorQuery {
-	return q.With(Monitor{}.WithNotes(paths...))
+	return q.With(ormPathMonitor_Notes.With(paths...))
 }
 
 // NoteQuery keeps the model's named paths on a filtered query.
@@ -152,42 +160,46 @@ func (Note) Query(db orm.DB) NoteQuery {
 	return orm.Bind(db, &ormMappingNote, nil, func(q orm.Bound[Note, int64, NoteQuery]) NoteQuery { return NoteQuery{q} })
 }
 
+var ormPathNote_Check = orm.Related(&ormMappingCheck, ormMappingCheck.Columns[0], func(p *Note) *int64 {
+	if p.OwnerKind != "check" {
+		return nil
+	}
+	return &p.OwnerID
+}, func(c *Check) *int64 { return &c.ID }, func(p *Note, v []Check) {
+	p.Check = nil
+	if len(v) > 0 {
+		p.Check = &v[0]
+	}
+}).OnOwner("owner_id", "owner_kind", "check")
+
 // WithCheck selects the related rows and their descendants.
 func (Note) WithCheck(paths ...orm.Load[Check]) orm.Path[Note, Check] {
-	return orm.Related(&ormMappingCheck, ormMappingCheck.Columns[0], func(p *Note) *int64 {
-		if p.OwnerKind != "check" {
-			return nil
-		}
-		return &p.OwnerID
-	}, func(c *Check) *int64 { return &c.ID }, func(p *Note, v []Check) {
-		p.Check = nil
-		if len(v) > 0 {
-			p.Check = &v[0]
-		}
-	}, paths...).OnOwner("owner_id", "owner_kind", "check")
+	return ormPathNote_Check.With(paths...)
 }
 
 // WithCheck adds the path to a reusable query.
 func (q NoteQuery) WithCheck(paths ...orm.Load[Check]) NoteQuery {
-	return q.With(Note{}.WithCheck(paths...))
+	return q.With(ormPathNote_Check.With(paths...))
 }
+
+var ormPathNote_Monitor = orm.Related(&ormMappingMonitor, ormMappingMonitor.Columns[0], func(p *Note) *int64 {
+	if p.OwnerKind != "monitor" {
+		return nil
+	}
+	return &p.OwnerID
+}, func(c *Monitor) *int64 { return &c.ID }, func(p *Note, v []Monitor) {
+	p.Monitor = nil
+	if len(v) > 0 {
+		p.Monitor = &v[0]
+	}
+}).OnOwner("owner_id", "owner_kind", "monitor")
 
 // WithMonitor selects the related rows and their descendants.
 func (Note) WithMonitor(paths ...orm.Load[Monitor]) orm.Path[Note, Monitor] {
-	return orm.Related(&ormMappingMonitor, ormMappingMonitor.Columns[0], func(p *Note) *int64 {
-		if p.OwnerKind != "monitor" {
-			return nil
-		}
-		return &p.OwnerID
-	}, func(c *Monitor) *int64 { return &c.ID }, func(p *Note, v []Monitor) {
-		p.Monitor = nil
-		if len(v) > 0 {
-			p.Monitor = &v[0]
-		}
-	}, paths...).OnOwner("owner_id", "owner_kind", "monitor")
+	return ormPathNote_Monitor.With(paths...)
 }
 
 // WithMonitor adds the path to a reusable query.
 func (q NoteQuery) WithMonitor(paths ...orm.Load[Monitor]) NoteQuery {
-	return q.With(Note{}.WithMonitor(paths...))
+	return q.With(ormPathNote_Monitor.With(paths...))
 }

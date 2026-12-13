@@ -44,11 +44,11 @@ func (p Path[P, C]) Max(column, field string) Calculation[P] {
 // calculation preserves relationship metadata without adding report fields to stored models.
 func (p Path[P, C]) calculation(fn, column, field string) Calculation[P] {
 	return Calculation[P]{field: field, compile: func(ctx context.Context, d DB, m *Model[P], args []any) (string, []any, error) {
-		c := p.child
-		if c.err != nil {
-			return "", nil, c.err
+		if err := p.loadError(); err != nil {
+			return "", nil, err
 		}
-		if c.model == nil || p.limit >= 0 || c.order != "" || len(c.loads) > 0 || len(m.keys()) != 1 {
+		c := p.child
+		if c.model == nil || p.limit >= 0 || c.order != "" || len(p.children) > 0 || len(m.keys()) != 1 {
 			return "", nil, errors.New("expected a filtered relationship without loads or windows")
 		}
 		local := p.ownerColumn(m)

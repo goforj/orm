@@ -34,12 +34,14 @@ func (p Path[P, C]) WhereHas(path Load[C]) Path[P, C] {
 
 // WhereHasAtLeast keeps children with the requested number of matching descendants.
 func (p Path[P, C]) WhereHasAtLeast(path Load[C], minimum int) Path[P, C] {
+	p = p.scoped()
 	p.child = p.child.matching(path, minimum)
 	return p
 }
 
 // WhereMissing keeps children that have no visible matching descendant.
 func (p Path[P, C]) WhereMissing(path Load[C]) Path[P, C] {
+	p = p.scoped()
 	p.child = p.child.related(path, 0)
 	return p
 }
@@ -55,28 +57,32 @@ func (q Query[T]) related(path Load[T], minimum int) Query[T] {
 
 // filter applies nested selectors to the same child and keeps the original path reusable.
 func (p Path[P, C]) filter(q Query[P], minimum int) Query[P] {
-	if p.limit >= 0 || p.child.order != "" || p.child.model == nil {
+	if err := p.loadError(); err != nil {
+		q.err = err
+		return q
+	}
+	child := p.child
+	if p.limit >= 0 || child.order != "" || child.model == nil {
 		q.err = errors.New("membership requires a relationship without ordering or limits")
 		return q
 	}
-	nested := p.child.loads
-	p.child.loads = nil
-	for _, path := range nested {
-		p.child = p.child.related(path, 1)
+
+	for _, path := range p.children {
+		child = child.related(path, 1)
 	}
 	if p.match != nil {
-		return p.match(q, p.child, minimum)
+		return p.match(q, child, minimum)
 	}
 	local := p.ownerColumn(q.model)
 	if p.parentKind == "" {
-		return matchCount(q, local, p.child, p.remote, minimum, "")
+		return matchCount(q, local, child, p.remote, minimum, "")
 	}
 	if minimum > 0 {
-		return matchCount(q.Where(p.parentKind+" = ?", p.kind), local, p.child, p.remote, minimum, "")
+		return matchCount(q.Where(p.parentKind+" = ?", p.kind), local, child, p.remote, minimum, "")
 	}
 	// A different discriminator is missing even if the ID belongs to both tables.
 	other := q.model.Query(q.db).Where(p.parentKind+" IS NULL OR "+p.parentKind+" <> ?", p.kind)
-	absent := matchCount(q.model.Query(q.db), local, p.child, p.remote, 0, "")
+	absent := matchCount(q.model.Query(q.db), local, child, p.remote, 0, "")
 	if other.err != nil || absent.err != nil {
 		q.err = errors.Join(other.err, absent.err)
 		return q
@@ -94,6 +100,7 @@ func (p Path[P, C]) ownerColumn(m *Model[P]) string {
 
 // OnOwner marks the source column and discriminator of an inverse path.
 func (p Path[P, C]) OnOwner(column, kindColumn, kind string) Path[P, C] {
+	p = p.scoped()
 	p.local = column
 	p.parentKind = kindColumn
 	p.kind = kind

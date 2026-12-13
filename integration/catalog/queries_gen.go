@@ -40,29 +40,33 @@ func (v AccountNameUpdate) Assignments(_ *Account) (cols []string, values []any)
 	return
 }
 
+var ormPathAccount_Profile = orm.Related(&ormMappingProfile, "account_id", func(p *Account) *int64 { return &p.ID }, func(c *Profile) *int64 { return c.AccountID }, func(p *Account, v []Profile) {
+	p.Profile = nil
+	if len(v) > 0 {
+		p.Profile = &v[0]
+	}
+})
+
 // WithProfile selects the related rows and their descendants.
 func (Account) WithProfile(paths ...orm.Load[Profile]) orm.Path[Account, Profile] {
-	return orm.Related(&ormMappingProfile, "account_id", func(p *Account) *int64 { return &p.ID }, func(c *Profile) *int64 { return c.AccountID }, func(p *Account, v []Profile) {
-		p.Profile = nil
-		if len(v) > 0 {
-			p.Profile = &v[0]
-		}
-	}, paths...)
+	return ormPathAccount_Profile.With(paths...)
 }
 
 // WithProfile adds the path to a reusable query.
 func (q AccountQuery) WithProfile(paths ...orm.Load[Profile]) AccountQuery {
-	return q.With(Account{}.WithProfile(paths...))
+	return q.With(ormPathAccount_Profile.With(paths...))
 }
+
+var ormPathAccount_Tags = orm.Through(&ormMappingMembership, &ormMappingTag, "account_id", "tag_id", "id", func(p *Account) int64 { return p.ID }, func(j *Membership) int64 { return j.AccountID }, func(j *Membership) string { return j.TagID }, func(c *Tag) string { return c.ID }, func(p *Account, v []Tag) { p.Tags = v })
 
 // WithTags selects the related rows and their descendants.
 func (Account) WithTags(paths ...orm.Load[Tag]) orm.Path[Account, Tag] {
-	return orm.Through(&ormMappingMembership, &ormMappingTag, "account_id", "tag_id", "id", func(p *Account) int64 { return p.ID }, func(j *Membership) int64 { return j.AccountID }, func(j *Membership) string { return j.TagID }, func(c *Tag) string { return c.ID }, func(p *Account, v []Tag) { p.Tags = v }, paths...)
+	return ormPathAccount_Tags.With(paths...)
 }
 
 // WithTags adds the path to a reusable query.
 func (q AccountQuery) WithTags(paths ...orm.Load[Tag]) AccountQuery {
-	return q.With(Account{}.WithTags(paths...))
+	return q.With(ormPathAccount_Tags.With(paths...))
 }
 
 // EditTags applies membership edits on the supplied session.
@@ -126,19 +130,21 @@ func (Profile) Query(db orm.DB) ProfileQuery {
 	return orm.Bind(db, &ormMappingProfile, nil, func(q orm.Bound[Profile, int64, ProfileQuery]) ProfileQuery { return ProfileQuery{q} })
 }
 
+var ormPathProfile_Account = orm.Related(&ormMappingAccount, ormMappingAccount.Columns[0], func(p *Profile) *int64 { return p.AccountID }, func(c *Account) *int64 { return &c.ID }, func(p *Profile, v []Account) {
+	p.Account = nil
+	if len(v) > 0 {
+		p.Account = &v[0]
+	}
+}).OnOwner("account_id", "", "")
+
 // WithAccount selects the related rows and their descendants.
 func (Profile) WithAccount(paths ...orm.Load[Account]) orm.Path[Profile, Account] {
-	return orm.Related(&ormMappingAccount, ormMappingAccount.Columns[0], func(p *Profile) *int64 { return p.AccountID }, func(c *Account) *int64 { return &c.ID }, func(p *Profile, v []Account) {
-		p.Account = nil
-		if len(v) > 0 {
-			p.Account = &v[0]
-		}
-	}, paths...).OnOwner("account_id", "", "")
+	return ormPathProfile_Account.With(paths...)
 }
 
 // WithAccount adds the path to a reusable query.
 func (q ProfileQuery) WithAccount(paths ...orm.Load[Account]) ProfileQuery {
-	return q.With(Profile{}.WithAccount(paths...))
+	return q.With(ormPathProfile_Account.With(paths...))
 }
 
 // TagQuery keeps the model's named paths on a filtered query.

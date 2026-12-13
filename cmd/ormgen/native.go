@@ -151,15 +151,21 @@ func emitAssignments(b *bytes.Buffer, u updateShape) {
 	}
 }
 
+// nativePathName separates the model and relationship to avoid ambiguous concatenations.
+func nativePathName(m model, l queryLink) string {
+	return "ormPath" + strings.ReplaceAll(m.Name, "_", "__") + "_" + l.Field()
+}
+
 // emitNativePath shares typed accessors across forward, nullable inverse and discriminator paths.
 func emitNativePath(b *bytes.Buffer, m model, l queryLink) {
 	name, target := l.Field(), l.Child
 	if l.Inverse {
 		target = l.Parent
 	}
-	fmt.Fprintf(b, "// With%s selects the related rows and their descendants.\nfunc(%s)With%s(paths ...orm.Load[%s])orm.Path[%s,%s]{\n", name, m.Name, name, target, m.Name, target)
+	descriptor := nativePathName(m, l)
+	fmt.Fprintf(b, "var %s = ", descriptor)
 	if l.Pivot != "" {
-		fmt.Fprintf(b, "return orm.Through(&ormMapping%s,&ormMapping%s,%q,%q,%q,func(p *%s)%s{return p.ID},func(j *%s)%s{return j.%s},func(j *%s)%s{return j.%s},func(c *%s)%s{return c.ID},", l.Pivot, target, l.From.SQL, l.To.SQL, l.TargetKeySQL, m.Name, l.ParentKey, l.Pivot, l.ParentKey, l.From.Name, l.Pivot, l.ChildKey, l.To.Name, target, l.ChildKey)
+		fmt.Fprintf(b, "orm.Through(&ormMapping%s,&ormMapping%s,%q,%q,%q,func(p *%s)%s{return p.ID},func(j *%s)%s{return j.%s},func(j *%s)%s{return j.%s},func(c *%s)%s{return c.ID},", l.Pivot, target, l.From.SQL, l.To.SQL, l.TargetKeySQL, m.Name, l.ParentKey, l.Pivot, l.ParentKey, l.From.Name, l.Pivot, l.ChildKey, l.To.Name, target, l.ChildKey)
 	} else {
 		col := fmt.Sprintf("%q", l.Column)
 		local, remote := "&p.ID", "&c."+l.Foreign
@@ -170,7 +176,7 @@ func emitNativePath(b *bytes.Buffer, m model, l queryLink) {
 			local, remote = strings.Replace(remote, "c.", "p.", 1), "&c.ID"
 			col = "ormMapping" + target + ".Columns[0]"
 		}
-		fmt.Fprintf(b, "return orm.Related(&ormMapping%s,%s,func(p *%s)*%s{", target, col, m.Name, l.ParentKey)
+		fmt.Fprintf(b, "orm.Related(&ormMapping%s,%s,func(p *%s)*%s{", target, col, m.Name, l.ParentKey)
 		if l.Inverse && l.KindField != "" {
 			fmt.Fprintf(b, "if p.%s!=%q{return nil};", l.KindField, l.KindValue)
 		}
@@ -182,7 +188,7 @@ func emitNativePath(b *bytes.Buffer, m model, l queryLink) {
 	} else {
 		fmt.Fprintf(b, "p.%s=v", name)
 	}
-	b.WriteString("},paths...)")
+	b.WriteString("})")
 	if l.Inverse {
 		fmt.Fprintf(b, ".OnOwner(%q,%q,%q)", l.Column, l.KindColumn, l.KindValue)
 	}
@@ -192,11 +198,11 @@ func emitNativePath(b *bytes.Buffer, m model, l queryLink) {
 	if !l.Inverse && l.KindField != "" {
 		fmt.Fprintf(b, ".Where(%q,%q)", l.KindColumn+" = ?", l.KindValue)
 	}
+	fmt.Fprintf(b, "\n// With%s selects the related rows and their descendants.\nfunc(%s)With%s(paths ...orm.Load[%s])orm.Path[%s,%s]{return %s.With(paths...)}\n", name, m.Name, name, target, m.Name, target, descriptor)
 	if m.AppendOnly {
-		fmt.Fprintln(b, "\n}")
 		return
 	}
-	fmt.Fprintf(b, "\n}\n// With%s adds the path to a reusable query.\nfunc(q %sQuery)With%s(paths ...orm.Load[%s])%sQuery{return q.With(%s{}.With%s(paths...))}\n", name, m.Name, name, target, m.Name, m.Name, name)
+	fmt.Fprintf(b, "// With%s adds the path to a reusable query.\nfunc(q %sQuery)With%s(paths ...orm.Load[%s])%sQuery{return q.With(%s.With(paths...))}\n", name, m.Name, name, target, m.Name, descriptor)
 	if l.Pivot != "" {
 		fmt.Fprintf(b, "// Edit%s applies membership edits on the supplied session.\nfunc(m %s)Edit%s(db orm.DB)orm.Pivot[%s]{\n", name, m.Name, name, l.ChildKey)
 		fmt.Fprintf(b, "return orm.Membership(db,&ormMapping%s,&ormMapping%s,&ormMapping%s,m.ID,%q,%q,\n", m.Name, l.Pivot, target, l.From.SQL, l.To.SQL)

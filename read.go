@@ -24,7 +24,11 @@ func (b Bound[T, K, Q]) Offset(n int) Q {
 func (b Bound[T, K, Q]) ForUpdate() Q { return b.next(b.Query.ForUpdate()) }
 
 // OrderBy keeps a stable child order across parent groups.
-func (p Path[P, C]) OrderBy(col string) Path[P, C] { p.child = p.child.OrderBy(col); return p }
+func (p Path[P, C]) OrderBy(col string) Path[P, C] {
+	p = p.scoped()
+	p.child = p.child.OrderBy(col)
+	return p
+}
 
 // AllWithCount applies the same mandatory scope and caller filters to both statements.
 func (q Query[T]) AllWithCount(ctx context.Context) ([]T, int64, error) {

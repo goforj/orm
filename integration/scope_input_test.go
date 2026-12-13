@@ -96,3 +96,97 @@ func TestUninitializedPaths(t *testing.T) {
 		}
 	}
 }
+
+// TestSharedPaths reuses a generated graph across pools and independently scoped requests.
+func TestSharedPaths(t *testing.T) {
+	root := dashboard.Monitor{}
+	notes := dashboard.Check{}.WithNotes()
+	children := []orm.Load[dashboard.Check]{notes}
+	base := root.WithChecks(children...)
+	children[0] = nil
+	for _, status := range []string{"east", "west"} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := poolFor(t, orm.SQLite)
+			for _, stmt := range []string{
+				"CREATE TEMPORARY TABLE notes(id INTEGER PRIMARY KEY,owner_id INTEGER,owner_kind TEXT,body TEXT)",
+				"INSERT INTO monitors VALUES(1,'api',true,'ok',NULL)",
+				"INSERT INTO checks VALUES(1,1,'east'),(2,1,'west')",
+				"INSERT INTO notes VALUES(1,1,'check','first'),(2,2,'check','second'),(3,1,'monitor','unrelated')",
+			} {
+				if _, err := pool.Exec(stmt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := pool.Exec("UPDATE notes SET body=?", status); err != nil {
+				t.Fatal(err)
+			}
+			q := root.Query(orm.Open(pool, orm.Config{Dialect: orm.SQLite}))
+			for range 8 {
+				scoped := base.Where("status = ?", status).OrderByDesc("id").Limit(1)
+				row, err := q.With(scoped).ByID(ctx, 1)
+				if err != nil || len(row.Checks) != 1 || row.Checks[0].Status != status || len(row.Checks[0].Notes) != 1 || row.Checks[0].Notes[0].Body != status {
+					t.Fatalf("scoped graph %+v: %v", row, err)
+				}
+				row, err = q.WhereHas(base).With(base.OrderBy("id")).ByID(ctx, 1)
+				if err != nil || len(row.Checks) != 2 || len(row.Checks[0].Notes) != 1 || len(row.Checks[1].Notes) != 1 {
+					t.Fatalf("shared graph %+v: %v", row, err)
+				}
+				row, err = q.WithChecks().ByID(ctx, 1)
+				if err != nil || len(row.Checks) != 2 || row.Checks[0].Notes != nil || row.Checks[1].Notes != nil {
+					t.Fatalf("unscoped graph %+v: %v", row, err)
+				}
+			}
+		})
+	}
+}
+
+// TestPathBranches keeps invalid descendants and membership filters local to their branch.
+func TestPathBranches(t *testing.T) {
+	ctx := t.Context()
+	db := orm.Open(poolFor(t, orm.SQLite), orm.Config{Dialect: orm.SQLite})
+	root := dashboard.Monitor{}
+	q := root.Query(db)
+	var zero orm.Path[dashboard.Monitor, dashboard.Check]
+	var missing *orm.Path[dashboard.Check, dashboard.Note]
+	base := root.WithChecks()
+	note := dashboard.Check{}.WithNotes()
+	for _, bad := range []dashboard.MonitorQuery{
+		q.With(base.With(missing)), q.With(zero.With(note)), q.With(zero.Limit(1)), q.WhereHas(zero), q.With(base.Limit(-1)),
+		q.With(base.WhereMissing(nil)), q.With(base.WhereHasAtLeast(note, 0)),
+	} {
+		if _, _, err := bad.Inspect(ctx); err == nil {
+			t.Fatal("invalid path was accepted")
+		}
+	}
+	type report struct{ ID, Total int64 }
+	if _, err := orm.ProjectWith[report](ctx, q, zero.Count("Total")); err == nil {
+		t.Fatal("zero path in report")
+	}
+	if _, err := orm.ProjectWith[report](ctx, q, base.With(note).Count("Total")); err == nil {
+		t.Fatal("nested report")
+	}
+	if _, err := orm.InsertRelated(ctx, q, int64(1), base.With(note), dashboard.Check{}); err == nil {
+		t.Fatal("nested insert")
+	}
+	if _, _, err := q.With(base).Inspect(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestPreloadAllocations catches a return to boxing both full path values per request.
+func TestPreloadAllocations(t *testing.T) {
+	db := orm.Open(poolFor(t, orm.SQLite), orm.Config{Dialect: orm.SQLite})
+	var built dashboard.MonitorQuery
+	allocations := testing.AllocsPerRun(100, func() {
+		built = dashboard.Monitor{}.Query(db).WithChecks(dashboard.Check{}.WithNotes())
+	})
+	if _, _, err := built.Inspect(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// Allow one extra allocation for differences in compiler escape analysis.
+	if allocations > 4 {
+		t.Fatalf("nested preload used %.1f allocations per query", allocations)
+	}
+}

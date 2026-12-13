@@ -14,19 +14,62 @@ type Load[P any] interface {
 }
 
 // Path keeps child predicates and per-parent limits independent of the root.
-type Path[P, C any] struct {
+type Path[P, C any] struct{ *pathState[P, C] }
+
+// pathState lets a Load interface hold one pointer even when the path has descendants.
+type pathState[P, C any] struct {
+	*pathData[P, C]
+	children []Load[C]
+	limit    int
+}
+
+// pathData holds the mapping and scoped options shared by copies of a path.
+// The session and nested loads are attached only to a local query at execution.
+type pathData[P, C any] struct {
 	child            Query[C]
 	match            func(Query[P], Query[C], int) Query[P]
 	parentKind, kind string
 	local, remote    string
 	through          func(context.Context, DB, string, []any) (string, []any, error)
 	link             func(context.Context, DB, []P, Query[C], int) error
-	limit            int
+}
+
+// newPath builds a session-free template shared by generated helpers.
+func newPath[P, C any](target *Model[C], remote string) Path[P, C] {
+	data := &pathData[P, C]{remote: remote, child: target.Query(DB{})}
+	return Path[P, C]{&pathState[P, C]{pathData: data, limit: -1}}
+}
+
+// scoped isolates edits from the generated path and from other callers using it.
+func (p Path[P, C]) scoped() Path[P, C] {
+	var data pathData[P, C]
+	var state pathState[P, C]
+	if p.pathState != nil {
+		state = *p.pathState
+		data = *p.pathData
+	}
+	state.pathData = &data
+	return Path[P, C]{&state}
+}
+
+// With appends nested relationships without retaining the caller's slice.
+func (p Path[P, C]) With(children ...Load[C]) Path[P, C] {
+	if len(children) == 0 || p.pathState == nil {
+		return p
+	}
+	if err := validateLoads(children); err != nil {
+		p = p.scoped()
+		p.child.err = err
+		return p
+	}
+	state := *p.pathState
+	state.children = append(slices.Clip(p.children), children...)
+	return Path[P, C]{&state}
 }
 
 // loadError catches incomplete paths before even an empty root query executes.
 func (p Path[P, C]) loadError() error {
-	if p.link == nil {
+	if p.pathState == nil || p.link == nil {
 		return errors.New("uninitialized relationship path")
 	}
 	if p.child.appendOnly && p.limit > 0 && p.child.order == "" {
@@ -37,23 +80,38 @@ func (p Path[P, C]) loadError() error {
 
 // WithoutIdentity marks a keyless child so eager loads never infer a key or reload an insert.
 func (p Path[P, C]) WithoutIdentity() Path[P, C] {
+	p = p.scoped()
 	p.child.appendOnly = true
 	return p
 }
 
 // Where constrains children without filtering the selected parents.
-func (p Path[P, C]) Where(s string, a ...any) Path[P, C] { p.child = p.child.Where(s, a...); return p }
+func (p Path[P, C]) Where(s string, a ...any) Path[P, C] {
+	p = p.scoped()
+	p.child = p.child.Where(s, a...)
+	return p
+}
 
 // OrderByDesc controls order within each group.
-func (p Path[P, C]) OrderByDesc(col string) Path[P, C] { p.child = p.child.OrderByDesc(col); return p }
+func (p Path[P, C]) OrderByDesc(col string) Path[P, C] {
+	p = p.scoped()
+	p.child = p.child.OrderByDesc(col)
+	return p
+}
 
 // Limit caps each collection separately.
 func (p Path[P, C]) Limit(n int) Path[P, C] {
 	if n < 0 {
+		p = p.scoped()
 		p.child.err = errors.New("negative path limit")
+		return p
 	}
-	p.limit = n
-	return p
+	if p.pathState == nil {
+		return p
+	}
+	state := *p.pathState
+	state.limit = n
+	return Path[P, C]{&state}
 }
 
 // attach pins the target query to the parent's resolved session.
@@ -61,8 +119,10 @@ func (p Path[P, C]) attach(ctx context.Context, d DB, parents []P) error {
 	if err := p.loadError(); err != nil {
 		return err
 	}
-	p.child.db = d
-	return p.link(ctx, d, parents, p.child, p.limit)
+	child := p.child
+	child.db = d
+	child.loads = p.children
+	return p.link(ctx, d, parents, child, p.limit)
 }
 
 // Load checks scoped parent IDs before attaching paths to a projected page.
@@ -95,7 +155,7 @@ func (q Query[T]) Load(ctx context.Context, rows []T) error {
 
 // Related attaches has-one, has-many and inverse relationships with nullable keys.
 func Related[P, C any, K comparable](target *Model[C], column string, local func(*P) *K, remote func(*C) *K, set func(*P, []C), children ...Load[C]) Path[P, C] {
-	path := Path[P, C]{remote: column, child: target.Query(DB{}).With(children...), limit: -1}
+	path := newPath[P](target, column).With(children...)
 
 	path.link = func(ctx context.Context, d DB, parents []P, q Query[C], limit int) error {
 		for group := range slices.Chunk(parents, 500) {
@@ -184,7 +244,7 @@ func groupRelated[C any, K comparable](rows []C, remote func(*C) *K, parents int
 
 // Through reads association keys once per group before loading shared targets.
 func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], left, joinRight, right string, parent func(*P) A, source func(*J) A, dest func(*J) B, key func(*C) B, set func(*P, []C), children ...Load[C]) Path[P, C] {
-	p := Path[P, C]{remote: right, child: target.Query(DB{}).With(children...), limit: -1}
+	p := newPath[P](target, right).With(children...)
 	p.through = func(ctx context.Context, d DB, owner string, args []any) (string, []any, error) {
 		if !slices.Contains(join.Columns, joinRight) {
 			return "", nil, errors.New("unknown pivot key")

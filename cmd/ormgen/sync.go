@@ -548,7 +548,13 @@ func planPackage(db *catalog, dir string, p *packageSource, known map[string]str
 	}
 	if queries {
 		for _, m := range models {
-			for _, name := range []string{m.Name + "Query", "ormMapping" + m.Name} {
+			names := []string{m.Name + "Query", "ormMapping" + m.Name}
+			if native {
+				for _, link := range m.QueryLinks {
+					names = append(names, nativePathName(m, link))
+				}
+			}
+			for _, name := range names {
 				if packageNameUsed(p.file, name) {
 					return nil, fmt.Errorf("%s: %s conflicts with the generated query for %s", dir, name, m.Name)
 				}
