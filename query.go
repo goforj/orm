@@ -37,6 +37,7 @@ type Query[T any] struct {
 	rules       []Constraint
 	deletedOnly bool
 	distinct    bool
+	mysqlBatch  bool
 	wait        lockWait
 }
 

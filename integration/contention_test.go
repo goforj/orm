@@ -219,6 +219,40 @@ func checkCompetingCreates(t *testing.T, ctx context.Context, pool *sql.DB, dial
 	if successes == 0 {
 		t.Fatal(failures)
 	}
+	checkBatchWriters(t, ctx, pool, dialect, table)
+}
+
+// checkBatchWriters races complete batches so that mixed winners reveal a broken transaction boundary.
+func checkBatchWriters(t testing.TB, ctx context.Context, pool *sql.DB, dialect orm.Dialect, table string) {
+	t.Helper()
+	db := orm.Open(pool, orm.Config{Dialect: dialect, Table: func(string, string) (string, error) { return table, nil }})
+	q := catalog.Tag{}.Query(db).MySQLBatchConflicts()
+	for _, replace := range []bool{false, true} {
+		start := make(chan struct{})
+		errs := make(chan error, 4)
+		for range cap(errs) {
+			go func() {
+				label := rand.Text()
+				rows := []catalog.Tag{{ID: "batchA", Label: label}, {ID: "batchB", Label: label}}
+				<-start
+				if replace {
+					errs <- q.UpsertMany(ctx, rows, "id", "label")
+				} else {
+					errs <- q.InsertOrIgnore(ctx, rows)
+				}
+			}()
+		}
+		close(start)
+		for range cap(errs) {
+			if err := <-errs; err != nil {
+				t.Error(err)
+			}
+		}
+		rows, err := (catalog.Tag{}).Query(db).WhereIn("id", []string{"batchA", "batchB"}).All(ctx)
+		if err != nil || len(rows) != 2 || rows[0].Label == "" || rows[0].Label != rows[1].Label {
+			t.Fatal(rows, err)
+		}
+	}
 }
 
 // checkLockOptions holds a row on one connection while two independent transactions compete.
@@ -252,5 +286,56 @@ func checkLockOptions(t *testing.T, ctx context.Context, db orm.DB) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestMySQLConflictTriggers protects callback order on servers that count matched rows.
+func TestMySQLConflictTriggers(t *testing.T) {
+	dsn := os.Getenv("ORM_MYSQL_DSN")
+	if dsn == "" {
+		t.Skip("requires disposable server")
+	}
+	cfg, err := mysql.ParseDSN(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ClientFoundRows = true
+	pool, err := sql.Open("mysql", cfg.FormatDSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	pool.SetMaxOpenConns(1)
+	ctx := t.Context()
+	table := "triggers_" + strings.ToLower(rand.Text())
+	if _, err := pool.Exec("CREATE TABLE " + table + " (id VARCHAR(40) PRIMARY KEY, tenant_id BIGINT, label VARCHAR(40))"); err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Exec("DROP TABLE " + table)
+	for _, stmt := range []string{
+		"SET @inserted=0,@updated=0",
+		"CREATE TRIGGER " + table + "_i BEFORE INSERT ON " + table + " FOR EACH ROW SET @inserted=@inserted+1",
+		"CREATE TRIGGER " + table + "_u BEFORE UPDATE ON " + table + " FOR EACH ROW SET @updated=@updated+1",
+	} {
+		if _, err := pool.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var count int64
+	db := orm.Open(pool, orm.Config{Dialect: orm.MySQL, Table: func(string, string) (string, error) { return table, nil }, Hooks: orm.Hooks{After: func(_ context.Context, _ orm.DB, e orm.Event) error { count = e.Rows; return nil }}})
+	q := catalog.Tag{}.Query(db)
+	rows := []catalog.Tag{{ID: "x", Label: "first"}, {ID: "x", Label: "last"}}
+	if err := q.InsertOrIgnore(ctx, rows); err != nil || count != 1 {
+		t.Fatal(count, err)
+	}
+	if err := q.InsertOrIgnore(ctx, rows); err != nil || count != 0 {
+		t.Fatal(count, err)
+	}
+	if err := q.UpsertMany(ctx, rows, "id", "label"); err != nil || count != 2 {
+		t.Fatal(count, err)
+	}
+	var inserts, updates int
+	if err := pool.QueryRow("SELECT @inserted,@updated").Scan(&inserts, &updates); err != nil || inserts != 1 || updates != 2 {
+		t.Fatal(inserts, updates, err)
 	}
 }
