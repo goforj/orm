@@ -23,3 +23,11 @@ generate:
 
 check-generated: generate
 	git diff --exit-code -- gorm/README.md gorm/examples gorm/internal/testapp/models dashboard integration/catalog
+
+.PHONY: bench bench-compare
+bench:
+	python3 scripts/bench.py
+
+bench-compare:
+	@test -n "$$BASE" || { echo 'Usage: make bench-compare BASE=<git-revision>'; exit 1; }
+	python3 scripts/bench.py --base "$$BASE"

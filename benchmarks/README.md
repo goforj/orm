@@ -1,5 +1,46 @@
 # Database benchmarks
 
+## Measure client overhead
+
+Run the isolated suite from the repository root with Go, Git and Python 3. It needs no server or Docker. The runner prints a local link to a browser report. Open the expandable rows for allocations, bytes, throughput and garbage collection. Each run saves the raw Go output, environment details, a Markdown summary and a CSV beside the report in a new temporary directory.
+
+```sh
+make bench
+```
+
+Compare the working tree with an earlier commit. The following revision produced the original four-client measurements. The runner builds both runtimes with today's fixture code, Go toolchain and GORM dependency. It handles the original `/native` import path. Fetch the revision first if your clone is shallow. Both versions must support the dashboard queries in this suite.
+
+```sh
+make bench-compare BASE=632704f
+```
+
+See the [six-sample comparison](isolated/RESULTS.md) for one historical run. Its working tree changes added the harness and documentation. The runtime matched `ddbd45b`.
+
+The defaults are five samples of 250 ms per case with four Go CPUs. For a longer comparison on an idle machine, use the following command.
+
+```sh
+make bench-compare BASE=HEAD~1 SAMPLES=10 BENCHTIME=1s BENCHCPU=4
+```
+
+The runner alternates revision order and reverses client order between samples. Compare medians, ranges and paired wins. Treat a small gap with overlapping ranges as inconclusive. Go benchmarks with longer durations execute more iterations per sample. Results include result checks and exclude pool initialization, fixture construction and cache warmup.
+
+| Group | What it measures |
+|---|---|
+| Dispatch | Lookup and update of one monitor through the same in-memory `database/sql` driver. |
+| Build | Filter compilation and nested preload registration without execution. Projections and joins include dispatch to an empty result set. GORM uses an explicit join and native builds derived tables. |
+| Read | Scans of 1, 10, 100, 1,000 and 10,000 rows. Graphs have eight roots, two or three levels and 1, 4 or 16 children per owner at each level. |
+| Parallel | One lookup or a lookup followed by an update per operation. Workers share a pool. GC/Mop counts process-wide collections per million operations. Pause time is the total GC pause divided by completed operations. |
+
+The driver returns fixed rows and acknowledges updates without changing them. It performs no SQL evaluation, disk access, locking or network I/O. Fixture tests check every hydrated row, foreign key, query count and graph parameter count. Use the live database suites below to assess SQL behavior and end-to-end latency.
+
+To focus on one case, run a standard Go benchmark directly.
+
+```sh
+go -C benchmarks test -run '^$' -bench '^BenchmarkRead$/^graph-3x16$' -benchmem -count=5 -cpu=4 ./isolated
+```
+
+## Measure database operations
+
 The common CRUD, concurrent lookup and monitor traffic cases compare GoForj on GORM, plain GORM, handwritten `database/sql` and the [native backend](../README.md) on a shared schema. See the [measured results](../RESULTS.md) for client coverage and limits. To measure SQLite in memory, run the following command from the repository root.
 
 ```sh
