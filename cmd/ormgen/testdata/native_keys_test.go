@@ -32,6 +32,16 @@ func TestRoundTrip(t *testing.T) {
 	}
 	defer pool.Close()
 	db := orm.Open(pool, orm.Config{Dialect: dialect})
+	entries := Entry{}.Query(db)
+	if err := entries.InsertMany(ctx, []Entry{{Message: "same"}, {Message: "same"}}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := entries.Where("message = ?", "same").Count(ctx); err != nil || n != 2 {
+		t.Fatal(n, err)
+	}
+	if got, err := entries.OrderByDesc("message").First(ctx); err != nil || got.Source != nil || got.Message != "same" {
+		t.Fatal(got, err)
+	}
 	article := Article{Title: "example", Body: strings.Repeat("x", 70000)}
 	if err := article.Query(db).Insert(ctx, &article); err != nil || article.ID == 0 {
 		t.Fatal(article.ID, err)

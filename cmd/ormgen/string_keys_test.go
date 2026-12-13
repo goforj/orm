@@ -268,3 +268,71 @@ func TestLifecycleColumn(t *testing.T) {
 		}
 	}
 }
+
+// TestAppendOnlySchema rejects schema drift before a keyed API can replace the append-only binding.
+func TestAppendOnlySchema(t *testing.T) {
+	root := t.TempDir()
+	dsn := filepath.Join(root, "entries.db")
+	t.Setenv("ORM_DATABASE", dsn)
+	db, err := gorm.Open(sqlite.Open(dsn))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	exec := func(stmt string) {
+		t.Helper()
+		if _, err := pool.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("CREATE TABLE entries(id TEXT,message TEXT)")
+	dir := filepath.Join(root, "records")
+	if err := schemaCommand("make:model", []string{"-dir", dir, "-table", "entries", "-append-only"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := schemaCommand("sync", []string{"-dir", dir, "-store"}); err == nil || !strings.Contains(err.Error(), "append-only") {
+		t.Fatal(err)
+	}
+	if err := schemaCommand("sync", []string{"-dir", dir}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "queries_gen.go")
+	before, err := os.ReadFile(path)
+	if err != nil || !bytes.Contains(before, []byte("orm.AppendQuery[Entry]")) || bytes.Contains(before, []byte("orm.Bound[")) {
+		t.Fatal(string(before), err)
+	}
+	exec("DROP TABLE entries")
+	exec("CREATE TABLE entries(id TEXT PRIMARY KEY,message TEXT)")
+	if err := schemaCommand("sync", []string{"-dir", dir}); err == nil || !strings.Contains(err.Error(), "without a primary key") {
+		t.Fatal(err)
+	}
+	if err := scaffoldModel(testCatalogDB(db), dir, "entries", "Other", true); err == nil || !strings.Contains(err.Error(), "omit -append-only") {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("schema drift rewrote bindings", err)
+	}
+}
+
+// TestAppendOnlyRelationships prevents generated edits from identifying rows by non-unique values.
+func TestAppendOnlyRelationships(t *testing.T) {
+	models := []model{{Name: "Entry", AppendOnly: true}, {Name: "Owner"}, {Name: "Link"}}
+	for _, d := range []modelDeclaration{
+		{parent: "Entry", child: "Owner"},
+		{parent: "Owner", child: "Entry", pivot: "Link"},
+		{parent: "Owner", child: "Link", pivot: "Entry"},
+	} {
+		if err := inferRelationships(nil, models, nil, []modelDeclaration{d}); err == nil || !strings.Contains(err.Error(), "append-only") {
+			t.Fatal(d, err)
+		}
+	}
+	models[0].Updates = []updateShape{{Name: "EntryMessageUpdate"}}
+	if _, err := renderNative("records", models); err == nil || !strings.Contains(err.Error(), "cannot declare updates") {
+		t.Fatal(err)
+	}
+}

@@ -35,6 +35,7 @@ type field struct {
 // model describes a generated table and its key type.
 type model struct {
 	AssignedID             bool
+	AppendOnly             bool
 	KeyParts               []field
 	keyBases               map[string]string
 	HasRelationships       bool
@@ -153,6 +154,15 @@ func inspect(fset *token.FileSet, file *ast.File, names optionList, overrides op
 	return inspectCatalog(fset, file, names, overrides, nil)
 }
 
+// appendOnlyDeclaration reads the directive on an individual type without affecting siblings.
+func appendOnlyDeclaration(group *ast.GenDecl, spec *ast.TypeSpec) bool {
+	doc := spec.Doc
+	if doc == nil && len(group.Specs) == 1 {
+		doc = group.Doc
+	}
+	return doc != nil && slices.ContainsFunc(doc.List, func(c *ast.Comment) bool { return c.Text == "//orm:append-only" })
+}
+
 // inspectCatalog resolves composite identity fields against mapped Go names after applying overrides.
 func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides optionList, primary map[string][]string) ([]model, error) {
 	tables, err := parseOptions(names)
@@ -184,6 +194,7 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 			}
 		}
 	}
+	appendOnly := map[string]bool{}
 	structs := map[string]*ast.StructType{}
 	for _, decl := range file.Decls {
 		group, ok := decl.(*ast.GenDecl)
@@ -194,6 +205,7 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 			spec := item.(*ast.TypeSpec)
 			if st, ok := spec.Type.(*ast.StructType); ok {
 				structs[spec.Name.Name] = st
+				appendOnly[spec.Name.Name] = appendOnlyDeclaration(group, spec)
 			}
 		}
 	}
@@ -273,6 +285,15 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 				m.KeySQL = col.SQL
 			}
 			m.Fields = append(m.Fields, col)
+		}
+		if appendOnly[name] {
+			if keys, known := primary[m.SQL]; !known || len(keys) != 0 {
+				return nil, fmt.Errorf("%s: //orm:append-only requires a table without a primary key", name)
+			}
+			m.AppendOnly = true
+			m.Key, m.KeySQL = "", ""
+			out = append(out, m)
+			continue
 		}
 		if keys := primary[m.SQL]; len(keys) > 1 {
 			m.Key, m.KeySQL = m.Name+"Key", ""

@@ -64,7 +64,7 @@ func (q Query[T]) secure(ctx context.Context, d DB, write bool) (Query[T], error
 
 // validateValues compares the actual bound arguments after before-create hooks.
 func (q Query[T]) validateValues(values []any) error {
-	if q.model.ID == nil && len(q.model.keys()) == 1 {
+	if !q.appendOnly && q.model.ID == nil && len(q.model.keys()) == 1 {
 		i := slices.Index(q.model.insertColumns(), q.model.keys()[0])
 		if i < 0 {
 			return errors.New("missing assigned key")

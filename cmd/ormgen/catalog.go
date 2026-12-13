@@ -256,6 +256,10 @@ func inferRelationships(db *catalog, models []model, known map[string]string, de
 		if parent == nil || byName[d.child] == nil {
 			return fmt.Errorf("%s: %s and %s must both be mapped models in this package", d.pos, d.parent, d.child)
 		}
+		pivot := byName[d.pivot]
+		if parent.AppendOnly || (d.pivot != "" && byName[d.child].AppendOnly) || (pivot != nil && pivot.AppendOnly) {
+			return fmt.Errorf("%s: append-only rows cannot identify a relationship owner or pivot", d.pos)
+		}
 		if len(parent.KeyParts) > 0 || (d.pivot != "" && len(byName[d.child].KeyParts) > 0) {
 			return fmt.Errorf("%s: a single relationship key cannot identify a composite target", d.pos)
 		}
@@ -279,7 +283,7 @@ func inferRelationships(db *catalog, models []model, known map[string]string, de
 			width[fk.ConstraintID]++
 		}
 		for _, fk := range rows {
-			if parent := tables[fk.Target]; parent != nil && (len(parent.KeyParts) > 0 || width[fk.ConstraintID] != 1 || (fk.TargetColumn != "" && fk.TargetColumn != parent.KeySQL)) {
+			if parent := tables[fk.Target]; parent != nil && (parent.AppendOnly || len(parent.KeyParts) > 0 || width[fk.ConstraintID] != 1 || (fk.TargetColumn != "" && fk.TargetColumn != parent.KeySQL)) {
 				return fmt.Errorf("%s.%s: only single-column foreign keys to the model primary key are supported", child.SQL, fk.Column)
 			}
 		}

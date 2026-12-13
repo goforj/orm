@@ -38,6 +38,7 @@ type Query[T any] struct {
 	deletedOnly bool
 	distinct    bool
 	mysqlBatch  bool
+	appendOnly  bool
 	wait        lockWait
 }
 

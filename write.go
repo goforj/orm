@@ -242,7 +242,7 @@ func (q Query[T]) insertRows(ctx context.Context, rows []T, reload bool, require
 				var assigned []any
 				if id != nil {
 					key = *id
-				} else {
+				} else if !q.appendOnly {
 					assigned, err = q.model.identity(row)
 					if err != nil {
 						return err
@@ -251,11 +251,11 @@ func (q Query[T]) insertRows(ctx context.Context, rows []T, reload bool, require
 				if err := afterWrite(ctx, d.callback(*e), row, "create"); err != nil {
 					return err
 				}
-				if id == nil {
+				if id == nil && !q.appendOnly {
 					if err := q.model.checkIdentity(row, assigned); err != nil {
 						return err
 					}
-				} else if *id != key {
+				} else if id != nil && *id != key {
 					return errors.New("hook changed assigned key")
 				}
 			}

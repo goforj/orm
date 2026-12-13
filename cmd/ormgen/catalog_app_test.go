@@ -250,6 +250,7 @@ func TestNativeKeys(t *testing.T) {
 			identity = "BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY"
 		}
 		for _, spec := range []struct{ name, ddl string }{
+			{"Entry", "source BIGINT, message TEXT NOT NULL"},
 			{"Article", "id " + identity + ", " + body},
 			{"Owner", "owner_id BIGINT PRIMARY KEY DEFAULT 7, name VARCHAR(40) NOT NULL"},
 			{"External", "id BIGINT PRIMARY KEY, name VARCHAR(40) NOT NULL"},
@@ -264,7 +265,7 @@ func TestNativeKeys(t *testing.T) {
 					t.Error(err)
 				}
 			})
-			if err := scaffold(testCatalogDB(db), dir, table, spec.name); err != nil {
+			if err := scaffoldModel(testCatalogDB(db), dir, table, spec.name, spec.name == "Entry"); err != nil {
 				t.Fatal(err)
 			}
 		}

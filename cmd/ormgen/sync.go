@@ -38,7 +38,10 @@ func schemaCommandTo(command string, args []string, out io.Writer) error {
 	dialect := set.String("driver", "sqlite", "sqlite, postgres, or mysql")
 	table := set.String("table", "", "database table to scaffold")
 	name := set.String("name", "", "Go model name")
-	var queries, diff bool
+	var queries, diff, appendOnly bool
+	if command == "make:model" {
+		set.BoolVar(&appendOnly, "append-only", false, "generate reads and inserts for a table without a primary key")
+	}
 	output := syncOutput{warnings: os.Stderr}
 	if command == "sync" {
 		set.BoolVar(&diff, "diff", false, "preview changes with Git without writing them")
@@ -88,7 +91,7 @@ func schemaCommandTo(command string, args []string, out io.Writer) error {
 	}
 	db := &catalog{query: pool.Query, dialect: *dialect}
 	if command == "make:model" {
-		return scaffold(db, *root, *table, *name)
+		return scaffoldModel(db, *root, *table, *name, appendOnly)
 	}
 	if diff {
 		output.patch = out
@@ -131,8 +134,8 @@ func scalarType(col catalogColumn) (string, error) {
 	return typ, nil
 }
 
-// scaffold writes a model once. TableName lets later runs discover it after a move.
-func scaffold(db *catalog, dir, table, name string) error {
+// scaffoldModel records explicit consent before generating a model without an identity.
+func scaffoldModel(db *catalog, dir, table, name string, appendOnly bool) error {
 	if !identifier.MatchString(table) {
 		return fmt.Errorf("invalid table name %q", table)
 	}
@@ -150,8 +153,14 @@ func scaffold(db *catalog, dir, table, name string) error {
 	if err != nil {
 		return err
 	}
-	if len(keys) == 0 {
-		return fmt.Errorf("%s needs a single primary key", table)
+	directive := ""
+	if appendOnly {
+		if len(keys) != 0 {
+			return fmt.Errorf("%s has a primary key, omit -append-only", table)
+		}
+		directive = "//orm:append-only\n"
+	} else if len(keys) == 0 {
+		return fmt.Errorf("%s needs a single primary key or -append-only", table)
 	}
 	var body strings.Builder
 	importTime := ""
@@ -217,7 +226,7 @@ func scaffold(db *catalog, dir, table, name string) error {
 		pkg = f.Name.Name
 		break
 	}
-	data, err := format.Source([]byte(fmt.Sprintf("package %s\n\n%s// %s maps one row of %s.\ntype %s struct {\n%s}\n\n// TableName identifies the database table for generation.\nfunc (%s) TableName() string {return %q}\n", pkg, importTime, name, table, name, body.String(), name, table)))
+	data, err := format.Source([]byte(fmt.Sprintf("package %s\n\n%s// %s maps one row of %s.\n%stype %s struct {\n%s}\n\n// TableName identifies the database table for generation.\nfunc (%s) TableName() string {return %q}\n", pkg, importTime, name, table, directive, name, body.String(), name, table)))
 	if err != nil {
 		return err
 	}
@@ -492,6 +501,9 @@ func planPackage(db *catalog, dir string, p *packageSource, known map[string]str
 		if err := resolveDeclaredKeys(db, m); err != nil {
 			return nil, err
 		}
+		if m.AppendOnly {
+			continue
+		}
 		if keys := primary[m.SQL]; len(keys) == 0 || (len(keys) == 1 && keys[0] != m.KeySQL) {
 			return nil, fmt.Errorf("%s needs a single primary key mapped to %s", m.SQL, m.KeySQL)
 		}
@@ -517,6 +529,9 @@ func planPackage(db *catalog, dir string, p *packageSource, known map[string]str
 	fresh := !queries && !hasStore && !options.store && !p.legacyImports
 	native := options.native || (hasQueries && !gormQueries) || p.nativeDeclarations || fresh
 	queries = queries || native
+	if !native && slices.ContainsFunc(models, func(m model) bool { return m.AppendOnly }) {
+		return nil, fmt.Errorf("%s: append-only models require native queries", dir)
+	}
 	if !queries && slices.ContainsFunc(models, func(m model) bool { return len(m.KeyParts) > 0 }) {
 		if hasStore {
 			return nil, fmt.Errorf("composite models require model queries; run sync -model-queries to migrate %s", dir)

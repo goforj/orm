@@ -25,6 +25,17 @@ func renderNative(pkg string, models []model) ([]byte, error) {
 	}
 	for _, m := range models {
 		n := m.Name
+		if m.AppendOnly {
+			if len(m.Updates) > 0 {
+				return nil, fmt.Errorf("%s: append-only models cannot declare updates", n)
+			}
+			emitNativeModel(&b, m)
+			fmt.Fprintf(&b, "// Query binds reads and inserts without assigning a row identity.\nfunc(%s)Query(db orm.DB)orm.AppendQuery[%s]{return orm.AppendOnly(db,&ormMapping%s)}\n", n, n, n)
+			for _, link := range m.QueryLinks {
+				emitNativePath(&b, m, link)
+			}
+			continue
+		}
 		if len(m.KeyParts) > 0 {
 			fmt.Fprintf(&b, "// %s identifies one %s by its complete primary key.\ntype %s struct{\n", m.Key, n, m.Key)
 			for _, part := range m.KeyParts {
@@ -60,8 +71,8 @@ func renderNative(pkg string, models []model) ([]byte, error) {
 // emitNativeModel keeps scanner and write bindings in the same order as the SQL columns.
 func emitNativeModel(b *bytes.Buffer, m model) {
 	var fields, writes []field
-	generated := !m.AssignedID && len(m.KeyParts) == 0 && !m.stringKey(m.Key)
-	if len(m.KeyParts) == 0 {
+	generated := !m.AppendOnly && !m.AssignedID && len(m.KeyParts) == 0 && !m.stringKey(m.Key)
+	if !m.AppendOnly && len(m.KeyParts) == 0 {
 		id, _ := m.fieldNamed("ID")
 		fields = append(fields, id)
 	}
@@ -69,7 +80,7 @@ func emitNativeModel(b *bytes.Buffer, m model) {
 		if f.Kind != "scalar" {
 			continue
 		}
-		if len(m.KeyParts) != 0 || f.Name != "ID" {
+		if m.AppendOnly || len(m.KeyParts) != 0 || f.Name != "ID" {
 			fields = append(fields, f)
 		}
 		if f.Mapper != "GeneratedField" && !(generated && f.Name == "ID") {
@@ -177,6 +188,10 @@ func emitNativePath(b *bytes.Buffer, m model, l queryLink) {
 	}
 	if !l.Inverse && l.KindField != "" {
 		fmt.Fprintf(b, ".Where(%q,%q)", l.KindColumn+" = ?", l.KindValue)
+	}
+	if m.AppendOnly {
+		fmt.Fprintln(b, "\n}")
+		return
 	}
 	fmt.Fprintf(b, "\n}\n// With%s adds the path to a reusable query.\nfunc(q %sQuery)With%s(paths ...orm.Load[%s])%sQuery{return q.With(%s{}.With%s(paths...))}\n", name, m.Name, name, target, m.Name, m.Name, name)
 	if l.Pivot != "" {
