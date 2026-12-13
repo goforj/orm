@@ -211,3 +211,78 @@ func BenchmarkSelectedUpdate(b *testing.B) {
 		}
 	}
 }
+
+// TestQuerySemantics checks similar-looking calls whose result types or zero-value behavior differ.
+func TestQuerySemantics(t *testing.T) {
+	for _, d := range databaseDialects() {
+		t.Run(d.Name(), func(t *testing.T) {
+			tx := writeFixture(t, d)
+			db := nativeSession(tx)
+			ctx := t.Context()
+			q := dashboard.Monitor{}.Query(db)
+			m := dashboard.Monitor{}.Columns()
+			checks := dashboard.Check{}.Query(db)
+			c := dashboard.Check{}.Columns()
+
+			// GORM counts groups. GoForj returns each group and its row count.
+			var groups int64
+			if err := tx.Table("checks").Group("monitor_id").Count(&groups).Error; err != nil {
+				t.Fatal(err)
+			}
+			counts, err := checks.GroupBy(c.MonitorID).Count(ctx)
+			if err != nil || groups != seedRows || int64(len(counts)) != groups {
+				t.Fatal(groups, len(counts), err)
+			}
+			for i, row := range counts {
+				if row.Key.MonitorID != int64(i+1) || row.Count != checksPerMonitor {
+					t.Fatal(i, row)
+				}
+			}
+
+			// Compare identical starting values on disjoint keys so the second update does real work.
+			result := tx.Where("id IN ?", []int64{1, 2}).Select("enabled", "owner_id").Updates(monitor{Enabled: false, OwnerID: nil, Name: "ignore"})
+			if result.Error != nil || result.RowsAffected != 2 {
+				t.Fatal(result.RowsAffected, result.Error)
+			}
+			n, err := q.WhereIDs([]int64{3, 4}).Select(m.Enabled, m.OwnerID).Update(ctx, dashboard.Monitor{Enabled: false, OwnerID: nil, Name: "ignore"})
+			if err != nil || n != result.RowsAffected {
+				t.Fatal(n, err)
+			}
+			var stored []monitor
+			if err := tx.Where("id <= ?", 4).Order("id").Find(&stored).Error; err != nil || len(stored) != 4 {
+				t.Fatal(stored, err)
+			}
+			for _, row := range stored {
+				if row.Enabled || row.OwnerID != nil || row.Name != "seed" || row.LastStatus != "ready" {
+					t.Fatal(row)
+				}
+			}
+
+			var oldest, newest monitor
+			if err := tx.Where("enabled = ?", false).First(&oldest).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Where("enabled = ?", false).Last(&newest).Error; err != nil {
+				t.Fatal(err)
+			}
+			disabled := q.Filter(m.Enabled.Eq(false))
+			first, err := disabled.Sort(m.ID.Asc()).First(ctx)
+			if err != nil || first.ID != oldest.ID || first.ID != 1 {
+				t.Fatal(first, oldest, err)
+			}
+			last, err := disabled.Sort(m.ID.Desc()).First(ctx)
+			if err != nil || last.ID != newest.ID || last.ID != 4 {
+				t.Fatal(last, newest, err)
+			}
+
+			var distinct int64
+			if err := tx.Table("monitors").Distinct("owner_id").Count(&distinct).Error; err != nil {
+				t.Fatal(err)
+			}
+			owners, err := orm.DistinctValues[int64](ctx, q.Filter(m.OwnerID.IsNotNull()), "owner_id")
+			if err != nil || int64(len(owners)) != distinct || distinct != seedRows-4 {
+				t.Fatal(distinct, len(owners), err)
+			}
+		})
+	}
+}

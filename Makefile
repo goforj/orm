@@ -22,6 +22,7 @@ generate:
 	./scripts/generate
 
 check-generated: generate
+	python3 scripts/check-query-docs.py
 	git diff --exit-code -- README.md gorm/README.md gorm/examples gorm/internal/testapp/models dashboard integration/catalog
 
 .PHONY: example
