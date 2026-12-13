@@ -5,8 +5,8 @@ go 1.26.0
 require (
 	github.com/go-sql-driver/mysql v1.10.2
 	github.com/jackc/pgx/v5 v5.10.0
-	goforj.dev/orm v0.0.0
-	goforj.dev/orm/plugins/dberrors v0.0.0
+	goforj.dev/orm v0.1.0
+	goforj.dev/orm/plugins/dberrors v0.1.0
 	goforj.dev/sqlite v1.0.0
 )
 
