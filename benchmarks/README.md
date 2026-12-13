@@ -37,7 +37,7 @@ make bench-compare BASE=HEAD~1 SAMPLES=10 BENCHTIME=1s BENCHCPU=4
 The [six-sample results](isolated/RESULTS.md) compare shared relationship paths at `94efbfb` with the previous runtime at `d0805ab`. Set `CURRENT` to benchmark a specific commit instead of local edits. The runner uses the same fixtures and dependencies from your checkout for both revisions. Skip the fetch if both commits are already available locally.
 
 ```sh
-git fetch --no-tags https://github.com/goforj/orm.git refs/pull/99/head
+git fetch --no-tags https://github.com/goforj/orm.git 94efbfb7d103a8b92b7e853c803dbe5de178a92f
 GOTOOLCHAIN=go1.27.5 make bench-compare CURRENT=94efbfb BASE=d0805ab SAMPLES=6 BENCHTIME=200ms BENCHCPU=4
 ```
 
