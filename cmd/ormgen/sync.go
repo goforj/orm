@@ -20,10 +20,10 @@ import (
 	"strconv"
 	"strings"
 
-	_ "github.com/glebarez/go-sqlite"
 	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/jinzhu/inflection"
+	"goforj.dev/sqlite"
 )
 
 // schemaCommandWithOutput leaves stdout available for machine-readable diffs.
@@ -67,7 +67,7 @@ func schemaCommandWithOutput(command string, args []string, out, diagnostics io.
 	var driver string
 	switch *dialect {
 	case "sqlite":
-		driver = "sqlite"
+		driver = sqlite.DriverName
 		info, err := os.Stat(dsn)
 		if err != nil {
 			return err

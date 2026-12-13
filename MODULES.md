@@ -1,6 +1,6 @@
 # Module boundaries
 
-Each module keeps Go 1.25. A root tag publishes only the root module. Run commands below from the repository root.
+The core and optional plugins support Go 1.25. The generator, GORM adapter, integration suite and benchmarks require Go 1.26 because they use `goforj.dev/sqlite` v1.0.0. Use Go 1.26 or later for repository-wide commands. A root tag publishes only the root module. Run commands below from the repository root.
 
 | Directory | Purpose | Tag convention |
 |---|---|---|

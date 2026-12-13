@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
+	"goforj.dev/sqlite/gorm"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
@@ -123,7 +123,7 @@ func schemaWorkflow(t *testing.T, dialect gorm.Dialector) {
 		t.Fatal("regeneration changed source")
 	}
 	write(model("store_test"), `package uptime
-import ("testing";"github.com/glebarez/sqlite";"gorm.io/gorm")
+import ("testing";"goforj.dev/sqlite/gorm";"gorm.io/gorm")
 func TestGenerated(t *testing.T) {
  db,err:=gorm.Open(sqlite.Open(":memory:"));if err!=nil{t.Fatal(err)}
  for _,q:=range []string{"CREATE TABLE monitors (id INTEGER PRIMARY KEY, name TEXT NOT NULL)","CREATE TABLE checks (id INTEGER PRIMARY KEY, monitor_id INTEGER NOT NULL REFERENCES monitors(id))","CREATE TABLE settings (id INTEGER PRIMARY KEY, monitor_id INTEGER UNIQUE REFERENCES monitors(id))","INSERT INTO monitors VALUES(1,'edge')","INSERT INTO checks VALUES(1,1)","INSERT INTO settings VALUES(1,NULL),(2,1)"} {if err:=db.Exec(q).Error;err!=nil{t.Fatal(err)}}
@@ -226,7 +226,7 @@ func runGeneratedApp(t *testing.T, root, driver string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mod := fmt.Sprintf("module example.com/app\n\ngo 1.25.0\n\nrequire goforj.dev/orm/gorm v0.0.0\nreplace goforj.dev/orm/gorm => %s\n", filepath.ToSlash(filepath.Join(wd, "../../gorm")))
+	mod := fmt.Sprintf("module example.com/app\n\ngo 1.26.0\n\nrequire goforj.dev/orm/gorm v0.0.0\nreplace goforj.dev/orm/gorm => %s\n", filepath.ToSlash(filepath.Join(wd, "../../gorm")))
 	mod += fmt.Sprintf("replace goforj.dev/orm => %s\n", filepath.ToSlash(filepath.Join(wd, "../..")))
 	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte(mod), 0644); err != nil {
 		t.Fatal(err)
@@ -446,7 +446,7 @@ func TestModelQuerySync(t *testing.T) {
 		}
 	}
 	must(os.WriteFile(filepath.Join(dir, "model_test.go"), []byte(`package accounts
-import ("testing";"github.com/glebarez/sqlite";"gorm.io/gorm")
+import ("testing";"goforj.dev/sqlite/gorm";"gorm.io/gorm")
 func TestQueries(t *testing.T) {
 	db,err:=gorm.Open(sqlite.Open(":memory:")); if err!=nil{t.Fatal(err)}
 	for _,q:= range []string{"CREATE TABLE users(id INTEGER PRIMARY KEY)","CREATE TABLE profiles(id INTEGER PRIMARY KEY,user_id INTEGER)","INSERT INTO users VALUES (1),(2)","INSERT INTO profiles VALUES (3,1),(4,NULL)"} {if err:=db.Exec(q).Error;err!=nil{t.Fatal(err)}}

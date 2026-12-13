@@ -2,7 +2,7 @@
 
 ## Measure client overhead
 
-Run the 19 client workloads from the repository root with Go 1.25 or newer, Make, Git and Python 3. The driver runs in memory, so you can run this suite without Docker or a database server.
+Run the 19 client workloads from the repository root with Go 1.26 or newer, Make, Git and Python 3. The driver runs in memory, so you can run this suite without Docker or a database server.
 
 ```sh
 make bench

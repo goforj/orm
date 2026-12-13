@@ -3,8 +3,8 @@ package benchmarks
 import (
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"goforj.dev/orm/gorm/examples/dashboard/uptime"
+	"goforj.dev/sqlite/gorm"
 	"gorm.io/gorm"
 )
 

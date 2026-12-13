@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/glebarez/sqlite"
 	"goforj.dev/orm/gorm/internal/fixture"
 	"goforj.dev/orm/gorm/internal/testapp/models"
 	"goforj.dev/orm/gorm/internal/testapp/monitoring"
+	"goforj.dev/sqlite/gorm"
 	"gorm.io/gorm"
 )
 

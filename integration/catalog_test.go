@@ -11,6 +11,7 @@ import (
 
 	"goforj.dev/orm"
 	"goforj.dev/orm/integration/catalog"
+	"goforj.dev/sqlite"
 )
 
 //go:embed catalog/schema.sql
@@ -19,7 +20,7 @@ var schema string
 // catalogDB isolates policy checks from the driver comparison fixture.
 func catalogDB(t testing.TB) (*sql.DB, orm.DB) {
 	t.Helper()
-	pool, err := sql.Open("sqlite", ":memory:")
+	pool, err := sql.Open(sqlite.DriverName, ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}

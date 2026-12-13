@@ -15,13 +15,14 @@ import (
 	"goforj.dev/orm"
 	"goforj.dev/orm/integration/catalog"
 	"goforj.dev/orm/plugins/dberrors"
+	"goforj.dev/sqlite"
 )
 
 // TestCompetingWriters exercises independent live connections and one winning revision.
 func TestCompetingWriters(t *testing.T) {
 	for _, dialect := range []orm.Dialect{orm.SQLite, orm.Postgres, orm.MySQL} {
 		t.Run(string(dialect), func(t *testing.T) {
-			driver, dsn := "sqlite", t.TempDir()+"/writers.sqlite?_pragma=busy_timeout(5000)"
+			driver, dsn := sqlite.DriverName, t.TempDir()+"/writers.sqlite?_pragma=busy_timeout(5000)"
 			switch dialect {
 			case orm.Postgres:
 				driver, dsn = "pgx", os.Getenv("ORM_POSTGRES_DSN")

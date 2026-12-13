@@ -19,12 +19,13 @@ for component in native gorm plugins/dberrors plugins/gormbridge plugins/otel pl
     mkdir "$dir"
     cd "$dir"
     go mod init example.com/consumer
-    go mod edit -go=1.25.0
     target=$base
+    source=$root
     if [ "$component" != native ]; then
         target=$base/$component
+        source=$root/$component
     fi
-    go mod edit -require="$target@v0.0.0"
+    go mod edit -go="$(go -C "$source" list -m -f '{{.GoVersion}}')" -require="$target@v0.0.0"
     printf 'package consumer\nimport _ "%s"\n' "$target" > consumer.go
     go mod tidy
     go build ./...
@@ -45,7 +46,7 @@ for component in native gorm plugins/dberrors plugins/gormbridge plugins/otel pl
     elif grep '^gorm.io/gorm$' modules; then
         exit 1
     fi
-    if grep -E '^(gorm.io/driver/|goforj.dev/orm/gorm$|github.com/jackc/pgx|modernc.org/sqlite)' modules || {
+    if grep -E '^(gorm.io/driver/|goforj.dev/orm/gorm$|github.com/jackc/pgx|modernc.org/sqlite|goforj.dev/sqlite)' modules || {
         [ "$component" != plugins/dberrors ] && grep -q '^github.com/go-sql-driver/' modules
     }; then
         echo 'unexpected database dependency' >&2

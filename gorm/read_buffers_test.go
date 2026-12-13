@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/glebarez/sqlite"
+	"goforj.dev/sqlite/gorm"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )

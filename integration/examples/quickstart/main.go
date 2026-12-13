@@ -7,14 +7,14 @@ import (
 	"fmt"
 	"log"
 
-	_ "github.com/glebarez/go-sqlite"
 	"goforj.dev/orm"
 	"goforj.dev/orm/dashboard"
+	"goforj.dev/sqlite"
 )
 
 // main owns the pool for the lifetime of this example.
 func main() {
-	pool, err := sql.Open("sqlite", ":memory:")
+	pool, err := sql.Open(sqlite.DriverName, ":memory:")
 	if err != nil {
 		log.Fatal(err)
 	}

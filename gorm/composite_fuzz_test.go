@@ -4,8 +4,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"goforj.dev/orm/gorm"
+	"goforj.dev/sqlite/gorm"
 	"gorm.io/gorm"
 )
 

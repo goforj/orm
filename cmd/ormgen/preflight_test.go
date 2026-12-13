@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"goforj.dev/sqlite"
 )
 
 // TestSyncPreflight ensures a successful check means an application's bindings can still be used.
@@ -14,7 +16,7 @@ func TestSyncPreflight(t *testing.T) {
 	root := t.TempDir()
 	schema := filepath.Join(root, "app.sqlite")
 	t.Setenv("ORM_DATABASE", schema)
-	db, err := sql.Open("sqlite", schema)
+	db, err := sql.Open(sqlite.DriverName, schema)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +76,7 @@ func TestSyncPreflight(t *testing.T) {
 // TestScaffoldFieldConflicts prevents creating models that cannot compile.
 func TestScaffoldFieldConflicts(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "models")
-	db, err := sql.Open("sqlite", ":memory:")
+	db, err := sql.Open(sqlite.DriverName, ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +102,7 @@ func TestNativePathCollision(t *testing.T) {
 	dir := t.TempDir()
 	schema := filepath.Join(dir, "db.sqlite")
 	t.Setenv("ORM_DATABASE", schema)
-	db, err := sql.Open("sqlite", schema)
+	db, err := sql.Open(sqlite.DriverName, schema)
 	if err != nil {
 		t.Fatal(err)
 	}
