@@ -14,12 +14,12 @@ jobs:
         with:
           go-version: ${{ matrix.go }}
           cache-dependency-path: "**/go.sum"
-      - name: Test the core and plugins on their minimum toolchain
+      - name: Test modules that support Go 1.25
         if: matrix.go == '1.25.x'
         env:
           GOTOOLCHAIN: local
         run: |
-          for module in . plugins/*; do
+          for module in . plugins/dberrors plugins/gormbridge plugins/prometheus; do
             go -C "$module" vet ./...
             go -C "$module" test -race ./...
           done

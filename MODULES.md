@@ -1,6 +1,6 @@
 # Module boundaries
 
-The core and optional plugins support Go 1.25. The generator, GORM adapter, integration suite and benchmarks require Go 1.26 because they use `goforj.dev/sqlite` v1.0.0. Use Go 1.26 or later for repository-wide commands. A root tag publishes only the root module. Run commands below from the repository root.
+The core, database errors, GORM bridge and Prometheus modules support Go 1.25. The tracing plugin requires Go 1.26 for OpenTelemetry v1.47.0. The generator, GORM adapter, integration suite and benchmarks require Go 1.26 because they use `goforj.dev/sqlite` v1.0.0. Use Go 1.26 or later for repository-wide commands. A root tag publishes only the root module. Run commands below from the repository root.
 
 | Directory | Purpose | Tag convention |
 |---|---|---|
@@ -14,7 +14,7 @@ The core and optional plugins support Go 1.25. The generator, GORM adapter, inte
 | `integration` | SQL drivers, catalog and sqlc tests | Test only |
 | `benchmarks` | GORM, GoForj, SQL and native comparisons | Test only |
 
-The CLI remains installable independently. Local sibling requirements use `v0.0.0` and relative replacements to test this checkout. A consumer ignores replacements inside dependencies. For local plugin development add a replacement for the core and one for the selected plugin in the application. Use tagged requirements once published.
+The CLI remains installable independently. Local relative replacements let sibling modules test this checkout. A consumer ignores replacements inside dependencies. For local plugin development add a replacement for the core and one for the selected plugin in the application. For a released plugin, use `go get goforj.dev/orm/plugins/otel@v0.1.0` without replacements.
 
 ```sh
 go mod edit -require=goforj.dev/orm/plugins/otel@v0.0.0 \

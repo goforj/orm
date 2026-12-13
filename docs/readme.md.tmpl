@@ -698,10 +698,12 @@ Use `errors.Is(err, gorm.ErrRecordNotFound)` for missing records. Open GORM with
 
 ## Compatibility
 
-The GORM adapter requires Go 1.26 or later. CI exercises Go 1.26.x and the current stable Go release. Use the generator built from the [matching checkout](../README.md#generate-a-model-package). Run this command from your application module.
+The GORM adapter requires Go 1.26 or later. CI exercises Go 1.26.x and the current stable Go release. From your application module, install the adapter and generator, then sync your models.
 
 ```sh
-"$repo/ormgen" sync -model-queries -dir ./internal
+go get goforj.dev/orm/gorm@v0.1.0
+go install goforj.dev/orm/cmd/ormgen@v0.1.0
+ormgen sync -model-queries -dir ./internal
 ```
 
 | Engine tested | Go driver | Local contract |

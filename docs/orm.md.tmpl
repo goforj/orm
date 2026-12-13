@@ -5,6 +5,8 @@
 <p align="center">Query Go models and load related records in batches with your existing database/sql pool.</p>
 
 <p align="center">
+  <a href="https://pkg.go.dev/goforj.dev/orm"><img src="https://pkg.go.dev/badge/goforj.dev/orm.svg" alt="Go Reference"></a>
+  <a href="https://github.com/goforj/orm/releases/tag/v0.1.0"><img src="https://img.shields.io/badge/version-v0.1.0-blue" alt="Version v0.1.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License MIT"></a>
   <a href="https://github.com/goforj/orm/actions/workflows/ci.yml"><img src="https://github.com/goforj/orm/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/goforj/orm/actions/workflows/security.yml"><img src="https://github.com/goforj/orm/actions/workflows/security.yml/badge.svg" alt="Security"></a>
@@ -38,11 +40,11 @@ A nonempty page takes two queries, one for the monitors and one for their checks
 
 ## Generate a model package
 
-The ORM is in preview. The generator requires Go 1.26. Applications using the core with their own driver can stay on Go 1.25. From your application's Go module, install the runtime and generator from the same branch.
+The core supports Go 1.25 with your own driver. Build the generator with Go 1.26 or newer. From your application's Go module, install matching versions of the runtime and generator.
 
 ```sh
-go get goforj.dev/orm@main
-go install goforj.dev/orm/cmd/ormgen@main
+go get goforj.dev/orm@v0.1.0
+go install goforj.dev/orm/cmd/ormgen@v0.1.0
 ```
 
 For a local checkout, follow the [build instructions](GUIDE.md#generate-a-model-package). If you already use the GitHub import path, follow the [migration guide](GUIDE.md#existing-applications).
