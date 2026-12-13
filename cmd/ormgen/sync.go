@@ -554,6 +554,9 @@ func planPackage(db *catalog, dir string, p *packageSource, known map[string]str
 	}
 	for i := range models {
 		models[i].Native = native
+		if !native && models[i].TypedColumns {
+			return nil, fmt.Errorf("%s: //orm:columns requires native queries", models[i].Name)
+		}
 		if !native && !models[i].Keyless && len(models[i].KeyParts) == 0 {
 			switch models[i].keyBase(models[i].Key) {
 			case "int", "int8", "int16", "int32":

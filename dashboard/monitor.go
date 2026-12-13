@@ -4,6 +4,8 @@ package dashboard
 import "goforj.dev/orm"
 
 // Monitor describes an endpoint and its optional owner.
+//
+//orm:columns
 type Monitor struct {
 	ID         int64
 	Name       string
@@ -39,6 +41,12 @@ type MonitorMaintenanceUpdate struct {
 type Assignment struct {
 	OwnerID *int64
 	Enabled bool
+}
+
+// MonitorUpdate assigns an owner and enabled state together, including nil and false.
+type MonitorUpdate struct {
+	Enabled bool
+	OwnerID *int64
 }
 
 // MonitorEditUpdate lets callers edit status, assignment or both in one statement.

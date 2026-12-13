@@ -7,6 +7,8 @@ import (
 )
 
 // Check records a monitor observation.
+//
+//orm:columns
 type Check struct {
 	ID        int64
 	MonitorID int64

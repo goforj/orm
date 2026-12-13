@@ -110,6 +110,11 @@ func (p Path[P, C]) OnOwner(column, kindColumn, kind string) Path[P, C] {
 // WhereSubquery matches a column against a separately scoped single-column subquery.
 func WhereSubquery[P, C any](parent querySource[P], local string, child querySource[C], column string) Query[P] {
 	q, c := parent.queryHandle(), child.queryHandle()
+	// The return type exposes mutations unavailable to an append-only caller.
+	if q.appendOnly {
+		q.err = ErrScope
+		return q
+	}
 	if c.db != q.db {
 		q.err = errors.New("different subquery session")
 		return q

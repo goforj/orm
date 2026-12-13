@@ -3,6 +3,7 @@ package orm
 import (
 	"context"
 	"errors"
+	"maps"
 	"reflect"
 	"slices"
 )
@@ -10,7 +11,6 @@ import (
 // ErrConflict means the expected revision was no longer visible.
 var ErrConflict = errors.New("orm: revision conflict")
 
-// increment keeps arithmetic requests distinct from ordinary bound scalar values.
 type increment int64
 
 // Add applies a signed delta without a read-modify-write race.
@@ -111,10 +111,14 @@ func (q Query[T]) DeleteWhere(ctx context.Context) (int64, error) { return q.Del
 
 // UpdateByID keeps caller predicates and sorts dynamic assignments for statement reuse.
 func (b Bound[T, K, Q]) UpdateByID(ctx context.Context, id K, values map[string]any) error {
-	cols, args, err := updateAssignments(values)
-	if err != nil {
-		return err
+	if len(values) == 0 {
+		return errors.New("missing assignments")
 	}
-	_, err = b.byKey(id).modifyChecked(ctx, "update", cols, args, requireRow)
+	cols := slices.Sorted(maps.Keys(values))
+	args := make([]any, len(cols))
+	for i, k := range cols {
+		args[i] = values[k]
+	}
+	_, err := b.byKey(id).modifyChecked(ctx, "update", cols, args, requireRow)
 	return err
 }

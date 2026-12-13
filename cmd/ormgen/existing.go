@@ -67,7 +67,7 @@ func scalarImports(models []model, native bool) ([]string, error) {
 	paths := map[string]string{}
 	for _, m := range models {
 		for _, f := range m.Fields {
-			if native && !(len(m.KeyParts) == 0 && f.Name == m.KeyName()) && !containsKeyPart(m, f.Name) {
+			if native && !m.TypedColumns && !(len(m.KeyParts) == 0 && f.Name == m.KeyName()) && !containsKeyPart(m, f.Name) {
 				continue
 			}
 			for name, path := range f.Imports {

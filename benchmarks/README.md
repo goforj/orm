@@ -296,3 +296,11 @@ Measure one and 100 conflicting writes against the same SQLite unique index. Eac
 ```sh
 go -C integration test -run '^$' -bench '^BenchmarkUpsert$' -benchmem -count=6 -cpu=4 .
 ```
+
+### Typed filters
+
+Compare the typed selectors with the original filter syntax. Both paths compile the same two predicates and sort key. The typed benchmark includes the call to `Columns()`. The test checks that both paths produce identical PostgreSQL statements and enforces the typed allocation budget.
+
+```sh
+go -C benchmarks test -run '^TestTypedFilter$' -bench '^BenchmarkFilterSyntax$' -benchmem -count=6 -cpu=4 .
+```

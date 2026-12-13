@@ -9,6 +9,26 @@ type AccountQuery struct {
 	orm.Bound[Account, int64, AccountQuery]
 }
 
+// ormAccountColumns names scalar fields in scan order.
+type ormAccountColumns struct {
+	ID        orm.Column[Account, int64]
+	TenantID  orm.Column[Account, int64]
+	Name      orm.Column[Account, string]
+	Version   orm.Column[Account, int64]
+	DeletedAt orm.Column[Account, orm.DeletedAt]
+}
+
+// Columns returns typed selectors for Account without opening a session.
+func (Account) Columns() ormAccountColumns {
+	return ormAccountColumns{
+		ID:        orm.BindColumn[Account, int64](&ormMappingAccount, 0),
+		TenantID:  orm.BindColumn[Account, int64](&ormMappingAccount, 1),
+		Name:      orm.BindColumn[Account, string](&ormMappingAccount, 2),
+		Version:   orm.BindColumn[Account, int64](&ormMappingAccount, 3),
+		DeletedAt: orm.BindColumn[Account, orm.DeletedAt](&ormMappingAccount, 4),
+	}
+}
+
 var ormMappingAccount = orm.Model[Account]{
 	Name:     "accounts",
 	Columns:  []string{"id", "tenant_id", "name", "version", "deleted_at"},
@@ -139,6 +159,24 @@ type ProfileQuery struct {
 	orm.Bound[Profile, int64, ProfileQuery]
 }
 
+// ormProfileColumns names scalar fields in scan order.
+type ormProfileColumns struct {
+	ID          orm.Column[Profile, int64]
+	AccountID   orm.Column[Profile, *int64]
+	TenantID    orm.Column[Profile, int64]
+	Description orm.Column[Profile, *string]
+}
+
+// Columns returns typed selectors for Profile without opening a session.
+func (Profile) Columns() ormProfileColumns {
+	return ormProfileColumns{
+		ID:          orm.BindColumn[Profile, int64](&ormMappingProfile, 0),
+		AccountID:   orm.BindColumn[Profile, *int64](&ormMappingProfile, 1),
+		TenantID:    orm.BindColumn[Profile, int64](&ormMappingProfile, 2),
+		Description: orm.BindColumn[Profile, *string](&ormMappingProfile, 3),
+	}
+}
+
 var ormMappingProfile = orm.Model[Profile]{
 	Name:    "profiles",
 	Columns: []string{"id", "account_id", "tenant_id", "description"},
@@ -190,6 +228,22 @@ func (q ProfileQuery) WithAccount(paths ...orm.Load[Account]) ProfileQuery {
 // TagQuery builds queries for tags.
 type TagQuery struct {
 	orm.Bound[Tag, string, TagQuery]
+}
+
+// ormTagColumns names scalar fields in scan order.
+type ormTagColumns struct {
+	ID       orm.Column[Tag, string]
+	TenantID orm.Column[Tag, int64]
+	Label    orm.Column[Tag, string]
+}
+
+// Columns returns typed selectors for Tag without opening a session.
+func (Tag) Columns() ormTagColumns {
+	return ormTagColumns{
+		ID:       orm.BindColumn[Tag, string](&ormMappingTag, 0),
+		TenantID: orm.BindColumn[Tag, int64](&ormMappingTag, 1),
+		Label:    orm.BindColumn[Tag, string](&ormMappingTag, 2),
+	}
 }
 
 var ormMappingTag = orm.Model[Tag]{

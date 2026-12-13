@@ -9,6 +9,22 @@ type CheckQuery struct {
 	orm.Bound[Check, int64, CheckQuery]
 }
 
+// ormCheckColumns names scalar fields in scan order.
+type ormCheckColumns struct {
+	ID        orm.Column[Check, int64]
+	MonitorID orm.Column[Check, int64]
+	Status    orm.Column[Check, string]
+}
+
+// Columns returns typed selectors for Check without opening a session.
+func (Check) Columns() ormCheckColumns {
+	return ormCheckColumns{
+		ID:        orm.BindColumn[Check, int64](&ormMappingCheck, 0),
+		MonitorID: orm.BindColumn[Check, int64](&ormMappingCheck, 1),
+		Status:    orm.BindColumn[Check, string](&ormMappingCheck, 2),
+	}
+}
+
 var ormMappingCheck = orm.Model[Check]{
 	Name:    "checks",
 	Columns: []string{"id", "monitor_id", "status"},
@@ -77,6 +93,26 @@ type MonitorQuery struct {
 	orm.Bound[Monitor, int64, MonitorQuery]
 }
 
+// ormMonitorColumns names scalar fields in scan order.
+type ormMonitorColumns struct {
+	ID         orm.Column[Monitor, int64]
+	Name       orm.Column[Monitor, string]
+	Enabled    orm.Column[Monitor, bool]
+	LastStatus orm.Column[Monitor, string]
+	OwnerID    orm.Column[Monitor, *int64]
+}
+
+// Columns returns typed selectors for Monitor without opening a session.
+func (Monitor) Columns() ormMonitorColumns {
+	return ormMonitorColumns{
+		ID:         orm.BindColumn[Monitor, int64](&ormMappingMonitor, 0),
+		Name:       orm.BindColumn[Monitor, string](&ormMappingMonitor, 1),
+		Enabled:    orm.BindColumn[Monitor, bool](&ormMappingMonitor, 2),
+		LastStatus: orm.BindColumn[Monitor, string](&ormMappingMonitor, 3),
+		OwnerID:    orm.BindColumn[Monitor, *int64](&ormMappingMonitor, 4),
+	}
+}
+
 var ormMappingMonitor = orm.Model[Monitor]{
 	Name:     "monitors",
 	Columns:  []string{"id", "name", "enabled", "last_status", "owner_id"},
@@ -129,6 +165,12 @@ func (v MonitorMaintenanceUpdate) Assignments(_ *Monitor) ([]string, []any) {
 func (v MonitorStatusUpdate) Assignments(_ *Monitor) ([]string, []any) {
 	return []string{"last_status"},
 		[]any{v.LastStatus}
+}
+
+// Assignments includes explicit zero values when updating Monitor.
+func (v MonitorUpdate) Assignments(_ *Monitor) ([]string, []any) {
+	return []string{"enabled", "owner_id"},
+		[]any{v.Enabled, v.OwnerID}
 }
 
 var ormPathMonitor_Checks = orm.Related(

@@ -1,0 +1,215 @@
+package orm
+
+import (
+	"reflect"
+	"strings"
+)
+
+// Condition belongs to one model, even when two tables share a column name.
+type Condition[T any] struct {
+	model           *Model[T]
+	left, op, right string
+	args            []any
+}
+
+// Eq compares this expression with a bound value of the field's Go type.
+func (c Column[T, V]) Eq(value V) Condition[T] { return c.compare("= ?", value) }
+
+// Ne excludes the supplied value.
+func (c Column[T, V]) Ne(value V) Condition[T] { return c.compare("<> ?", value) }
+
+// Gt accepts values greater than the bound argument.
+func (c Column[T, V]) Gt(value V) Condition[T] { return c.compare("> ?", value) }
+
+// Gte accepts values at or above the bound argument.
+func (c Column[T, V]) Gte(value V) Condition[T] { return c.compare(">= ?", value) }
+
+// Lt accepts values less than the bound argument.
+func (c Column[T, V]) Lt(value V) Condition[T] { return c.compare("< ?", value) }
+
+// Lte accepts values at or below the bound argument.
+func (c Column[T, V]) Lte(value V) Condition[T] { return c.compare("<= ?", value) }
+
+// IsNull checks for SQL NULL without binding a nil equality operand.
+func (c Column[T, V]) IsNull() Condition[T] { return c.compare("IS NULL") }
+
+// IsNotNull selects non-null values.
+func (c Column[T, V]) IsNotNull() Condition[T] { return c.compare("IS NOT NULL") }
+
+// Between includes both endpoints.
+func (c Column[T, V]) Between(a, b V) Condition[T] { return c.compare("BETWEEN ? AND ?", a, b) }
+
+// In matches any supplied value. An empty list matches no rows.
+func (c Column[T, V]) In(values ...V) Condition[T] { return c.compare("IN ?", values) }
+
+// NotIn excludes supplied values. An empty list cannot authorize a write.
+func (c Column[T, V]) NotIn(values ...V) Condition[T] { return c.compare("NOT IN ?", values) }
+
+// compare keeps the common comparison path independent of expression parsing.
+func (c Column[T, V]) compare(op string, args ...any) Condition[T] {
+	return Condition[T]{model: c.model, left: c.name, op: op, args: ownBuffers(args)}
+}
+
+// Lower applies the database's case mapping.
+func Lower[T any, V ~string](c Column[T, V]) Column[T, V] { c.name = "LOWER(" + c.name + ")"; return c }
+
+// Upper applies the database's uppercase mapping.
+func Upper[T any, V ~string](c Column[T, V]) Column[T, V] { c.name = "UPPER(" + c.name + ")"; return c }
+
+// Trim strips surrounding spaces in the database.
+func Trim[T any, V ~string](c Column[T, V]) Column[T, V] { c.name = "TRIM(" + c.name + ")"; return c }
+
+// Matches normalizes both operands with the same text functions before comparing.
+func Matches[T any, V ~string](c Column[T, V], value V) Condition[T] {
+	leaf, ok := scalarColumn(c.name, 0)
+	if !ok {
+		return Condition[T]{}
+	}
+	pos := strings.LastIndex(c.name, leaf)
+	return c.compare("= "+c.name[:pos]+"?"+c.name[pos+len(leaf):], value)
+}
+
+// Coalesce uses another mapped value when the first column is null.
+func Coalesce[T, V any](c Column[T, *V], fallback Column[T, V]) Column[T, V] {
+	if c.model != fallback.model {
+		return Column[T, V]{}
+	}
+	return Column[T, V]{c.model, "COALESCE(" + c.name + "," + fallback.name + ")"}
+}
+
+// Operator restricts column comparisons to supported SQL operators.
+type Operator uint8
+
+const (
+	// EQ requires equal values.
+	EQ Operator = iota + 1
+	// NE requires distinct non-null values.
+	NE
+	// LT selects smaller values.
+	LT
+	// LE includes equal and smaller values.
+	LE
+	// GT selects greater values.
+	GT
+	// GE includes equal and greater values.
+	GE
+)
+
+// Compare compares two columns of the same model, including nullable operands.
+func Compare[T, A, B any](a Column[T, A], op Operator, b Column[T, B]) Condition[T] {
+	ops := [...]string{"", "=", "<>", "<", "<=", ">", ">="}
+	if op == 0 || int(op) >= len(ops) || a.model != b.model {
+		return Condition[T]{}
+	}
+	return Condition[T]{model: a.model, left: a.name, op: ops[op], right: b.name}
+}
+
+// Filter applies a typed predicate while retaining prior scopes.
+func (q Query[T]) Filter(c Condition[T]) Query[T] {
+	if c.model == nil || q.model != c.model {
+		q.err = errColumn
+		return q
+	}
+	if c.right != "" {
+		return q.whereColumn(c.left, c.op, c.right)
+	}
+	if validIdentifier(c.left) && !strings.Contains(c.op, "(") {
+		if c.op == "IN ?" || c.op == "NOT IN ?" {
+			return q.set(c.left, c.args[0], c.op == "NOT IN ?")
+		}
+		return q.add(predicate{column: c.left, op: c.op, args: c.args})
+	}
+	return q.expressionWhere(c)
+}
+
+// Filter preserves generated relationship methods on filtered queries.
+func (b Bound[T, K, Q]) Filter(c Condition[T]) Q { return b.next(b.Query.Filter(c)) }
+
+// Filter constrains eager loads without changing the parent selection.
+func (p Path[P, C]) Filter(c Condition[C]) Path[P, C] {
+	p = p.scoped()
+	p.child = p.child.Filter(c)
+	return p
+}
+
+// Filter retains the read and insert restrictions on append-only queries.
+func (a AppendQuery[T]) Filter(c Condition[T]) AppendQuery[T] { a.q = a.q.Filter(c); return a }
+
+// Filter preserves filtered cleanup on explicitly keyless mappings.
+func (k KeylessQuery[T]) Filter(c Condition[T]) KeylessQuery[T] { k.q = k.q.Filter(c); return k }
+
+// Ordering carries the model and direction of one sort expression.
+type Ordering[T any] struct {
+	model       *Model[T]
+	expr, nulls string
+	desc        bool
+}
+
+// Asc sorts a column from lowest to highest.
+func (c Column[T, V]) Asc() Ordering[T] { return Ordering[T]{model: c.model, expr: c.name} }
+
+// Desc sorts a column from highest to lowest.
+func (c Column[T, V]) Desc() Ordering[T] {
+	return Ordering[T]{model: c.model, expr: c.name, desc: true}
+}
+
+// NullsFirst puts missing values ahead of present values on every dialect.
+func (o Ordering[T]) NullsFirst() Ordering[T] { o.nulls = " NULLS FIRST"; return o }
+
+// NullsLast puts missing values after present values on every dialect.
+func (o Ordering[T]) NullsLast() Ordering[T] { o.nulls = " NULLS LAST"; return o }
+
+// Sort appends typed sort keys in priority order.
+func (q Query[T]) Sort(keys ...Ordering[T]) Query[T] {
+	for _, o := range keys {
+		if o.model == nil || o.model != q.model || !mappedScalar(o.expr, q.model.Columns) {
+			q.err = errColumn
+			return q
+		}
+		if q.order != "" {
+			q.order += ","
+		}
+		q.order += o.expr
+		if o.desc {
+			q.order += " DESC"
+		}
+		q.order += o.nulls
+	}
+	return q
+}
+
+// Sort retains generated methods after ordering the query.
+func (b Bound[T, K, Q]) Sort(keys ...Ordering[T]) Q { return b.next(b.Query.Sort(keys...)) }
+
+// Sort orders children within each eager-loaded collection.
+func (p Path[P, C]) Sort(keys ...Ordering[C]) Path[P, C] {
+	p = p.scoped()
+	p.child = p.child.Sort(keys...)
+	return p
+}
+
+// Sort orders append-only entries without assuming a primary key.
+func (a AppendQuery[T]) Sort(keys ...Ordering[T]) AppendQuery[T] { a.q = a.q.Sort(keys...); return a }
+
+// SelectAs binds a computed expression to an exported field of the report.
+func SelectAs[T, R, V any](c Column[T, V], report *R, field *V) Calculation[T] {
+	return selectField(c.model, c.name, report, field)
+}
+
+// OrDefault substitutes a bound value for a nullable field in a projection.
+func OrDefault[T, R, V any](c Column[T, *V], value V, report *R, field *V) Calculation[T] {
+	return selectField(c.model, "COALESCE("+c.name+",?)", report, field, value)
+}
+
+// selectField resolves a report destination by identity without reading its contents.
+func selectField[T, R, V any](model *Model[T], expr string, report *R, field *V, args ...any) Calculation[T] {
+	if report != nil && reflect.TypeFor[R]().Kind() == reflect.Struct {
+		v := reflect.ValueOf(report).Elem()
+		for i := range v.NumField() {
+			if v.Type().Field(i).IsExported() && v.Field(i).Addr().Interface() == field {
+				return model.selectAs(expr, v.Type().Field(i).Name, args...)
+			}
+		}
+	}
+	return Calculation[T]{}
+}

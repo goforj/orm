@@ -49,6 +49,8 @@ func (m Owner) Relationships(r orm.Relations) {
 }
 
 // Record retains nullable scalar values and its existing pointer navigation.
+//
+//orm:columns
 type Record struct {
 	Id      int64          `db:"record_key" json:"id"`
 	OwnerId sql.NullInt64  `db:"owner_ref" json:"owner_id"`

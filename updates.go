@@ -1,40 +1,40 @@
 package orm
 
-import (
-	"context"
-	"errors"
-	"maps"
-	"slices"
-)
+import "context"
 
-// delta keeps unvalidated arithmetic out of ordinary scalar arguments.
-type delta struct{ value int64 }
-
-// Delta requests an atomic signed addition to a mapped numeric column.
-// Use it as an assignment value in Updates, UpdateByID, or UpdateColumn.
-func Delta(value int64) delta { return delta{value} }
-
-// Updates applies explicit values, including zero and nil, to a caller-filtered set.
-// Keys are mapped database column names. Delta values add to numeric columns.
-// Counts follow driver RowsAffected semantics, including unchanged rows on MySQL.
-func (q Query[T]) Updates(ctx context.Context, values map[string]any) (int64, error) {
-	cols, args, err := updateAssignments(values)
-	if err != nil {
-		return 0, err
-	}
-	return q.modify(ctx, "update", cols, args)
+// Assignment pairs a typed model field with a replacement or arithmetic change.
+type Assignment[T any] struct {
+	model *Model[T]
+	name  string
+	value any
 }
 
-// updateAssignments sorts dynamic columns for statement reuse without mutating the input.
-func updateAssignments(values map[string]any) ([]string, []any, error) {
-	if len(values) == 0 {
-		return nil, nil, errors.New("missing assignments")
+// Set assigns an explicit value, including false, zero or nil.
+func (c Column[T, V]) Set(value V) Assignment[T] {
+	return Assignment[T]{c.model, c.name, value}
+}
+
+// Increment adds a signed amount in the same statement as the other assignments.
+func Increment[T, V any](c Column[T, V], amount int64) Assignment[T] {
+	return Assignment[T]{c.model, c.name, delta{amount}}
+}
+
+// delta marks a request that still needs the mapping's numeric check.
+type delta struct{ value int64 }
+
+// Updates applies a runtime selection of typed assignments to a filtered set.
+// Use Update with a generated change struct when the fields are known in advance.
+func (q Query[T]) Updates(ctx context.Context, changes ...Assignment[T]) (int64, error) {
+	if len(changes) == 0 {
+		return 0, errColumn
 	}
-	cols := slices.AppendSeq(make([]string, 0, len(values)), maps.Keys(values))
-	slices.Sort(cols)
-	args := make([]any, len(cols))
-	for i, col := range cols {
-		args[i] = values[col]
+	names := make([]string, len(changes))
+	args := make([]any, len(changes))
+	for i, c := range changes {
+		if c.model == nil || c.model != q.model {
+			return 0, errColumn
+		}
+		names[i], args[i] = c.name, c.value
 	}
-	return cols, args, nil
+	return q.modify(ctx, "update", names, args)
 }

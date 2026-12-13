@@ -29,12 +29,13 @@ func TestLeftJoinAs(t *testing.T) {
 			var events []orm.Event
 			db := orm.Open(pool, orm.Config{Dialect: dialect, Hooks: orm.Hooks{Observe: func(e orm.Event, _ time.Duration, _ error) { events = append(events, e) }}})
 			left, right := dashboard.Monitor{}.Query(db), dashboard.Check{}.Query(db)
+			m, c := dashboard.Monitor{}.Columns(), dashboard.Check{}.Columns()
 			type owner struct{ Name string }
 			type state struct {
 				ID     *int64
 				Status sql.NullString
 			}
-			rows, err := orm.LeftJoinAs[owner, state](t.Context(), left.Where("id > ?", 0), "id", right.Where("status = ? OR status IS NULL", "down"), "monitor_id")
+			rows, err := orm.LeftJoinAs[owner, state](t.Context(), left.Where("id > ?", 0), m.ID, right.Where("status = ? OR status IS NULL", "down"), c.MonitorID)
 			if err != nil || len(rows) != 5 {
 				t.Fatal(rows, err)
 			}
@@ -63,12 +64,12 @@ func TestLeftJoinAs(t *testing.T) {
 				t.Fatal(counts)
 			}
 			type bytesState struct{ Status []byte }
-			bytesRows, err := orm.LeftJoinAs[owner, bytesState](t.Context(), left.WhereID(3), "id", right, "monitor_id")
+			bytesRows, err := orm.LeftJoinAs[owner, bytesState](t.Context(), left.WhereID(3), m.ID, right, c.MonitorID)
 			if err != nil || len(bytesRows) != 1 || bytesRows[0].Right.Status != nil {
 				t.Fatal(bytesRows, err)
 			}
 			type pointerState struct{ Status *string }
-			pointerRows, err := orm.LeftJoinAs[owner, pointerState](t.Context(), left.WhereID(1), "id", right, "monitor_id")
+			pointerRows, err := orm.LeftJoinAs[owner, pointerState](t.Context(), left.WhereID(1), m.ID, right, c.MonitorID)
 			if err != nil || len(pointerRows) != 2 || pointerRows[0].Right.Status == nil || *pointerRows[0].Right.Status != "down" {
 				t.Fatal(pointerRows, err)
 			}
@@ -80,7 +81,7 @@ func TestLeftJoinAs(t *testing.T) {
 				MonitorID *int64
 				Status    *string
 			}
-			keyedRows, err := orm.LeftJoinAs[keyedOwner, keyedState](t.Context(), left.WhereID(1), "id", right, "monitor_id")
+			keyedRows, err := orm.LeftJoinAs[keyedOwner, keyedState](t.Context(), left.WhereID(1), m.ID, right, c.MonitorID)
 			if err != nil || len(keyedRows) != 2 {
 				t.Fatal(keyedRows, err)
 			}
@@ -89,7 +90,7 @@ func TestLeftJoinAs(t *testing.T) {
 					t.Fatal(row)
 				}
 			}
-			if rows, err := orm.LeftJoinAs[owner, state](t.Context(), left.WhereID(99), "id", right, "monitor_id"); err != nil || len(rows) != 0 {
+			if rows, err := orm.LeftJoinAs[owner, state](t.Context(), left.WhereID(99), m.ID, right, c.MonitorID); err != nil || len(rows) != 0 {
 				t.Fatal(rows, err)
 			}
 			if pool.Stats().InUse != 0 {
@@ -119,7 +120,7 @@ func TestLeftJoinScopes(t *testing.T) {
 	}}).Shard("1")
 	type account struct{ Name string }
 	type profile struct{ Description *string }
-	rows, err := orm.LeftJoinAs[account, profile](t.Context(), catalog.Account{}.Query(db), "id", catalog.Profile{}.Query(db), "account_id")
+	rows, err := orm.LeftJoinAs[account, profile](t.Context(), catalog.Account{}.Query(db), catalog.Account{}.Columns().ID, catalog.Profile{}.Query(db), catalog.Profile{}.Columns().AccountID)
 	if err != nil || len(rows) != 2 {
 		t.Fatal(rows, err)
 	}
@@ -130,7 +131,7 @@ func TestLeftJoinScopes(t *testing.T) {
 	}
 	type profileID struct{ ID int64 }
 	type nullableAccount struct{ Name *string }
-	reversed, err := orm.LeftJoinAs[profileID, nullableAccount](t.Context(), catalog.Profile{}.Query(db), "account_id", catalog.Account{}.Query(db), "id")
+	reversed, err := orm.LeftJoinAs[profileID, nullableAccount](t.Context(), catalog.Profile{}.Query(db), catalog.Profile{}.Columns().AccountID, catalog.Account{}.Query(db), catalog.Account{}.Columns().ID)
 	if err != nil || len(reversed) != 2 {
 		t.Fatal(reversed, err)
 	}
@@ -146,6 +147,7 @@ func TestLeftJoinValidation(t *testing.T) {
 	pool := poolFor(t, orm.SQLite)
 	db := orm.Open(pool, orm.Config{Dialect: orm.SQLite})
 	left, right := dashboard.Monitor{}.Query(db), dashboard.Check{}.Query(db)
+	m, c := dashboard.Monitor{}.Columns(), dashboard.Check{}.Columns()
 	type owner struct{ Name string }
 	type state struct{ Status *string }
 	type scalar struct{ Status string }
@@ -155,43 +157,43 @@ func TestLeftJoinValidation(t *testing.T) {
 		run  func() error
 	}{
 		{"scalar right field", func() error {
-			_, err := orm.LeftJoinAs[owner, scalar](t.Context(), left, "id", right, "monitor_id")
+			_, err := orm.LeftJoinAs[owner, scalar](t.Context(), left, m.ID, right, c.MonitorID)
 			return err
 		}},
 		{"unknown right field", func() error {
-			_, err := orm.LeftJoinAs[owner, unknown](t.Context(), left, "id", right, "monitor_id")
+			_, err := orm.LeftJoinAs[owner, unknown](t.Context(), left, m.ID, right, c.MonitorID)
 			return err
 		}},
 		{"unknown left field", func() error {
-			_, err := orm.LeftJoinAs[unknown, state](t.Context(), left, "id", right, "monitor_id")
+			_, err := orm.LeftJoinAs[unknown, state](t.Context(), left, m.ID, right, c.MonitorID)
 			return err
 		}},
 		{"left limit", func() error {
-			_, err := orm.LeftJoinAs[owner, state](t.Context(), left.Limit(1), "id", right, "monitor_id")
+			_, err := orm.LeftJoinAs[owner, state](t.Context(), left.Limit(1), m.ID, right, c.MonitorID)
 			return err
 		}},
 		{"right order", func() error {
-			_, err := orm.LeftJoinAs[owner, state](t.Context(), left, "id", right.OrderBy("id"), "monitor_id")
+			_, err := orm.LeftJoinAs[owner, state](t.Context(), left, m.ID, right.OrderBy("id"), c.MonitorID)
 			return err
 		}},
 		{"left key", func() error {
-			_, err := orm.LeftJoinAs[owner, state](t.Context(), left, "missing", right, "monitor_id")
+			_, err := orm.LeftJoinAs[owner, state](t.Context(), left, orm.Column[dashboard.Monitor, int64]{}, right, c.MonitorID)
 			return err
 		}},
 		{"right key", func() error {
-			_, err := orm.LeftJoinAs[owner, state](t.Context(), left, "id", right, "missing")
+			_, err := orm.LeftJoinAs[owner, state](t.Context(), left, m.ID, right, orm.Column[dashboard.Check, int64]{})
 			return err
 		}},
 		{"different session", func() error {
-			_, err := orm.LeftJoinAs[owner, state](t.Context(), left, "id", dashboard.Check{}.Query(db.Shard("other")), "monitor_id")
+			_, err := orm.LeftJoinAs[owner, state](t.Context(), left, m.ID, dashboard.Check{}.Query(db.Shard("other")), c.MonitorID)
 			return err
 		}},
 		{"left predicate", func() error {
-			_, err := orm.LeftJoinAs[owner, state](t.Context(), left.Where("missing = ?", 1), "id", right, "monitor_id")
+			_, err := orm.LeftJoinAs[owner, state](t.Context(), left.Where("missing = ?", 1), m.ID, right, c.MonitorID)
 			return err
 		}},
 		{"right predicate", func() error {
-			_, err := orm.LeftJoinAs[owner, state](t.Context(), left, "id", right.Where("missing = ?", 1), "monitor_id")
+			_, err := orm.LeftJoinAs[owner, state](t.Context(), left, m.ID, right.Where("missing = ?", 1), c.MonitorID)
 			return err
 		}},
 	}
@@ -204,7 +206,7 @@ func TestLeftJoinValidation(t *testing.T) {
 	}
 	halt := errors.New("stop join")
 	guarded := orm.Open(pool, orm.Config{Dialect: orm.SQLite, Hooks: orm.Hooks{Before: func(context.Context, orm.DB, orm.Event) error { return halt }}})
-	if rows, err := orm.LeftJoinAs[owner, state](t.Context(), dashboard.Monitor{}.Query(guarded), "id", dashboard.Check{}.Query(guarded), "monitor_id"); !errors.Is(err, halt) || rows != nil {
+	if rows, err := orm.LeftJoinAs[owner, state](t.Context(), dashboard.Monitor{}.Query(guarded), m.ID, dashboard.Check{}.Query(guarded), c.MonitorID); !errors.Is(err, halt) || rows != nil {
 		t.Fatal(rows, err)
 	}
 }

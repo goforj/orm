@@ -55,6 +55,9 @@ func TestExistingModels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if bytes.Contains(generated, []byte("func (Owner) Columns()")) {
+		t.Fatal("unrequested selectors")
+	}
 	if bytes.Contains(generated, []byte("EditTags(")) {
 		t.Fatal("generated an unsafe narrowing membership writer")
 	}
@@ -202,5 +205,59 @@ func TestExistingStoreKey(t *testing.T) {
 	output, err := os.ReadFile(filepath.Join(dir, "store_gen.go"))
 	if err != nil || !bytes.Contains(output, []byte("orm.HasOne(s.Owners.Profile, s.Owners.Id,")) {
 		t.Fatal(string(output), err)
+	}
+}
+
+// TestColumnOptIn keeps selectors local to requested models and protects application declarations.
+func TestColumnOptIn(t *testing.T) {
+	for _, tc := range []struct {
+		extra, method string
+		want          bool
+	}{
+		{"", "", true},
+		{"Columns string", "", false},
+		{"", "func (Row) Columns() {}", false},
+	} {
+		fset := token.NewFileSet()
+		src := "package rows\n//orm:columns\ntype Row struct{ID int64;" + tc.extra + "}\n" + tc.method
+		file, err := parser.ParseFile(fset, "row.go", src, parser.ParseComments)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ms, err := inspect(fset, file, optionList{"Row=rows"}, nil)
+		if err == nil {
+			var data []byte
+			data, err = renderNative("rows", ms)
+			if err == nil && !bytes.Contains(data, []byte("func (Row) Columns()")) {
+				t.Fatal(string(data))
+			}
+		}
+		if (err == nil) != tc.want || err != nil && !strings.Contains(err.Error(), "Columns conflicts") {
+			t.Fatal(tc, err)
+		}
+	}
+}
+
+// TestColumnBackend rejects an explicit request for selectors on compatibility bindings.
+func TestColumnBackend(t *testing.T) {
+	dir := t.TempDir()
+	db, err := gorm.Open(sqlite.Open(":memory:"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := db.Exec("CREATE TABLE items(id INTEGER PRIMARY KEY)").Error; err != nil {
+		t.Fatal(err)
+	}
+	src := []byte("package rows\n//orm:columns\ntype Item struct{ID int64}\nfunc(Item)TableName()string{return \"items\"}\n")
+	if err := os.WriteFile(filepath.Join(dir, "item.go"), src, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runSync(testCatalogDB(db), dir, false, syncOutput{store: true}); err == nil || !strings.Contains(err.Error(), "//orm:columns requires native") {
+		t.Fatal(err)
 	}
 }

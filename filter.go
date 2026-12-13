@@ -3,6 +3,7 @@ package orm
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strconv"
@@ -37,16 +38,14 @@ func (q Query[T]) Where(expr string, args ...any) Query[T] {
 		if len(args) == 1 {
 			v := reflect.ValueOf(args[0])
 			if v.IsValid() && (v.Kind() == reflect.Slice || v.Kind() == reflect.Array) && v.Type().Elem().Kind() != reflect.Uint8 {
-				if slices.Contains(q.model.Columns, col) {
-					return q.set(col, args[0], op == "NOT IN ?")
-				}
-				return q.expressionWhere(expr, args)
+				return q.set(col, args[0], op == "NOT IN ?")
 			}
 		}
 		valid = len(args) > 0
 	}
 	if !valid || !slices.Contains(q.model.Columns, col) {
-		return q.expressionWhere(expr, args)
+		q.err = fmt.Errorf("unsupported predicate %q", expr)
+		return q
 	}
 	return q.add(predicate{column: col, op: op, args: cloneArgs(args)})
 }

@@ -23,7 +23,8 @@ func TestUpsertReturning(t *testing.T) {
 			}}
 			row := dashboard.Monitor{Name: "edge", Enabled: true, LastStatus: "up"}
 			q := row.Query(orm.Open(pool, cfg))
-			key := orm.Conflict{Columns: []string{"name"}, Update: []string{"enabled"}}
+			m := row.Columns()
+			key := orm.OnConflict(m.Name).Replace(m.Enabled)
 			first, err := q.UpsertReturning(ctx, row, key)
 			if err != nil || first.ID == 0 || !first.Enabled || calls != 1 {
 				t.Fatal(first, calls, err)
@@ -63,7 +64,7 @@ func TestUpsertReturning(t *testing.T) {
 			}
 			tags := catalog.Tag{}.Query(orm.Open(pool, orm.Config{Dialect: dialect})).MySQLBatchConflicts()
 			tag := catalog.Tag{ID: "a", TenantID: 1, Label: "red"}
-			if got, err := tags.UpsertReturning(ctx, tag, orm.Conflict{Columns: []string{"id"}, Update: []string{"label"}}); err != nil || got != tag {
+			if got, err := tags.UpsertReturning(ctx, tag, orm.OnConflict(tag.Columns().ID).Replace(tag.Columns().Label)); err != nil || got != tag {
 				t.Fatal(got, err)
 			}
 		})
@@ -75,7 +76,8 @@ func TestUpsertReturningVisibility(t *testing.T) {
 	ctx := t.Context()
 	_, db := catalogDB(t)
 	q := catalog.Account{}.Query(db)
-	key := orm.Conflict{Columns: []string{"tenant_id", "name"}, Update: []string{"version"}}
+	aCols := catalog.Account{}.Columns()
+	key := orm.OnConflict(aCols.TenantID, aCols.Name).Replace(aCols.Version)
 	a := catalog.Account{TenantID: 1, Name: "edge", Version: 1}
 	saved, err := q.UpsertReturning(ctx, a, key)
 	if err != nil || saved.ID == 0 {

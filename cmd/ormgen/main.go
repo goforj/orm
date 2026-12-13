@@ -42,6 +42,7 @@ type model struct {
 	Native                 bool
 	Keyless                bool
 	AllowCleanup           bool
+	TypedColumns           bool
 	KeyParts               []field
 	keyBases               map[string]string
 	HasRelationships       bool
@@ -203,6 +204,7 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 	}
 	appendOnly := map[string]bool{}
 	cleanup := map[string]bool{}
+	typedColumns := map[string]bool{}
 	structs := map[string]*ast.StructType{}
 	for _, decl := range file.Decls {
 		group, ok := decl.(*ast.GenDecl)
@@ -214,6 +216,7 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 			if st, ok := spec.Type.(*ast.StructType); ok {
 				structs[spec.Name.Name] = st
 				appendOnly[spec.Name.Name] = modelDirective(group, spec, "//orm:append-only")
+				typedColumns[spec.Name.Name] = modelDirective(group, spec, "//orm:columns")
 				cleanup[spec.Name.Name] = modelDirective(group, spec, "//orm:keyless")
 			}
 		}
@@ -222,7 +225,7 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 	var out []model
 	for _, mapping := range names {
 		name, _, _ := strings.Cut(mapping, "=")
-		m := model{keyBases: bases, Name: name, SQL: tables[name], HasRelationships: declares[name], HasTableMethods: len(methods[name+"Table"]) > 0, Methods: methods[name]}
+		m := model{TypedColumns: typedColumns[name] || cleanup[name], keyBases: bases, Name: name, SQL: tables[name], HasRelationships: declares[name], HasTableMethods: len(methods[name+"Table"]) > 0, Methods: methods[name]}
 		st := structs[name]
 		if st == nil {
 			return nil, fmt.Errorf("no struct %s", name)
@@ -238,6 +241,9 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 				return nil, fmt.Errorf("%s requires individually named fields", name)
 			}
 			n := f.Names[0].Name
+			if m.TypedColumns && n == "Columns" {
+				return nil, fmt.Errorf("%s.Columns conflicts with //orm:columns", name)
+			}
 			tag := ""
 			if f.Tag != nil {
 				raw, err := strconv.Unquote(f.Tag.Value)

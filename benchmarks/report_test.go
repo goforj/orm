@@ -71,8 +71,9 @@ func BenchmarkGroupedReport(b *testing.B) {
 				read := func() ([]result, error) {
 					switch api {
 					case "native":
-						q := dashboard.Check{}.Query(db).Where("status = ?", "ok")
-						return orm.GroupBy[result](q, orm.Count("Total")).Having("Total >= ?", 2).OrderBy("MonitorID").Limit(32).All(ctx)
+						var r result
+						q := dashboard.Check{}.Query(db).Filter(dashboard.Check{}.Columns().Status.Eq("ok"))
+						return orm.GroupBy(q, &r, orm.Count(&r.Total)).Having(orm.AtLeast(&r.Total, 2)).OrderBy(orm.Asc(&r.MonitorID)).Limit(32).All(ctx)
 					case "gorm":
 						var out []result
 						err := tx.WithContext(ctx).Table("checks").Select("monitor_id, COUNT(*) AS total").Where("status = ?", "ok").Group("monitor_id").Having("COUNT(*) >= ?", 2).Order("monitor_id").Limit(32).Find(&out).Error

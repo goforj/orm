@@ -73,61 +73,31 @@ func (d DB) writeOperand(b *strings.Builder, expr string, index int) {
 	b.WriteByte(')')
 }
 
-// parameterScalar accepts the same bounded function grammar with a placeholder leaf.
-func parameterScalar(expr string) bool {
-	col, ok := scalarColumn(expr, 0)
-	return ok && col == "?"
-}
-
-// expressionWhere handles uncommon expressions without changing plain comparison compilation.
-func (q Query[T]) expressionWhere(expr string, values []any) Query[T] {
-	left, op, _ := strings.Cut(expr, " ")
+// expressionWhere compiles normalized operands only after validating their mapped leaves.
+func (q Query[T]) expressionWhere(c Condition[T]) Query[T] {
+	left, op, args := c.left, c.op, c.args
 	if !mappedScalar(left, q.model.Columns) {
-		q.err = fmt.Errorf("unsupported predicate %q", expr)
+		q.err = errColumn
 		return q
 	}
-	var rhs string
 	list := op == "IN ?" || op == "NOT IN ?"
-	switch {
-	case op == "IS NULL" || op == "IS NOT NULL":
-		if len(values) != 0 {
-			q.err = errors.New("unexpected predicate arguments")
-			return q
-		}
-	case list:
-		if len(values) == 0 {
-			q.err = errors.New("missing predicate arguments")
-			return q
-		}
-		if len(values) == 1 {
-			v := reflect.ValueOf(values[0])
-			if v.IsValid() && (v.Kind() == reflect.Slice || v.Kind() == reflect.Array) && v.Type().Elem().Kind() != reflect.Uint8 {
-				values = make([]any, v.Len())
-				for i := range values {
-					values[i] = v.Index(i).Interface()
-				}
-			}
-		}
-		if len(values) == 0 {
+	var rhs string
+	if list {
+		values := reflect.ValueOf(args[0])
+		if values.Len() == 0 {
 			if op == "NOT IN ?" {
 				return q
 			}
 			return q.add(predicate{op: "empty"})
 		}
-	case op == "BETWEEN ? AND ?":
-		if len(values) != 2 {
-			q.err = errors.New("expected two predicate arguments")
-			return q
+		args = make([]any, values.Len())
+		for i := range args {
+			args[i] = values.Index(i).Interface()
 		}
-	default:
-		operator, operand, _ := strings.Cut(op, " ")
-		if !comparisonOperator(operator) || !parameterScalar(operand) || len(values) != 1 {
-			q.err = fmt.Errorf("unsupported predicate %q", expr)
-			return q
-		}
-		op, rhs = operator, operand
+	} else if len(args) == 1 {
+		op, rhs, _ = strings.Cut(op, " ")
 	}
-	args := cloneArgs(values)
+	args = cloneArgs(args)
 	return q.add(predicate{compile: func(_ context.Context, d DB, b *strings.Builder, preceding []any) ([]any, error) {
 		if len(preceding)+len(args) > d.budget() {
 			return nil, errors.New("query exceeds dialect parameter budget")
@@ -164,19 +134,10 @@ func (q Query[T]) expressionWhere(expr string, values []any) Query[T] {
 	}})
 }
 
-// comparisonOperator limits column and scalar comparisons to portable operators.
-func comparisonOperator(op string) bool {
-	switch op {
-	case "=", "<>", "<", ">", "<=", ">=", "LIKE":
-		return true
-	}
-	return false
-}
-
-// WhereColumn compares two distinct mapped scalar expressions without interpreting values as SQL.
+// whereColumn compares two distinct mapped scalar expressions without interpreting values as SQL.
 // Identical operands are rejected so a self-comparison cannot authorize an unrestricted write.
-func (q Query[T]) WhereColumn(left, operator, right string) Query[T] {
-	if q.model == nil || left == right || !comparisonOperator(operator) || !mappedScalar(left, q.model.Columns) || !mappedScalar(right, q.model.Columns) {
+func (q Query[T]) whereColumn(left, operator, right string) Query[T] {
+	if q.model == nil || left == right || !mappedScalar(left, q.model.Columns) || !mappedScalar(right, q.model.Columns) {
 		q.err = errors.New("expected mapped comparison operands")
 		return q
 	}
@@ -188,11 +149,6 @@ func (q Query[T]) WhereColumn(left, operator, right string) Query[T] {
 		d.writeScalar(b, right)
 		return args, nil
 	}})
-}
-
-// WhereColumn preserves generated query methods after a mapped column comparison.
-func (b Bound[T, K, Q]) WhereColumn(left, operator, right string) Q {
-	return b.next(b.Query.WhereColumn(left, operator, right))
 }
 
 // sort validates each expression before retaining the immutable order description.
@@ -211,43 +167,8 @@ func (q Query[T]) sort(col string, desc bool) Query[T] {
 		}
 		return q
 	}
-	return q.sortExpression(col, desc)
-}
-
-// sortExpression keeps multi-key parsing off the common single-column path.
-func (q Query[T]) sortExpression(col string, desc bool) Query[T] {
-	for item := range orderTerms(col) {
-		item = strings.TrimSpace(item)
-		expr, suffix, _ := strings.Cut(item, " ")
-		if !mappedScalar(expr, q.model.Columns) || !validSortSuffix(suffix) || desc && (strings.HasPrefix(suffix, "ASC") || strings.HasPrefix(suffix, "DESC")) {
-			q.err = errors.New("unknown sort key")
-			return q
-		}
-	}
-	for item := range orderTerms(col) {
-		item = strings.TrimSpace(item)
-		if desc {
-			expr, suffix, _ := strings.Cut(item, " ")
-			item = expr + " DESC"
-			if suffix != "" {
-				item += " " + suffix
-			}
-		}
-		if q.order != "" {
-			q.order += ","
-		}
-		q.order += item
-	}
+	q.err = errors.New("unknown sort key")
 	return q
-}
-
-// validSortSuffix excludes arbitrary fragments while allowing explicit null placement.
-func validSortSuffix(suffix string) bool {
-	switch suffix {
-	case "", "ASC", "DESC", "NULLS FIRST", "NULLS LAST", "ASC NULLS FIRST", "ASC NULLS LAST", "DESC NULLS FIRST", "DESC NULLS LAST":
-		return true
-	}
-	return false
 }
 
 // writeOrder renders validated sorts and emulates explicit null placement on MySQL.
@@ -338,11 +259,14 @@ func orderTerms(text string) iter.Seq[string] {
 	}
 }
 
-// SelectAs projects a mapped expression into a new field of a ProjectWith report.
+// selectAs projects a mapped expression into a new field of a ProjectWith report.
 // COALESCE(column,?) accepts a single bound fallback value. Other expressions take no values.
-func (q Query[T]) SelectAs(expression, field string, values ...any) Calculation[T] {
+func (source *Model[T]) selectAs(expression, field string, values ...any) Calculation[T] {
 	args := cloneArgs(values)
 	return Calculation[T]{field: field, compile: func(_ context.Context, d DB, m *Model[T], preceding []any) (string, []any, error) {
+		if source == nil || source != m {
+			return "", nil, errColumn
+		}
 		if len(args) == 0 && mappedScalar(expression, m.Columns) {
 			var b strings.Builder
 			d.writeScalar(&b, expression)

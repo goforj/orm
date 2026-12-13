@@ -103,7 +103,11 @@ func TestAppendReports(t *testing.T) {
 		Source string
 		Total  int64
 	}
-	groups, err := orm.GroupBy[summary](q, orm.Count("Total")).All(ctx)
+	if _, err := orm.WhereSubquery(q, "source", q, "source").Delete(ctx); !errors.Is(err, orm.ErrScope) {
+		t.Fatal("append-only subquery escaped its scope", err)
+	}
+	var r summary
+	groups, err := orm.GroupBy(q, &r, orm.Count(&r.Total)).All(ctx)
 	if err != nil || !reflect.DeepEqual(groups, []summary{{"a", 2}}) {
 		t.Fatal(groups, err)
 	}
@@ -140,14 +144,15 @@ func TestKeylessCleanup(t *testing.T) {
 				return []orm.Constraint{{Column: "tenant_id", Value: 1}}, nil
 			}})
 			q := orm.Keyless(db, &m)
-			for _, bad := range []orm.KeylessQuery[logEntry]{{}, q, q.Where("bad = ?", 7), q.Where("device_id NOT IN ?", []int{})} {
+			device := orm.BindColumn[logEntry, int64](&m, 1)
+			for _, bad := range []orm.KeylessQuery[logEntry]{{}, q, q.Filter(orm.Condition[logEntry]{}), q.Filter(device.NotIn())} {
 				if _, err := bad.Delete(ctx); err == nil {
 					t.Fatal("accepted unsafe cleanup")
 				}
 			}
 			rollback := errors.New("rollback")
 			if err := db.Transaction(ctx, func(tx orm.DB) error {
-				n, err := orm.Keyless(tx, &m).Where("device_id = ?", 7).Delete(ctx)
+				n, err := orm.Keyless(tx, &m).Filter(device.Eq(7)).Delete(ctx)
 				if err != nil || n != 2 {
 					t.Fatal(n, err)
 				}
@@ -155,7 +160,7 @@ func TestKeylessCleanup(t *testing.T) {
 			}); !errors.Is(err, rollback) {
 				t.Fatal(err)
 			}
-			if n, err := q.Where("device_id = ?", 7).Where("device_id IS NOT NULL").Delete(ctx); err != nil || n != 2 {
+			if n, err := q.Filter(device.Eq(7)).Filter(device.IsNotNull()).Delete(ctx); err != nil || n != 2 {
 				t.Fatal(n, err)
 			}
 			if n, err := q.Count(ctx); err != nil || n != 2 {

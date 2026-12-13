@@ -137,8 +137,8 @@ func correlated[T any](ctx context.Context, d DB, q Query[T], expr, remote, cond
 
 // ProjectWith selects only the named scalar fields and related calculations in one statement.
 // Root fields match mapped columns ignoring case and underscores. Calculations name Go fields.
-func ProjectWith[R, T any](ctx context.Context, source readSource[T], calculations ...Calculation[T]) ([]R, error) {
-	q := source.readQuery()
+func ProjectWith[R, T any](ctx context.Context, source querySource[T], calculations ...Calculation[T]) ([]R, error) {
+	q := source.queryHandle()
 	fields, err := reportFields[R](q, calculations)
 	if err != nil {
 		return nil, err

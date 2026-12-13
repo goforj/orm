@@ -28,9 +28,9 @@ func (q Query[T]) Upsert(ctx context.Context, rows []T, c Conflict) error {
 // UpsertReturning applies one replacement and reloads the visible row by its exact
 // conflict key on the same writer. A failed read or AfterFind rolls back the write.
 // As with Upsert, the input must have no generated ID or model create hooks.
-func (q Query[T]) UpsertReturning(ctx context.Context, row T, c Conflict) (T, error) {
+func (q Query[T]) UpsertReturning(ctx context.Context, row T, target Replacement[T]) (T, error) {
 	var saved T
-	if err := q.upsert(ctx, []T{row}, c, &saved); err != nil {
+	if err := q.upsert(ctx, []T{row}, target.resolve(q.model), &saved); err != nil {
 		var zero T
 		return zero, err
 	}

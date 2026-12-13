@@ -227,20 +227,14 @@ func (q *Query[T]) writePage(b *strings.Builder, d DB) {
 	}
 }
 
-// readSource also admits keyless queries without exposing them as writable subquery roots.
-type readSource[T any] interface{ readQuery() Query[T] }
-
-// readQuery lets generated queries participate in read-only projections.
-func (q Query[T]) readQuery() Query[T] { return q }
-
 type querySource[T any] interface{ queryHandle() Query[T] }
 
 // queryHandle lets model wrappers participate in projections without unwrapping.
 func (q Query[T]) queryHandle() Query[T] { return q }
 
 // Project scans a narrow list before releasing the cursor to nested queries.
-func Project[R, T any](ctx context.Context, source readSource[T], cols []string, bind func(*R, []any)) ([]R, error) {
-	q := source.readQuery()
+func Project[R, T any](ctx context.Context, source querySource[T], cols []string, bind func(*R, []any)) ([]R, error) {
+	q := source.queryHandle()
 	if len(cols) == 0 {
 		return nil, errors.New("empty projection")
 	}
@@ -397,7 +391,7 @@ func (q Query[T]) scalar(ctx context.Context, exists bool) (int64, error) {
 }
 
 // Pluck binds a single projected column using the driver's normal conversions.
-func Pluck[R, T any](ctx context.Context, q readSource[T], column string) ([]R, error) {
+func Pluck[R, T any](ctx context.Context, q querySource[T], column string) ([]R, error) {
 	return Project(ctx, q, []string{column}, func(v *R, dest []any) { dest[0] = v })
 }
 

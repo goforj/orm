@@ -10,76 +10,107 @@ import (
 	"strings"
 )
 
-// Measure maps one aggregate to an exported field of a grouped report.
+// Measure binds an aggregate to a field on the report passed to GroupBy.
 type Measure struct {
-	function, column, field string
+	function, column string
+	model, field     any
 }
 
-// Count includes every visible row in the group, including rows with null values.
-func Count(field string) Measure { return Measure{"COUNT", "*", field} }
+// Count includes every visible row, including rows with null values.
+func Count(field *int64) Measure { return Measure{function: "COUNT", field: field} }
 
-// CountDistinct counts different non-null values of a mapped column.
-func CountDistinct(column, field string) Measure { return Measure{"COUNT DISTINCT", column, field} }
+// CountDistinct counts distinct non-null values in a mapped column.
+func CountDistinct[T, V any](c Column[T, V], field *int64) Measure {
+	return Measure{"COUNT DISTINCT", c.name, c.model, field}
+}
 
-// Sum totals the non-null values of a mapped column.
-func Sum(column, field string) Measure { return Measure{"SUM", column, field} }
+// Sum totals non-null values, allowing a wider or nullable result.
+func Sum[T, V, R any](c Column[T, V], field *R) Measure {
+	return Measure{"SUM", c.name, c.model, field}
+}
 
-// Avg averages the non-null values of a mapped column.
-func Avg(column, field string) Measure { return Measure{"AVG", column, field} }
+// Avg averages non-null values, allowing a fractional or nullable result.
+func Avg[T, V, R any](c Column[T, V], field *R) Measure {
+	return Measure{"AVG", c.name, c.model, field}
+}
 
-// Min selects the smallest non-null value of a mapped column.
-func Min(column, field string) Measure { return Measure{"MIN", column, field} }
+// Min selects the smallest non-null value in a group.
+func Min[T, V, R any](c Column[T, V], field *R) Measure {
+	return Measure{"MIN", c.name, c.model, field}
+}
 
-// Max selects the largest non-null value of a mapped column.
-func Max(column, field string) Measure { return Measure{"MAX", column, field} }
+// Max selects the largest non-null value in a group.
+func Max[T, V, R any](c Column[T, V], field *R) Measure {
+	return Measure{"MAX", c.name, c.model, field}
+}
 
 // Grouped keeps aggregate filters and paging separate from model queries and writes.
 type Grouped[R, T any] struct {
 	source   Query[T]
+	result   *R
 	measures []Measure
-	having   []predicate
-	order    []groupOrder
+	having   []Comparison
+	order    []ReportOrder
 }
 
-type groupOrder struct {
-	field string
+// GroupBy groups visible rows by the exported report fields left over after assigning measures.
+// Use field addresses from the same report variable for aggregates, filters and ordering.
+// The report supplies field identities only. All scans go into new rows.
+func GroupBy[R, T any](source querySource[T], result *R, measures ...Measure) Grouped[R, T] {
+	q := source.queryHandle()
+	if q.err == nil && (result == nil || len(measures) == 0 || q.model == nil || q.order != "" || q.limit >= 0 || q.offset != 0 || q.lock || len(q.loads) != 0) {
+		q.err = errors.New("expected a report, measures and an unordered source without loads, locks or paging")
+	}
+	return Grouped[R, T]{source: q, result: result, measures: slices.Clone(measures)}
+}
+
+// Comparison binds a condition to an aggregate field.
+type Comparison struct {
+	field any
+	op    string
+	value any
+}
+
+// Equal selects groups whose measure is equal to the supplied value.
+func Equal[V any](field *V, value V) Comparison { return Comparison{field, "=", value} }
+
+// NotEqual selects groups whose measure is different from the supplied value.
+func NotEqual[V any](field *V, value V) Comparison { return Comparison{field, "<>", value} }
+
+// AtLeast selects groups whose measure is at least the supplied value.
+func AtLeast[V any](field *V, value V) Comparison { return Comparison{field, ">=", value} }
+
+// AtMost selects groups whose measure is at most the supplied value.
+func AtMost[V any](field *V, value V) Comparison { return Comparison{field, "<=", value} }
+
+// LessThan selects groups whose measure is less than the supplied value.
+func LessThan[V any](field *V, value V) Comparison { return Comparison{field, "<", value} }
+
+// GreaterThan selects groups whose measure is greater than the supplied value.
+func GreaterThan[V any](field *V, value V) Comparison { return Comparison{field, ">", value} }
+
+// Having requires every supplied comparison to match the group.
+func (g Grouped[R, T]) Having(c Comparison) Grouped[R, T] {
+	c.value = ownBuffers([]any{c.value})[0]
+	g.having = append(slices.Clip(g.having), c)
+	return g
+}
+
+// ReportOrder sorts a grouped result by one of its exported fields.
+type ReportOrder struct {
+	field any
 	desc  bool
 }
 
-// GroupBy groups visible rows by the exported fields of R that are not measures.
-// Names match mapped columns ignoring case and underscores. A db:"-" field is skipped.
-// Use nullable destinations for aggregates other than counts when all inputs may be null.
-// Apply filters before GroupBy and order or page the groups afterward.
-func GroupBy[R, T any](source readSource[T], measures ...Measure) Grouped[R, T] {
-	q := source.readQuery()
-	if q.err == nil && (len(measures) == 0 || q.model == nil || q.order != "" || q.limit >= 0 || q.offset != 0 || q.lock || len(q.loads) != 0) {
-		q.err = errors.New("expected measures and a filtered, unordered source without loads, locks or paging")
-	}
-	return Grouped[R, T]{source: q, measures: slices.Clone(measures)}
-}
+// Asc sorts report values from lowest to highest.
+func Asc[V any](field *V) ReportOrder { return ReportOrder{field, false} }
 
-// Having compares a measure by Go field name, for example Having("Total >= ?", 2).
-// Repeated calls require every comparison to match.
-func (g Grouped[R, T]) Having(expr string, value any) Grouped[R, T] {
-	field, op, _ := strings.Cut(expr, " ")
-	switch op {
-	case "= ?", "<> ?", "< ?", "> ?", "<= ?", ">= ?":
-		g.having = append(slices.Clip(g.having), predicate{column: field, op: op, args: cloneArgs([]any{value})})
-	default:
-		g.source.err = fmt.Errorf("unsupported aggregate comparison %q", expr)
-	}
-	return g
-}
+// Desc sorts report values from highest to lowest.
+func Desc[V any](field *V) ReportOrder { return ReportOrder{field, true} }
 
-// OrderBy sorts groups by an exported result field.
-func (g Grouped[R, T]) OrderBy(field string) Grouped[R, T] {
-	g.order = append(slices.Clip(g.order), groupOrder{field, false})
-	return g
-}
-
-// OrderByDesc sorts groups by an exported result field in descending order.
-func (g Grouped[R, T]) OrderByDesc(field string) Grouped[R, T] {
-	g.order = append(slices.Clip(g.order), groupOrder{field, true})
+// OrderBy uses subsequent fields to break ties between groups.
+func (g Grouped[R, T]) OrderBy(first ReportOrder, more ...ReportOrder) Grouped[R, T] {
+	g.order = append(append(slices.Clip(g.order), first), more...)
 	return g
 }
 
@@ -104,7 +135,7 @@ func (m Measure) expression(d DB, columns []string) (string, error) {
 		return "COUNT(*)", nil
 	}
 	if m.function == "" || !slices.Contains(columns, m.column) {
-		return "", fmt.Errorf("invalid measure for %q", m.field)
+		return "", errors.New("invalid measure column")
 	}
 	col, err := d.quote(m.column)
 	if err != nil {
@@ -118,8 +149,9 @@ func (m Measure) expression(d DB, columns []string) (string, error) {
 
 // groupPlan keeps output positions aligned with the scan even for interleaved measures.
 type groupPlan struct {
-	fields, expressions, keys []string
-	indexes                   []int
+	fields            []any
+	expressions, keys []string
+	indexes           []int
 }
 
 // plan resolves the result shape once per execution, before acquiring a cursor.
@@ -130,7 +162,8 @@ func (g Grouped[R, T]) plan(d DB) (groupPlan, error) {
 		return p, errors.New("expected a grouped report struct")
 	}
 	n := typ.NumField()
-	p.fields = make([]string, 0, n)
+	dest := reflect.ValueOf(g.result).Elem()
+	p.fields = make([]any, 0, n)
 	p.expressions = make([]string, 0, n)
 	p.keys = make([]string, 0, max(0, n-len(g.measures)))
 	p.indexes = make([]int, 0, n)
@@ -140,10 +173,14 @@ func (g Grouped[R, T]) plan(d DB) (groupPlan, error) {
 		if !f.IsExported() || f.Tag.Get("db") == "-" {
 			continue
 		}
+		addr := dest.Field(i).Addr().Interface()
 		var expr string
 		for _, m := range g.measures {
-			if m.field != f.Name {
+			if m.field != addr {
 				continue
+			}
+			if m.function != "COUNT" && m.model != g.source.model {
+				return p, errColumn
 			}
 			if expr != "" {
 				return p, fmt.Errorf("duplicate measure %q", f.Name)
@@ -169,7 +206,7 @@ func (g Grouped[R, T]) plan(d DB) (groupPlan, error) {
 			}
 			p.keys = append(p.keys, expr)
 		}
-		p.fields = append(p.fields, f.Name)
+		p.fields = append(p.fields, addr)
 		p.expressions = append(p.expressions, expr)
 		p.indexes = append(p.indexes, i)
 	}
@@ -202,23 +239,23 @@ func (g Grouped[R, T]) statement(ctx context.Context, d DB, p groupPlan) (string
 		return "", nil, errors.New("query exceeds dialect parameter budget")
 	}
 	for i, h := range g.having {
-		pos := slices.Index(p.fields, h.column)
+		pos := slices.Index(p.fields, h.field)
 		if pos < 0 || slices.Contains(p.keys, p.expressions[pos]) {
-			return "", nil, fmt.Errorf("unknown measure %q", h.column)
+			return "", nil, errors.New("expected a measure from this report")
 		}
 		if i == 0 {
 			b.WriteString(" HAVING ")
 		} else {
 			b.WriteString(" AND ")
 		}
-		b.WriteString(p.expressions[pos] + " " + strings.TrimSuffix(h.op, "?"))
-		args = append(args, h.args[0])
+		b.WriteString(p.expressions[pos] + " " + h.op + " ")
+		args = append(args, h.value)
 		d.writeParam(&b, len(args))
 	}
 	for i, o := range g.order {
 		pos := slices.Index(p.fields, o.field)
 		if pos < 0 {
-			return "", nil, fmt.Errorf("unknown group order field %q", o.field)
+			return "", nil, errors.New("expected an ordering field from this report")
 		}
 		if i == 0 {
 			b.WriteString(" ORDER BY ")

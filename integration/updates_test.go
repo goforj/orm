@@ -3,7 +3,7 @@ package integration_test
 import (
 	"context"
 	"errors"
-	"reflect"
+
 	"testing"
 
 	"goforj.dev/orm"
@@ -23,34 +23,34 @@ func TestUpdatesExplicitValues(t *testing.T) {
 			if err := q.InsertMany(t.Context(), rows); err != nil {
 				t.Fatal(err)
 			}
-			values := map[string]any{"enabled": false, "last_status": "", "owner_id": nil}
-			if n, err := q.WhereID(rows[0].ID).Where("enabled = ?", true).Updates(t.Context(), values); err != nil || n != 1 {
+			m := dashboard.Monitor{}.Columns()
+			ids := []int64{rows[0].ID, rows[1].ID}
+			if n, err := q.WhereIDs(ids).Update(t.Context(), dashboard.MonitorUpdate{Enabled: false, OwnerID: nil}); err != nil || n != 2 {
 				t.Fatal(n, err)
 			}
-			got, err := q.ByID(t.Context(), rows[0].ID)
-			if err != nil || got.Enabled || got.LastStatus != "" || got.OwnerID != nil {
-				t.Fatal(got, err)
+			for _, original := range rows {
+				got, err := q.ByID(t.Context(), original.ID)
+				if err != nil || got.Enabled || got.OwnerID != nil || got.LastStatus != "up" || got.Name != original.Name {
+					t.Fatal(got, err)
+				}
 			}
-			if n, err := q.WhereID(rows[0].ID).Where("enabled = ?", true).Updates(t.Context(), map[string]any{"last_status": "missed"}); err != nil || n != 0 {
+			if n, err := q.WhereIDs(ids).Filter(m.Enabled.Eq(true)).Updates(t.Context(), m.LastStatus.Set("missed")); err != nil || n != 0 {
 				t.Fatal(n, err)
 			}
-			if n, err := q.WhereID(rows[1].ID).Updates(t.Context(), map[string]any{"last_status": "counted", "owner_id": orm.Delta(3)}); err != nil || n != 1 {
+			if n, err := q.WhereID(rows[1].ID).Updates(t.Context(), m.OwnerID.Set(&owner), m.Enabled.Set(true)); err != nil || n != 1 {
 				t.Fatal(n, err)
 			}
-			if err := q.UpdateByID(t.Context(), rows[1].ID, map[string]any{"owner_id": orm.Delta(-2)}); err != nil {
+			if n, err := q.WhereID(rows[1].ID).Updates(t.Context(), m.LastStatus.Set("counted"), orm.Increment(m.OwnerID, 3)); err != nil || n != 1 {
+				t.Fatal(n, err)
+			}
+			if _, err := q.WhereID(rows[1].ID).Updates(t.Context(), orm.Increment(m.OwnerID, -2)); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := q.WhereID(rows[1].ID).UpdateColumn(t.Context(), "owner_id", orm.Delta(0)); err != nil {
-				t.Fatal(err)
-			}
-			got, err = q.ByID(t.Context(), rows[1].ID)
+			got, err := q.ByID(t.Context(), rows[1].ID)
 			if err != nil || got.OwnerID == nil || *got.OwnerID != 8 || got.LastStatus != "counted" || !got.Enabled {
 				t.Fatal(got, err)
 			}
-			if !reflect.DeepEqual(values, map[string]any{"enabled": false, "last_status": "", "owner_id": nil}) {
-				t.Fatal("assignment map mutated", values)
-			}
-			if n, err := q.WhereIDs([]int64{rows[0].ID, rows[1].ID}).Updates(t.Context(), map[string]any{"enabled": true, "owner_id": int64(0)}); err != nil || n != 2 {
+			if n, err := q.WhereIDs(ids).Updates(t.Context(), m.Enabled.Set(true), m.OwnerID.Set(new(int64)), m.LastStatus.Set("")); err != nil || n != 2 {
 				t.Fatal(n, err)
 			}
 			got, err = q.ByID(t.Context(), rows[0].ID)
@@ -70,24 +70,16 @@ func TestUpdatesGuardrails(t *testing.T) {
 		t.Fatal(err)
 	}
 	filtered := q.WhereID(row.ID)
-	for _, values := range []map[string]any{nil, {}, {"id": 2}, {"missing": 1}, {"name = NULL": "bad"}, {"last_status": "bad", "owner_id": orm.Delta(1), "name": orm.Delta(1)}, {"enabled": orm.Delta(1)}} {
-		if n, err := filtered.Updates(t.Context(), values); err == nil || n != 0 {
-			t.Fatal(values, n, err)
-		}
-	}
-	for _, unsafe := range []dashboard.MonitorQuery{q, filtered.Limit(1), filtered.Offset(1), filtered.OrderBy("name"), filtered.ForUpdate(), filtered.WithChecks(), filtered.Where("missing = ?", 1)} {
-		if n, err := unsafe.Updates(t.Context(), map[string]any{"last_status": "bad"}); err == nil || n != 0 {
+	m := row.Columns()
+	for _, changes := range [][]orm.Assignment[dashboard.Monitor]{nil, {{}}, {m.ID.Set(2)}, {m.Name.Set("a"), m.Name.Set("b")}, {m.LastStatus.Set("bad"), orm.Increment(m.Name, 1)}, {orm.Increment(m.Enabled, 1)}} {
+		if n, err := filtered.Updates(t.Context(), changes...); err == nil || n != 0 {
 			t.Fatal(n, err)
 		}
 	}
-	if err := q.UpdateByID(t.Context(), row.ID, map[string]any{"name": orm.Delta(1)}); err == nil {
-		t.Fatal("UpdateByID accepted text arithmetic")
-	}
-	if _, err := filtered.UpdateColumn(t.Context(), "name", orm.Delta(1)); err == nil {
-		t.Fatal("UpdateColumn accepted text arithmetic")
-	}
-	if _, err := q.Where("owner_id = ?", orm.Delta(1)).Exists(t.Context()); err == nil {
-		t.Fatal("arithmetic request accepted as a scalar filter argument")
+	for _, unsafe := range []dashboard.MonitorQuery{q, filtered.Limit(1), filtered.Offset(1), filtered.OrderBy("name"), filtered.ForUpdate(), filtered.WithChecks(), filtered.Where("missing = ?", 1)} {
+		if n, err := unsafe.Updates(t.Context(), m.LastStatus.Set("bad")); err == nil || n != 0 {
+			t.Fatal(n, err)
+		}
 	}
 	got, err := q.ByID(t.Context(), row.ID)
 	if err != nil || got.Name != row.Name || got.LastStatus != row.LastStatus || !got.Enabled || got.OwnerID != nil {
@@ -102,15 +94,16 @@ func TestUpdatesVisibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := catalog.Account{}.Query(db)
-	for _, values := range []map[string]any{{"tenant_id": 2}, {"tenant_id": orm.Delta(1)}, {"deleted_at": nil}} {
-		if _, err := q.WhereID(1).Updates(t.Context(), values); err == nil {
-			t.Fatal("protected assignment accepted", values)
+	m := catalog.Account{}.Columns()
+	for _, change := range []orm.Assignment[catalog.Account]{m.TenantID.Set(2), orm.Increment(m.TenantID, 1), m.DeletedAt.Set(nil)} {
+		if _, err := q.WhereID(1).Updates(t.Context(), change); err == nil {
+			t.Fatal("protected assignment accepted")
 		}
 	}
-	if _, err := q.OnlyDeleted().WhereID(3).Updates(t.Context(), map[string]any{"name": "bad"}); err == nil {
+	if _, err := q.OnlyDeleted().WhereID(3).Updates(t.Context(), m.Name.Set("bad")); err == nil {
 		t.Fatal("deleted-only write accepted")
 	}
-	if n, err := q.WhereIDs([]int64{1, 2, 3}).Updates(t.Context(), map[string]any{"name": "updated", "version": orm.Delta(2)}); err != nil || n != 1 {
+	if n, err := q.WhereIDs([]int64{1, 2, 3}).Updates(t.Context(), m.Name.Set("updated"), orm.Increment(m.Version, 2)); err != nil || n != 1 {
 		t.Fatal(n, err)
 	}
 	var hidden, deleted string
@@ -146,7 +139,7 @@ func TestUpdatesHookRollback(t *testing.T) {
 	if err := q.Insert(t.Context(), &row); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := q.WhereID(row.ID).Updates(t.Context(), map[string]any{"enabled": false, "last_status": "changed"}); n != 0 || !errors.Is(err, rejected) {
+	if n, err := q.WhereID(row.ID).Updates(t.Context(), row.Columns().Enabled.Set(false), row.Columns().LastStatus.Set("changed")); n != 0 || !errors.Is(err, rejected) {
 		t.Fatal(n, err)
 	}
 	got, err := q.ByID(t.Context(), row.ID)

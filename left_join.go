@@ -16,7 +16,7 @@ import (
 // sql.Scanner through its address. Scanner implementations must accept nil.
 // Include a non-null right key as a nullable field to distinguish a missing row
 // from a matching row whose selected values are all NULL. Result order is unspecified.
-func LeftJoinAs[A, B, L, R any](ctx context.Context, left querySource[L], local string, right querySource[R], foreign string) ([]Joined[A, B], error) {
+func LeftJoinAs[A, B, L, R any](ctx context.Context, left querySource[L], local column[L], right querySource[R], foreign column[R]) ([]Joined[A, B], error) {
 	l, r := left.queryHandle(), right.queryHandle()
 	a, err := reportFields[A](l, nil)
 	if err != nil {
@@ -29,7 +29,7 @@ func LeftJoinAs[A, B, L, R any](ctx context.Context, left querySource[L], local 
 	if err := nullableReport[B](); err != nil {
 		return nil, err
 	}
-	return joinRows(ctx, l, local, r, foreign, a, b, true)
+	return joinRows(ctx, l, columnName(l.model, local), r, columnName(r.model, foreign), a, b, true)
 }
 
 // nullableReport rejects destinations that cannot represent an unmatched right row.

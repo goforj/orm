@@ -33,6 +33,16 @@ func TestExistingRoundTrip(t *testing.T) {
 	if err := row.Query(db).Insert(ctx, &row); err != nil {
 		t.Fatal(err)
 	}
+	cols := row.Columns()
+	if n, err := row.Query(db).Filter(cols.Code.Eq(Code("custom"))).Updates(ctx, cols.Label.Set(sql.NullString{String: "typed", Valid: true})); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	if got, err := row.Query(db).ByID(ctx, row.Id); err != nil || got.Label.String != "typed" {
+		t.Fatal(got, err)
+	}
+	if _, err := row.Query(db).Filter(cols.Id.Eq(row.Id)).Updates(ctx, cols.Label.Set(sql.NullString{})); err != nil {
+		t.Fatal(err)
+	}
 	absent := Record{Code: "absent"}
 	if err := absent.Query(db).Insert(ctx, &absent); err != nil {
 		t.Fatal(err)

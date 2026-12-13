@@ -22,7 +22,9 @@ func renderNative(pkg string, models []model) ([]byte, error) {
 		return nil, err
 	}
 	usesTime := slices.ContainsFunc(models, func(m model) bool {
-		return slices.ContainsFunc(m.KeyParts, func(f field) bool { return f.Type == "time.Time" })
+		return slices.ContainsFunc(m.Fields, func(f field) bool {
+			return (m.TypedColumns && f.Kind == "scalar" || containsKeyPart(m, f.Name)) && strings.TrimPrefix(f.Type, "*") == "time.Time"
+		})
 	})
 	if len(imports) == 0 && !usesTime {
 		fmt.Fprintf(&b, "import %q\n", ormImport)
@@ -38,6 +40,9 @@ func renderNative(pkg string, models []model) ([]byte, error) {
 	}
 	for _, m := range models {
 		n := m.Name
+		if m.TypedColumns && m.Methods["Columns"] {
+			return nil, fmt.Errorf("%s.Columns conflicts with //orm:columns", n)
+		}
 		if !m.Keyless && len(m.KeyParts) == 0 && !m.AssignedID && !m.stringKey(m.Key) && m.keyBase(m.Key) != "int64" && m.keyBase(m.Key) != "" {
 			return nil, fmt.Errorf("%s.%s: generated integer identities require underlying type int64; use int64 for this field", m.Name, m.KeyName())
 		}
@@ -116,6 +121,17 @@ func emitNativeModel(b *bytes.Buffer, m model) {
 		if f.Mapper != "GeneratedField" && !(generated && f.Name == m.KeyName()) {
 			writes = append(writes, f)
 		}
+	}
+	if m.TypedColumns {
+		fmt.Fprintf(b, "\n// orm%sColumns names scalar fields in scan order.\ntype orm%sColumns struct{\n", m.Name, m.Name)
+		for _, f := range fields {
+			fmt.Fprintf(b, "%s orm.Column[%s,%s]\n", f.Name, m.Name, f.Type)
+		}
+		fmt.Fprintf(b, "}\n// Columns returns typed selectors for %s without opening a session.\nfunc (%s) Columns() orm%sColumns {\nreturn orm%sColumns{\n", m.Name, m.Name, m.Name, m.Name)
+		for i, f := range fields {
+			fmt.Fprintf(b, "%s:orm.BindColumn[%s,%s](&ormMapping%s,%d),\n", f.Name, m.Name, f.Type, m.Name, i)
+		}
+		fmt.Fprintln(b, "}\n}")
 	}
 	fmt.Fprintf(b, "var ormMapping%s=orm.Model[%s]{\nName:%q,\n", m.Name, m.Name, m.SQL)
 	emitColumns(b, "Columns", fields)
