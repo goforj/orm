@@ -161,12 +161,12 @@ func TestCookbookReads(t *testing.T) {
 		t.Fatalf("batches failed, error %v", err)
 	}
 
-	// readme:begin nested
+	// readme:begin graph
 	graph, err := monitors.
 		WithNotes().
 		WithChecks(dashboard.Check{}.WithNotes()).
 		ByID(ctx, checkout.ID)
-	// readme:end nested
+	// readme:end graph
 	if err != nil || len(graph.Notes) != 1 || len(graph.Checks) != 3 {
 		t.Fatalf("nested failed, error %v", err)
 	}

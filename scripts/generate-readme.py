@@ -18,10 +18,13 @@ def snippet(source, name):
     return dedent(block.rstrip())
 
 
-def function(path, signature):
-    """Extract a complete formatted Go function including its closing brace."""
+def declaration(path, signature):
+    """Extract a Go declaration ending with a gofmt closing brace."""
     text = (root / path).read_text()
     start = text.index(signature)
+    first = text[start:text.index("\n", start)]
+    if first.endswith("}"):
+        return first
     return text[start:text.index("\n}", start) + 2]
 
 
@@ -44,12 +47,16 @@ render(
     "docs/orm.md.tmpl", "README.md",
     **recipes,
     read=session + snippet(example, "read"),
-    insert=session + snippet(example, "insert"),
-    record=function("dashboard/check.go", "func RecordCheck("),
-    relationships=function("dashboard/monitor.go", "func (Monitor) Relationships("),
+    nested=snippet(example, "nested"),
+    insert=snippet(example, "insert"),
+    model=declaration("dashboard/monitor.go", "type Monitor struct"),
+    change=declaration("dashboard/monitor.go", "type MonitorStatusUpdate "),
+    check_notes=declaration("dashboard/check.go", "func (Check) Relationships("),
+    record=declaration("dashboard/check.go", "func RecordCheck("),
+    relationships=declaration("dashboard/monitor.go", "func (Monitor) Relationships("),
 )
 render(
     "docs/readme.md.tmpl", "gorm/README.md",
     query=snippet((root / "gorm/examples/quickstart/main.go").read_text(), "query"),
-    declarations=function("gorm/examples/dashboard/uptime/monitor.go", "func (Monitor) Relationships("),
+    declarations=declaration("gorm/examples/dashboard/uptime/monitor.go", "func (Monitor) Relationships("),
 )

@@ -36,6 +36,9 @@ func run(ctx context.Context, pool *sql.DB) error {
         );
         CREATE TABLE checks (
             id INTEGER PRIMARY KEY, monitor_id INTEGER NOT NULL, status TEXT NOT NULL
+        );
+        CREATE TABLE notes (
+            id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL, owner_kind TEXT NOT NULL, body TEXT NOT NULL
         );`); err != nil {
 		return err
 	}
@@ -56,10 +59,10 @@ func run(ctx context.Context, pool *sql.DB) error {
 	}
 
 	// readme:begin read
-	monitors, err := dashboard.Monitor{}.Query(db).
+	active := dashboard.Monitor{}.Query(db).
 		Where("enabled = ?", true).
-		OrderByDesc("id").
-		Limit(50).
+		OrderByDesc("id")
+	monitors, err := active.Limit(50).
 		WithChecks().
 		All(ctx)
 	if err != nil {
@@ -73,5 +76,42 @@ func run(ctx context.Context, pool *sql.DB) error {
 		}
 	}
 	// readme:end read
+
+	// Give both owners the same numeric ID so the example exercises the discriminator.
+	if len(monitors) != 1 || len(monitors[0].Checks) != 1 {
+		return fmt.Errorf("expected one monitor with one check")
+	}
+	checkID := monitors[0].Checks[0].ID
+	for _, note := range []dashboard.Note{
+		{OwnerID: monitor.ID, OwnerKind: "monitor", Body: "Production"},
+		{OwnerID: checkID, OwnerKind: "check", Body: "HTTP 200"},
+	} {
+		if err := note.Query(db).Insert(ctx, &note); err != nil {
+			return err
+		}
+	}
+
+	// readme:begin nested
+	page, err := active.Limit(50).
+		WithChecks(dashboard.Check{}.WithNotes()).
+		WithNotes().
+		All(ctx)
+	if err != nil {
+		return err
+	}
+
+	for _, monitor := range page {
+		for _, note := range monitor.Notes {
+			fmt.Println(monitor.Name, note.Body)
+			// Checkout Production
+		}
+		for _, check := range monitor.Checks {
+			for _, note := range check.Notes {
+				fmt.Println(check.Status, note.Body)
+				// up HTTP 200
+			}
+		}
+	}
+	// readme:end nested
 	return nil
 }
