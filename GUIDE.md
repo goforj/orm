@@ -51,7 +51,13 @@ Plain `sync` remembers an existing generated backend. If your build discards gen
 
 Outside a transaction, reuse the pool returned by `gormDB.DB()`. Inside a GORM transaction, [borrow the active transaction](SESSIONS.md#migrate-one-gorm-operation) with `gormbridge.Borrow(tx)`. Opening a new session on the pool would run queries outside the transaction.
 
-### Assigned keys and append-only tables
+If you already have a model, keep its Go field names and JSON tags. Use `db` for a different column name or an imported scanner type. Mark application-only fields with `db:"-"`. Sync rejects this tag on `orm.DeletedAt` to preserve soft deletion. For example, the [existing model fixture](cmd/ormgen/testdata/existing/models.go) maps `Id` to `owner_key` and keeps a `[]*Record` collection. The [round-trip test](cmd/ormgen/testdata/existing/models_test.go) inserts and reloads records through the generated queries.
+
+Sync takes the primary key and its generation strategy from the schema. If your models already use `db` tags for another library, review `ormgen sync -native -diff` before regenerating. The first tag component now controls the scalar column mapping. Tag options cannot establish a key. Native generated integer IDs require an underlying `int64`. Caller-assigned keys also support narrower signed integers.
+
+For a many-to-many relationship, use matching underlying key types on the pivot and both endpoints if you need generated membership edits. Sync can read a narrower signed pivot key into a wider owner key. It omits the edit method when writing back could truncate the key. For a direct child, `InsertRelated` returns `orm.ErrScope` if the supplied owner ID cannot fit the foreign key.
+
+### Assigned keys and tables without primary keys
 
 Sync checks how the database supplies primary keys. Leave a generated ID unset when inserting. For an assigned key, provide the value even when the schema declares a literal default. A composite key can include a `DATE` column represented by `time.Time`. The [round-trip tests](cmd/ormgen/testdata/native_keys_test.go) cover all three cases.
 
@@ -66,7 +72,9 @@ latest, err := entries.Where("source = ?", sourceID).
     OrderByDesc("recorded_at").First(ctx)
 ```
 
-An append-only query has no identity lookup, update, or delete methods. A parent can load these rows with `HasMany`. Supply an explicit order before limiting each collection. If two timestamps match, either row can come first. Add a unique key in the database if the application needs to address one specific entry.
+Use `ProjectWith`, `GroupBy`, or `Pluck` to report on entries without inventing a key. An append-only query has no identity lookup, update, or delete methods. A parent can load these rows with `HasMany`. Supply an explicit order before limiting each collection. If two timestamps match, either row can come first. Add a unique key in the database if the application needs to address one specific entry.
+
+For a table that needs retention cleanup, opt in with `ormgen make:model -table entries -dir internal/logs -keyless` or put `//orm:keyless` above an existing model. Use a matching runtime and generator, then run `ormgen sync`. This mode adds filtered deletion. For example, `entries.Where("source = ?", sourceID).Delete(ctx)` removes every visible match, including duplicates. An unfiltered delete fails. Neither mode allows a key lookup, an update, or an upsert.
 
 ### Relationships
 
@@ -143,6 +151,33 @@ names, err := orm.DistinctValues[string](ctx, alerts.OrderBy("name"), "name")
 
 Use `orm.Value[string](ctx, alerts.OrderBy("id"), "name")` for one result. Both `Value` and `First` return `sql.ErrNoRows` on an empty result. Specify an order when the choice matters. For a recycle bin, `accounts.OnlyDeleted().All(ctx)` keeps the tenant policy. Only a filtered `Restore` can write through that scope.
 
+### Filter and sort mapped values
+
+To find a monitor by name, normalize both sides of the comparison. Keep the search text in a bound argument.
+
+```go
+matches, err := active.Where("LOWER(TRIM(name)) = LOWER(TRIM(?))", input).
+    OrderBy("owner_id NULLS LAST").
+    OrderBy("id").
+    All(ctx)
+```
+
+Use `WhereColumn("id", "<>", "owner_id")` to compare two mapped columns. The expression syntax accepts uppercase `LOWER`, `UPPER`, and `TRIM`, plus `COALESCE(owner_id,id)` for a pair of columns. Use plain column keys with `OrderBy` or `OrderByDesc` for cursor pages and batches.
+
+For a display value, give `SelectAs` a new result field. A bound fallback keeps a null owner out of the displayed ID without changing the stored row.
+
+```go
+type Label struct {
+    DisplayName string
+    DisplayOwner int64
+}
+
+labels, err := orm.ProjectWith[Label](ctx, active,
+    active.SelectAs("TRIM(name)", "DisplayName"),
+    active.SelectAs("COALESCE(owner_id,?)", "DisplayOwner", 0),
+)
+```
+
 ### Count failures on a page
 
 Use `ProjectWith` when you need a summary for each monitor. Define the result in the caller. The following query reads the first 32 enabled monitors and counts their failed checks in one statement.
@@ -165,6 +200,29 @@ A monitor with no failures has a count of zero. The query reads no check models.
 Root fields match mapped columns without regard to case or underscores. For example, `LastStatus` selects `last_status`. Each calculation names an exported destination field. Unknown fields, duplicate destinations and attempts to replace a root column return an error. You can omit calculations to select just the root fields.
 
 Use `Exists("HasFailures")` for a boolean. For `Sum`, `Avg`, `Min` and `Max`, pass the child column and destination field. For example, `failed.Max("id", "LastFailureID")` needs a nullable destination such as `*int64` when a monitor has no failures. Apply ordering and pagination to the root. A calculation accepts filtered relationships and rejects child ordering, limits and nested loads. The [report tests](integration/report_test.go) cover scoped pivots and polymorphic owners.
+
+### Group checks by monitor
+
+To find monitors with repeated failures, filter the checks first. `GroupBy` groups by each exported result field that is not a measure. Here `MonitorID` selects `monitor_id`, and `Total` holds the count. `Having` and the sort methods refer to Go result fields.
+
+```go
+type FailureCount struct {
+    MonitorID int64
+    Total     int64
+}
+
+failed := dashboard.Check{}.Query(db).Where("status = ?", "down")
+rows, err := orm.GroupBy[FailureCount](failed, orm.Count("Total")).
+    Having("Total >= ?", 2).
+    OrderByDesc("Total").
+    OrderBy("MonitorID").
+    Limit(32).
+    All(ctx)
+```
+
+The database returns one row per qualifying monitor in one statement. Include `Status` in the result and drop the status filter to count each status separately. Use `db:"-"` to skip a field that the application fills later.
+
+`CountDistinct`, `Sum`, `Avg`, `Min`, and `Max` take a mapped column and a destination field. For example, `orm.Max("id", "LastID")` returns the highest check ID in each group. Use a pointer for nullable results. If every field is a measure, the report summarizes the entire filtered set. Apply ordering, limits, and offsets after `GroupBy`. See the [grouped report tests](integration/group_test.go).
 
 ### Join or group separate queries
 
@@ -194,6 +252,17 @@ if err != nil {
 for _, pair := range pairs {
     fmt.Println(pair.Left.Name, pair.Right.Status)
 }
+```
+
+Use `LeftJoinAs` to keep monitors without a matching check. Each match produces a pair. For an unmatched monitor, the right side receives SQL NULL in every field. Include a nullable check ID to distinguish a missing check from a check with a null status.
+
+```go
+type OptionalCheck struct {
+    ID     *int64
+    Status *string
+}
+
+pairs, err := orm.LeftJoinAs[Owner, OptionalCheck](ctx, active, "id", checks, "monitor_id")
 ```
 
 Joins and subqueries require the same session. Both inputs receive mandatory predicates. Missing groups have no map entry. An empty scalar aggregate returns a nil pointer. Use `Project` with a typed destination binder for a partial row. The [driver tests](integration/read_test.go) exercise subqueries, windows, counts, pagination and cancellation.
@@ -272,7 +341,18 @@ Use `UpdateOne` for a typed change to one key. Use `UpdateByID` when you only kn
 
 Use `WhereIDs` with a slice of IDs or generated compound keys. Each compound key matches one complete pair. An empty ID list matches no rows. An empty `WhereNotIn` list leaves the query unchanged, so it cannot authorize a bulk update or delete by itself. In an `OR` group, an empty exclusion makes the whole group true. Other filters and the application's visibility policy still apply.
 
-For a set of rows, supply a predicate and call `Update`. It returns the driver count, which can be zero for unchanged values on MySQL.
+Use `Updates` for a filtered set when the caller chooses the columns at runtime. Only the supplied columns change. The following statement disables the selected monitors and clears their owners, including explicit `false` and SQL NULL.
+
+```go
+n, err := monitors.WhereIDs(ids).Updates(ctx, map[string]any{
+    "enabled":  false,
+    "owner_id": nil,
+})
+```
+
+For a counter, pass `orm.Delta(1)` as the value to increment it in the same statement. `Updates` rejects an empty map, missing filters, and changes to identities or protected columns. It returns the driver's affected row count.
+
+For a typed change to a set of rows, supply a predicate and call `Update`. It returns the driver count, which can be zero for unchanged values on MySQL.
 
 ```go
 accounts := catalog.Account{}.Query(db)

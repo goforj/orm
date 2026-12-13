@@ -51,3 +51,65 @@ func BenchmarkFailureReport(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkGroupedReport compares a count per monitor on the same indexed check history.
+func BenchmarkGroupedReport(b *testing.B) {
+	type result struct {
+		MonitorID int64
+		Total     int64
+	}
+	for _, d := range databaseDialects() {
+		for _, api := range []string{"sql", "gorm", "native"} {
+			b.Run(d.Name()+"/"+api, func(b *testing.B) {
+				tx := writeFixture(b, d)
+				db := nativeSession(tx)
+				ctx := b.Context()
+				text := "SELECT monitor_id,COUNT(*) FROM checks WHERE status=? GROUP BY monitor_id HAVING COUNT(*)>=? ORDER BY monitor_id LIMIT 32"
+				if d.Name() == "postgres" {
+					text = "SELECT monitor_id,COUNT(*) FROM checks WHERE status=$1 GROUP BY monitor_id HAVING COUNT(*)>=$2 ORDER BY monitor_id LIMIT 32"
+				}
+				read := func() ([]result, error) {
+					switch api {
+					case "native":
+						q := dashboard.Check{}.Query(db).Where("status = ?", "ok")
+						return orm.GroupBy[result](q, orm.Count("Total")).Having("Total >= ?", 2).OrderBy("MonitorID").Limit(32).All(ctx)
+					case "gorm":
+						var out []result
+						err := tx.WithContext(ctx).Table("checks").Select("monitor_id, COUNT(*) AS total").Where("status = ?", "ok").Group("monitor_id").Having("COUNT(*) >= ?", 2).Order("monitor_id").Limit(32).Find(&out).Error
+						return out, err
+					default:
+						rows, err := tx.Statement.ConnPool.QueryContext(ctx, text, "ok", 2)
+						if err != nil {
+							return nil, err
+						}
+						defer rows.Close()
+						out := make([]result, 0, 32)
+						for rows.Next() {
+							out = append(out, result{})
+							r := &out[len(out)-1]
+							if err := rows.Scan(&r.MonitorID, &r.Total); err != nil {
+								return nil, err
+							}
+						}
+						return out, rows.Err()
+					}
+				}
+				got, err := read()
+				if err != nil || len(got) != 32 {
+					b.Fatal(got, err)
+				}
+				for i, r := range got {
+					if r.MonitorID != int64(i+1) || r.Total != checksPerMonitor {
+						b.Fatal(i, r)
+					}
+				}
+				b.ReportAllocs()
+				for b.Loop() {
+					if _, err := read(); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
+	}
+}

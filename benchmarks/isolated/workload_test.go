@@ -235,3 +235,16 @@ func TestDispatch(t *testing.T) {
 		})
 	}
 }
+
+// TestFilterAllocations catches heap escapes from parsing uncommon expressions on plain queries.
+func TestFilterAllocations(t *testing.T) {
+	build := open(t, dataset(0, 0, 1)).build("filter", "native")
+	allocations := testing.AllocsPerRun(100, func() {
+		if err := build(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if allocations > 8 {
+		t.Fatalf("plain two-filter query allocated %.0f times, want at most 8", allocations)
+	}
+}

@@ -3,7 +3,6 @@ package orm
 import (
 	"context"
 	"errors"
-	"fmt"
 	"reflect"
 	"slices"
 	"strconv"
@@ -23,33 +22,7 @@ func (q Query[T]) Where(expr string, args ...any) Query[T] {
 		return q
 	}
 	if strings.Contains(expr, " OR ") {
-		var groups [][]predicate
-		for piece := range strings.SplitSeq(expr, " OR ") {
-			n := strings.Count(piece, "?")
-			if n > len(args) {
-				q.err = errors.New("missing predicate arguments")
-				return q
-			}
-			item := q.model.Query(q.db).Where(piece, args[:n]...)
-			if item.err != nil {
-				q.err = item.err
-				return q
-			}
-			groups = append(groups, item.filters)
-			args = args[n:]
-		}
-		if len(args) != 0 {
-			q.err = errors.New("extra predicate arguments")
-			return q
-		}
-		// An empty exclusion matches everything. Validate all branches first,
-		// then drop the entire disjunction so it cannot authorize a write.
-		for _, group := range groups {
-			if len(group) == 0 {
-				return q
-			}
-		}
-		return q.add(disjunction(groups))
+		return q.whereDisjunction(expr, args)
 	}
 	col, op, _ := strings.Cut(expr, " ")
 	valid := false
@@ -64,14 +37,16 @@ func (q Query[T]) Where(expr string, args ...any) Query[T] {
 		if len(args) == 1 {
 			v := reflect.ValueOf(args[0])
 			if v.IsValid() && (v.Kind() == reflect.Slice || v.Kind() == reflect.Array) && v.Type().Elem().Kind() != reflect.Uint8 {
-				return q.set(col, args[0], op == "NOT IN ?")
+				if slices.Contains(q.model.Columns, col) {
+					return q.set(col, args[0], op == "NOT IN ?")
+				}
+				return q.expressionWhere(expr, args)
 			}
 		}
 		valid = len(args) > 0
 	}
 	if !valid || !slices.Contains(q.model.Columns, col) {
-		q.err = fmt.Errorf("unsupported predicate %q", expr)
-		return q
+		return q.expressionWhere(expr, args)
 	}
 	return q.add(predicate{column: col, op: op, args: cloneArgs(args)})
 }
@@ -356,4 +331,35 @@ func (b Bound[T, K, Q]) WhereAny(branches ...querySource[T]) Q {
 		groups = append(groups, part.filters)
 	}
 	return b.next(q.add(disjunction(groups)))
+}
+
+// whereDisjunction validates all alternatives before adding a grouped predicate.
+func (q Query[T]) whereDisjunction(expr string, args []any) Query[T] {
+	var groups [][]predicate
+	for piece := range strings.SplitSeq(expr, " OR ") {
+		n := strings.Count(piece, "?")
+		if n > len(args) {
+			q.err = errors.New("missing predicate arguments")
+			return q
+		}
+		item := q.model.Query(q.db).Where(piece, args[:n]...)
+		if item.err != nil {
+			q.err = item.err
+			return q
+		}
+		groups = append(groups, item.filters)
+		args = args[n:]
+	}
+	if len(args) != 0 {
+		q.err = errors.New("extra predicate arguments")
+		return q
+	}
+	// An empty exclusion matches everything. Validate all branches first,
+	// then drop the entire disjunction so it cannot authorize a write.
+	for _, group := range groups {
+		if len(group) == 0 {
+			return q
+		}
+	}
+	return q.add(disjunction(groups))
 }

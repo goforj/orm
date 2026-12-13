@@ -60,39 +60,6 @@ func (q Query[T]) OrderByDesc(col string) Query[T] { return q.sort(col, true) }
 // OrderBy appends an ascending mapped column.
 func (q Query[T]) OrderBy(col string) Query[T] { return q.sort(col, false) }
 
-// sort quotes a mapped sort key before keeping it in the immutable order clause.
-func (q Query[T]) sort(col string, desc bool) Query[T] {
-	if q.model == nil || !slices.Contains(q.model.Columns, col) || !validIdentifier(col) {
-		q.err = errors.New("unknown sort key")
-		return q
-	}
-	if q.order != "" {
-		q.order += ","
-	}
-	q.order += col
-	if desc {
-		q.order += " DESC"
-	}
-	return q
-}
-
-// writeOrder quotes previously validated sort keys after selecting the session dialect.
-func (q Query[T]) writeOrder(b *strings.Builder, d DB) {
-	order := q.order
-	for order != "" {
-		item, rest, _ := strings.Cut(order, ",")
-		name, _, desc := strings.Cut(item, " ")
-		_ = d.writeIdentifier(b, name)
-		if desc {
-			b.WriteString(" DESC")
-		}
-		if rest != "" {
-			b.WriteByte(',')
-		}
-		order = rest
-	}
-}
-
 // ForUpdate requires a writer transaction so locks survive the read.
 func (q Query[T]) ForUpdate() Query[T] {
 	if q.db.tx == nil || q.db.cfg.Dialect == SQLite {
@@ -225,20 +192,7 @@ func (q Query[T]) selectFields(ctx context.Context, d DB, projection string, agg
 			b.WriteString(" ORDER BY ")
 			q.writeOrder(&b, d)
 		}
-		if q.limit >= 0 {
-			b.WriteString(" LIMIT " + strconv.Itoa(q.limit))
-		}
-		if q.offset > 0 {
-			if q.limit < 0 {
-				switch d.cfg.Dialect {
-				case SQLite:
-					b.WriteString(" LIMIT -1")
-				case MySQL:
-					b.WriteString(" LIMIT 18446744073709551615")
-				}
-			}
-			b.WriteString(" OFFSET " + strconv.Itoa(q.offset))
-		}
+		q.writePage(&b, d)
 		if q.lock {
 			if d.tx == nil || d.cfg.Dialect == SQLite {
 				return "", nil, errors.New("locking requires a server transaction")
@@ -255,14 +209,38 @@ func (q Query[T]) selectFields(ctx context.Context, d DB, projection string, agg
 	return b.String(), args, nil
 }
 
+// writePage shares dialect-specific unlimited offsets between model reads and grouped reports.
+func (q *Query[T]) writePage(b *strings.Builder, d DB) {
+	if q.limit >= 0 {
+		b.WriteString(" LIMIT " + strconv.Itoa(q.limit))
+	}
+	if q.offset > 0 {
+		if q.limit < 0 {
+			switch d.cfg.Dialect {
+			case SQLite:
+				b.WriteString(" LIMIT -1")
+			case MySQL:
+				b.WriteString(" LIMIT 18446744073709551615")
+			}
+		}
+		b.WriteString(" OFFSET " + strconv.Itoa(q.offset))
+	}
+}
+
+// readSource also admits keyless queries without exposing them as writable subquery roots.
+type readSource[T any] interface{ readQuery() Query[T] }
+
+// readQuery lets generated queries participate in read-only projections.
+func (q Query[T]) readQuery() Query[T] { return q }
+
 type querySource[T any] interface{ queryHandle() Query[T] }
 
 // queryHandle lets model wrappers participate in projections without unwrapping.
 func (q Query[T]) queryHandle() Query[T] { return q }
 
 // Project scans a narrow list before releasing the cursor to nested queries.
-func Project[R, T any](ctx context.Context, source querySource[T], cols []string, bind func(*R, []any)) ([]R, error) {
-	q := source.queryHandle()
+func Project[R, T any](ctx context.Context, source readSource[T], cols []string, bind func(*R, []any)) ([]R, error) {
+	q := source.readQuery()
 	if len(cols) == 0 {
 		return nil, errors.New("empty projection")
 	}
@@ -419,7 +397,7 @@ func (q Query[T]) scalar(ctx context.Context, exists bool) (int64, error) {
 }
 
 // Pluck binds a single projected column using the driver's normal conversions.
-func Pluck[R, T any](ctx context.Context, q querySource[T], column string) ([]R, error) {
+func Pluck[R, T any](ctx context.Context, q readSource[T], column string) ([]R, error) {
 	return Project(ctx, q, []string{column}, func(v *R, dest []any) { dest[0] = v })
 }
 

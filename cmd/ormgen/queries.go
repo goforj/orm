@@ -11,8 +11,11 @@ import (
 // queryLink records both sides of an inferred foreign key for a model's eager-load method.
 type queryLink struct {
 	Pivot, PivotSQL, TargetSQL, TargetKeySQL                                      string
+	ForeignField                                                                  field
 	From, To                                                                      field
 	Parent, Child, Collection, InverseField, Foreign, Column, ParentKey, ChildKey string
+	ReadOnlyPivot                                                                 bool
+	ParentField, ChildField                                                       string
 	KindField, KindColumn, KindValue                                              string
 	Unique, Nullable, Inverse                                                     bool
 }
@@ -51,7 +54,8 @@ package {{.Package}}
 
 import (
  {{if .UsesTime}}"time"{{end}}
-	"goforj.dev/orm/gorm"
+	{{range .Imports}}{{.}}
+{{end}}"goforj.dev/orm/gorm"
 	"gorm.io/gorm"
 )
 
@@ -66,8 +70,8 @@ type {{.Name}}Query struct {orm.Query[{{.Name}},{{.Key}},{{.Name}}Query]}
 // ormMapping{{.Name}} shares scalar mappings across queries on this model.
 var ormMapping{{.Name}} = orm.PrepareQuery[{{.Name}}Query](func(db *gorm.DB) orm.Table[{{.Name}},{{.Key}}] {
 	{{if .KeyParts}}t := orm.CompositeModel(db,{{printf "%q" .SQL}},func(m *{{.Name}}) {{.Key}} { return {{.Key}}{ {{range .KeyParts}}{{.Name}}: m.{{.Name}},{{end}} } },func(k {{.Key}}) []any {return []any{ {{range .KeyParts}}k.{{.Name}},{{end}} } },{{range .KeyParts}}{{printf "%q" .SQL}},{{end}})
-	{{else}}t := orm.Model(db, {{printf "%q" .SQL}},{{printf "%q" .KeySQL}},func(m *{{.Name}})*{{.Key}}{return &m.ID}){{end}}
-	{{range .Fields}}{{if and (eq .Kind "scalar") (or $m.KeyParts (ne .Name "ID"))}}orm.{{or .Mapper "Field"}}(t,{{printf "%q" .SQL}},func(m *{{$m.Name}})*{{.Type}}{return &m.{{.Name}}})
+	{{else}}t := orm.Model(db, {{printf "%q" .SQL}},{{printf "%q" .KeySQL}},func(m *{{.Name}})*{{.Key}}{return &m.{{.KeyName}}}){{end}}
+	{{range .Fields}}{{if and (eq .Kind "scalar") (or $m.KeyParts (ne .Name $m.KeyName))}}orm.{{or .Mapper "Field"}}(t,{{printf "%q" .SQL}},func(m *{{$m.Name}})*{{.Type}}{return &m.{{.Name}}})
 	{{end}}{{end}}{{range .Updates}}orm.MapUpdateInto(t,{{.Writer}})
  {{end}}return t
 })
@@ -94,7 +98,7 @@ func ({{$m.Name}}) With{{$name}}(children ...orm.Load[{{$target}},{{$key}}]) orm
 	{{if .Pivot}}return orm.ThroughPath("{{$name}}",{{$target}}.Query,{{.Pivot}}.Query,{{printf "%q" .From.SQL}},{{printf "%q" .To.SQL}},func(j *{{.Pivot}})*{{.ParentKey}}{return &j.{{.From.Name}}},func(j *{{.Pivot}})*{{.ChildKey}}{return &j.{{.To.Name}}},
  {{else}}return orm.{{if .Inverse}}InversePath[{{.Child}},{{.ChildKey}}]{{else if .KindField}}MorphManyPath{{else if .Unique}}OnePath{{else}}ManyPath{{end}}("{{$name}}",{{printf "%q" .Column}},{{if or .Inverse .KindField}}{{printf "%q" .KindColumn}},{{printf "%q" .KindValue}},{{end}}{{$target}}.Query,
 	func(c *{{.Child}})*{{.ParentKey}} {return {{.KeyExpr}}},{{end}}
-	func(m *{{$m.Name}},v {{if or .Inverse .Unique}}*{{else}}[]{{end}}{{$target}}){m.{{$name}}=v},children...)
+	func(m *{{$m.Name}},v {{if or .Inverse .Unique}}*{{else}}[]{{end}}{{$target}}){ {{if or .Inverse .Unique}}m.{{$name}}=v{{else}}{{$m.AssignCollection $name "m"}}{{end}} },children...)
 }
 // With{{$name}} loads {{$name}} for the selected {{$m.Name}} records.
 func(q {{$m.Name}}Query) With{{$name}}(children ...orm.Load[{{$target}},{{$key}}]) {{$m.Name}}Query {
@@ -103,7 +107,7 @@ func(q {{$m.Name}}Query) With{{$name}}(children ...orm.Load[{{$target}},{{$key}}
 {{if .Pivot}}
 // Edit{{$name}} changes this {{$m.Name}}'s membership on the supplied connection or transaction.
 func (m {{$m.Name}}) Edit{{$name}}(db *gorm.DB) orm.Pivot[{{$m.Key}},{{$key}}] {
- return orm.JoinMembership[{{$m.Key}},{{$key}}](db,m.ID,{{printf "%q" $m.SQL}},{{printf "%q" $m.KeySQL}},{{printf "%q" .TargetSQL}},{{printf "%q" .TargetKeySQL}},{{printf "%q" .PivotSQL}},{{printf "%q" .From.SQL}},{{printf "%q" .To.SQL}})
+ return orm.JoinMembership[{{$m.Key}},{{$key}}](db,m.{{$m.KeyName}},{{printf "%q" $m.SQL}},{{printf "%q" $m.KeySQL}},{{printf "%q" .TargetSQL}},{{printf "%q" .TargetKeySQL}},{{printf "%q" .PivotSQL}},{{printf "%q" .From.SQL}},{{printf "%q" .To.SQL}})
 }
 {{end}}{{end}}{{end}}`
 
@@ -132,7 +136,7 @@ func validateQueryModels(models []model) error {
 			}
 		}
 		for _, link := range m.QueryLinks {
-			if link.Pivot != "" {
+			if link.Pivot != "" && !link.ReadOnlyPivot {
 				name := "Edit" + link.Field()
 				if _, exists := m.fieldNamed(name); exists || m.Methods[name] {
 					return fmt.Errorf("%s.%s conflicts with a generated pivot method", m.Name, name)

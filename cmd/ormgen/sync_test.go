@@ -702,5 +702,5 @@ func syncMappings(db *gorm.DB, root string, queries bool) error {
 
 // scaffold writes a model once. TableName lets later runs discover it after a move.
 func scaffold(db *catalog, dir, table, name string) error {
-	return scaffoldModel(db, dir, table, name, false)
+	return scaffoldModel(db, dir, table, name, "")
 }

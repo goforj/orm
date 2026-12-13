@@ -182,7 +182,7 @@ func matchCount[P, C any](q Query[P], local string, c Query[C], column string, m
 	return q.add(test)
 }
 
-// Joined contains the two complete model projections for a matching pair.
+// Joined contains the left and right projections returned by a join.
 type Joined[L, R any] struct {
 	Left  L
 	Right R
@@ -197,7 +197,7 @@ func Join[L, R any](ctx context.Context, left querySource[L], local string, righ
 	if r.err != nil {
 		return nil, r.err
 	}
-	return joinRows(ctx, l, local, r, foreign, projection[L]{l.model.Columns, l.model.Bind}, projection[R]{r.model.Columns, r.model.Bind})
+	return joinRows(ctx, l, local, r, foreign, projection[L]{l.model.Columns, l.model.Bind}, projection[R]{r.model.Columns, r.model.Bind}, false)
 }
 
 // JoinAs selects two report structs using the same column rules as ProjectWith.
@@ -212,7 +212,7 @@ func JoinAs[A, B, L, R any](ctx context.Context, left querySource[L], local stri
 	if err != nil {
 		return nil, err
 	}
-	return joinRows(ctx, l, local, r, foreign, a, b)
+	return joinRows(ctx, l, local, r, foreign, a, b, false)
 }
 
 // joinColumns qualifies each field so the join keys remain private to the derived tables.
@@ -235,7 +235,7 @@ func (d DB) joinColumns(b *strings.Builder, alias string, columns []string, key 
 }
 
 // joinRows keeps each side's mandatory predicates inside its own derived table.
-func joinRows[A, B, L, R any](ctx context.Context, l Query[L], local string, r Query[R], foreign string, left projection[A], right projection[B]) ([]Joined[A, B], error) {
+func joinRows[A, B, L, R any](ctx context.Context, l Query[L], local string, r Query[R], foreign string, left projection[A], right projection[B], outer bool) ([]Joined[A, B], error) {
 	if l.db != r.db || !slices.Contains(l.model.Columns, local) || !slices.Contains(r.model.Columns, foreign) {
 		return nil, errors.New("invalid join")
 	}
@@ -255,7 +255,11 @@ func joinRows[A, B, L, R any](ctx context.Context, l Query[L], local string, r Q
 		if err != nil {
 			return err
 		}
-		b.WriteString(") AS a JOIN (")
+		b.WriteString(") AS a ")
+		if outer {
+			b.WriteString("LEFT ")
+		}
+		b.WriteString("JOIN (")
 		args, err = derived(ctx, d, &b, r, right.columns, foreign, args)
 		if err != nil {
 			return err

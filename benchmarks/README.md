@@ -78,6 +78,16 @@ To include PostgreSQL in a temporary Docker container, use the repository's test
 ./scripts/test-postgres -run '^$' -bench BenchmarkDatabase -benchmem -benchtime=160x -count=9 -cpu=1 ./benchmarks
 ```
 
+### Grouped reports
+
+Run the same report with raw SQL, GORM, and the native ORM. Each query counts matching checks per monitor, filters the groups with `HAVING`, and returns the first 32 monitors in ID order. The benchmark verifies every count before timing the query and scan.
+
+```sh
+go -C benchmarks test -run '^$' -bench '^BenchmarkGroupedReport$' -benchmem -count=6 -cpu=4 .
+```
+
+The [benchmark](report_test.go) uses the same indexed fixture for all three clients. The reported time includes SQLite execution. Use `make bench-compare` to isolate changes to client overhead on the existing read, graph, and write paths.
+
 ## Atomic ingestion and sparse edits
 
 Run both write comparisons on the same indexed fixtures. Each operation starts inside an existing transaction. The timer includes SQL construction and savepoints. It excludes input generation and fixture reset.

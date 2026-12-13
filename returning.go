@@ -147,21 +147,56 @@ func (m *Model[T]) assignRequired(row *T, required []Constraint) error {
 			return errors.New("invalid relationship binding")
 		}
 		field := slot.Elem()
-		value := reflect.ValueOf(r.Value)
-		if field.Kind() == reflect.Pointer && value.IsValid() && value.Type() == field.Type().Elem() {
-			ptr := reflect.New(value.Type())
-			ptr.Elem().Set(value)
-			value = ptr
-		}
-		if !value.IsValid() || !value.Type().AssignableTo(field.Type()) || !field.IsZero() && !reflect.DeepEqual(field.Interface(), value.Interface()) {
+		bound, err := driver.DefaultParameterConverter.ConvertValue(r.Value)
+		if err != nil || nullValue(bound) {
 			return ErrScope
 		}
-		bound, err := driver.DefaultParameterConverter.ConvertValue(value.Interface())
-		if err != nil || nullValue(bound) {
+		value, err := requiredValue(field.Type(), reflect.ValueOf(r.Value), bound)
+		if err != nil || !field.IsZero() && !reflect.DeepEqual(field.Interface(), value.Interface()) {
 			return ErrScope
 		}
 		required[i].Value = bound
 		field.Set(value)
 	}
 	return nil
+}
+
+// requiredValue converts a parent identity only when the child can store it losslessly.
+// The original driver value remains the constraint checked after BeforeCreate.
+func requiredValue(target reflect.Type, value reflect.Value, bound driver.Value) (reflect.Value, error) {
+	if value.Type().AssignableTo(target) {
+		return value, nil
+	}
+	if target.Kind() == reflect.Pointer {
+		if value.Kind() == reflect.Pointer || target.Elem().Kind() == reflect.Pointer {
+			return reflect.Value{}, ErrScope
+		}
+		item, err := requiredValue(target.Elem(), value, bound)
+		if err != nil {
+			return reflect.Value{}, err
+		}
+		ptr := reflect.New(target.Elem())
+		ptr.Elem().Set(item)
+		return ptr, nil
+	}
+	dst := reflect.New(target)
+	if scanner, ok := dst.Interface().(sql.Scanner); ok {
+		if err := scanner.Scan(bound); err != nil {
+			return reflect.Value{}, ErrScope
+		}
+		actual, err := driver.DefaultParameterConverter.ConvertValue(dst.Elem().Interface())
+		if err != nil || !reflect.DeepEqual(actual, bound) {
+			return reflect.Value{}, ErrScope
+		}
+		return dst.Elem(), nil
+	}
+	if text, ok := bound.(string); ok && target.Kind() == reflect.String {
+		dst.Elem().SetString(text)
+		return dst.Elem(), nil
+	}
+	if n, ok := bound.(int64); ok && target.Kind() >= reflect.Int && target.Kind() <= reflect.Int64 && !target.OverflowInt(n) {
+		dst.Elem().SetInt(n)
+		return dst.Elem(), nil
+	}
+	return reflect.Value{}, ErrScope
 }

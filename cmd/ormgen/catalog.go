@@ -18,6 +18,7 @@ type foreignKey struct {
 	Required                         bool
 	UniqueKey                        bool
 	kindField, kindColumn, kindValue string
+	inverseDeclared                  bool
 	collection, inverse              string // Explicit navigation names supplied by the model.
 }
 
@@ -159,6 +160,7 @@ type declaredLink struct {
 	name, key, inverse   string // An empty name requests only the child-to-parent path.
 	kindField, kindValue string
 	one                  bool
+	inverseDeclared      bool
 }
 
 // declaredKeys merges model-declared relationships with the catalog by their child column.
@@ -226,14 +228,20 @@ func declaredKeys(db *catalog, child *model, declarations []declaredLink, rows [
 			if fk.Column != column {
 				continue
 			}
-			if matched || fk.Target != parent.SQL || (decl.name != "" && fk.UniqueKey != decl.one) || fk.inverse != "" {
+			if matched || fk.Target != parent.SQL || (decl.name != "" && fk.UniqueKey != decl.one) || (fk.inverseDeclared && decl.inverseDeclared) || (fk.collection != "" && decl.name != "") {
 				return nil, fmt.Errorf("%s.%s conflicts with the relationship on %s.%s", owner, role, child.SQL, column)
 			}
-			fk.collection, fk.inverse = decl.name, decl.inverse
+			if decl.name != "" {
+				fk.collection = decl.name
+			}
+			if !fk.inverseDeclared || decl.inverseDeclared {
+				fk.inverse = decl.inverse
+			}
+			fk.inverseDeclared = fk.inverseDeclared || decl.inverseDeclared
 			matched = true
 		}
 		if !matched {
-			rows = append(rows, foreignKey{Column: column, Target: parent.SQL, TargetColumn: parent.KeySQL, Required: !strings.HasPrefix(scalar, "*"), collection: decl.name, inverse: decl.inverse, UniqueKey: decl.one})
+			rows = append(rows, foreignKey{Column: column, Target: parent.SQL, TargetColumn: parent.KeySQL, Required: !strings.HasPrefix(scalar, "*"), collection: decl.name, inverse: decl.inverse, inverseDeclared: decl.inverseDeclared, UniqueKey: decl.one})
 		}
 	}
 	return rows, nil
@@ -257,7 +265,7 @@ func inferRelationships(db *catalog, models []model, known map[string]string, de
 			return fmt.Errorf("%s: %s and %s must both be mapped models in this package", d.pos, d.parent, d.child)
 		}
 		pivot := byName[d.pivot]
-		if parent.AppendOnly || (d.pivot != "" && byName[d.child].AppendOnly) || (pivot != nil && pivot.AppendOnly) {
+		if parent.Keyless || (d.pivot != "" && byName[d.child].Keyless) || (pivot != nil && pivot.Keyless) {
 			return fmt.Errorf("%s: append-only rows cannot identify a relationship owner or pivot", d.pos)
 		}
 		if len(parent.KeyParts) > 0 || (d.pivot != "" && len(byName[d.child].KeyParts) > 0) {
@@ -266,7 +274,7 @@ func inferRelationships(db *catalog, models []model, known map[string]string, de
 		if d.pivot != "" {
 			continue
 		}
-		link := declaredLink{parent: parent, name: d.name, key: d.key, inverse: d.inverseName(), one: d.one, kindField: d.kindField, kindValue: d.kindValue}
+		link := declaredLink{parent: parent, name: d.name, key: d.key, inverse: d.inverseName(), one: d.one, inverseDeclared: d.belongsTo, kindField: d.kindField, kindValue: d.kindValue}
 		if d.belongsTo {
 			link.name, link.inverse = "", d.name
 		}
@@ -283,7 +291,7 @@ func inferRelationships(db *catalog, models []model, known map[string]string, de
 			width[fk.ConstraintID]++
 		}
 		for _, fk := range rows {
-			if parent := tables[fk.Target]; parent != nil && (parent.AppendOnly || len(parent.KeyParts) > 0 || width[fk.ConstraintID] != 1 || (fk.TargetColumn != "" && fk.TargetColumn != parent.KeySQL)) {
+			if parent := tables[fk.Target]; parent != nil && (parent.Keyless || len(parent.KeyParts) > 0 || width[fk.ConstraintID] != 1 || (fk.TargetColumn != "" && fk.TargetColumn != parent.KeySQL)) {
 				return fmt.Errorf("%s.%s: only single-column foreign keys to the model primary key are supported", child.SQL, fk.Column)
 			}
 		}
@@ -323,7 +331,7 @@ func inferRelationships(db *catalog, models []model, known map[string]string, de
 			if _, declared := child.ExplicitKeys[key.Name]; declared {
 				continue
 			}
-			if key.Type != keyType {
+			if key.Type != keyType && !(child.Native && compatibleReference(child, key, parent, fk.Required)) {
 				return fmt.Errorf("%s.%s has Go type %s, expected %s", child.Name, key.Name, key.Type, keyType)
 			}
 			out := inflection.Plural(child.Name)
@@ -336,7 +344,7 @@ func inferRelationships(db *catalog, models []model, known map[string]string, de
 			if fk.inverse != "" {
 				out, inverse = fk.collection, fk.inverse
 			}
-			link := queryLink{Parent: parent.Name, Child: child.Name, Collection: out, InverseField: inverse, KindField: fk.kindField, KindColumn: fk.kindColumn, KindValue: fk.kindValue, Foreign: key.Name, Column: key.SQL, ParentKey: parent.Key, ChildKey: child.Key, Unique: fk.UniqueKey, Nullable: !fk.Required}
+			link := queryLink{Parent: parent.Name, Child: child.Name, Collection: out, InverseField: inverse, KindField: fk.kindField, KindColumn: fk.kindColumn, KindValue: fk.kindValue, Foreign: key.Name, Column: key.SQL, ParentKey: parent.Key, ChildKey: child.Key, ParentField: parent.KeyName(), ChildField: child.KeyName(), Unique: fk.UniqueKey, Nullable: !fk.Required, ForeignField: key}
 			if out != "" {
 				if err := ownedField(parent, field{Name: out, Type: child.Name, Kind: kind}); err != nil {
 					return err
@@ -348,7 +356,7 @@ func inferRelationships(db *catalog, models []model, known map[string]string, de
 				}
 				var line string
 				if fk.UniqueKey {
-					line = fmt.Sprintf("orm.HasOne(%s%s, %sID, %s, %s%s)", p, out, p, fkExpr, c, inverse)
+					line = fmt.Sprintf("orm.HasOne(%s%s, %s%s, %s, %s%s)", p, out, p, parent.KeyName(), fkExpr, c, inverse)
 				} else {
 					line = fmt.Sprintf("orm.HasMany(%s%s, %s, %s%s)", p, out, fkExpr, c, inverse)
 				}
@@ -380,11 +388,11 @@ func addJoinPath(d modelDeclaration, byName map[string]*model, constraints []for
 		return fmt.Errorf("%s: unmapped join model %s", d.pos, d.pivot)
 	}
 	from, ok := pivot.fieldNamed(d.sourceKey)
-	if !ok || from.Kind != "scalar" || from.Type != parent.Key {
+	if !ok || from.Kind != "scalar" || (from.Type != parent.Key && !(parent.Native && compatibleReference(pivot, from, parent, true))) {
 		return fmt.Errorf("%s: %s.%s must be a mapped %s key", d.pos, d.pivot, d.sourceKey, parent.Key)
 	}
 	to, ok := pivot.fieldNamed(d.targetKey)
-	if !ok || to.Kind != "scalar" || to.Type != child.Key {
+	if !ok || to.Kind != "scalar" || (to.Type != child.Key && !(parent.Native && compatibleReference(pivot, to, child, true))) {
 		return fmt.Errorf("%s: %s.%s must be a mapped %s key", d.pos, d.pivot, d.targetKey, child.Key)
 	}
 	for _, fk := range constraints {
@@ -403,7 +411,7 @@ func addJoinPath(d modelDeclaration, byName map[string]*model, constraints []for
 	if err := ownedField(parent, field{Name: d.name, Type: child.Name, Kind: "many"}); err != nil {
 		return err
 	}
-	parent.QueryLinks = append(parent.QueryLinks, queryLink{Parent: parent.Name, Child: child.Name, Collection: d.name, ParentKey: parent.Key, ChildKey: child.Key, Pivot: pivot.Name, PivotSQL: pivot.SQL, TargetSQL: child.SQL, TargetKeySQL: child.KeySQL, From: from, To: to})
+	parent.QueryLinks = append(parent.QueryLinks, queryLink{Parent: parent.Name, Child: child.Name, Collection: d.name, ParentKey: parent.Key, ChildKey: child.Key, ParentField: parent.KeyName(), ChildField: child.KeyName(), ReadOnlyPivot: pivot.keyBase(from.Type) != parent.keyBase(parent.Key) || pivot.keyBase(to.Type) != child.keyBase(child.Key), Pivot: pivot.Name, PivotSQL: pivot.SQL, TargetSQL: child.SQL, TargetKeySQL: child.KeySQL, From: from, To: to})
 	return nil
 }
 
@@ -432,6 +440,9 @@ func ownedField(m *model, f field) error {
 	}
 	for _, ex := range m.Fields {
 		if ex.Name == f.Name {
+			if f.Kind != "scalar" && ex.Kind == f.Kind && ex.Type == f.Type && !slices.ContainsFunc(m.QueryLinks, func(l queryLink) bool { return l.Field() == f.Name }) {
+				return nil
+			}
 			return fmt.Errorf("ambiguous %s.%s: declare the relationship and its inverse explicitly", m.Name, f.Name)
 		}
 	}

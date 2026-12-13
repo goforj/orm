@@ -88,3 +88,83 @@ func TestAppendOnly(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+// TestAppendReports keeps duplicate rows visible in reports without exposing a writable root.
+func TestAppendReports(t *testing.T) {
+	ctx := t.Context()
+	pool := poolFor(t, orm.SQLite)
+	if _, err := pool.Exec("CREATE TABLE events(source TEXT, message TEXT); INSERT INTO events VALUES('a','first'),('a','first'),('b','other')"); err != nil {
+		t.Fatal(err)
+	}
+	type entry struct{ Source, Message string }
+	m := orm.Model[entry]{Name: "events", Columns: []string{"source", "message"}}
+	q := orm.AppendOnly(orm.Open(pool, orm.Config{Dialect: orm.SQLite}), &m).Where("source = ?", "a")
+	type summary struct {
+		Source string
+		Total  int64
+	}
+	groups, err := orm.GroupBy[summary](q, orm.Count("Total")).All(ctx)
+	if err != nil || !reflect.DeepEqual(groups, []summary{{"a", 2}}) {
+		t.Fatal(groups, err)
+	}
+	if rows, err := orm.ProjectWith[entry](ctx, q); err != nil || !reflect.DeepEqual(rows, []entry{{"a", "first"}, {"a", "first"}}) {
+		t.Fatal(rows, err)
+	}
+	if v, err := orm.DistinctValues[string](ctx, q, "message"); err != nil || !reflect.DeepEqual(v, []string{"first"}) {
+		t.Fatal(v, err)
+	}
+	if v, err := orm.Value[string](ctx, q, "source"); err != nil || v != "a" {
+		t.Fatal(v, err)
+	}
+	if v, err := orm.Aggregate[string](ctx, q, "MAX", "message"); err != nil || v == nil || *v != "first" {
+		t.Fatal(v, err)
+	}
+	if ok, err := q.Exists(ctx); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+}
+
+// TestKeylessCleanup requires caller filters and tenant visibility even for duplicate rows.
+func TestKeylessCleanup(t *testing.T) {
+	for _, dialect := range []orm.Dialect{orm.SQLite, orm.Postgres, orm.MySQL} {
+		t.Run(string(dialect), func(t *testing.T) {
+			pool := poolFor(t, dialect)
+			ctx := t.Context()
+			for _, stmt := range []string{"CREATE TEMPORARY TABLE snapshots(tenant_id BIGINT, device_id BIGINT)", "INSERT INTO snapshots VALUES(1,7),(1,7),(2,7),(1,8),(1,NULL)"} {
+				if _, err := pool.Exec(stmt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m := orm.Model[logEntry]{Name: "snapshots", Columns: []string{"tenant_id", "device_id"}}
+			db := orm.Open(pool, orm.Config{Dialect: dialect, Policy: func(context.Context, orm.Route) ([]orm.Constraint, error) {
+				return []orm.Constraint{{Column: "tenant_id", Value: 1}}, nil
+			}})
+			q := orm.Keyless(db, &m)
+			for _, bad := range []orm.KeylessQuery[logEntry]{{}, q, q.Where("bad = ?", 7), q.Where("device_id NOT IN ?", []int{})} {
+				if _, err := bad.Delete(ctx); err == nil {
+					t.Fatal("accepted unsafe cleanup")
+				}
+			}
+			rollback := errors.New("rollback")
+			if err := db.Transaction(ctx, func(tx orm.DB) error {
+				n, err := orm.Keyless(tx, &m).Where("device_id = ?", 7).Delete(ctx)
+				if err != nil || n != 2 {
+					t.Fatal(n, err)
+				}
+				return rollback
+			}); !errors.Is(err, rollback) {
+				t.Fatal(err)
+			}
+			if n, err := q.Where("device_id = ?", 7).Where("device_id IS NOT NULL").Delete(ctx); err != nil || n != 2 {
+				t.Fatal(n, err)
+			}
+			if n, err := q.Count(ctx); err != nil || n != 2 {
+				t.Fatal(n, err)
+			}
+			var hidden int
+			if err := pool.QueryRow("SELECT COUNT(*) FROM snapshots WHERE tenant_id=2").Scan(&hidden); err != nil || hidden != 1 {
+				t.Fatal(hidden, err)
+			}
+		})
+	}
+}

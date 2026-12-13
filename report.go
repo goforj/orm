@@ -137,8 +137,8 @@ func correlated[T any](ctx context.Context, d DB, q Query[T], expr, remote, cond
 
 // ProjectWith selects only the named scalar fields and related calculations in one statement.
 // Root fields match mapped columns ignoring case and underscores. Calculations name Go fields.
-func ProjectWith[R, T any](ctx context.Context, source querySource[T], calculations ...Calculation[T]) ([]R, error) {
-	q := source.queryHandle()
+func ProjectWith[R, T any](ctx context.Context, source readSource[T], calculations ...Calculation[T]) ([]R, error) {
+	q := source.readQuery()
 	fields, err := reportFields[R](q, calculations)
 	if err != nil {
 		return nil, err
@@ -177,15 +177,9 @@ func reportFields[R, T any](q Query[T], calculations []Calculation[T]) (projecti
 		if !f.IsExported() {
 			continue
 		}
-		name := strings.ReplaceAll(f.Name, "_", "")
-		var column string
-		for _, col := range q.model.Columns {
-			if reportColumn(name, col) {
-				if column != "" {
-					return empty, fmt.Errorf("ambiguous report field %q", f.Name)
-				}
-				column = col
-			}
+		column, err := mappedReportColumn(f.Name, q.model.Columns)
+		if err != nil {
+			return empty, err
 		}
 		if slices.Contains(targets, i) {
 			if column != "" {
@@ -214,14 +208,46 @@ func reportFields[R, T any](q Query[T], calculations []Calculation[T]) (projecti
 // reportColumn compares a field stripped of underscores to a mapped column without
 // allocating a normalized copy of every column in a wide table.
 func reportColumn(name, column string) bool {
-	if strings.IndexFunc(name, func(r rune) bool { return r > 127 }) >= 0 {
-		return strings.EqualFold(name, strings.ReplaceAll(column, "_", ""))
-	}
-	for part := range strings.SplitSeq(column, "_") {
-		if len(name) < len(part) || !strings.EqualFold(name[:len(part)], part) {
+	i := 0
+	for j := 0; j < len(column); j++ {
+		c := column[j]
+		if c == '_' {
+			continue
+		}
+		if i == len(name) {
 			return false
 		}
-		name = name[len(part):]
+		n := name[i]
+		if n != c {
+			if n >= 128 || c >= 128 {
+				return strings.EqualFold(name, strings.ReplaceAll(column, "_", ""))
+			}
+			if 'A' <= n && n <= 'Z' {
+				n += 'a' - 'A'
+			}
+			if 'A' <= c && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if n != c {
+				return false
+			}
+		}
+		i++
 	}
-	return name == ""
+	return i == len(name)
+}
+
+// mappedReportColumn rejects names that normalize to more than one stored column.
+func mappedReportColumn(field string, columns []string) (string, error) {
+	name := strings.ReplaceAll(field, "_", "")
+	var column string
+	for _, col := range columns {
+		if reportColumn(name, col) {
+			if column != "" {
+				return "", fmt.Errorf("ambiguous report field %q", field)
+			}
+			column = col
+		}
+	}
+	return column, nil
 }

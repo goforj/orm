@@ -144,8 +144,8 @@ func (q Query[T]) each(ctx context.Context, scratch *T, visit func(*T) (bool, er
 }
 
 // Aggregate returns nil for a group with no non-null values. The driver checks the result type.
-func Aggregate[R, T any](ctx context.Context, source querySource[T], function, column string) (*R, error) {
-	q := source.queryHandle()
+func Aggregate[R, T any](ctx context.Context, source readSource[T], function, column string) (*R, error) {
+	q := source.readQuery()
 	if q.err != nil {
 		return nil, q.err
 	}
@@ -217,8 +217,8 @@ func (b Bound[T, K, Q]) OnlyDeleted() Q {
 }
 
 // Value reads one mapped column using the caller's ordering and returns sql.ErrNoRows on absence.
-func Value[R, T any](ctx context.Context, source querySource[T], column string) (R, error) {
-	q := source.queryHandle()
+func Value[R, T any](ctx context.Context, source readSource[T], column string) (R, error) {
+	q := source.readQuery()
 	if q.limit != 0 {
 		q.limit = 1
 	}
@@ -234,8 +234,8 @@ func Value[R, T any](ctx context.Context, source querySource[T], column string) 
 }
 
 // DistinctValues applies the page after deduplication. Only the selected column can order it.
-func DistinctValues[R, T any](ctx context.Context, source querySource[T], column string) ([]R, error) {
-	q := source.queryHandle()
+func DistinctValues[R, T any](ctx context.Context, source readSource[T], column string) ([]R, error) {
+	q := source.readQuery()
 	if q.lock || q.order != "" && q.order != column && q.order != column+" DESC" {
 		return nil, errors.New("distinct values require an unlocked query ordered by the selected column")
 	}

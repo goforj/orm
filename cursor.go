@@ -41,7 +41,7 @@ func (q Query[T]) cursorPage(last *T) Query[T] {
 		q.err = errors.New("cursor cannot be combined with an offset")
 		return q
 	}
-	q = q.stableOrder()
+	q = q.stableOrder().cursorSort()
 	if last == nil || q.err != nil {
 		return q
 	}
@@ -58,7 +58,10 @@ func (q Query[T]) Batches(ctx context.Context, size int, visit func([]T) error) 
 	if q.err != nil {
 		return q.err
 	}
-	q = q.stableOrder()
+	q = q.stableOrder().cursorSort()
+	if q.err != nil {
+		return q.err
+	}
 	d, err := q.db.pin(ctx, q.model.Name, q.lock)
 	if err != nil {
 		return err

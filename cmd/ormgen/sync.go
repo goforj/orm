@@ -39,8 +39,9 @@ func schemaCommandWithOutput(command string, args []string, out, diagnostics io.
 	dialect := set.String("driver", "sqlite", "sqlite, postgres, or mysql")
 	table := set.String("table", "", "database table to scaffold (make:model only)")
 	name := set.String("name", "", "override the inferred Go model name (make:model only)")
-	var queries, diff, appendOnly bool
+	var queries, diff, appendOnly, keyless bool
 	if command == "make:model" {
+		set.BoolVar(&keyless, "keyless", false, "generate reads, inserts and filtered cleanup for a table without a primary key")
 		set.BoolVar(&appendOnly, "append-only", false, "generate reads and inserts for a table without a primary key")
 	}
 	output := syncOutput{warnings: diagnostics}
@@ -56,6 +57,9 @@ func schemaCommandWithOutput(command string, args []string, out, diagnostics io.
 	}
 	if set.NArg() != 0 {
 		return fmt.Errorf("unexpected arguments: %s", strings.Join(set.Args(), " "))
+	}
+	if keyless && appendOnly {
+		return fmt.Errorf("choose either -keyless or -append-only")
 	}
 	if output.store && (queries || output.native) {
 		return fmt.Errorf("-store cannot be combined with -native or -model-queries")
@@ -92,7 +96,13 @@ func schemaCommandWithOutput(command string, args []string, out, diagnostics io.
 	}
 	db := &catalog{query: pool.Query, dialect: *dialect}
 	if command == "make:model" {
-		return scaffoldModel(db, *root, *table, *name, appendOnly)
+		mode := ""
+		if appendOnly {
+			mode = "append-only"
+		} else if keyless {
+			mode = "keyless"
+		}
+		return scaffoldModel(db, *root, *table, *name, mode)
 	}
 	if diff {
 		output.patch = out
@@ -136,7 +146,7 @@ func scalarType(col catalogColumn) (string, error) {
 }
 
 // scaffoldModel records explicit consent before generating a model without an identity.
-func scaffoldModel(db *catalog, dir, table, name string, appendOnly bool) error {
+func scaffoldModel(db *catalog, dir, table, name, mode string) error {
 	if !identifier.MatchString(table) {
 		return fmt.Errorf("invalid table name %q", table)
 	}
@@ -155,13 +165,13 @@ func scaffoldModel(db *catalog, dir, table, name string, appendOnly bool) error 
 		return err
 	}
 	directive := ""
-	if appendOnly {
+	if mode != "" {
 		if len(keys) != 0 {
-			return fmt.Errorf("%s has a primary key, omit -append-only", table)
+			return fmt.Errorf("%s has a primary key, omit -%s", table, mode)
 		}
-		directive = "//orm:append-only\n"
+		directive = "//orm:" + mode + "\n"
 	} else if len(keys) == 0 {
-		return fmt.Errorf("%s needs a single primary key or -append-only", table)
+		return fmt.Errorf("%s needs a single primary key or -append-only or -keyless", table)
 	}
 	var body strings.Builder
 	importTime := ""
@@ -505,7 +515,7 @@ func planPackage(db *catalog, dir string, p *packageSource, known map[string]str
 		if err := resolveDeclaredKeys(db, m); err != nil {
 			return nil, err
 		}
-		if m.AppendOnly {
+		if m.Keyless {
 			continue
 		}
 		if keys := primary[m.SQL]; len(keys) == 0 || (len(keys) == 1 && keys[0] != m.KeySQL) {
@@ -533,7 +543,7 @@ func planPackage(db *catalog, dir string, p *packageSource, known map[string]str
 	fresh := !queries && !hasStore && !options.store && !p.legacyImports
 	native := options.native || (hasQueries && !gormQueries) || p.nativeDeclarations || fresh
 	queries = queries || native
-	if !native && slices.ContainsFunc(models, func(m model) bool { return m.AppendOnly }) {
+	if !native && slices.ContainsFunc(models, func(m model) bool { return m.Keyless }) {
 		return nil, fmt.Errorf("%s: append-only models require native queries", dir)
 	}
 	if !queries && slices.ContainsFunc(models, func(m model) bool { return len(m.KeyParts) > 0 }) {
@@ -541,6 +551,15 @@ func planPackage(db *catalog, dir string, p *packageSource, known map[string]str
 			return nil, fmt.Errorf("composite models require model queries; run sync -model-queries to migrate %s", dir)
 		}
 		queries = true
+	}
+	for i := range models {
+		models[i].Native = native
+		if !native && !models[i].Keyless && len(models[i].KeyParts) == 0 {
+			switch models[i].keyBase(models[i].Key) {
+			case "int", "int8", "int16", "int32":
+				return nil, fmt.Errorf("%s.%s.%s (%s) maps to %s.%s and requires underlying type int64 or string for GORM; assigned integer keys require native queries with -native", p.name, models[i].Name, models[i].KeyName(), models[i].Key, models[i].SQL, models[i].KeySQL)
+			}
+		}
 	}
 	if err := inferRelationships(db, models, known, p.declarations); err != nil {
 		return nil, err

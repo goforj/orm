@@ -59,3 +59,35 @@ func (a AppendQuery[T]) With(paths ...Load[T]) AppendQuery[T] {
 	a.q = a.q.With(paths...)
 	return a
 }
+
+// readQuery keeps report access separate from operations that return writable queries.
+func (a AppendQuery[T]) readQuery() Query[T] { return a.q }
+
+// Exists stops at the first visible entry without assuming an identity.
+func (a AppendQuery[T]) Exists(ctx context.Context) (bool, error) { return a.q.Exists(ctx) }
+
+// keylessReads keeps an existing append-only handle from being wrapped into a delete-capable one.
+type keylessReads[T any] = AppendQuery[T]
+
+// KeylessQuery adds filtered cleanup to a table without a primary key.
+// Only models explicitly declared keyless expose this operation.
+type KeylessQuery[T any] struct{ keylessReads[T] }
+
+// Keyless binds a table whose rows can be removed as a set but have no individual identity.
+func Keyless[T any](db DB, m *Model[T]) KeylessQuery[T] {
+	return KeylessQuery[T]{AppendOnly(db, m)}
+}
+
+// Where retains filtered cleanup while accumulating the predicates that identify the set.
+func (k KeylessQuery[T]) Where(expr string, args ...any) KeylessQuery[T] {
+	k.keylessReads = k.keylessReads.Where(expr, args...)
+	return k
+}
+
+// Delete removes every visible matching row, including duplicates. A filter is required.
+func (k KeylessQuery[T]) Delete(ctx context.Context) (int64, error) {
+	if k.q.model == nil {
+		return 0, ErrScope
+	}
+	return k.q.Delete(ctx)
+}
