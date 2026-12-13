@@ -530,7 +530,7 @@ Require a known revision. A stale revision returns `orm.ErrConflict`. A successf
 {{cas}}
 ```
 
-For each tenant, put the sum in `Total` and the average in the matching `Version` field. The [catalog](integration/catalog) session exposes only the authorized tenant.
+For each tenant, put the sum in `Total` and the average in `Version`. Use a pointer or `sql.Null[T]` for a grouped measure that can return SQL NULL. The [catalog](integration/catalog) session exposes only the authorized tenant.
 
 ```go
 {{averages}}

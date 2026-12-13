@@ -4,7 +4,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behaviors | Native | Partial | Explicit SQL | Missing | Excluded |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 166 | 147 | 6 | 6 | 3 | 4 |
+| 167 | 148 | 6 | 6 | 3 | 4 |
 
 21 rows link to direct comparisons and 33 to benchmarks. Links identify source code. They do not certify a passing run or support on every database. Empty cells indicate no separate evidence of that kind. Each example runs inside a cookbook test.
 
@@ -89,12 +89,13 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Read a nullable minimum or maximum | native | [scalar](../integration/cookbook_test.go#L319) | [ComputedFields](../integration/expression_test.go#L69) | [ColumnReads](../benchmarks/shapes_test.go#L347) | |
 | Return a single pointer for nullable extrema on empty and mixed inputs | native | | [ExpressionReads](../integration/expression_test.go#L116) | | |
 | Reject incompatible inferred aggregate destinations | native | | [ReportBinding](../integration/scan_test.go#L182) | | |
+| Bind named nullable measures for empty and all-null groups | native | | [GroupedReport](../integration/group_test.go#L16) | | |
 | Count distinct non-null owners | native | [nullagg](../integration/cookbook_test.go#L326) | [QuerySemantics](../benchmarks/shapes_test.go#L216) | [QuerySemantics](../benchmarks/shapes_test.go#L216) | |
 | Rank groups and filter by count | native | [rank](../integration/cookbook_test.go#L373) | [QueryShapes](../benchmarks/shapes_test.go#L15) | [QueryShapes](../benchmarks/shapes_test.go#L15) | [GroupedReport](../benchmarks/report_test.go#L60) |
-| Group by more than one field | native | [multiple](../integration/cookbook_test.go#L384) | [GroupedReport](../integration/group_test.go#L15) | | |
+| Group by more than one field | native | [multiple](../integration/cookbook_test.go#L384) | [GroupedReport](../integration/group_test.go#L16) | | |
 | Count duplicate keyless rows | native | [duplicates](../integration/cookbook_test.go#L795) | [AppendReports](../integration/append_test.go#L97) | | |
-| Filter and sort grouped measures by typed report fields | native | [summary](../integration/cookbook_test.go#L391) | [GroupedReport](../integration/group_test.go#L15) | [QueryShapes](../benchmarks/shapes_test.go#L15) | [GroupedReport](../benchmarks/report_test.go#L60) |
-| Compute a sum and a fractional average | native | [averages](../integration/cookbook_test.go#L589) | [GroupedReport](../integration/group_test.go#L15) | | |
+| Filter and sort grouped measures by typed report fields | native | [summary](../integration/cookbook_test.go#L391) | [GroupedReport](../integration/group_test.go#L16) | [QueryShapes](../benchmarks/shapes_test.go#L15) | [GroupedReport](../benchmarks/report_test.go#L60) |
+| Compute a sum and a fractional average | native | [averages](../integration/cookbook_test.go#L589) | [GroupedReport](../integration/group_test.go#L16) | | |
 | Infer the count field from a filtered path | native | [countpath](../integration/cookbook_test.go#L335) | [ScanReport](../integration/scan_test.go#L41) | | |
 | Count two subsets of one path under separate aliases | native | [parent](../integration/cookbook_test.go#L346) | [CookbookReads](../integration/cookbook_test.go#L15) | | [FailureReport](../benchmarks/report_test.go#L13) |
 | Test related existence without loading children | native | [presence](../integration/cookbook_test.go#L362) | [ScanReport](../integration/scan_test.go#L41) | | |
@@ -102,7 +103,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Compute a nullable sum from a filtered path | native | | [ScanReport](../integration/scan_test.go#L41) | | |
 | Compute a nullable average from a filtered path | native | | [ScanReport](../integration/scan_test.go#L41) | | |
 | Select a nullable minimum from a filtered path | native | | [ScanReport](../integration/scan_test.go#L41) | | |
-| Exclude hidden rows from grouped results | native | | [GroupedVisibility](../integration/group_test.go#L93) | | |
+| Exclude hidden rows from grouped results | native | | [GroupedVisibility](../integration/group_test.go#L105) | | |
 
 ## Subqueries
 

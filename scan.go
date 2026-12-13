@@ -150,39 +150,6 @@ func (b Bound[T, K, Q]) InsertRelated[C any](ctx context.Context, id K, path Pat
 	return InsertRelated(ctx, b, id, path, child)
 }
 
-// Sum totals non-null numeric values in each group.
-func (g Report[T, R]) Sum[V number](c comparableColumn[T, V], field ...*V) Report[T, R] {
-	return g.aggregate("SUM", c, field)
-}
-
-// Avg averages non-null numeric values in each group.
-func (g Report[T, R]) Avg[V number](c comparableColumn[T, V], field ...*float64) Report[T, R] {
-	return g.aggregate("AVG", c, field)
-}
-
-// Min selects the smallest non-null value in each group.
-func (g Report[T, R]) Min[V any](c comparableColumn[T, V], field ...*V) Report[T, R] {
-	return g.aggregate("MIN", c, field)
-}
-
-// Max selects the largest non-null value in each group.
-func (g Report[T, R]) Max[V any](c comparableColumn[T, V], field ...*V) Report[T, R] {
-	return g.aggregate("MAX", c, field)
-}
-
-// aggregate infers the output from the column unless the caller supplies one alias.
-func (g Report[T, R]) aggregate[V any](fn string, c column[T], fields []*V) Report[T, R] {
-	m := measure[T]{function: fn, model: g.source.model, column: columnName(g.source.model, c), expected: reflect.TypeFor[V]()}
-	if len(fields) > 1 || m.column == "" {
-		g.source.err = errColumn
-		return g
-	}
-	if len(fields) == 1 {
-		m.field = fields[0]
-	}
-	return g.appendMeasure(m)
-}
-
 // Having restricts groups by a typed comparison against one measure.
 func (g Report[T, R]) Having[V any](field *V, op Operator, value V) Report[T, R] {
 	if op == 0 || int(op) >= len(comparisonOps) {

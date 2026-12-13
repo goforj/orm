@@ -46,6 +46,7 @@ Aggregation,native,Count rows without loading them,count,QuerySemantics,Count,Co
 Aggregation,native,Read a nullable minimum or maximum,scalar,ComputedFields,,ColumnReads,
 Aggregation,native,Return a single pointer for nullable extrema on empty and mixed inputs,,ExpressionReads,,,
 Aggregation,native,Reject incompatible inferred aggregate destinations,,ReportBinding,,,
+Aggregation,native,Bind named nullable measures for empty and all-null groups,,GroupedReport,,,
 Aggregation,native,Count distinct non-null owners,nullagg,QuerySemantics,Distinct Count,QuerySemantics,
 Aggregation,native,Rank groups and filter by count,rank,QueryShapes,Group Having Count,QueryShapes,GroupedReport
 Aggregation,native,Group by more than one field,multiple,GroupedReport,,,

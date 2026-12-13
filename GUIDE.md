@@ -272,7 +272,7 @@ rows, err := failed.Report(&r).GroupBy(c.MonitorID).
 
 Use field addresses from the same variable throughout the query. The ORM scans each result into a new row and leaves `r` untouched. For a distinct count, use `CountDistinct(c.Status, &r.Total)`.
 
-`Sum`, `Avg`, `Min` and `Max` use the matching report field. For example, a report with `MonitorID` and `ID` can call `Max(c.ID)` to select the largest check ID for each monitor. If the result field is named `LastID`, use `Max(c.ID, &r.LastID)`. Use pointers for nullable results. Mark application-only fields with `db:"-"`. See the [grouped report tests](integration/group_test.go).
+Pass a field address for every grouped measure. For example, `Max(c.ID, &r.LastID)` accepts `LastID int64`, `LastID *int64` or `LastID sql.Null[int64]`. Choose a nullable field for empty or all-null inputs. Averages use `float64`. Mark application-only fields with `db:"-"`. See the [grouped report tests](integration/group_test.go).
 
 ### Join or group separate queries
 

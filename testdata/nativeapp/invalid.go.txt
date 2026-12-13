@@ -38,7 +38,7 @@ func invalidQueries(ctx context.Context, db orm.DB) {
 	q.OnConflict(m.Name).FindOrCreate(ctx, dashboard.Check{})                                               // reject
 	q.OnConflict(m.Name).InsertOrIgnore(ctx, []dashboard.Check{})                                           // reject
 	var r struct{ Total int64 }
-	q.Report(&r).Max(c.ID)                                                     // reject
+	q.Report(&r).Max(c.ID, &r.Total)                                           // reject
 	q.Report(&r).Count("Total")                                                // reject
 	q.Report(&r).GroupBy(c.MonitorID)                                          // reject
 	q.Report(&r).WithCount(dashboard.Check{}.WithMonitor())                    // reject
@@ -47,8 +47,11 @@ func invalidQueries(ctx context.Context, db orm.DB) {
 	q.Report(&r).WithCount(dashboard.Monitor{}.WithChecks(), new(bool))        // reject
 	q.Report(&r).WithExists(dashboard.Monitor{}.WithChecks(), &r.Total)        // reject
 	m.Enabled.Add(1)                                                           // reject
-	q.Report(&r).Sum(m.Name)                                                   // reject
-	q.Report(&r).Avg(m.Enabled)                                                // reject
+	q.Report(&r).Sum(m.Name, new(string))                                      // reject
+	q.Report(&r).Max(m.ID, new(*string))                                       // reject
+	q.Report(&r).Sum(m.ID, new(float64))                                       // reject
+	q.Report(&r).Avg(m.ID, new(int64))                                         // reject
+	q.Report(&r).Avg(m.Enabled, new(float64))                                  // reject
 	q.Report(&r).Field(m.Name, &r.Total)                                       // reject
 	q.Report(&r).WithSum(dashboard.Monitor{}.WithChecks(), c.Status)           // reject
 	q.Report(&r).WithAvg(dashboard.Monitor{}.WithChecks(), c.Status)           // reject

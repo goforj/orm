@@ -595,7 +595,7 @@ func TestCookbookCatalog(t *testing.T) {
 	var versions Versions
 	stats, err := accounts.Report(&versions).GroupBy(a.TenantID).
 		Sum(a.Version, &versions.Total).
-		Avg(a.Version).
+		Avg(a.Version, &versions.Version).
 		All(ctx)
 	// readme:end averages
 	if err != nil || len(stats) != 1 || stats[0].Total != 3 || stats[0].Version != 3 {

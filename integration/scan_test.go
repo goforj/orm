@@ -196,10 +196,6 @@ func TestReportBinding(t *testing.T) {
 	if got, err := q.Report[scanned]().WithMax(path, c.ID).First(ctx); err != nil || !got.ChecksMax.Valid || got.ChecksMax.Int64 != 3 {
 		t.Fatal(got, err)
 	}
-	type wrong struct{ ID string }
-	if _, err := q.Report[wrong]().Max(m.ID).All(ctx); err == nil {
-		t.Fatal("accepted text maximum for an integer column")
-	}
 	var r struct {
 		Name    string
 		OwnerID int64
@@ -218,13 +214,14 @@ func TestReportBinding(t *testing.T) {
 	if _, err := base.OrDefault[int64](nil, 0, &r.OwnerID).All(ctx); err == nil {
 		t.Fatal("accepted missing fallback column")
 	}
-	if _, err := base.Max(m.ID, &r.OwnerID, &r.OwnerID).All(ctx); err == nil {
-		t.Fatal("accepted multiple aliases")
-	}
 	if _, err := q.Report[struct{}]().First(ctx); err == nil || errors.Is(err, sql.ErrNoRows) {
 		t.Fatal(err)
 	}
-	if got, err := q.Report[struct{ ID int64 }]().Max(m.ID).First(ctx); err != nil || got.ID != 1 {
+	var maxID struct{ Last int64 }
+	if got, err := q.Report(&maxID).Max(m.ID, &maxID.Last).First(ctx); err != nil || got.Last != 1 {
 		t.Fatal(got, err)
+	}
+	if _, err := q.Report[bad]().Count(new(int64)).All(ctx); err == nil {
+		t.Fatal("missing sample")
 	}
 }

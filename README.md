@@ -716,7 +716,7 @@ Require a known revision. A stale revision returns `orm.ErrConflict`. A successf
 err = accounts.AtVersion(a.Version, 2).UpdateOne(ctx, account.ID, a.Name.Set("Infra"))
 ```
 
-For each tenant, put the sum in `Total` and the average in the matching `Version` field. The [catalog](integration/catalog) session exposes only the authorized tenant.
+For each tenant, put the sum in `Total` and the average in `Version`. Use a pointer or `sql.Null[T]` for a grouped measure that can return SQL NULL. The [catalog](integration/catalog) session exposes only the authorized tenant.
 
 ```go
 type Versions struct {
@@ -727,7 +727,7 @@ type Versions struct {
 var versions Versions
 stats, err := accounts.Report(&versions).GroupBy(a.TenantID).
 	Sum(a.Version, &versions.Total).
-	Avg(a.Version).
+	Avg(a.Version, &versions.Version).
 	All(ctx)
 ```
 

@@ -17,32 +17,58 @@ type Report[T, R any] struct {
 	result       *R
 	calculations []Calculation[T]
 	keys         []string
-	measures     []measure[T]
+	measures     []measure
 	having       []comparison
 	order        []reportOrder
 	paged        bool
 }
 
 // measure keeps the source and destination together through report planning.
-type measure[T any] struct {
+type measure struct {
 	function, column string
-	expected         reflect.Type
-	model            *Model[T]
 	field            any
 }
 
 // Count counts every visible row, including rows with null values.
 func (g Report[T, R]) Count(field *int64) Report[T, R] {
-	return g.appendMeasure(measure[T]{function: "COUNT", field: field})
+	return g.appendMeasure(measure{function: "COUNT", field: field})
 }
 
 // CountDistinct excludes duplicate and null values.
 func (g Report[T, R]) CountDistinct(c column[T], field *int64) Report[T, R] {
-	return g.appendMeasure(measure[T]{function: "COUNT DISTINCT", model: g.source.model, column: columnName(g.source.model, c), field: field})
+	return g.aggregate("COUNT DISTINCT", c, field)
+}
+
+// aggregateTarget accepts concrete fields and typed nullable fields without erasing the source type.
+type aggregateTarget[V any] interface{ *V | **V | *sql.Null[V] }
+
+// Sum totals non-null numeric values in each group.
+func (g Report[T, R]) Sum[V number, F aggregateTarget[V]](c comparableColumn[T, V], field F) Report[T, R] {
+	return g.aggregate("SUM", c, field)
+}
+
+// Avg preserves fractional results even for integer columns.
+func (g Report[T, R]) Avg[V number, F aggregateTarget[float64]](c comparableColumn[T, V], field F) Report[T, R] {
+	return g.aggregate("AVG", c, field)
+}
+
+// Min selects the smallest non-null value in each group.
+func (g Report[T, R]) Min[V any, F aggregateTarget[V]](c comparableColumn[T, V], field F) Report[T, R] {
+	return g.aggregate("MIN", c, field)
+}
+
+// Max selects the largest non-null value in each group.
+func (g Report[T, R]) Max[V any, F aggregateTarget[V]](c comparableColumn[T, V], field F) Report[T, R] {
+	return g.aggregate("MAX", c, field)
+}
+
+// aggregate resolves the source binding before the group planner matches the destination by address.
+func (g Report[T, R]) aggregate(fn string, c column[T], field any) Report[T, R] {
+	return g.appendMeasure(measure{function: fn, column: columnName(g.source.model, c), field: field})
 }
 
 // appendMeasure keeps derived reports independent of their parent.
-func (g Report[T, R]) appendMeasure(m measure[T]) Report[T, R] {
+func (g Report[T, R]) appendMeasure(m measure) Report[T, R] {
 	g.measures = append(slices.Clip(g.measures), m)
 	return g
 }
@@ -100,7 +126,7 @@ func (g Report[T, R]) Offset(n int) Report[T, R] {
 }
 
 // expression quotes mapped inputs separately from the closed set of aggregate functions.
-func (m measure[T]) expression(d DB, columns []string) (string, error) {
+func (m measure) expression(d DB, columns []string) (string, error) {
 	if m.function == "COUNT" {
 		return "COUNT(*)", nil
 	}
@@ -131,7 +157,7 @@ func (g Report[T, R]) plan(d DB) (groupPlan, error) {
 	n := typ.NumField()
 	dest := reflect.ValueOf(g.result).Elem()
 	if !dest.IsValid() {
-		dest = reflect.New(typ).Elem()
+		return p, errors.New("grouped measures require a report sample")
 	}
 	p.fields = make([]any, 0, n)
 	p.expressions = make([]string, 0, n)
@@ -146,22 +172,8 @@ func (g Report[T, R]) plan(d DB) (groupPlan, error) {
 		addr := dest.Field(i).Addr().Interface()
 		var expr string
 		for j, m := range g.measures {
-			if m.field == nil {
-				column, err := mappedReportColumn(f.Name, g.source.model.Columns)
-				if err != nil {
-					return p, err
-				}
-				if column == "" || column != m.column {
-					continue
-				}
-			} else if m.field != addr {
+			if m.field != addr {
 				continue
-			}
-			if m.function != "COUNT" && m.model != g.source.model {
-				return p, errColumn
-			}
-			if m.expected != nil && f.Type != m.expected && f.Type != reflect.PointerTo(m.expected) && !reflect.PointerTo(f.Type).Implements(reflect.TypeFor[sql.Scanner]()) {
-				return p, fmt.Errorf("incompatible result field %q for %s", f.Name, m.function)
 			}
 			if expr != "" || used[j] {
 				return p, fmt.Errorf("duplicate measure %q", f.Name)
@@ -185,7 +197,7 @@ func (g Report[T, R]) plan(d DB) (groupPlan, error) {
 			if err != nil {
 				return p, err
 			}
-			if g.keys != nil && (!slices.Contains(g.keys, column) || slices.Contains(p.keys, expr)) {
+			if slices.Contains(p.keys, expr) || g.keys != nil && !slices.Contains(g.keys, column) {
 				return p, errors.New("group keys must match report fields")
 			}
 			p.keys = append(p.keys, expr)

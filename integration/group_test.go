@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"reflect"
 	"testing"
@@ -78,12 +79,23 @@ func TestGroupedReport(t *testing.T) {
 			}
 			type scalar struct {
 				Total int64
-				ID    *int64
+				Last  *int64
 			}
 			var result scalar
-			totals, err := q.Filter(c.ID.Lt(0)).Report(&result).Count(&result.Total).Max(c.ID).All(ctx)
+			totals, err := q.Filter(c.ID.Lt(0)).Report(&result).Count(&result.Total).Max(c.ID, &result.Last).All(ctx)
 			if err != nil || !reflect.DeepEqual(totals, []scalar{{0, nil}}) {
 				t.Fatal(totals, err)
+			}
+			type nullable struct {
+				Last, First, Sum *int64
+				Mean             *float64
+				Scanned          sql.Null[int64]
+			}
+			var n nullable
+			values, err := q.Report(&n).Max(c.OwnerID, &n.Last).Min(c.OwnerID, &n.First).
+				Sum(c.OwnerID, &n.Sum).Avg(c.OwnerID, &n.Mean).Max(c.OwnerID, &n.Scanned).First(ctx)
+			if err != nil || values != (nullable{}) {
+				t.Fatal(values, err)
 			}
 		})
 	}
@@ -113,12 +125,12 @@ func TestGroupedVisibility(t *testing.T) {
 			t.Fatal(got, err)
 		}
 	}
-	report := q.Filter(c.Version.Gt(0)).Report(&r).Max(c.Version).HavingAtLeast(&r.Version, 1)
+	report := q.Filter(c.Version.Gt(0)).Report(&r).Max(c.Version, &r.Version).HavingAtLeast(&r.Version, 1)
 	got, err := report.All(ctx)
 	if err != nil || !reflect.DeepEqual(got, []latest{{1, 2}}) {
 		t.Fatal(got, err)
 	}
-	if _, err := (catalog.Account{}).Query(db.Shard("missing")).Report(&r).Max(c.Version).All(ctx); !errors.Is(err, orm.ErrScope) {
+	if _, err := (catalog.Account{}).Query(db.Shard("missing")).Report(&r).Max(c.Version, &r.Version).All(ctx); !errors.Is(err, orm.ErrScope) {
 		t.Fatal(err)
 	}
 	cancelled, cancel := context.WithCancel(ctx)
@@ -139,11 +151,12 @@ func TestGroupedErrors(t *testing.T) {
 	}
 	var r, other row
 
+	var nilColumn *orm.Column[catalog.Account, int64]
 	total := &r.Total
 	group := q.Report(&r).Count(total)
 	for i, g := range []orm.Report[catalog.Account, row]{
 		{}, q.Report(&r), q.Report(&r).Count(total).Count(total), q.Report(&r).Count(&other.Total), q.Report((*row)(nil)).Count(total),
-		q.Report(&r).Sum(orm.Column[catalog.Account, int64]{}, &r.Total), group.Max((*orm.TextColumn[catalog.Account, string])(nil), &r.Name), group.CountDistinct(nil, &r.Total), group.Max[int64](nil), group.Max(catalog.Account{}.Columns().ID),
+		q.Report(&r).Sum(orm.Column[catalog.Account, int64]{}, &r.Total), group.Max((*orm.TextColumn[catalog.Account, string])(nil), &r.Name), group.CountDistinct(nil, &r.Total), group.Max(nilColumn, &r.Total), group.Max(catalog.Account{}.Columns().ID, &r.Total),
 		q.WithTags().Report(&r).Count(total), q.OrderBy("id").Report(&r).Count(total), q.Offset(1).Report(&r).Count(total), q.Limit(1).Report(&r).Count(total), q.ForUpdate().Report(&r).Count(total),
 		q.Where("missing = ?", 1).Report(&r).Count(total), group.Having(total, 0, 1), group.Limit(-1), group.Offset(-1),
 		group.Having(&r.Name, orm.EQ, "bad"), group.Having((*int64)(nil), orm.EQ, 1), group.Having(&other.Total, orm.GT, 1),
@@ -179,14 +192,13 @@ func TestGroupedErrors(t *testing.T) {
 	}
 }
 
-// TestAmbiguousGroup rejects two report fields that would consume the same inferred measure.
+// TestAmbiguousGroup rejects two keys that refer to the same mapped column.
 func TestAmbiguousGroup(t *testing.T) {
 	_, db := catalogDB(t)
 	q := catalog.Account{}.Query(db)
-	var r struct{ ID, Id int64 }
-	c := catalog.Account{}.Columns()
-	if _, err := q.Report(&r).Max(c.ID).Min(c.Version).All(t.Context()); err == nil {
-		t.Fatal("ambiguous projection")
+	var r struct{ ID, Id, Total int64 }
+	if _, err := q.Report(&r).Count(&r.Total).All(t.Context()); err == nil {
+		t.Fatal("duplicate key")
 	}
 }
 
