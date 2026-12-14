@@ -4,7 +4,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behaviors | Native | Partial | Explicit SQL | Missing | Excluded |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 188 | 169 | 6 | 6 | 3 | 4 |
+| 189 | 170 | 6 | 6 | 3 | 4 |
 
 26 rows link to direct comparisons and 36 to benchmarks. Links identify source code. They do not certify a passing run or support on every database. Empty cells indicate no separate evidence of that kind. Each example runs inside a cookbook test.
 
@@ -54,6 +54,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Read one typed value | native | [value](../integration/cookbook_test.go#L309) | [ColumnReads](../benchmarks/shapes_test.go#L369) | [ColumnReads](../benchmarks/shapes_test.go#L369) | |
 | Read a single column | native | [pluck](../integration/cookbook_test.go#L316) | [ColumnReads](../benchmarks/shapes_test.go#L369) | [ColumnReads](../benchmarks/shapes_test.go#L369) | |
 | Remove duplicate values | native | [distinct](../integration/cookbook_test.go#L323) | [ColumnReads](../benchmarks/shapes_test.go#L369) | [ColumnReads](../benchmarks/shapes_test.go#L369) | |
+| Order distinct nullable values before limiting the result | native | | [ExpressionReads](../integration/expression_test.go#L116) | | |
 
 ## Selection
 

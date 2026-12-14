@@ -246,7 +246,9 @@ func DistinctValues[R, T any](ctx context.Context, source querySource[T], column
 
 // checkDistinct keeps a distinct page ordered only by its selected expression.
 func (q Query[T]) checkDistinct(column string) error {
-	if q.lock || q.order != "" && q.order != column && q.order != column+" DESC" {
+	order := strings.TrimSuffix(q.order, " NULLS FIRST")
+	order = strings.TrimSuffix(order, " NULLS LAST")
+	if q.lock || order != "" && order != column && order != column+" DESC" {
 		return errors.New("distinct values require an unlocked query ordered by the selected column")
 	}
 	return nil

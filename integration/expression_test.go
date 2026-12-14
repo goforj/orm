@@ -134,6 +134,15 @@ func TestExpressionReads(t *testing.T) {
 			if values, err := normalized.From(q.Sort(normalized.Asc())).Distinct(ctx); err != nil || len(values) != 2 || values[0] != "api" {
 				t.Fatal(values, err)
 			}
+			if owners, err := m.OwnerID.From(q.Sort(m.OwnerID.Asc().NullsLast())).Distinct(ctx); err != nil || len(owners) != 2 || owners[0] == nil || *owners[0] != 7 || owners[1] != nil {
+				t.Fatal(owners, err)
+			}
+			if owners, err := m.OwnerID.From(q.Sort(m.OwnerID.Desc().NullsFirst()).Limit(1)).Distinct(ctx); err != nil || len(owners) != 1 || owners[0] != nil {
+				t.Fatal(owners, err)
+			}
+			if _, err := m.OwnerID.From(q.Sort(m.OwnerID.Asc().NullsLast(), m.ID.Asc())).Distinct(ctx); err == nil {
+				t.Fatal("distinct accepted a second sort column")
+			}
 			if _, err := normalized.From(q.Sort(m.ID.Asc())).Distinct(ctx); err == nil {
 				t.Fatal("distinct ordered by an unrelated key")
 			}
