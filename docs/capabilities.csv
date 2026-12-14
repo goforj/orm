@@ -108,6 +108,7 @@ Relationships,native,Traverse a self-reference to a finite depth,,Tree,,,Tree
 Relationships,native,Resolve polymorphic owners with discriminator checks,,RelatedKeys,,,
 Relationships,native,Use separate inverses for two kinds of the same owner,,MorphInverse,,,
 Relationships,native,Edit memberships on a keyless join table,,KeylessPivot,,,
+Relationships,native,Reconcile InnoDB memberships from a borrowed transaction,,MembershipSnapshot,,,
 Relationships,native,Recognize nullable GoForj integer and string references,,GoForjNullableReferences,,,
 Relationships,native,Map a many-to-many pivot with attributes,,LabelPaths,,,Memberships
 Eager loading,native,Merge repeated loads and reject competing scopes,,RepeatedLoads,,,

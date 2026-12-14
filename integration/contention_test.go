@@ -340,3 +340,72 @@ func TestMySQLConflictTriggers(t *testing.T) {
 		t.Fatal(inserts, updates, err)
 	}
 }
+
+// TestMembershipSnapshot requires a borrowed InnoDB transaction to see the latest bridge rows.
+// The caller may already have a consistent read view from before another writer committed.
+func TestMembershipSnapshot(t *testing.T) {
+	dsn := os.Getenv("ORM_MYSQL_DSN")
+	if dsn == "" {
+		t.Skip("requires disposable MySQL or MariaDB")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	pool, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	prefix := "snapshot_" + strings.ToLower(rand.Text()) + "_"
+	for name, columns := range map[string]string{
+		"accounts":    "id BIGINT PRIMARY KEY, tenant_id BIGINT, name VARCHAR(40), version BIGINT, deleted_at TIMESTAMP NULL",
+		"tags":        "id VARCHAR(40) PRIMARY KEY, tenant_id BIGINT, label VARCHAR(40)",
+		"memberships": "account_id BIGINT, tag_id VARCHAR(40), INDEX(account_id,tag_id)",
+	} {
+		table := prefix + name
+		if _, err := pool.ExecContext(ctx, "CREATE TABLE "+table+" ("+columns+") ENGINE=InnoDB"); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if _, err := pool.Exec("DROP TABLE " + table); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	db := orm.Open(pool, orm.Config{Dialect: orm.MySQL, Table: func(_, name string) (string, error) {
+		return prefix + name, nil
+	}})
+	for _, query := range []string{
+		"accounts VALUES(1,1,'one',1,NULL),(2,1,'two',1,NULL)",
+		"tags VALUES('a',1,'first'),('b',1,'second')",
+		"memberships VALUES(2,'a')",
+	} {
+		if _, err := pool.ExecContext(ctx, "INSERT INTO "+prefix+query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx, err := pool.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var count int
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+prefix+"memberships").Scan(&count); err != nil || count != 1 {
+		t.Fatal(count, err)
+	}
+	owner := catalog.Account{ID: 1}
+	if err := owner.EditTags(db).Attach(ctx, "a", "b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.EditTags(db.BindTx(tx)).Replace(ctx, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	// Inspect physical rows so association loading cannot mask duplicate links.
+	var actual string
+	err = pool.QueryRowContext(ctx, "SELECT GROUP_CONCAT(account_id, ':', tag_id ORDER BY account_id,tag_id) FROM "+prefix+"memberships").Scan(&actual)
+	if err != nil || actual != "1:a,2:a" {
+		t.Fatal(actual, err)
+	}
+}

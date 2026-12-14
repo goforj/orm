@@ -4,7 +4,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behaviors | Native | Partial | Explicit SQL | Missing | Excluded |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 202 | 183 | 6 | 6 | 3 | 4 |
+| 203 | 184 | 6 | 6 | 3 | 4 |
 
 26 rows link to direct comparisons and 36 to benchmarks. Links identify source code. They do not certify a passing run or support on every database. Empty cells indicate no separate evidence of that kind. Each example runs inside a cookbook test.
 
@@ -171,6 +171,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Resolve polymorphic owners with discriminator checks | native | | [RelatedKeys](../integration/returning_test.go#L155) | | |
 | Use separate inverses for two kinds of the same owner | native | | [MorphInverse](../cmd/ormgen/existing_test.go#L275) | | |
 | Edit memberships on a keyless join table | native | | [KeylessPivot](../cmd/ormgen/existing_test.go#L222) | | |
+| Reconcile InnoDB memberships from a borrowed transaction | native | | [MembershipSnapshot](../integration/contention_test.go#L346) | | |
 | Recognize nullable GoForj integer and string references | native | | [GoForjNullableReferences](../cmd/ormgen/existing_test.go#L201) | | |
 | Map a many-to-many pivot with attributes | native | | [LabelPaths](../cmd/ormgen/catalog_app_test.go#L60) | | [Memberships](../benchmarks/membership_test.go#L258) |
 

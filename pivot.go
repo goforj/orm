@@ -50,7 +50,12 @@ func Membership[P, J, C any, A, B comparable](db DB, parent *Model[P], join *Mod
 				return err
 			}
 			q := join.Query(tx).Where(left+" = ?", owner)
-			rows, err := q.All(ctx)
+			current := q
+			if tx.cfg.Dialect == MySQL {
+				// InnoDB can reuse a snapshot from before the owner lock in a borrowed transaction.
+				current = q.ForUpdate()
+			}
+			rows, err := current.All(ctx)
 			if err != nil {
 				return err
 			}
