@@ -72,7 +72,7 @@ func (b Bound[T, K, Q]) UpdateEach(ctx context.Context, edits ...Edit[K, T]) (in
 		seen[e.ID] = true
 	}
 	var total int64
-	err := b.db.writeTransaction(ctx, b.model.Name, func(tx DB) error {
+	err := b.db.writeTransaction(ctx, b.model.Name, nil, func(tx DB) error {
 		b.db = tx
 		for _, e := range edits {
 			n, err := b.byKey(e.ID).Update(ctx, e.Change)

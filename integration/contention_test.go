@@ -471,3 +471,31 @@ func TestMembershipOwners(t *testing.T) {
 		t.Fatal(actual, err)
 	}
 }
+
+// TestMembershipBeforeRead exercises a callback that takes a snapshot before the owner lock.
+func TestMembershipBeforeRead(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	owner := catalog.Account{ID: 1}
+	var writer orm.DB
+	started := false
+	pool, db, table := membershipFixture(t, orm.Hooks{Before: func(ctx context.Context, tx orm.DB, e orm.Event) error {
+		if e.Table != "accounts" || started {
+			return nil
+		}
+		started = true
+		if _, err := (catalog.Tag{}).Query(tx).Count(ctx); err != nil {
+			return err
+		}
+		// A second connection commits after the hook read but before the first owner lock.
+		return owner.EditTags(writer).Attach(ctx, "a")
+	}})
+	writer = db
+	if err := owner.EditTags(db).Clear(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := pool.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&n); err != nil || n != 0 || !started {
+		t.Fatal(n, started, err)
+	}
+}

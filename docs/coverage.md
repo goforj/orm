@@ -4,7 +4,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behaviors | Native | Partial | Explicit SQL | Missing | Excluded |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 204 | 185 | 6 | 6 | 3 | 4 |
+| 205 | 186 | 6 | 6 | 3 | 4 |
 
 26 rows link to direct comparisons and 36 to benchmarks. Links identify source code. They do not certify a passing run or support on every database. Empty cells indicate no separate evidence of that kind. Each example runs inside a cookbook test.
 
@@ -173,6 +173,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Edit memberships on a keyless join table | native | | [KeylessPivot](../cmd/ormgen/existing_test.go#L222) | | |
 | Reconcile InnoDB memberships from a borrowed transaction | native | | [MembershipSnapshot](../integration/contention_test.go#L390) | | |
 | Attach independent owners to an empty InnoDB join table | native | | [MembershipOwners](../integration/contention_test.go#L425) | | |
+| Refresh membership after a MySQL before hook reads another table | native | | [MembershipBeforeRead](../integration/contention_test.go#L476) | | |
 | Recognize nullable GoForj integer and string references | native | | [GoForjNullableReferences](../cmd/ormgen/existing_test.go#L201) | | |
 | Map a many-to-many pivot with attributes | native | | [LabelPaths](../cmd/ormgen/catalog_app_test.go#L60) | | [Memberships](../benchmarks/membership_test.go#L258) |
 

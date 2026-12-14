@@ -110,6 +110,7 @@ Relationships,native,Use separate inverses for two kinds of the same owner,,Morp
 Relationships,native,Edit memberships on a keyless join table,,KeylessPivot,,,
 Relationships,native,Reconcile InnoDB memberships from a borrowed transaction,,MembershipSnapshot,,,
 Relationships,native,Attach independent owners to an empty InnoDB join table,,MembershipOwners,,,
+Relationships,native,Refresh membership after a MySQL before hook reads another table,,MembershipBeforeRead,,,
 Relationships,native,Recognize nullable GoForj integer and string references,,GoForjNullableReferences,,,
 Relationships,native,Map a many-to-many pivot with attributes,,LabelPaths,,,Memberships
 Eager loading,native,Merge repeated loads and reject competing scopes,,RepeatedLoads,,,

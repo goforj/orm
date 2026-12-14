@@ -2,6 +2,7 @@ package orm
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"slices"
 )
@@ -41,7 +42,13 @@ func Membership[P, J, C any, A, B comparable](db DB, parent *Model[P], join *Mod
 		if owner == zero {
 			return errors.New("unset owner key")
 		}
-		return db.writeTransaction(ctx, parent.Name, func(tx DB) error {
+		var opts *sql.TxOptions
+		if db.tx == nil && db.cfg.Dialect == MySQL && db.cfg.Hooks.Before != nil {
+			// A before hook can read before the owner lock. Keep later reads current
+			// without locking an empty index range shared by unrelated owners.
+			opts = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+		}
+		return db.writeTransaction(ctx, parent.Name, opts, func(tx DB) error {
 			root := parent.Query(tx).Where(parent.keys()[0]+" = ?", owner)
 			if tx.cfg.Dialect != SQLite {
 				root = root.ForUpdate()
@@ -52,8 +59,7 @@ func Membership[P, J, C any, A, B comparable](db DB, parent *Model[P], join *Mod
 			q := join.Query(tx).Where(left+" = ?", owner)
 			current := q
 			if tx.cfg.Dialect == MySQL && db.tx != nil {
-				// An outer transaction can have a snapshot older than the owner lock.
-				// A fresh transaction needs no range lock, which can deadlock unrelated inserts.
+				// Nested edits inherit the caller's isolation and possibly an earlier snapshot.
 				current = q.ForUpdate()
 			}
 			rows, err := current.All(ctx)
