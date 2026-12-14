@@ -423,26 +423,39 @@ func TestMembershipSnapshot(t *testing.T) {
 
 // TestMembershipOwners keeps independent writers from locking the same empty InnoDB index gap.
 func TestMembershipOwners(t *testing.T) {
+	t.Run("default", func(t *testing.T) { checkMembershipOwners(t, false) })
+	t.Run("before", func(t *testing.T) { checkMembershipOwners(t, true) })
+}
+
+// checkMembershipOwners waits for both reads before letting either writer insert.
+func checkMembershipOwners(t *testing.T, before bool) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	ready := make(chan struct{}, 2)
 	release := make(chan struct{})
-	pool, db, table := membershipFixture(t, orm.Hooks{Before: func(ctx context.Context, _ orm.DB, e orm.Event) error {
-		if e.Table == "tags" {
-			// Both owners have read their empty link sets before either can insert.
-			select {
-			case ready <- struct{}{}:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-release:
-			}
+	barrier := func(ctx context.Context, _ orm.DB, e orm.Event) error {
+		if e.Table != "tags" {
+			return nil
 		}
-		return nil
-	}})
+		select {
+		case ready <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-release:
+			return nil
+		}
+	}
+	// Observing the target read after execution leaves the default isolation level intact.
+	hooks := orm.Hooks{After: barrier}
+	if before {
+		hooks = orm.Hooks{Before: barrier}
+	}
+	pool, db, table := membershipFixture(t, hooks)
 	done := make(chan error, 2)
 	for i, tag := range []string{"a", "b"} {
 		go func() {
