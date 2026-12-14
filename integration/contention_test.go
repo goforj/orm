@@ -341,9 +341,9 @@ func TestMySQLConflictTriggers(t *testing.T) {
 	}
 }
 
-// TestMembershipSnapshot requires a borrowed InnoDB transaction to see the latest bridge rows.
-// The caller may already have a consistent read view from before another writer committed.
-func TestMembershipSnapshot(t *testing.T) {
+// membershipFixture shares InnoDB tables across connections so concurrent editors see committed links.
+func membershipFixture(t *testing.T, hooks orm.Hooks) (*sql.DB, orm.DB, string) {
+	t.Helper()
 	dsn := os.Getenv("ORM_MYSQL_DSN")
 	if dsn == "" {
 		t.Skip("requires disposable MySQL or MariaDB")
@@ -354,7 +354,7 @@ func TestMembershipSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	t.Cleanup(func() { pool.Close() })
 	prefix := "snapshot_" + strings.ToLower(rand.Text()) + "_"
 	for name, columns := range map[string]string{
 		"accounts":    "id BIGINT PRIMARY KEY, tenant_id BIGINT, name VARCHAR(40), version BIGINT, deleted_at TIMESTAMP NULL",
@@ -365,23 +365,34 @@ func TestMembershipSnapshot(t *testing.T) {
 		if _, err := pool.ExecContext(ctx, "CREATE TABLE "+table+" ("+columns+") ENGINE=InnoDB"); err != nil {
 			t.Fatal(err)
 		}
-		defer func() {
+		t.Cleanup(func() {
 			if _, err := pool.Exec("DROP TABLE " + table); err != nil {
 				t.Error(err)
 			}
-		}()
+		})
 	}
-	db := orm.Open(pool, orm.Config{Dialect: orm.MySQL, Table: func(_, name string) (string, error) {
+	db := orm.Open(pool, orm.Config{Dialect: orm.MySQL, Hooks: hooks, Table: func(_, name string) (string, error) {
 		return prefix + name, nil
 	}})
 	for _, query := range []string{
 		"accounts VALUES(1,1,'one',1,NULL),(2,1,'two',1,NULL)",
 		"tags VALUES('a',1,'first'),('b',1,'second')",
-		"memberships VALUES(2,'a')",
 	} {
 		if _, err := pool.ExecContext(ctx, "INSERT INTO "+prefix+query); err != nil {
 			t.Fatal(err)
 		}
+	}
+	return pool, db, prefix + "memberships"
+}
+
+// TestMembershipSnapshot requires a borrowed InnoDB transaction to see the latest bridge rows.
+// The caller may already have a consistent read view from before another writer committed.
+func TestMembershipSnapshot(t *testing.T) {
+	pool, db, table := membershipFixture(t, orm.Hooks{})
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	if _, err := pool.ExecContext(ctx, "INSERT INTO "+table+" VALUES(2,'a')"); err != nil {
+		t.Fatal(err)
 	}
 	tx, err := pool.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 	if err != nil {
@@ -389,7 +400,7 @@ func TestMembershipSnapshot(t *testing.T) {
 	}
 	defer tx.Rollback()
 	var count int
-	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+prefix+"memberships").Scan(&count); err != nil || count != 1 {
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&count); err != nil || count != 1 {
 		t.Fatal(count, err)
 	}
 	owner := catalog.Account{ID: 1}
@@ -404,8 +415,59 @@ func TestMembershipSnapshot(t *testing.T) {
 	}
 	// Inspect physical rows so association loading cannot mask duplicate links.
 	var actual string
-	err = pool.QueryRowContext(ctx, "SELECT GROUP_CONCAT(account_id, ':', tag_id ORDER BY account_id,tag_id) FROM "+prefix+"memberships").Scan(&actual)
+	err = pool.QueryRowContext(ctx, "SELECT GROUP_CONCAT(account_id, ':', tag_id ORDER BY account_id,tag_id) FROM "+table).Scan(&actual)
 	if err != nil || actual != "1:a,2:a" {
+		t.Fatal(actual, err)
+	}
+}
+
+// TestMembershipOwners keeps independent writers from locking the same empty InnoDB index gap.
+func TestMembershipOwners(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	ready := make(chan struct{}, 2)
+	release := make(chan struct{})
+	pool, db, table := membershipFixture(t, orm.Hooks{Before: func(ctx context.Context, _ orm.DB, e orm.Event) error {
+		if e.Table == "tags" {
+			// Both owners have read their empty link sets before either can insert.
+			select {
+			case ready <- struct{}{}:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-release:
+			}
+		}
+		return nil
+	}})
+	done := make(chan error, 2)
+	for i, tag := range []string{"a", "b"} {
+		go func() {
+			owner := catalog.Account{ID: int64(i + 1)}
+			done <- owner.EditTags(db).Attach(ctx, tag)
+		}()
+	}
+	for range 2 {
+		select {
+		case <-ready:
+		case err := <-done:
+			t.Fatal("writer did not reach barrier", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	close(release)
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+	var actual string
+	err := pool.QueryRowContext(ctx, "SELECT GROUP_CONCAT(account_id, ':', tag_id ORDER BY account_id,tag_id) FROM "+table).Scan(&actual)
+	if err != nil || actual != "1:a,2:b" {
 		t.Fatal(actual, err)
 	}
 }

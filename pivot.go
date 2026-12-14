@@ -51,8 +51,9 @@ func Membership[P, J, C any, A, B comparable](db DB, parent *Model[P], join *Mod
 			}
 			q := join.Query(tx).Where(left+" = ?", owner)
 			current := q
-			if tx.cfg.Dialect == MySQL {
-				// InnoDB can reuse a snapshot from before the owner lock in a borrowed transaction.
+			if tx.cfg.Dialect == MySQL && db.tx != nil {
+				// An outer transaction can have a snapshot older than the owner lock.
+				// A fresh transaction needs no range lock, which can deadlock unrelated inserts.
 				current = q.ForUpdate()
 			}
 			rows, err := current.All(ctx)
