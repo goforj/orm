@@ -76,7 +76,7 @@ func (q Query[T]) With(paths ...Load[T]) Query[T] {
 		q.err = err
 		return q
 	}
-	q.loads = append(slices.Clip(q.loads), paths...)
+	q.loads = appendLoads(q.loads, paths)
 	return q
 }
 

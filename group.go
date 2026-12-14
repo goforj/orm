@@ -144,7 +144,7 @@ type comparison struct {
 
 // addHaving owns the value so a retained query cannot observe later buffer changes.
 func (g Report[T, R]) addHaving(c comparison) Report[T, R] {
-	c.value = ownBuffers([]any{c.value})[0]
+	c.value = typedArgument(c.value)
 	g.having = append(slices.Clip(g.having), c)
 	return g
 }

@@ -4,7 +4,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behaviors | Native | Partial | Explicit SQL | Missing | Excluded |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 183 | 164 | 6 | 6 | 3 | 4 |
+| 186 | 167 | 6 | 6 | 3 | 4 |
 
 26 rows link to direct comparisons and 36 to benchmarks. Links identify source code. They do not certify a passing run or support on every database. Empty cells indicate no separate evidence of that kind. Each example runs inside a cookbook test.
 
@@ -32,13 +32,14 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Negate a group without escaping its scope | native | | [WhereNot](../integration/filter_test.go#L138) | | |
 | Exclude text patterns before loading a graph | native | [public](../integration/cookbook_test.go#L214) | [TypedGraphBudget](../benchmarks/columns_test.go#L74) | | [TypedGraph](../benchmarks/columns_test.go#L89) |
 | Compare columns and normalize text | native | [expressions](../integration/cookbook_test.go#L108) | [MappedExpressions](../integration/expression_test.go#L12) | | |
-| Bind values separately from mapped expressions | native | | [ScalarExpressions](../expression_test.go#L10) | | |
-| Preserve typed inclusion and exclusion lists when callers reuse slices | native | | [TypedSetOwnership](../expression_test.go#L229) | | |
+| Bind values separately from mapped expressions | native | | [ScalarExpressions](../expression_test.go#L11) | | |
+| Retain nullable scalar and binary arguments in typed conditions | native | | [TypedArgumentOwnership](../expression_test.go#L251) | | |
+| Preserve typed inclusion and exclusion lists when callers reuse slices | native | | [TypedSetOwnership](../expression_test.go#L230) | | |
 | Keep empty exclusion lists from authorizing writes | native | | [EmptyExclusion](../integration/filter_test.go#L15) | | |
 | Reject bulk writes through negated empty membership queries | native | | [EmptyMembershipGuard](../integration/filter_test.go#L167) | | |
 | Check child visibility even on statically empty membership queries | native | | [EmptyMembershipPolicy](../integration/filter_test.go#L217) | | |
 | Filter by pairs of keys | native | | [KeyPairs](../integration/filter_test.go#L44) | | [NativeKeyLists](../integration/filter_test.go#L71) |
-| Reject a foreign model or session in a subquery | native | | [TypedMembership](../expression_test.go#L158) | | |
+| Reject a foreign model or session in a subquery | native | | [TypedMembership](../expression_test.go#L159) | | |
 
 ## Retrieval
 
@@ -74,7 +75,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
 | Order by fallback values and break ties | native | [nullorder](../integration/cookbook_test.go#L119) | [ComputedFields](../integration/expression_test.go#L69) | | |
-| Set null placement across dialects | native | | [ScalarExpressions](../expression_test.go#L10) | | |
+| Set null placement across dialects | native | | [ScalarExpressions](../expression_test.go#L11) | | |
 
 ## Pagination
 
@@ -170,6 +171,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Limit filtered children per parent | native | [preload](../integration/cookbook_test.go#L191) | [ChildOrder](../integration/read_test.go#L184) | | [LimitedTags](../integration/catalog_test.go#L210) |
 | Load relationships on existing owners | native | | [LoadMemberships](../benchmarks/membership_test.go#L288) | | [Memberships](../benchmarks/membership_test.go#L258) |
 | Bound statements across owner batches | native | | [BatchedPaths](../integration/catalog_test.go#L150) | | [MembershipScopes](../benchmarks/membership_test.go#L450) |
+| Reject replacement of a retained relationship pointer | native | | [ReplacedPath](../integration/scope_input_test.go#L281) | | |
 | Keep reusable graph branches independent | native | | [PathBranches](../integration/scope_input_test.go#L147) | | |
 | Combine visibility and paging with constrained eager loads | native | | [ScopedGraphMatrix](../integration/composition_test.go#L199) | | |
 
@@ -203,6 +205,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Write only selected fields including zero and NULL | native | [selected](../integration/cookbook_test.go#L479) | [UpdatesExplicitValues](../integration/updates_test.go#L15) | [QuerySemantics](../benchmarks/shapes_test.go#L229) | [SelectedUpdate](../benchmarks/shapes_test.go#L190) |
 | Change one row by identity | native | [one](../integration/cookbook_test.go#L493) | [WriteParity](../benchmarks/shapes_test.go#L466) | [WriteParity](../benchmarks/shapes_test.go#L466) | |
 | Apply different changes to a batch | native | [eachupdate](../integration/cookbook_test.go#L500) | [ReusableChanges](../integration/updates_test.go#L185) | | [UpdateEach](../benchmarks/update_each_test.go#L17) |
+| Retain the original owner in nullable filters and assignments | native | | [ReusableNullableValues](../integration/updates_test.go#L248) | | |
 | Combine a replacement with an atomic increment | native | [increment](../integration/cookbook_test.go#L580) | [UpdatesExplicitValues](../integration/updates_test.go#L15) | | [TypedWorkloads](../benchmarks/shapes_test.go#L131) |
 | Save a complete record without an implicit insert | native | [save](../integration/cookbook_test.go#L510) | [TypedHooks](../integration/edit_test.go#L181) | | |
 | Check a typed revision column for stale edits | native | [cas](../integration/cookbook_test.go#L588) | [TypedWriteOptions](../integration/updates_test.go#L215) | | |

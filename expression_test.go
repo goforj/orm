@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestScalarExpressions checks placeholder numbering and dialect-specific null ordering.
@@ -243,5 +244,37 @@ func TestTypedSetOwnership(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(args, want) {
 			t.Fatal(args, err)
 		}
+	}
+}
+
+// TestTypedArgumentOwnership checks retained binary and time values without copying arbitrary application state.
+func TestTypedArgumentOwnership(t *testing.T) {
+	type payload []byte
+	type owner int64
+	type opaque struct{ ID int64 }
+	m := Model[int]{Columns: []string{"value"}}
+	binary := BindColumn[int, payload](&m, 0)
+	nullable := BindNullableColumn[int, payload](&m, 0)
+	data := payload("abc")
+	write := binary.Set(data)
+	keep := nullable.In(&data, nil)
+	data[0] = 'z'
+	if !reflect.DeepEqual(write.value, payload("abc")) || !reflect.DeepEqual(keep.args, []any{new(payload("abc")), (*payload)(nil)}) {
+		t.Fatal(write.value, keep.args)
+	}
+	var empty payload
+	if got := typedArgument(&empty).(*payload); got == &empty || *got != nil {
+		t.Fatal(got)
+	}
+	at := time.Unix(7, 0)
+	id := owner(12)
+	when, who := typedArgument(&at), typedArgument(&id)
+	at, id = time.Time{}, 0
+	if !when.(*time.Time).Equal(time.Unix(7, 0)) || *who.(*owner) != 12 {
+		t.Fatal(when, who)
+	}
+	state := &opaque{ID: 42}
+	if typedArgument(state) != state {
+		t.Fatal("copied an opaque pointer")
 	}
 }

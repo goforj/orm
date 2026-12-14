@@ -11,6 +11,7 @@ type Load[P any] interface {
 	attach(context.Context, DB, []P) error
 	filter(Query[P], int) Query[P]
 	loadScope() (*DB, error)
+	retainPath(Load[P]) Load[P]
 }
 
 // Path keeps child predicates and per-parent limits independent of the root.
@@ -27,6 +28,7 @@ type pathState[P, C any] struct {
 // Only paths with membership subqueries require a particular session.
 type pathData[P, C any] struct {
 	child               Query[C]
+	unchanged           func() bool
 	match               func(Query[P], Query[C], int) Query[P]
 	parentKind, kind    string
 	name, local, remote string
@@ -53,6 +55,27 @@ func (p Path[P, C]) scoped() Path[P, C] {
 	}
 	scope.state.pathData = &scope.data
 	return Path[P, C]{&scope.state}
+}
+
+// retainPath stores the concrete value even when a caller passes an embedded Load.
+// Reject a reassigned *Path before its replacement can widen a load or a write.
+func (p Path[P, C]) retainPath(source Load[P]) Load[P] {
+	ref, ok := source.(*Path[P, C])
+	if !ok {
+		return p
+	}
+	saved := p.scoped()
+	saved.unchanged = func() bool { return *ref == p }
+	return saved
+}
+
+// appendLoads keeps the caller's slice and derived queries independent.
+func appendLoads[P any](base, paths []Load[P]) []Load[P] {
+	loads := slices.Grow(slices.Clip(base), len(paths))
+	for _, path := range paths {
+		loads = append(loads, path.retainPath(path))
+	}
+	return loads
 }
 
 // Named records the relationship field once so reports can infer destination names.
@@ -82,12 +105,12 @@ func (p Path[P, C]) With(children ...Load[C]) Path[P, C] {
 		branch := struct {
 			state pathState[P, C]
 			child [1]Load[C]
-		}{state: *p.pathState, child: [1]Load[C]{children[0]}}
+		}{state: *p.pathState, child: [1]Load[C]{children[0].retainPath(children[0])}}
 		branch.state.children = branch.child[:]
 		return Path[P, C]{&branch.state}
 	}
 	state := *p.pathState
-	state.children = append(slices.Clip(p.children), children...)
+	state.children = appendLoads(p.children, children)
 	return Path[P, C]{&state}
 }
 
@@ -106,6 +129,9 @@ func (p Path[P, C]) loadScope() (*DB, error) {
 func (p Path[P, C]) loadError() error {
 	if p.pathState == nil || p.link == nil {
 		return errors.New("uninitialized relationship path")
+	}
+	if p.unchanged != nil && !p.unchanged() {
+		return errors.New("relationship path changed after With")
 	}
 	if p.child.appendOnly && p.limit > 0 && p.child.order == "" {
 		return errors.New("keyless relationship limit requires explicit ordering")
@@ -155,15 +181,6 @@ func (p Path[P, C]) attach(ctx context.Context, d DB, parents []P) error {
 		return err
 	}
 	child := p.child
-	// A caller can replace a *Path after With. Only the root may resolve the pool.
-	if required := child.db; required.cfg != nil {
-		if !required.pinned {
-			required.pool, required.pinned = d.pool, true
-		}
-		if required != d {
-			return errSession
-		}
-	}
 	child.db = d
 	child.loads = p.children
 	return p.link(ctx, d, parents, child, p.limit)

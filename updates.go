@@ -14,7 +14,7 @@ type Assignment[T any] struct {
 
 // Set writes an explicit value, including false, zero or nil.
 func (c Column[T, V]) Set(value V) Assignment[T] {
-	return Assignment[T]{c.model, c.name, value}
+	return Assignment[T]{c.model, c.name, typedArgument(value)}
 }
 
 // Add changes a numeric column in the same statement as the other assignments.

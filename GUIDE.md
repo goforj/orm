@@ -197,6 +197,10 @@ rows, err := public.WhereAny(recent, unassigned).
 	Sort(m.ID.Desc()).Limit(32).All(ctx)
 ```
 
+Typed filters and `Set` capture nullable numbers, booleans, strings, timestamps and byte slices when you build the condition or assignment. You can reuse a variable after calling `m.OwnerID.Eq(&owner)` or `m.OwnerID.Set(&owner)`. Keep custom values that hold pointers or implement their own database conversions stable until execution.
+
+Pass relationship paths by value, as in `monitors.With(down)`. If you pass `&down` and replace the path, the ORM rejects the changed path when it tries to load it.
+
 Use `Filter(m.ID.Compare(orm.NE, m.OwnerID))` to compare mapped columns. Use plain columns for cursor pages and batches so the next cursor can read the sort keys from the model.
 
 To trim each monitor name and show zero for a missing owner, keep the mapped field names in your result. `OrDefault` supplies a fallback without changing the stored row.

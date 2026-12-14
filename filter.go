@@ -58,19 +58,23 @@ func cloneArgs(args []any) []any {
 // ownBuffers snapshots binary values in an already private argument list.
 func ownBuffers(out []any) []any {
 	for i, v := range out {
-		if b, ok := v.([]byte); ok {
-			out[i] = slices.Clone(b)
-			continue
-		}
-		// Preserve named byte slices and their driver.Valuer methods.
-		rv := reflect.ValueOf(v)
-		if rv.Kind() == reflect.Slice && rv.Type().Elem().Kind() == reflect.Uint8 && !rv.IsNil() {
-			snapshot := reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
-			reflect.Copy(snapshot, rv)
-			out[i] = snapshot.Interface()
-		}
+		out[i] = ownBuffer(v)
 	}
 	return out
+}
+
+// ownBuffer preserves named byte slices and their driver.Valuer methods.
+func ownBuffer(v any) any {
+	if b, ok := v.([]byte); ok {
+		return slices.Clone(b)
+	}
+	rv := reflect.ValueOf(v)
+	if rv.Kind() == reflect.Slice && rv.Type().Elem().Kind() == reflect.Uint8 && !rv.IsNil() {
+		snapshot := reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
+		reflect.Copy(snapshot, rv)
+		return snapshot.Interface()
+	}
+	return v
 }
 
 // add makes branches independent even when the old slice had spare capacity.

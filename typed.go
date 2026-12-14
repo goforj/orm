@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Condition belongs to one model, even when two tables share a column name.
@@ -58,7 +59,34 @@ func (c Column[T, V]) set(op string, values []V) Condition[T] {
 
 // compare keeps the common comparison path independent of expression parsing.
 func (c Column[T, V]) compare(op string, args ...any) Condition[T] {
-	return Condition[T]{model: c.model, left: c.name, op: op, args: ownBuffers(args)}
+	for i, arg := range args {
+		args[i] = typedArgument(arg)
+	}
+	return Condition[T]{model: c.model, left: c.name, op: op, args: args}
+}
+
+// typedArgument freezes nullable scalar inputs without evaluating application valuers.
+func typedArgument(value any) any {
+	v := reflect.ValueOf(value)
+	if v.Kind() == reflect.Slice {
+		return ownBuffer(value)
+	}
+	if v.Kind() != reflect.Pointer || v.IsNil() {
+		return value
+	}
+	elem := v.Elem()
+	kind := elem.Kind()
+	switch {
+	case kind >= reflect.Bool && kind <= reflect.Float64, kind == reflect.String, elem.Type() == reflect.TypeFor[time.Time]():
+	case kind == reflect.Slice && elem.Type().Elem().Kind() == reflect.Uint8:
+		elem = reflect.ValueOf(ownBuffer(elem.Interface()))
+	default:
+		// A custom type can own state that is unsafe to copy, such as a mutex.
+		return value
+	}
+	ptr := reflect.New(elem.Type())
+	ptr.Elem().Set(elem)
+	return ptr.Convert(v.Type()).Interface()
 }
 
 // Like matches a text pattern using the database's wildcard and collation rules.

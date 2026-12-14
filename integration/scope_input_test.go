@@ -276,3 +276,43 @@ func TestPathMembershipScope(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestReplacedPath rejects a looser path supplied after a query captured a pointer.
+func TestReplacedPath(t *testing.T) {
+	ctx := t.Context()
+	pool := poolFor(t, orm.SQLite)
+	for _, stmt := range []string{
+		"INSERT INTO monitors VALUES (1,'api',true,'up',7)",
+		"INSERT INTO checks VALUES (1,1,'up'),(2,1,'down')",
+	} {
+		if _, err := pool.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q := dashboard.Monitor{}.Query(orm.Open(pool, orm.Config{Dialect: orm.SQLite}))
+	checks := dashboard.Monitor{}.WithChecks()
+	down := checks.Filter(dashboard.Check{}.Columns().Status.Eq("down"))
+	pending := q.With(&down)
+	if row, err := pending.First(ctx); err != nil || len(row.Checks) != 1 || row.Checks[0].ID != 2 {
+		t.Fatal(row, err)
+	}
+	wrapped := &struct{ orm.Load[dashboard.Monitor] }{down}
+	frozen := q.With(wrapped)
+	wrapped.Load = checks
+	if row, err := frozen.First(ctx); err != nil || len(row.Checks) != 1 || row.Checks[0].ID != 2 {
+		t.Fatal("changed a wrapped filter", row, err)
+	}
+	down = checks
+	if row, err := pending.First(ctx); err == nil {
+		t.Fatal("replacement widened the eager load", row)
+	}
+	parent := dashboard.Check{}.WithMonitor().Filter(dashboard.Monitor{}.Columns().Enabled.Eq(false))
+	nested := checks.With(&parent)
+	parent = dashboard.Check{}.WithMonitor()
+	if row, err := q.With(nested).First(ctx); err == nil {
+		t.Fatal("replacement widened a descendant", row)
+	}
+	if n, err := q.WhereHas(nested).Delete(ctx); err == nil || n != 0 {
+		t.Fatal("replacement authorized deletion", n, err)
+	}
+}

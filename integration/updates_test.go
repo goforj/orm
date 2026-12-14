@@ -243,3 +243,36 @@ func TestTypedWriteOptions(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+// TestReusableNullableValues keeps a caller's scratch variable from retargeting a filtered update.
+func TestReusableNullableValues(t *testing.T) {
+	for _, dialect := range []orm.Dialect{orm.SQLite, orm.Postgres, orm.MySQL} {
+		t.Run(string(dialect), func(t *testing.T) {
+			ctx := t.Context()
+			pool := poolFor(t, dialect)
+			if _, err := pool.Exec("INSERT INTO monitors VALUES (1,'api',true,'up',7),(2,'web',true,'up',9)"); err != nil {
+				t.Fatal(err)
+			}
+			q := dashboard.Monitor{}.Query(orm.Open(pool, orm.Config{Dialect: dialect}))
+			m := dashboard.Monitor{}.Columns()
+			owner := int64(7)
+			one := m.OwnerID.Eq(&owner)
+			owners := m.OwnerID.In(&owner)
+			owner = 8
+			change := m.OwnerID.Set(&owner)
+			owner = 9
+			for _, filter := range []orm.Condition[dashboard.Monitor]{one, owners} {
+				if row, err := q.Filter(filter).First(ctx); err != nil || row.ID != 1 {
+					t.Errorf("filter changed after construction: %v, %v", row, err)
+				}
+			}
+			if n, err := q.Filter(one).Update(ctx, change); err != nil || n != 1 {
+				t.Fatal(n, err)
+			}
+			got, err := q.Sort(m.ID.Asc()).All(ctx)
+			if err != nil || len(got) != 2 || got[0].OwnerID == nil || *got[0].OwnerID != 8 || got[1].OwnerID == nil || *got[1].OwnerID != 9 {
+				t.Fatal("wrong owner after update", got, err)
+			}
+		})
+	}
+}
