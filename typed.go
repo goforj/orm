@@ -67,6 +67,10 @@ func (c Column[T, V]) compare(op string, args ...any) Condition[T] {
 
 // typedArgument freezes nullable scalar inputs without evaluating application valuers.
 func typedArgument(value any) any {
+	// Generated nullable IDs use int64. Preserve their pointer type without reflection.
+	if id, ok := value.(*int64); ok && id != nil {
+		return new(*id)
+	}
 	v := reflect.ValueOf(value)
 	if v.Kind() == reflect.Slice {
 		return ownBuffer(value)
