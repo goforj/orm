@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"testing"
@@ -188,5 +189,90 @@ func TestPreloadAllocations(t *testing.T) {
 	// Allow one extra allocation for differences in compiler escape analysis.
 	if allocations > 3 {
 		t.Fatalf("nested preload used %.1f allocations per query", allocations)
+	}
+}
+
+// TestPathMembershipScope keeps session requirements on derived paths, including nested filters.
+func TestPathMembershipScope(t *testing.T) {
+	ctx := t.Context()
+	pool := poolFor(t, orm.SQLite)
+	if _, err := pool.Exec("INSERT INTO monitors VALUES (1,'api',true,'down',NULL)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec("INSERT INTO checks VALUES (2,1,'down')"); err != nil {
+		t.Fatal(err)
+	}
+	routes := 0
+	db := orm.Open(nil, orm.Config{Dialect: orm.SQLite, Resolve: func(context.Context, orm.Route) (*sql.DB, error) {
+		routes++
+		return pool, nil
+	}})
+	m, c := dashboard.Monitor{}.Columns(), dashboard.Check{}.Columns()
+	monitors, checks := dashboard.Monitor{}.Query(db), dashboard.Check{}.Query(db)
+	base := dashboard.Monitor{}.WithChecks()
+	path := base.Filter(c.MonitorID.InQuery(monitors, m.ID))
+	parent := dashboard.Check{}.WithMonitor().Filter(m.ID.InQuery(checks, c.MonitorID))
+	nested := base.With(parent)
+	row, err := monitors.With(nested).First(ctx)
+	if err != nil || len(row.Checks) != 1 || row.Checks[0].Monitor == nil || row.Checks[0].Monitor.ID != 1 {
+		t.Fatal(row, err)
+	}
+	if routes != 1 {
+		t.Fatal("nested filters resolved more than one pool", routes)
+	}
+	if n, err := monitors.WhereHas(base.WhereHas(parent)).Count(ctx); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	if n, err := monitors.WhereHas(base.WhereMissing(parent)).Count(ctx); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	other := dashboard.Monitor{}.Query(db.Shard("other"))
+	if _, err := other.With(base).First(ctx); err != nil {
+		t.Fatal("changed the original path", err)
+	}
+	foreign := c.MonitorID.InQuery(other, m.ID)
+	replaceable := base
+	pending := monitors.With(&replaceable)
+	replaceable = base.Filter(foreign)
+	if _, err := pending.First(ctx); err == nil {
+		t.Fatal("accepted a replacement path from another shard")
+	}
+	for _, q := range []dashboard.MonitorQuery{
+		other.With(path), other.With(nested), other.With(base.WhereHas(parent)),
+		other.WhereMissing(path), other.WhereHas(nested), other.WhereHas(base.WhereMissing(parent)),
+		monitors.With(path.Filter(foreign)), monitors.With(base.Filter(foreign).With(parent)),
+		monitors.With(base.Filter(c.ID.InQuery(dashboard.Check{}.Query(orm.DB{}), c.ID))),
+		monitors.WhereHas(base.Filter(foreign).WhereHas(parent)),
+	} {
+		if _, err := q.Limit(0).All(ctx); err == nil {
+			t.Fatal("mixed sessions on an empty page")
+		}
+	}
+	type result struct{ ChecksCount int64 }
+	if _, err := other.Report[result]().WithCount(path).All(ctx); err == nil {
+		t.Fatal("mixed sessions in report")
+	}
+	if _, err := orm.ProjectWith[result](ctx, other, path.Count("ChecksCount")); err == nil {
+		t.Fatal("mixed sessions in projection")
+	}
+	if n, err := other.WhereID(1).WhereHas(path).Delete(ctx); err == nil || n != 0 {
+		t.Fatal("mixed sessions authorized a write", n, err)
+	}
+	if err := db.Transaction(ctx, func(tx orm.DB) error {
+		q := dashboard.Monitor{}.Query(tx)
+		if _, err := q.With(path).First(ctx); err == nil {
+			t.Fatal("pool query accepted inside transaction")
+		}
+		local := base.Filter(c.MonitorID.InQuery(q, m.ID))
+		if row, err := q.With(local).First(ctx); err != nil || len(row.Checks) != 1 {
+			t.Fatal(row, err)
+		}
+		got, err := q.Report[result]().WithCount(local).First(ctx)
+		if err != nil || got.ChecksCount != 1 {
+			t.Fatal(got, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

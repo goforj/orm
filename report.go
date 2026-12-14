@@ -13,6 +13,7 @@ import (
 // Calculation maps a typed relationship to an exported field on a report row.
 type Calculation[P any] struct {
 	field       string
+	session     *DB
 	allowMapped bool
 	expected    reflect.Type
 	compile     func(context.Context, DB, *Model[P], []any) (string, []any, error)
@@ -54,9 +55,10 @@ func (p Path[P, C]) calculation(fn, column, field string) Calculation[P] {
 
 // relatedCalculation shares typed aggregate expressions with grouped reports.
 func (p Path[P, C]) relatedCalculation(fn, column, field string) Calculation[P] {
-	return Calculation[P]{field: field, compile: func(ctx context.Context, d DB, m *Model[P], args []any) (string, []any, error) {
-		if err := p.loadError(); err != nil {
-			return "", nil, err
+	session, pathErr := p.loadScope()
+	return Calculation[P]{field: field, session: session, compile: func(ctx context.Context, d DB, m *Model[P], args []any) (string, []any, error) {
+		if pathErr != nil {
+			return "", nil, pathErr
 		}
 		c := p.child
 		if c.model == nil || p.limit >= 0 || c.order != "" || len(p.children) > 0 || len(m.keys()) != 1 {
@@ -189,6 +191,9 @@ func (q Query[T]) reportLayout(typ reflect.Type, calculations []Calculation[T]) 
 	indexes := make([]int, 0, typ.NumField())
 	targets := make([]int, len(calculations))
 	for i, c := range calculations {
+		if c.session != nil && *c.session != q.db {
+			return nil, nil, errSession
+		}
 		f, ok := typ.FieldByName(c.field)
 		if !ok || !f.IsExported() || len(f.Index) != 1 || c.compile == nil || slices.Contains(targets[:i], f.Index[0]) {
 			return nil, nil, fmt.Errorf("invalid calculation field %q", c.field)

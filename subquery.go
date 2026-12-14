@@ -7,6 +7,9 @@ import (
 	"strings"
 )
 
+// errSession prevents a membership filter from crossing pools, shards or transactions.
+var errSession = errors.New("different subquery session")
+
 // WhereHas requires a child that satisfies every nested path without loading any rows.
 func (b Bound[T, K, Q]) WhereHas(path Load[T]) Q { return b.WhereHasAtLeast(path, 1) }
 
@@ -34,15 +37,26 @@ func (p Path[P, C]) WhereHas(path Load[C]) Path[P, C] {
 
 // WhereHasAtLeast keeps children with the requested number of matching descendants.
 func (p Path[P, C]) WhereHasAtLeast(path Load[C], minimum int) Path[P, C] {
-	p = p.scoped()
+	p = p.constrained(path)
 	p.child = p.child.matching(path, minimum)
 	return p
 }
 
 // WhereMissing keeps children that have no visible matching descendant.
 func (p Path[P, C]) WhereMissing(path Load[C]) Path[P, C] {
-	p = p.scoped()
+	p = p.constrained(path)
 	p.child = p.child.related(path, 0)
+	return p
+}
+
+// constrained propagates a descendant's session even when only its existence is queried.
+func (p Path[P, C]) constrained(path Load[C]) Path[P, C] {
+	p = p.scoped()
+	if p.child.db.cfg == nil && !missingInput(path) {
+		if db, err := path.loadScope(); err == nil && db != nil {
+			p.child.db = *db
+		}
+	}
 	return p
 }
 
@@ -62,6 +76,10 @@ func (p Path[P, C]) filter(q Query[P], minimum int) Query[P] {
 		return q
 	}
 	child := p.child
+	if child.db.cfg != nil && child.db != q.db {
+		q.err = errSession
+		return q
+	}
 	if p.limit >= 0 || child.order != "" || child.model == nil {
 		q.err = errors.New("membership requires a relationship without ordering or limits")
 		return q
@@ -116,7 +134,7 @@ func WhereSubquery[P, C any](parent querySource[P], local string, child querySou
 		return q
 	}
 	if c.db != q.db {
-		q.err = errors.New("different subquery session")
+		q.err = errSession
 		return q
 	}
 	return membership(q, local, c, column)

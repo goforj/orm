@@ -116,13 +116,20 @@ func (v ColumnQuery[T, V, A]) aggregate[R any](ctx context.Context, function str
 
 // membershipSource retains the filtered query without allocating a closure for each condition.
 type membershipSource interface {
+	membershipSession() DB
 	compileMembership(DB, []string, string, string) (predicate, error)
 }
 
+// membershipSession lets a relationship remember the session required by its first subquery.
+func (v Query[T]) membershipSession() DB { return v.db }
+
 // compileMembership refuses to combine queries from different sessions.
 func (v Query[T]) compileMembership(db DB, columns []string, local, foreign string) (predicate, error) {
-	if v.model == nil || db != v.db {
+	if v.model == nil {
 		return predicate{}, errColumn
+	}
+	if db.cfg == nil || db != v.db {
+		return predicate{}, errSession
 	}
 	return membershipPredicate(columns, local, v, foreign, 1, "")
 }

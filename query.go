@@ -72,7 +72,7 @@ func (q Query[T]) ForUpdate() Query[T] {
 
 // With appends typed child loaders without mutating a shared base query.
 func (q Query[T]) With(paths ...Load[T]) Query[T] {
-	if err := validateLoads(paths); err != nil {
+	if _, err := validateLoads(&q.db, paths); err != nil {
 		q.err = err
 		return q
 	}
@@ -81,16 +81,23 @@ func (q Query[T]) With(paths ...Load[T]) Query[T] {
 }
 
 // validateLoads rejects malformed descendants before the root statement is issued.
-func validateLoads[P any](paths []Load[P]) error {
+func validateLoads[P any](required *DB, paths []Load[P]) (*DB, error) {
 	for _, path := range paths {
 		if missingInput(path) {
-			return errors.New("missing relationship path")
+			return nil, errors.New("missing relationship path")
 		}
-		if err := path.loadError(); err != nil {
-			return err
+		db, err := path.loadScope()
+		if err != nil {
+			return nil, err
+		}
+		if db != nil {
+			if required.cfg != nil && *required != *db {
+				return nil, errSession
+			}
+			required = db
 		}
 	}
-	return nil
+	return required, nil
 }
 
 // columns quotes each field from the static model mapping.

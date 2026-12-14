@@ -387,3 +387,39 @@ func TestInferredAlias(t *testing.T) {
 		})
 	}
 }
+
+// TestInferredPathMembership reuses one filtered path for a page, a report and a parent predicate.
+func TestInferredPathMembership(t *testing.T) {
+	for _, dialect := range []orm.Dialect{orm.SQLite, orm.Postgres, orm.MySQL} {
+		t.Run(string(dialect), func(t *testing.T) {
+			ctx := t.Context()
+			pool := poolFor(t, dialect)
+			for _, stmt := range []string{
+				"INSERT INTO monitors VALUES (1,'api',true,'down',NULL),(2,'web',true,'up',NULL),(3,'jobs',true,'up',NULL)",
+				"INSERT INTO checks VALUES (1,1,'up'),(2,2,'up'),(3,2,'down'),(4,3,'up')",
+			} {
+				if _, err := pool.ExecContext(ctx, stmt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			db := reportDB(t, pool, orm.Config{Dialect: dialect})
+			m, c := dashboard.Monitor{}.Columns(), dashboard.Check{}.Columns()
+			q := dashboard.Monitor{}.Query(db)
+			page := q.Sort(m.ID.Asc()).Offset(1).Limit(2)
+			failed := dashboard.Check{}.Query(db).Filter(c.Status.Eq("down"))
+			forFailures := dashboard.Monitor{}.WithChecks().Filter(c.MonitorID.InQuery(failed, c.MonitorID))
+			type result struct{ ID, ChecksCount int64 }
+			rows, err := page.Report[result]().WithCount(forFailures).All(ctx)
+			if err != nil || !reflect.DeepEqual(rows, []result{{2, 2}, {3, 0}}) {
+				t.Fatal(rows, err)
+			}
+			row, err := page.With(forFailures).First(ctx)
+			if err != nil || row.ID != 2 || len(row.Checks) != 2 {
+				t.Fatal(row, err)
+			}
+			if n, err := q.WhereHas(forFailures).Count(ctx); err != nil || n != 1 {
+				t.Fatal(n, err)
+			}
+		})
+	}
+}

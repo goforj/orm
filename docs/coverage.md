@@ -4,7 +4,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behaviors | Native | Partial | Explicit SQL | Missing | Excluded |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 181 | 162 | 6 | 6 | 3 | 4 |
+| 183 | 164 | 6 | 6 | 3 | 4 |
 
 26 rows link to direct comparisons and 36 to benchmarks. Links identify source code. They do not certify a passing run or support on every database. Empty cells indicate no separate evidence of that kind. Each example runs inside a cookbook test.
 
@@ -123,6 +123,8 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | --- | --- | --- | --- | --- | --- |
 | Select by a filtered column and keep eager loads | native | [membership](../integration/cookbook_test.go#L236) | [QueryShapes](../benchmarks/shapes_test.go#L15) | [QueryShapes](../benchmarks/shapes_test.go#L15) | [TypedWorkloads](../benchmarks/shapes_test.go#L131) |
 | Compare nullable and required subquery columns | native | | [InferredReads](../integration/inferred_test.go#L148) | | |
+| Reuse a subquery on a relationship for loads and paged counts | native | | [InferredPathMembership](../integration/inferred_test.go#L392) | | |
+| Reject relationship subqueries from a different session | native | | [PathMembershipScope](../integration/scope_input_test.go#L196) | | |
 | Filter by the absence of a relationship | native | [missing](../integration/cookbook_test.go#L207) | [RelationshipFilters](../integration/relationship_filter_test.go#L12) | | |
 | Filter by the number of related rows | native | [has](../integration/cookbook_test.go#L200) | [RelationshipFilters](../integration/relationship_filter_test.go#L12) | | |
 | Require a matching grandchild | native | [hasnested](../integration/cookbook_test.go#L228) | [ChildPredicates](../integration/composition_test.go#L17) | | |
@@ -168,7 +170,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Limit filtered children per parent | native | [preload](../integration/cookbook_test.go#L191) | [ChildOrder](../integration/read_test.go#L184) | | [LimitedTags](../integration/catalog_test.go#L210) |
 | Load relationships on existing owners | native | | [LoadMemberships](../benchmarks/membership_test.go#L288) | | [Memberships](../benchmarks/membership_test.go#L258) |
 | Bound statements across owner batches | native | | [BatchedPaths](../integration/catalog_test.go#L150) | | [MembershipScopes](../benchmarks/membership_test.go#L450) |
-| Keep reusable graph branches independent | native | | [PathBranches](../integration/scope_input_test.go#L146) | | |
+| Keep reusable graph branches independent | native | | [PathBranches](../integration/scope_input_test.go#L147) | | |
 | Combine visibility and paging with constrained eager loads | native | | [ScopedGraphMatrix](../integration/composition_test.go#L199) | | |
 
 ## Relationship writes
@@ -266,7 +268,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Reject unsafe writes and incomplete conditions | native | | [ReadGuards](../integration/composition_test.go#L87) | | |
 | Protect tenant boundaries during bulk updates | native | | [UpdatesVisibility](../integration/updates_test.go#L110) | | |
 | Reject malformed relationship filters before writes | native | | [InvalidRelationshipFilters](../integration/relationship_filter_test.go#L67) | | |
-| Reject missing and mutable binary scope inputs | native | | [BinaryScope](../integration/scope_input_test.go#L19) | | |
+| Reject missing and mutable binary scope inputs | native | | [BinaryScope](../integration/scope_input_test.go#L20) | | |
 | Reject a disallowed route without fallback | native | | [RejectedRoute](../integration/db_test.go#L405) | | |
 
 ## Infrastructure

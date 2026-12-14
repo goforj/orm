@@ -337,6 +337,8 @@ rows, err := matching.Sort(m.ID.Asc()).WithChecks().All(ctx)
 
 Here the subquery selects monitors with at least one failure. The eager load returns all visible checks for those monitors. To return just the matches, pass a filtered path to `With`.
 
+You can also use `InQuery` inside a relationship’s `Filter`. Build the subquery with the same session as the parent. Inside a transaction, build both queries with `tx`. You can reuse that path with `With`, `WhereHas`, and `WithCount`.
+
 To read the complete models, use `active.Join(ctx, m.ID, checks, c.MonitorID)`. Each matching pair contains the monitor in `Left` and the check in `Right`. A null key on either side produces no match.
 
 Use `InnerJoinAs` when a report needs a few fields from each table. Both inputs can filter on columns omitted from the results. The join keys stay in SQL unless the result types include them.

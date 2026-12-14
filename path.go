@@ -10,7 +10,7 @@ import (
 type Load[P any] interface {
 	attach(context.Context, DB, []P) error
 	filter(Query[P], int) Query[P]
-	loadError() error
+	loadScope() (*DB, error)
 }
 
 // Path keeps child predicates and per-parent limits independent of the root.
@@ -24,7 +24,7 @@ type pathState[P, C any] struct {
 }
 
 // pathData holds the mapping and scoped options shared by copies of a path.
-// The session and nested loads are attached only to a local query at execution.
+// Only paths with membership subqueries require a particular session.
 type pathData[P, C any] struct {
 	child               Query[C]
 	match               func(Query[P], Query[C], int) Query[P]
@@ -67,10 +67,15 @@ func (p Path[P, C]) With(children ...Load[C]) Path[P, C] {
 	if len(children) == 0 || p.pathState == nil {
 		return p
 	}
-	if err := validateLoads(children); err != nil {
+	db, err := validateLoads(&p.child.db, children)
+	if err != nil {
 		p = p.scoped()
 		p.child.err = err
 		return p
+	}
+	if p.child.db.cfg == nil && db.cfg != nil {
+		p = p.scoped()
+		p.child.db = *db
 	}
 	if len(p.children) == 0 && len(children) == 1 {
 		// The common single branch needs one owned slot, even when the caller reuses its slice.
@@ -84,6 +89,17 @@ func (p Path[P, C]) With(children ...Load[C]) Path[P, C] {
 	state := *p.pathState
 	state.children = append(slices.Clip(p.children), children...)
 	return Path[P, C]{&state}
+}
+
+// loadScope exposes the session requirement before routing pins a pool or opens a transaction.
+func (p Path[P, C]) loadScope() (*DB, error) {
+	if err := p.loadError(); err != nil {
+		return nil, err
+	}
+	if p.child.db.cfg == nil {
+		return nil, nil
+	}
+	return &p.child.db, nil
 }
 
 // loadError catches incomplete paths before even an empty root query executes.
@@ -139,6 +155,15 @@ func (p Path[P, C]) attach(ctx context.Context, d DB, parents []P) error {
 		return err
 	}
 	child := p.child
+	// A caller can replace a *Path after With. Only the root may resolve the pool.
+	if required := child.db; required.cfg != nil {
+		if !required.pinned {
+			required.pool, required.pinned = d.pool, true
+		}
+		if required != d {
+			return errSession
+		}
+	}
 	child.db = d
 	child.loads = p.children
 	return p.link(ctx, d, parents, child, p.limit)

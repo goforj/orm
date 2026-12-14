@@ -75,6 +75,8 @@ Aggregation,native,Select a nullable minimum from a filtered path,,ScanReport,,,
 Aggregation,native,Exclude hidden rows from grouped results,,GroupedVisibility,,,
 Subqueries,native,Select by a filtered column and keep eager loads,membership,QueryShapes,Where,QueryShapes,TypedWorkloads
 Subqueries,native,Compare nullable and required subquery columns,,InferredReads,,,
+Subqueries,native,Reuse a subquery on a relationship for loads and paged counts,,InferredPathMembership,,,
+Subqueries,native,Reject relationship subqueries from a different session,,PathMembershipScope,,,
 Subqueries,native,Filter by the absence of a relationship,missing,RelationshipFilters,,,
 Subqueries,native,Filter by the number of related rows,has,RelationshipFilters,,,
 Subqueries,native,Require a matching grandchild,hasnested,ChildPredicates,,,

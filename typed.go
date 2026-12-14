@@ -177,6 +177,12 @@ func (b Bound[T, K, Q]) Filter(c ...Condition[T]) Q { return b.next(b.Query.Filt
 // Filter constrains eager loads without changing the parent selection.
 func (p Path[P, C]) Filter(c ...Condition[C]) Path[P, C] {
 	p = p.scoped()
+	for _, condition := range c {
+		if condition.membership != nil && p.child.db.cfg == nil {
+			p.child.db = condition.membership.membershipSession()
+			break
+		}
+	}
 	p.child = p.child.Filter(c...)
 	return p
 }
