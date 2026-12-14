@@ -31,8 +31,8 @@ func nullValue(v driver.Value) bool {
 	return v == nil || ok && b == nil
 }
 
-// secure adds policy constraints independently of caller predicates.
-func (q Query[T]) secure(ctx context.Context, d DB, write bool) (Query[T], error) {
+// secureQuery adds policy constraints independently of caller predicates.
+func secureQuery[T any](ctx context.Context, q Query[T], d DB, write bool) (Query[T], error) {
 	q.db = d
 	if d.cfg.Policy != nil {
 		rules, err := d.cfg.Policy(ctx, Route{q.model.Name, d.shard, write})
@@ -49,7 +49,7 @@ func (q Query[T]) secure(ctx context.Context, d DB, write bool) (Query[T], error
 				val = slices.Clone(buf)
 			}
 			q.rules[i].Value = val
-			q = q.add(predicate{column: r.Column, op: "= ?", args: []any{val}})
+			q = addFilter(q, predicate{column: r.Column, op: "= ?", args: []any{val}})
 		}
 	}
 	if col := q.model.Deleted; col != "" {
@@ -63,7 +63,7 @@ func (q Query[T]) secure(ctx context.Context, d DB, write bool) (Query[T], error
 }
 
 // validateValues compares the actual bound arguments after before-create hooks.
-func (q Query[T]) validateValues(values []any) error {
+func validateValues[T any](q Query[T], values []any) error {
 	if !q.appendOnly && q.model.ID == nil && len(q.model.keys()) == 1 {
 		i := slices.Index(q.model.insertColumns(), q.model.keys()[0])
 		if i < 0 {
@@ -103,8 +103,8 @@ func (q Query[T]) validateValues(values []any) error {
 	return nil
 }
 
-// protected prevents assignment to a visibility column, even on a filtered update.
-func (q Query[T]) protected(col string) bool {
+// protectedColumn prevents assignment to a visibility column, even on a filtered update.
+func protectedColumn[T any](q Query[T], col string) bool {
 	for _, r := range q.rules {
 		if col == r.Column {
 			return true
@@ -119,12 +119,12 @@ func (q Query[T]) Restore(ctx context.Context) (int64, error) {
 		return 0, errors.New("model does not support soft deletion")
 	}
 	q.deletedOnly = false
-	return q.modify(ctx, "restore", []string{q.model.Deleted}, []any{nil})
+	return modifyRows(ctx, q, "restore", []string{q.model.Deleted}, []any{nil})
 }
 
 // authorizePage verifies supplied identities before attaching children under a mandatory scope.
 // Compound keys cannot be relation endpoints in this generator.
-func (q Query[T]) authorizePage(ctx context.Context, d DB, rows []T) error {
+func authorizePage[T any](ctx context.Context, q Query[T], d DB, rows []T) error {
 	if len(q.loads) == 0 || d.cfg.Policy == nil && q.model.Deleted == "" {
 		return nil
 	}

@@ -180,11 +180,17 @@ func TestQuerySurface(t *testing.T) {
 		t.Fatal(err)
 	}
 	methods := types.NewMethodSet(pkg.Scope().Lookup("MonitorQuery").Type())
-	var exported []string
+	var exported, private []string
 	for i := range methods.Len() {
 		if method := methods.At(i).Obj(); method.Exported() {
 			exported = append(exported, method.Name())
+		} else {
+			private = append(private, method.Name())
 		}
+	}
+	// Each promoted method can generate wrappers for every model and its importers.
+	if len(private) > 6 {
+		t.Errorf("review promoted private methods against the dashboard compile benchmark: %v", private)
 	}
 	guide, err := os.ReadFile(root + "/docs/query-methods.md")
 	if err != nil {

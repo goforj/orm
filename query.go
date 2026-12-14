@@ -55,10 +55,10 @@ func (q Query[T]) Limit(n int) Query[T] {
 }
 
 // OrderByDesc appends a descending key, preserving previous tie breakers.
-func (q Query[T]) OrderByDesc(col string) Query[T] { return q.sort(col, true) }
+func (q Query[T]) OrderByDesc(col string) Query[T] { return sortQuery(q, col, true) }
 
 // OrderBy appends an ascending mapped column.
-func (q Query[T]) OrderBy(col string) Query[T] { return q.sort(col, false) }
+func (q Query[T]) OrderBy(col string) Query[T] { return sortQuery(q, col, false) }
 
 // ForUpdate requires a writer transaction so locks survive the read.
 func (q Query[T]) ForUpdate() Query[T] {
@@ -133,12 +133,12 @@ func (d DB) writeColumns(b *strings.Builder, names []string) error {
 }
 
 // selectSQL keeps row windows separate from scalar aggregates.
-func (q Query[T]) selectSQL(ctx context.Context, d DB, projection string, aggregate bool) (string, []any, error) {
-	return q.selectFields(ctx, d, projection, aggregate, nil, nil)
+func selectSQL[T any](ctx context.Context, q Query[T], d DB, projection string, aggregate bool) (string, []any, error) {
+	return selectFields(ctx, q, d, projection, aggregate, nil, nil)
 }
 
 // selectFields binds related expressions before root filters so numbered parameters follow SQL order.
-func (q Query[T]) selectFields(ctx context.Context, d DB, projection string, aggregate bool, cols []string, calculations []Calculation[T]) (string, []any, error) {
+func selectFields[T any](ctx context.Context, q Query[T], d DB, projection string, aggregate bool, cols []string, calculations []Calculation[T]) (string, []any, error) {
 	table, err := d.table(q.model.Name)
 	if err != nil {
 		return "", nil, err
@@ -180,15 +180,15 @@ func (q Query[T]) selectFields(ctx context.Context, d DB, projection string, agg
 			return "", nil, err
 		}
 		if !q.appendOnly {
-			q = q.stableOrder()
+			q = stableOrder(q)
 		}
 		b.WriteString(",ROW_NUMBER() OVER (PARTITION BY " + col + " ORDER BY ")
-		q.writeOrder(&b, d)
+		writeOrder(&b, d, q.order)
 		b.WriteString(") AS __orm_position")
 	}
 	b.WriteString(" FROM ")
 	b.WriteString(table)
-	args, err = q.filtersSQL(ctx, &b, args)
+	args, err = writeWhere(ctx, q.db, &b, q.filters, args)
 	if err != nil {
 		return "", nil, err
 	}
@@ -199,9 +199,9 @@ func (q Query[T]) selectFields(ctx context.Context, d DB, projection string, agg
 	if !aggregate {
 		if q.order != "" {
 			b.WriteString(" ORDER BY ")
-			q.writeOrder(&b, d)
+			writeOrder(&b, d, q.order)
 		}
-		q.writePage(&b, d)
+		writePage(&b, d, q.limit, q.offset)
 		if q.lock {
 			if d.tx == nil || d.cfg.Dialect == SQLite {
 				return "", nil, errors.New("locking requires a server transaction")
@@ -219,12 +219,12 @@ func (q Query[T]) selectFields(ctx context.Context, d DB, projection string, agg
 }
 
 // writePage shares dialect-specific unlimited offsets between model reads and grouped reports.
-func (q *Query[T]) writePage(b *strings.Builder, d DB) {
-	if q.limit >= 0 {
-		b.WriteString(" LIMIT " + strconv.Itoa(q.limit))
+func writePage(b *strings.Builder, d DB, limit, offset int) {
+	if limit >= 0 {
+		b.WriteString(" LIMIT " + strconv.Itoa(limit))
 	}
-	if q.offset > 0 {
-		if q.limit < 0 {
+	if offset > 0 {
+		if limit < 0 {
 			switch d.cfg.Dialect {
 			case SQLite:
 				b.WriteString(" LIMIT -1")
@@ -232,7 +232,7 @@ func (q *Query[T]) writePage(b *strings.Builder, d DB) {
 				b.WriteString(" LIMIT 18446744073709551615")
 			}
 		}
-		b.WriteString(" OFFSET " + strconv.Itoa(q.offset))
+		b.WriteString(" OFFSET " + strconv.Itoa(offset))
 	}
 }
 
@@ -265,11 +265,11 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 	}
 	var result []R
 	err := q.db.run(ctx, q.model.Name, "select", q.lock, false, func(ctx context.Context, d DB, e *Event) error {
-		q, err := q.secure(ctx, d, false)
+		q, err := secureQuery(ctx, q, d, false)
 		if err != nil {
 			return err
 		}
-		query, args, err := q.selectFields(ctx, d, "", false, cols, calculations)
+		query, args, err := selectFields(ctx, q, d, "", false, cols, calculations)
 		if err != nil {
 			return err
 		}
@@ -352,11 +352,11 @@ func (q Query[T]) ByID(ctx context.Context, id int64) (T, error) {
 }
 
 // Count counts the entire filtered set.
-func (q Query[T]) Count(ctx context.Context) (int64, error) { return q.scalar(ctx, countAll, "") }
+func (q Query[T]) Count(ctx context.Context) (int64, error) { return readScalar(ctx, q, countAll, "") }
 
 // Exists stops after the first matching row.
 func (q Query[T]) Exists(ctx context.Context) (bool, error) {
-	n, err := q.scalar(ctx, checkExists, "")
+	n, err := readScalar(ctx, q, checkExists, "")
 	return n != 0, err
 }
 
@@ -371,7 +371,7 @@ const (
 )
 
 // aggregateScope identifies the modifier to move after a count or grouping.
-func (q Query[T]) aggregateScope() error {
+func aggregateScope[T any](q Query[T]) error {
 	switch {
 	case q.order != "":
 		return errors.New("aggregate requires an unordered query. Apply Sort only to the page")
@@ -385,8 +385,8 @@ func (q Query[T]) aggregateScope() error {
 	return nil
 }
 
-// scalar rejects options that would silently change a count or a lock.
-func (q Query[T]) scalar(ctx context.Context, mode scalarMode, column string) (int64, error) {
+// readScalar rejects options that would silently change a count or a lock.
+func readScalar[T any](ctx context.Context, q Query[T], mode scalarMode, column string) (int64, error) {
 	if (mode == countNonNull || mode == countDistinct) && (q.model == nil || !mappedScalar(column, q.model.Columns)) {
 		return 0, errColumn
 	}
@@ -394,12 +394,12 @@ func (q Query[T]) scalar(ctx context.Context, mode scalarMode, column string) (i
 	if q.err != nil {
 		return 0, q.err
 	}
-	if err := q.aggregateScope(); err != nil {
+	if err := aggregateScope(q); err != nil {
 		return 0, err
 	}
 	var n int64
 	err := q.db.run(ctx, q.model.Name, "aggregate", false, false, func(ctx context.Context, d DB, e *Event) error {
-		q, err := q.secure(ctx, d, false)
+		q, err := secureQuery(ctx, q, d, false)
 		if err != nil {
 			return err
 		}
@@ -416,7 +416,7 @@ func (q Query[T]) scalar(ctx context.Context, mode scalarMode, column string) (i
 			b.WriteByte(')')
 			projection = b.String()
 		}
-		query, args, err := q.selectSQL(ctx, d, projection, true)
+		query, args, err := selectSQL(ctx, q, d, projection, true)
 		if err != nil {
 			return err
 		}
@@ -442,7 +442,7 @@ func Pluck[R, T any](ctx context.Context, q querySource[T], column string) ([]R,
 }
 
 // stableOrder breaks ties across page boundaries without reversing explicit key directions.
-func (q Query[T]) stableOrder() Query[T] {
+func stableOrder[T any](q Query[T]) Query[T] {
 keys:
 	for _, key := range q.model.keys() {
 		for item := range orderTerms(q.order) {

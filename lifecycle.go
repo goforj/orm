@@ -163,20 +163,20 @@ func (q Query[T]) Save(ctx context.Context, row *T) error {
 	if row != nil && q.model.ID != nil && *q.model.ID(row) == 0 {
 		return q.Insert(ctx, row)
 	}
-	return q.record(ctx, row, "update")
+	return writeRecord(ctx, q, row, "update")
 }
 
 // DeleteRecord invokes record callbacks for an existing identity within the current scope.
 func (q Query[T]) DeleteRecord(ctx context.Context, row *T) error {
-	return q.record(ctx, row, "delete")
+	return writeRecord(ctx, q, row, "delete")
 }
 
-// record locks and validates the original key before callbacks can produce side effects.
-func (q Query[T]) record(ctx context.Context, row *T, op string) error {
+// writeRecord locks and validates the original key before callbacks can produce side effects.
+func writeRecord[T any](ctx context.Context, q Query[T], row *T, op string) error {
 	if row == nil {
 		return errors.New("missing record")
 	}
-	if err := q.writable(len(q.filters) > 0); err != nil {
+	if err := checkWrite(q, len(q.filters) > 0); err != nil {
 		return err
 	}
 	pending := *row
@@ -188,11 +188,11 @@ func (q Query[T]) record(ctx context.Context, row *T, op string) error {
 		q = q.Where(col+" = ?", keys[i])
 	}
 	err = q.db.run(ctx, q.model.Name, op, true, true, func(ctx context.Context, d DB, e *Event) error {
-		scoped, err := q.secure(ctx, d, true)
+		scoped, err := secureQuery(ctx, q, d, true)
 		if err != nil {
 			return err
 		}
-		if err := scoped.lockRow(ctx, d); err != nil {
+		if err := lockRow(ctx, scoped, d); err != nil {
 			return err
 		}
 		hook := d.callback(*e)
@@ -205,14 +205,14 @@ func (q Query[T]) record(ctx context.Context, row *T, op string) error {
 		fields := q.model.insertColumns()
 		args := make([]any, len(fields))
 		q.model.Values(&pending, args)
-		if err := scoped.validateValues(args); err != nil {
+		if err := validateValues(scoped, args); err != nil {
 			return err
 		}
 		var cols []string
 		var values []any
 		if op == "update" {
 			for i, col := range fields {
-				if q.model.writable(col) && !scoped.protected(col) {
+				if q.model.writable(col) && !protectedColumn(scoped, col) {
 					cols = append(cols, col)
 					values = append(values, args[i])
 				}
@@ -224,7 +224,7 @@ func (q Query[T]) record(ctx context.Context, row *T, op string) error {
 			cols = []string{col}
 			values = []any{time.Now().UTC()}
 		}
-		if err := scoped.executeChange(ctx, d, e, op, cols, values); err != nil {
+		if err := executeChange(ctx, scoped, d, e, op, cols, values); err != nil {
 			return err
 		}
 		if e.Rows != 1 && !(d.cfg.Dialect == MySQL && op == "update" && e.Rows == 0) {
@@ -273,9 +273,9 @@ func (m *Model[T]) checkIdentity(row *T, want []any) error {
 }
 
 // lockRow checks visibility under the same transaction as the subsequent write.
-func (q Query[T]) lockRow(ctx context.Context, d DB) error {
+func lockRow[T any](ctx context.Context, q Query[T], d DB) error {
 	q.lock = d.cfg.Dialect != SQLite
-	text, args, err := q.selectSQL(ctx, d, "1", false)
+	text, args, err := selectSQL(ctx, q, d, "1", false)
 	if err != nil {
 		return err
 	}

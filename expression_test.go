@@ -20,7 +20,7 @@ func TestScalarExpressions(t *testing.T) {
 	for _, dialect := range []Dialect{SQLite, Postgres, MySQL} {
 		d := DB{cfg: &Config{Dialect: dialect}}
 		q := m.Query(d).Filter(id.Gt(2)).Filter(name.Matches(" A ")).Filter(id.Compare(NE, other)).Sort(name.Desc().NullsLast(), id.Asc())
-		text, args, err := q.selectSQL(t.Context(), d, "*", false)
+		text, args, err := selectSQL(t.Context(), q, d, "*", false)
 		if q.err != nil || err != nil || !reflect.DeepEqual(args, []any{int64(2), " A "}) {
 			t.Fatal(text, args, q.err, err)
 		}
@@ -70,7 +70,7 @@ func TestExpressionSets(t *testing.T) {
 		{name.Lte("z"), `"name" <= $1`, 1},
 	} {
 		q := m.Query(d).Filter(tc.c)
-		text, args, err := q.selectSQL(t.Context(), d, "*", false)
+		text, args, err := selectSQL(t.Context(), q, d, "*", false)
 		if q.err != nil || err != nil || !strings.Contains(text, tc.want) || len(args) != tc.count {
 			t.Fatal(tc.want, text, args, q.err, err)
 		}
@@ -78,7 +78,7 @@ func TestExpressionSets(t *testing.T) {
 	data := []byte("a")
 	q := m.Query(d).Filter(BindColumn[int, []byte](&m, 0).Eq(data))
 	data[0] = 'z'
-	_, args, err := q.selectSQL(t.Context(), d, "*", false)
+	_, args, err := selectSQL(t.Context(), q, d, "*", false)
 	if err != nil || string(args[0].([]byte)) != "a" {
 		t.Fatal(args, err)
 	}
@@ -116,7 +116,7 @@ func TestExpressionValidation(t *testing.T) {
 	if _, err := q.Filter(name.Trim().NotIn()).Delete(t.Context()); err == nil {
 		t.Fatal("empty exclusion authorized delete")
 	}
-	if _, _, err := q.Filter(name.Trim().In(make([]string, 1000)...)).selectSQL(t.Context(), d, "*", false); err == nil {
+	if _, _, err := selectSQL(t.Context(), q.Filter(name.Trim().In(make([]string, 1000)...)), d, "*", false); err == nil {
 		t.Fatal("parameter budget ignored")
 	}
 	for _, expr := range []string{"LOWER(name) = ?", "TRIM(name);DELETE = ?", "LOWER(name) = LOWER(?)", "NOW(name) = ?", "LOWER(name) IN ?"} {
@@ -140,17 +140,17 @@ func TestExpressionOrdering(t *testing.T) {
 		root := m.Query(d).OrderBy("id")
 		id := BindColumn[int, int](&m, 0)
 		ordered := m.Query(d).Sort(name.Asc().NullsLast(), id.Desc().NullsFirst())
-		if page := ordered.cursorPage(nil); page.err != nil || page.order != ordered.order {
+		if page := cursorPage(ordered, nil); page.err != nil || page.order != ordered.order {
 			t.Fatal("changed explicit cursor order", page.order, page.err)
 		}
 		for _, order := range []Ordering[int]{name.Trim().Asc(), name.Lower().Desc().NullsFirst(), name.Upper().Asc().NullsLast()} {
 			q := root.Sort(order).Limit(2)
 			var b strings.Builder
-			q.writeOrder(&b, d)
+			writeOrder(&b, d, q.order)
 			if q.err != nil || strings.HasSuffix(b.String(), ",") || root.order != "id" {
 				t.Fatal(q.err, b.String(), root.order)
 			}
-			if q.cursorPage(nil).err == nil {
+			if cursorPage(q, nil).err == nil {
 				t.Fatal("initial cursor accepted", order)
 			}
 			if err := q.Batches(t.Context(), 2, func([]int) error { return nil }); err == nil {
@@ -188,7 +188,7 @@ func TestTypedMembership(t *testing.T) {
 	}
 	base := q.Filter(id.Gte(1), id.Lte(10))
 	branch := base.Filter(name.Trim().Like("A%"), id.InQuery(q.Filter(name.Eq("x")), id))
-	text, args, err := branch.selectSQL(ctx, d, "*", false)
+	text, args, err := selectSQL(ctx, branch, d, "*", false)
 	if err != nil || !strings.Contains(text, `TRIM("name") LIKE $3 AND "id" IN (SELECT "id" FROM "items" WHERE "name" = $4)`) || !reflect.DeepEqual(args, []any{1, 10, "A%", "x"}) {
 		t.Fatal(text, args, err)
 	}
@@ -245,7 +245,7 @@ func TestTypedSetOwnership(t *testing.T) {
 	want := []any{int64(7), int64(9), "api", "worker", []byte("old")}
 	for range 2 {
 		q := m.Query(db).Filter(keep, skip, match)
-		_, args, err := q.selectSQL(t.Context(), db, "*", false)
+		_, args, err := selectSQL(t.Context(), q, db, "*", false)
 		if err != nil || !reflect.DeepEqual(args, want) {
 			t.Fatal(args, err)
 		}

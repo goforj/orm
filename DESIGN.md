@@ -27,6 +27,8 @@ Use ordinary Go result structs. Let the ORM own SQL compilation, hydration, and 
 
 Use a generic method when the query owns the operation and the result or child type varies. For example, `page.Report(&r)` infers a result from one binding variable and `page.Report[Card]()` needs no variable. Keep count, sort and alias operations on the report. Preserve released package functions for existing callers. Review any new package function against a concrete call site.
 
+Keep private execution helpers off `Query[T]` unless an interface requires the method. The compiler can generate wrappers for every method promoted through `Bound` into each model query, including private methods. Check the [model compilation benchmark](benchmarks/README.md#measure-model-compilation) when changing these types.
+
 Use explicit SQL when the caller needs a database-specific expression. Bind values, identify who enforces tenant visibility, and preserve transaction ownership. Never report a raw query as support for the corresponding typed operation.
 
 ## Review query methods

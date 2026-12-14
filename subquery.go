@@ -14,20 +14,20 @@ var errSession = errors.New("different subquery session")
 func (b Bound[T, K, Q]) WhereHas(path Load[T]) Q { return b.WhereHasAtLeast(path, 1) }
 
 // WhereMissing includes parents with null references or no visible matching child.
-func (b Bound[T, K, Q]) WhereMissing(path Load[T]) Q { return b.next(b.related(path, 0)) }
+func (b Bound[T, K, Q]) WhereMissing(path Load[T]) Q { return b.next(relatedRows(b.Query, path, 0)) }
 
 // WhereHasAtLeast counts matching immediate children, regardless of their descendant counts.
 func (b Bound[T, K, Q]) WhereHasAtLeast(path Load[T], minimum int) Q {
-	return b.next(b.matching(path, minimum))
+	return b.next(matchingRows(b.Query, path, minimum))
 }
 
-// matching reserves zero for explicit missing queries.
-func (q Query[T]) matching(path Load[T], minimum int) Query[T] {
+// matchingRows reserves zero for explicit missing queries.
+func matchingRows[T any](q Query[T], path Load[T], minimum int) Query[T] {
 	if minimum < 1 {
 		q.err = errors.New("relationship minimum must be positive")
 		return q
 	}
-	return q.related(path, minimum)
+	return relatedRows(q, path, minimum)
 }
 
 // WhereHas restricts the children themselves, independently of which descendants are loaded.
@@ -38,14 +38,14 @@ func (p Path[P, C]) WhereHas(path Load[C]) Path[P, C] {
 // WhereHasAtLeast keeps children with the requested number of matching descendants.
 func (p Path[P, C]) WhereHasAtLeast(path Load[C], minimum int) Path[P, C] {
 	p = p.constrained(path)
-	p.child = p.child.matching(path, minimum)
+	p.child = matchingRows(p.child, path, minimum)
 	return p
 }
 
 // WhereMissing keeps children that have no visible matching descendant.
 func (p Path[P, C]) WhereMissing(path Load[C]) Path[P, C] {
 	p = p.constrained(path)
-	p.child = p.child.related(path, 0)
+	p.child = relatedRows(p.child, path, 0)
 	return p
 }
 
@@ -60,8 +60,8 @@ func (p Path[P, C]) constrained(path Load[C]) Path[P, C] {
 	return p
 }
 
-// related keeps an invalid relationship from authorizing an unfiltered write.
-func (q Query[T]) related(path Load[T], minimum int) Query[T] {
+// relatedRows keeps an invalid relationship from authorizing an unfiltered write.
+func relatedRows[T any](q Query[T], path Load[T], minimum int) Query[T] {
 	if q.model == nil || missingInput(path) {
 		q.err = errors.New("missing relationship path")
 		return q
@@ -86,7 +86,7 @@ func (p Path[P, C]) filter(q Query[P], minimum int) Query[P] {
 	}
 
 	for _, path := range p.children {
-		child = child.related(path, 1)
+		child = relatedRows(child, path, 1)
 	}
 	if p.match != nil {
 		return p.match(q, child, minimum)
@@ -105,7 +105,7 @@ func (p Path[P, C]) filter(q Query[P], minimum int) Query[P] {
 		q.err = errors.Join(other.err, absent.err)
 		return q
 	}
-	return q.add(disjunction([][]predicate{other.filters, absent.filters}))
+	return addFilter(q, disjunction([][]predicate{other.filters, absent.filters}))
 }
 
 // ownerColumn follows a local foreign key for inverses and the owner identity otherwise.
@@ -156,7 +156,7 @@ func matchCount[P, C any](q Query[P], local string, c Query[C], column string, m
 		q.err = err
 		return q
 	}
-	return q.add(test)
+	return addFilter(q, test)
 }
 
 // membershipPredicate shares the same scope and shape checks for independent and related queries.
@@ -172,7 +172,7 @@ func membershipPredicate[C any](columns []string, local string, c Query[C], colu
 		return predicate{}, errors.New("invalid membership subquery")
 	}
 	test := predicate{compile: func(ctx context.Context, d DB, b *strings.Builder, args []any) ([]any, error) {
-		inner, err := c.secure(ctx, d, false)
+		inner, err := secureQuery(ctx, c, d, false)
 		if err != nil {
 			return nil, err
 		}
@@ -187,7 +187,7 @@ func membershipPredicate[C any](columns []string, local string, c Query[C], colu
 		b.WriteString(" IN (SELECT ")
 		d.writeScalar(b, column)
 		b.WriteString(" FROM " + table)
-		args, err = inner.filtersSQL(ctx, b, args)
+		args, err = writeWhere(ctx, inner.db, b, inner.filters, args)
 		if err != nil {
 			return nil, err
 		}
@@ -352,7 +352,7 @@ func derived[T any](ctx context.Context, d DB, b *strings.Builder, q Query[T], s
 	if q.limit >= 0 || q.offset != 0 || q.lock || q.order != "" || len(q.loads) > 0 {
 		return nil, errors.New("join needs filtered sources without windows")
 	}
-	q, err := q.secure(ctx, d, false)
+	q, err := secureQuery(ctx, q, d, false)
 	if err != nil {
 		return nil, err
 	}
@@ -368,7 +368,7 @@ func derived[T any](ctx context.Context, d DB, b *strings.Builder, q Query[T], s
 		return nil, err
 	}
 	b.WriteString(" FROM " + table)
-	return q.filtersSQL(ctx, b, args)
+	return writeWhere(ctx, q.db, b, q.filters, args)
 }
 
 // RelatedAggregate groups a filtered child query by its foreign key, restricting it to visible parents.
@@ -390,7 +390,7 @@ func RelatedAggregate[V any, K comparable, P, C any](ctx context.Context, parent
 	}
 	out := make(map[K]*V)
 	err := p.db.run(ctx, p.model.Name, "related", false, false, func(ctx context.Context, d DB, e *Event) error {
-		c, err := c.secure(ctx, d, false)
+		c, err := secureQuery(ctx, c, d, false)
 		if err != nil {
 			return err
 		}
@@ -402,7 +402,7 @@ func RelatedAggregate[V any, K comparable, P, C any](ctx context.Context, parent
 		if err != nil {
 			return err
 		}
-		text, args, err := c.selectSQL(ctx, d, key+","+function+"("+field+")", true)
+		text, args, err := selectSQL(ctx, c, d, key+","+function+"("+field+")", true)
 		if err != nil {
 			return err
 		}

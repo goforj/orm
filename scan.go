@@ -70,7 +70,7 @@ func (g Report[T, R]) grouped() (bool, error) {
 		return false, errors.New("apply Limit and Offset to the grouped report instead of the source query")
 	}
 	q.limit, q.offset = -1, 0
-	return true, q.aggregateScope()
+	return true, aggregateScope(q)
 }
 
 // Inspect returns the parameterized statement and argument count that All would use.
@@ -82,11 +82,11 @@ func (g Report[T, R]) Inspect(ctx context.Context) (string, int, error) {
 	if grouped {
 		return g.inspectGroups(ctx, g.plan)
 	}
-	cols, _, err := g.source.reportLayout(reflect.TypeFor[R](), g.calculations)
+	cols, _, err := reportLayout(g.source, reflect.TypeFor[R](), g.calculations)
 	if err != nil {
 		return "", 0, err
 	}
-	return g.source.inspectFields(ctx, cols, g.calculations)
+	return inspectFields(ctx, g.source, cols, g.calculations)
 }
 
 // Field keeps the source field name unless a result field supplies an alias.

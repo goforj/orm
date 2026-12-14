@@ -83,7 +83,7 @@ func (d DB) mysqlBatches() bool {
 
 // mysqlKeys sends one insert per input in bounded commands on the active transaction.
 // The driver handles every value. Only generated SQL is repeated.
-func (q Query[T]) mysqlKeys(ctx context.Context, d DB, query string, rows []T) error {
+func mysqlKeys[T any](ctx context.Context, q Query[T], d DB, query string, rows []T) error {
 	width := len(q.model.insertColumns())
 	size := min(128, len(rows), max(1, 65535/width))
 	args := make([]any, size*width)
@@ -92,7 +92,7 @@ func (q Query[T]) mysqlKeys(ctx context.Context, d DB, query string, rows []T) e
 		for i := range group {
 			values := args[i*width : (i+1)*width]
 			q.model.Values(&group[i], values)
-			if err := q.validateValues(values); err != nil {
+			if err := validateValues(q, values); err != nil {
 				return err
 			}
 		}

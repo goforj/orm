@@ -82,7 +82,7 @@ func (d DB) writeOperand(b *strings.Builder, expr string, index int) {
 }
 
 // expressionWhere compiles normalized operands only after validating their mapped leaves.
-func (q Query[T]) expressionWhere(c Condition[T]) Query[T] {
+func expressionWhere[T any](q Query[T], c Condition[T]) Query[T] {
 	left, op, args := c.left, c.op, c.args
 	if !mappedScalar(left, q.model.Columns) {
 		q.err = errColumn
@@ -95,14 +95,14 @@ func (q Query[T]) expressionWhere(c Condition[T]) Query[T] {
 			if op == "NOT IN ?" {
 				return q
 			}
-			return q.add(predicate{op: "empty"})
+			return addFilter(q, predicate{op: "empty"})
 		}
 	} else if len(args) == 1 {
 		// Split before the operand so compound operators such as NOT LIKE stay intact.
 		pos := strings.LastIndexByte(op, ' ')
 		op, rhs = op[:pos], op[pos+1:]
 	}
-	return q.add(predicate{compile: func(_ context.Context, d DB, b *strings.Builder, preceding []any) ([]any, error) {
+	return addFilter(q, predicate{compile: func(_ context.Context, d DB, b *strings.Builder, preceding []any) ([]any, error) {
 		if len(preceding)+len(args) > d.budget() {
 			return nil, errors.New("query exceeds dialect parameter budget")
 		}
@@ -140,12 +140,12 @@ func (q Query[T]) expressionWhere(c Condition[T]) Query[T] {
 
 // whereColumn compares two distinct mapped scalar expressions without interpreting values as SQL.
 // Identical operands are rejected so a self-comparison cannot authorize an unrestricted write.
-func (q Query[T]) whereColumn(left, operator, right string) Query[T] {
+func whereColumn[T any](q Query[T], left, operator, right string) Query[T] {
 	if q.model == nil || left == right || !mappedScalar(left, q.model.Columns) || !mappedScalar(right, q.model.Columns) {
 		q.err = errors.New("expected mapped comparison operands")
 		return q
 	}
-	return q.add(predicate{compile: func(_ context.Context, d DB, b *strings.Builder, args []any) ([]any, error) {
+	return addFilter(q, predicate{compile: func(_ context.Context, d DB, b *strings.Builder, args []any) ([]any, error) {
 		d.writeScalar(b, left)
 		b.WriteByte(' ')
 		b.WriteString(operator)
@@ -155,8 +155,8 @@ func (q Query[T]) whereColumn(left, operator, right string) Query[T] {
 	}})
 }
 
-// sort validates each expression before retaining the immutable order description.
-func (q Query[T]) sort(col string, desc bool) Query[T] {
+// sortQuery validates each expression before retaining the immutable order description.
+func sortQuery[T any](q Query[T], col string, desc bool) Query[T] {
 	if q.model == nil {
 		q.err = errors.New("unknown sort key")
 		return q
@@ -176,16 +176,16 @@ func (q Query[T]) sort(col string, desc bool) Query[T] {
 }
 
 // writeOrder renders validated sorts and emulates explicit null placement on MySQL.
-func (q Query[T]) writeOrder(b *strings.Builder, d DB) {
-	if validIdentifier(q.order) {
-		_ = d.writeIdentifier(b, q.order)
+func writeOrder(b *strings.Builder, d DB, order string) {
+	if validIdentifier(order) {
+		_ = d.writeIdentifier(b, order)
 		return
 	}
-	if q.order == "" {
+	if order == "" {
 		return
 	}
 	first := true
-	for item := range orderTerms(q.order) {
+	for item := range orderTerms(order) {
 		if !first {
 			b.WriteByte(',')
 		}
@@ -217,7 +217,7 @@ func (q Query[T]) writeOrder(b *strings.Builder, d DB) {
 }
 
 // cursorSort rejects sorts whose transformed values cannot be recovered from a model row.
-func (q Query[T]) cursorSort() Query[T] {
+func cursorSort[T any](q Query[T]) Query[T] {
 	if q.order == "" {
 		return q
 	}

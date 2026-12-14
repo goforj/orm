@@ -61,7 +61,7 @@ func (b Bound[T, K, Q]) byKey(id K) Query[T] {
 			return q
 		}
 		if len(q.model.Keys) == 0 {
-			return q.add(predicate{column: keys[0], op: "= ?", args: cloneArgs([]any{id})})
+			return addFilter(q, predicate{column: keys[0], op: "= ?", args: cloneArgs([]any{id})})
 		}
 		return q.Where(keys[0]+" = ?", id)
 	}

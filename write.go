@@ -24,8 +24,8 @@ type AfterCreator interface {
 	AfterCreate(context.Context, DB) error
 }
 
-// writable prevents read modifiers and missing predicates from widening writes.
-func (q Query[T]) writable(filtered bool) error {
+// checkWrite prevents read modifiers and missing predicates from widening writes.
+func checkWrite[T any](q Query[T], filtered bool) error {
 	if q.err != nil {
 		return q.err
 	}
@@ -54,7 +54,7 @@ func (q Query[T]) Update(ctx context.Context, change Change[T]) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return q.modify(ctx, "update", cols, args)
+	return modifyRows(ctx, q, "update", cols, args)
 }
 
 // missingInput catches typed nil pointers before invoking a generated value receiver.
@@ -78,14 +78,14 @@ func assignments[T any](change Change[T]) ([]string, []any, error) {
 // Delete requires an explicit filter.
 func (q Query[T]) Delete(ctx context.Context) (int64, error) {
 	if col := q.model.Deleted; col != "" {
-		return q.modify(ctx, "delete", []string{col}, []any{time.Now().UTC()})
+		return modifyRows(ctx, q, "delete", []string{col}, []any{time.Now().UTC()})
 	}
-	return q.modify(ctx, "delete", nil, nil)
+	return modifyRows(ctx, q, "delete", nil, nil)
 }
 
-// modify passes affected counts to policy hooks before committing.
-func (q Query[T]) modify(ctx context.Context, op string, cols []string, values []any) (int64, error) {
-	return q.modifyChecked(ctx, op, cols, values, countRows)
+// modifyRows passes affected counts to policy hooks before committing.
+func modifyRows[T any](ctx context.Context, q Query[T], op string, cols []string, values []any) (int64, error) {
+	return modifyRowsChecked(ctx, q, op, cols, values, countRows)
 }
 
 type writeExpectation uint8
@@ -96,9 +96,9 @@ const (
 	requireRevision
 )
 
-// modifyChecked resolves missing keys and conflicts before success hooks or commit.
-func (q Query[T]) modifyChecked(ctx context.Context, op string, cols []string, values []any, expect writeExpectation) (int64, error) {
-	if err := q.writable(true); err != nil {
+// modifyRowsChecked resolves missing keys and conflicts before success hooks or commit.
+func modifyRowsChecked[T any](ctx context.Context, q Query[T], op string, cols []string, values []any, expect writeExpectation) (int64, error) {
+	if err := checkWrite(q, true); err != nil {
 		return 0, err
 	}
 	if filterScope(q.filters) == "all" {
@@ -110,16 +110,16 @@ func (q Query[T]) modifyChecked(ctx context.Context, op string, cols []string, v
 	lock := expect == requireRow && q.db.cfg.Dialect == MySQL
 	var n int64
 	err := q.db.run(ctx, q.model.Name, op, true, lock && q.db.tx == nil, func(ctx context.Context, d DB, e *Event) error {
-		q, err := q.secure(ctx, d, true)
+		q, err := secureQuery(ctx, q, d, true)
 		if err != nil {
 			return err
 		}
 		if lock {
-			if err := q.lockRow(ctx, d); err != nil {
+			if err := lockRow(ctx, q, d); err != nil {
 				return err
 			}
 		}
-		if err := q.executeChange(ctx, d, e, op, cols, values); err != nil {
+		if err := executeChange(ctx, q, d, e, op, cols, values); err != nil {
 			return err
 		}
 		n = e.Rows
@@ -152,17 +152,17 @@ func (q Query[T]) Insert(ctx context.Context, row *T) error {
 
 // InsertMany retains input order without assuming consecutive generated IDs.
 func (q Query[T]) InsertMany(ctx context.Context, rows []T) error {
-	return q.insertRows(ctx, rows, false, nil)
+	return insertRows(ctx, q, rows, false, nil)
 }
 
 // insertRows keeps optional readback inside the create transaction and hook boundary.
-func (q Query[T]) insertRows(ctx context.Context, rows []T, reload bool, required []Constraint) error {
-	if err := q.writable(false); err != nil || len(rows) == 0 {
+func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, required []Constraint) error {
+	if err := checkWrite(q, false); err != nil || len(rows) == 0 {
 		return err
 	}
 	hooks := createHooks(&rows[0])
 	if q.model.ID == nil && !hooks && !reload {
-		return q.batch(ctx, rows)
+		return insertBatch(ctx, q, rows)
 	}
 	pending := slices.Clone(rows)
 	for i := range pending {
@@ -171,7 +171,7 @@ func (q Query[T]) insertRows(ctx context.Context, rows []T, reload bool, require
 		}
 	}
 	err := q.db.run(ctx, q.model.Name, "create", true, len(rows) > 1 || hooks || reload, func(ctx context.Context, d DB, e *Event) error {
-		q, err := q.secure(ctx, d, true)
+		q, err := secureQuery(ctx, q, d, true)
 		if err != nil {
 			return err
 		}
@@ -180,7 +180,7 @@ func (q Query[T]) insertRows(ctx context.Context, rows []T, reload bool, require
 			q = q.Where(r.Column+" = ?", r.Value)
 		}
 		if d.cfg.Dialect == Postgres && len(pending) > 1 && !hooks {
-			if err := q.postgresKeys(ctx, d, pending); err != nil {
+			if err := postgresKeys(ctx, q, d, pending); err != nil {
 				return err
 			}
 			e.Rows = int64(len(pending))
@@ -191,12 +191,12 @@ func (q Query[T]) insertRows(ctx context.Context, rows []T, reload bool, require
 			return err
 		}
 		returning := q.model.ID != nil && d.cfg.Dialect != MySQL
-		query, err := q.insertInto(d, name, 1, returning, "")
+		query, err := insertInto(q.model, d, name, 1, returning, "")
 		if err != nil {
 			return err
 		}
 		if len(pending) > 1 && !hooks && d.mysqlBatches() {
-			if err := q.mysqlKeys(ctx, d, query, pending); err != nil {
+			if err := mysqlKeys(ctx, q, d, query, pending); err != nil {
 				return err
 			}
 			e.Rows = int64(len(pending))
@@ -216,7 +216,7 @@ func (q Query[T]) insertRows(ctx context.Context, rows []T, reload bool, require
 			// Inspect the schema only after the first write holds the SQLite transaction.
 			if i == 1 && d.cfg.Dialect == SQLite && len(pending) >= 32 && !hooks && d.rowIDAlias(ctx, name, q.model.Columns[0]) {
 				returning = false
-				query, err = q.insertInto(d, name, 1, false, "")
+				query, err = insertInto(q.model, d, name, 1, false, "")
 				if err != nil {
 					return err
 				}
@@ -235,11 +235,11 @@ func (q Query[T]) insertRows(ctx context.Context, rows []T, reload bool, require
 				}
 			}
 			q.model.Values(row, args)
-			if err := q.validateValues(args); err != nil {
+			if err := validateValues(q, args); err != nil {
 				return err
 			}
 			if reload && len(q.model.keys()) > 1 {
-				if err := q.freezeKeys(args); err != nil {
+				if err := freezeKeys(q, args); err != nil {
 					return err
 				}
 			}
@@ -278,7 +278,7 @@ func (q Query[T]) insertRows(ctx context.Context, rows []T, reload bool, require
 			}
 			e.Rows++
 			if reload {
-				return q.reloadInserted(ctx, name, row, args, e)
+				return reloadInserted(ctx, q, name, row, args, e)
 			}
 		}
 		return nil
@@ -314,17 +314,17 @@ func (d DB) insertResult(ctx context.Context, result sql.Result, id *int64) erro
 }
 
 // insertSQL emits numbered placeholders without reparsing user SQL.
-func (q Query[T]) insertSQL(d DB, n int, suffix string) (string, error) {
+func insertSQL[T any](q Query[T], d DB, n int, suffix string) (string, error) {
 	name, err := d.table(q.model.Name)
 	if err != nil {
 		return "", err
 	}
-	return q.insertInto(d, name, n, false, suffix)
+	return insertInto(q.model, d, name, n, false, suffix)
 }
 
 // insertInto reuses a single resolved table name throughout a batch.
-func (q Query[T]) insertInto(d DB, name string, n int, returning bool, suffix string) (string, error) {
-	cols := q.model.insertColumns()
+func insertInto[T any](model *Model[T], d DB, name string, n int, returning bool, suffix string) (string, error) {
+	cols := model.insertColumns()
 	if len(cols) == 0 {
 		return "", errors.New("no writable columns")
 	}
@@ -349,7 +349,7 @@ func (q Query[T]) insertInto(d DB, name string, n int, returning bool, suffix st
 		b.WriteByte(')')
 	}
 	if returning {
-		key, err := d.quote(q.model.Columns[0])
+		key, err := d.quote(model.Columns[0])
 		if err != nil {
 			return "", err
 		}
@@ -361,12 +361,12 @@ func (q Query[T]) insertInto(d DB, name string, n int, returning bool, suffix st
 
 // InsertManyWithoutIDs runs operation hooks but rejects models needing per-row callbacks.
 func (q Query[T]) InsertManyWithoutIDs(ctx context.Context, rows []T) error {
-	return q.batch(ctx, rows)
+	return insertBatch(ctx, q, rows)
 }
 
-// batch keeps all chunks on the selected writer and rolls back partial failures.
-func (q Query[T]) batch(ctx context.Context, rows []T) error {
-	if err := q.writable(false); err != nil || len(rows) == 0 {
+// insertBatch keeps all chunks on the selected writer and rolls back partial failures.
+func insertBatch[T any](ctx context.Context, q Query[T], rows []T) error {
+	if err := checkWrite(q, false); err != nil || len(rows) == 0 {
 		return err
 	}
 	if createHooks(&rows[0]) {
@@ -387,7 +387,7 @@ func (q Query[T]) batch(ctx context.Context, rows []T) error {
 	// DB.run still encloses any before or after hooks in a transaction.
 	atomic := q.db.cfg.Dialect != MySQL || len(rows) > size
 	return q.db.run(ctx, q.model.Name, "create", true, atomic, func(ctx context.Context, d DB, e *Event) error {
-		q, err := q.secure(ctx, d, true)
+		q, err := secureQuery(ctx, q, d, true)
 		if err != nil {
 			return err
 		}
@@ -396,7 +396,7 @@ func (q Query[T]) batch(ctx context.Context, rows []T) error {
 		for chunk := range slices.Chunk(rows, size) {
 			if query == "" || len(chunk) != size {
 				var err error
-				query, err = q.insertSQL(d, len(chunk), "")
+				query, err = insertSQL(q, d, len(chunk), "")
 				if err != nil {
 					return err
 				}
@@ -404,7 +404,7 @@ func (q Query[T]) batch(ctx context.Context, rows []T) error {
 			for i := range chunk {
 				values := args[i*width : (i+1)*width]
 				q.model.Values(&chunk[i], values)
-				if err := q.validateValues(values); err != nil {
+				if err := validateValues(q, values); err != nil {
 					return err
 				}
 			}
@@ -426,23 +426,23 @@ func (q Query[T]) batch(ctx context.Context, rows []T) error {
 }
 
 // executeChange compiles assignments only after all mandatory predicates have been applied.
-func (q Query[T]) executeChange(ctx context.Context, d DB, e *Event, op string, cols []string, values []any) error {
+func executeChange[T any](ctx context.Context, q Query[T], d DB, e *Event, op string, cols []string, values []any) error {
 	name, err := d.table(q.model.Name)
 	if err != nil {
 		return err
 	}
-	return q.changeTable(ctx, d, e, name, op, cols, values)
+	return changeTable(ctx, q, d, e, name, op, cols, values)
 }
 
 // changeTable keeps a conflict update on the physical table whose key was locked.
-func (q Query[T]) changeTable(ctx context.Context, d DB, e *Event, name, op string, cols []string, values []any) error {
+func changeTable[T any](ctx context.Context, q Query[T], d DB, e *Event, name, op string, cols []string, values []any) error {
 	var b strings.Builder
 	if op == "delete" && len(cols) == 0 {
 		b.WriteString("DELETE FROM " + name)
 	} else {
 		b.WriteString("UPDATE " + name + " SET ")
 		for i, col := range cols {
-			if q.protected(col) || op == "update" && !q.model.writable(col) {
+			if protectedColumn(q, col) || op == "update" && !q.model.writable(col) {
 				return q.model.updateColumnError(col)
 			}
 			if slices.Contains(cols[:i], col) {
@@ -472,7 +472,7 @@ func (q Query[T]) changeTable(ctx context.Context, d DB, e *Event, name, op stri
 			b.WriteString(d.param(i + 1))
 		}
 	}
-	args, err := q.filtersSQL(ctx, &b, slices.Clip(values))
+	args, err := writeWhere(ctx, q.db, &b, q.filters, slices.Clip(values))
 	if err != nil {
 		return err
 	}
@@ -488,11 +488,11 @@ func (q Query[T]) changeTable(ctx context.Context, d DB, e *Event, name, op stri
 // Use Defaults with typed columns before Insert.
 // Read the row again to observe computed fields and database defaults.
 func (q Query[T]) InsertWithDefaults(ctx context.Context, row *T, first string, more ...string) error {
-	return q.omitDefaults(append([]string{first}, more...)).Insert(ctx, row)
+	return omitDefaults(q, append([]string{first}, more...)).Insert(ctx, row)
 }
 
 // omitDefaults retains the full read mapping while narrowing insert bindings.
-func (q Query[T]) omitDefaults(omit []string) Query[T] {
+func omitDefaults[T any](q Query[T], omit []string) Query[T] {
 	if len(omit) == 0 {
 		return q
 	}

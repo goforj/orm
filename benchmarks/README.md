@@ -32,6 +32,16 @@ The defaults are five samples of 250 ms per case with four Go CPUs. For a longer
 make bench-compare BASE=HEAD~1 SAMPLES=10 BENCHTIME=1s BENCHCPU=4
 ```
 
+### Measure model compilation
+
+Run this benchmark from the repository root to measure how long Go takes to compile the generated dashboard package.
+
+```sh
+go -C benchmarks test ./contract -run '^$' -bench '^BenchmarkCompileDashboard$' -benchtime=3x -count=3
+```
+
+The benchmark warms the dependencies, then calls the Go compiler on the same model files for each iteration. Compare `ns/op` and `archive-B` on the same machine and Go version. The archive includes compiler metadata and debugging information. Measure final binary size separately after linking your application.
+
 ### Reproduce the recorded comparison
 
 The [six-sample results](isolated/RESULTS.md) compare shared relationship paths at `94efbfb` with the previous runtime at `d0805ab`. Set `CURRENT` to benchmark a specific commit instead of local edits. The runner uses the same fixtures and dependencies from your checkout for both revisions. Skip the fetch if both commits are already available locally.

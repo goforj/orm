@@ -126,7 +126,7 @@ func correlated[T any](ctx context.Context, d DB, q Query[T], expr, remote, cond
 	if err != nil {
 		return "", nil, err
 	}
-	q, err = q.secure(ctx, d, false)
+	q, err = secureQuery(ctx, q, d, false)
 	if err != nil {
 		return "", nil, err
 	}
@@ -163,7 +163,7 @@ type projection[R any] struct {
 
 // reportFields resolves names once for a projection or one side of a join.
 func reportFields[R, T any](q Query[T], calculations []Calculation[T]) (projection[R], error) {
-	cols, indexes, err := q.reportLayout(reflect.TypeFor[R](), calculations)
+	cols, indexes, err := reportLayout(q, reflect.TypeFor[R](), calculations)
 	if err != nil {
 		return projection[R]{}, err
 	}
@@ -180,7 +180,7 @@ func bindReport(row reflect.Value, indexes []int, dest []any) {
 }
 
 // reportLayout shares column resolution between named projections, joins and receiver scans.
-func (q Query[T]) reportLayout(typ reflect.Type, calculations []Calculation[T]) ([]string, []int, error) {
+func reportLayout[T any](q Query[T], typ reflect.Type, calculations []Calculation[T]) ([]string, []int, error) {
 	if q.err != nil {
 		return nil, nil, q.err
 	}

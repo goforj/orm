@@ -12,13 +12,13 @@ import (
 // InsertReturning returns the stored row with database defaults and trigger changes.
 // Name only the defaulted columns that the database should supply.
 func (q Query[T]) InsertReturning(ctx context.Context, row T, defaults ...string) (T, error) {
-	return q.omitDefaults(defaults).createReturning(ctx, row, nil)
+	return createReturning(ctx, omitDefaults(q, defaults), row, nil)
 }
 
 // createReturning withholds generated values until hooks and transaction cleanup succeed.
-func (q Query[T]) createReturning(ctx context.Context, row T, required []Constraint) (T, error) {
+func createReturning[T any](ctx context.Context, q Query[T], row T, required []Constraint) (T, error) {
 	rows := []T{row}
-	if err := q.insertRows(ctx, rows, true, required); err != nil {
+	if err := insertRows(ctx, q, rows, true, required); err != nil {
 		var zero T
 		return zero, err
 	}
@@ -26,7 +26,7 @@ func (q Query[T]) createReturning(ctx context.Context, row T, required []Constra
 }
 
 // freezeKeys evaluates each component once before a compound identity is used twice.
-func (q Query[T]) freezeKeys(args []any) error {
+func freezeKeys[T any](q Query[T], args []any) error {
 	for _, key := range q.model.keys() {
 		i := slices.Index(q.model.insertColumns(), key)
 		if i < 0 {
@@ -42,7 +42,7 @@ func (q Query[T]) freezeKeys(args []any) error {
 }
 
 // reloadInserted uses the actual bound key instead of re-evaluating application valuers.
-func (q Query[T]) reloadInserted(ctx context.Context, table string, row *T, args []any, e *Event) error {
+func reloadInserted[T any](ctx context.Context, q Query[T], table string, row *T, args []any, e *Event) error {
 	for _, key := range q.model.keys() {
 		var value any
 		if q.model.ID != nil {
@@ -56,13 +56,13 @@ func (q Query[T]) reloadInserted(ctx context.Context, table string, row *T, args
 		}
 		q = q.Where(key+" = ?", value)
 	}
-	return q.reloadStored(ctx, table, row, e)
+	return reloadStored(ctx, q, table, row, e)
 }
 
 // reloadStored checks read visibility before exposing database defaults or running AfterFind.
-func (q Query[T]) reloadStored(ctx context.Context, table string, row *T, e *Event) error {
+func reloadStored[T any](ctx context.Context, q Query[T], table string, row *T, e *Event) error {
 	var stored T
-	lookup, err := q.storedRow(ctx, table, &stored)
+	lookup, err := storedRow(ctx, q, table, &stored)
 	if err != nil {
 		return err
 	}
@@ -91,7 +91,7 @@ func InsertRelated[P, C any, K comparable](ctx context.Context, source ownerSour
 		return zero, errors.New("missing owner query")
 	}
 	owner := source.byKey(id)
-	if err := owner.writable(true); err != nil {
+	if err := checkWrite(owner, true); err != nil {
 		return zero, err
 	}
 	if err := path.loadError(); err != nil {
@@ -115,7 +115,7 @@ func InsertRelated[P, C any, K comparable](ctx context.Context, source ownerSour
 	}
 	var saved C
 	err := owner.db.run(ctx, owner.model.Name, "create_related", true, true, func(ctx context.Context, tx DB, e *Event) error {
-		owner, err := owner.secure(ctx, tx, true)
+		owner, err := secureQuery(ctx, owner, tx, true)
 		if err != nil {
 			return err
 		}
@@ -125,7 +125,7 @@ func InsertRelated[P, C any, K comparable](ctx context.Context, source ownerSour
 		if _, err := Value[K](ctx, owner, owner.model.keys()[0]); err != nil {
 			return err
 		}
-		saved, err = path.child.model.Query(tx).createReturning(ctx, child, required)
+		saved, err = createReturning(ctx, path.child.model.Query(tx), child, required)
 		if err == nil {
 			e.Rows = 1
 		}
@@ -211,7 +211,7 @@ type DefaultInsert[T any] struct{ source Query[T] }
 
 // Defaults asks the database to supply selected fields declared with defaults.
 func (q Query[T]) Defaults(first column[T], more ...column[T]) DefaultInsert[T] {
-	return DefaultInsert[T]{q.omitDefaults(q.columnNames(first, more))}
+	return DefaultInsert[T]{omitDefaults(q, columnNames(q, first, more))}
 }
 
 // InsertReturning reads the stored row after database defaults and triggers run.

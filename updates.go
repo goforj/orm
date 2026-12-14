@@ -66,13 +66,13 @@ type Selection[T any] struct {
 
 // Select chooses the only fields Update may write, including their zero values.
 func (q Query[T]) Select(first column[T], more ...column[T]) Selection[T] {
-	return Selection[T]{q, q.columnNames(first, more)}
+	return Selection[T]{q, columnNames(q, first, more)}
 }
 
 // Update takes values from the model in selection order. An omitted selected field writes its zero value.
 func (s Selection[T]) Update(ctx context.Context, row T) (int64, error) {
 	q := s.source
-	if err := q.writable(true); err != nil {
+	if err := checkWrite(q, true); err != nil {
 		return 0, err
 	}
 	if q.model == nil || len(q.model.Columns) == 0 || q.model.Values == nil {
@@ -90,7 +90,7 @@ func (s Selection[T]) Update(ctx context.Context, row T) (int64, error) {
 		}
 		args[i] = values[pos]
 	}
-	return q.modify(ctx, "update", s.columns, args)
+	return modifyRows(ctx, q, "update", s.columns, args)
 }
 
 // Add keeps the increment in the SQL statement, including fractional deltas.

@@ -65,7 +65,7 @@ type ConflictTarget[T any] struct {
 
 // OnConflict identifies a unique key, including composite keys, in database order.
 func (q Query[T]) OnConflict(first column[T], rest ...column[T]) ConflictTarget[T] {
-	return ConflictTarget[T]{q, q.columnNames(first, rest)}
+	return ConflictTarget[T]{q, columnNames(q, first, rest)}
 }
 
 // Replacement keeps the conflict key and replacement columns bound to the same query.
@@ -76,14 +76,14 @@ type Replacement[T any] struct {
 
 // Replace limits a conflicting write to the selected columns.
 func (c ConflictTarget[T]) Replace(first column[T], rest ...column[T]) Replacement[T] {
-	return Replacement[T]{c.source, Conflict{Columns: c.keys, Update: c.source.columnNames(first, rest)}}
+	return Replacement[T]{c.source, Conflict{Columns: c.keys, Update: columnNames(c.source, first, rest)}}
 }
 
 // errColumn indicates a selector outside the current mapping.
 var errColumn = errors.New("expected a column from this model")
 
 // columnNames snapshots selectors before callers can reuse their argument buffers.
-func (q Query[T]) columnNames(first column[T], more []column[T]) []string {
+func columnNames[T any](q Query[T], first column[T], more []column[T]) []string {
 	names := make([]string, 1+len(more))
 	names[0] = columnName(q.model, first)
 	for i, c := range more {

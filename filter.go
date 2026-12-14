@@ -23,7 +23,7 @@ func (q Query[T]) Where(expr string, args ...any) Query[T] {
 		return q
 	}
 	if strings.Contains(expr, " OR ") {
-		return q.whereDisjunction(expr, args)
+		return whereDisjunction(q, expr, args)
 	}
 	col, op, _ := strings.Cut(expr, " ")
 	valid := false
@@ -38,7 +38,7 @@ func (q Query[T]) Where(expr string, args ...any) Query[T] {
 		if len(args) == 1 {
 			v := reflect.ValueOf(args[0])
 			if v.IsValid() && (v.Kind() == reflect.Slice || v.Kind() == reflect.Array) && v.Type().Elem().Kind() != reflect.Uint8 {
-				return q.set(col, args[0], op == "NOT IN ?")
+				return filterSet(q, col, args[0], op == "NOT IN ?")
 			}
 		}
 		valid = len(args) > 0
@@ -47,7 +47,7 @@ func (q Query[T]) Where(expr string, args ...any) Query[T] {
 		q.err = fmt.Errorf("unsupported predicate %q", expr)
 		return q
 	}
-	return q.add(predicate{column: col, op: op, args: cloneArgs(args)})
+	return addFilter(q, predicate{column: col, op: op, args: cloneArgs(args)})
 }
 
 // cloneArgs owns byte buffers that callers may reuse before query execution.
@@ -77,11 +77,14 @@ func ownBuffer(v any) any {
 	return v
 }
 
-// add makes branches independent even when the old slice had spare capacity.
-func (q Query[T]) add(p predicate) Query[T] { q.filters = append(slices.Clip(q.filters), p); return q }
+// addFilter makes branches independent even when the old slice had spare capacity.
+func addFilter[T any](q Query[T], p predicate) Query[T] {
+	q.filters = append(slices.Clip(q.filters), p)
+	return q
+}
 
-// set distinguishes the empty inclusion set from a dangerous empty exclusion.
-func (q Query[T]) set(column string, values any, exclude bool) Query[T] {
+// filterSet distinguishes the empty inclusion set from a dangerous empty exclusion.
+func filterSet[T any](q Query[T], column string, values any, exclude bool) Query[T] {
 	v := reflect.ValueOf(values)
 	if !v.IsValid() || v.Kind() != reflect.Slice && v.Kind() != reflect.Array {
 		q.err = errors.New("expected a mapped column and slice")
@@ -91,11 +94,11 @@ func (q Query[T]) set(column string, values any, exclude bool) Query[T] {
 	for i := range args {
 		args[i] = v.Index(i).Interface()
 	}
-	return q.ownedSet(column, args, exclude)
+	return ownedSet(q, column, args, exclude)
 }
 
 // ownedSet avoids copying argument lists assembled in the loader or boxed by set.
-func (q Query[T]) ownedSet(column string, args []any, exclude bool) Query[T] {
+func ownedSet[T any](q Query[T], column string, args []any, exclude bool) Query[T] {
 	if !slices.Contains(q.model.Columns, column) {
 		q.err = errors.New("expected a mapped column and slice")
 		return q
@@ -104,31 +107,31 @@ func (q Query[T]) ownedSet(column string, args []any, exclude bool) Query[T] {
 		if exclude {
 			return q
 		}
-		return q.add(predicate{op: "empty"})
+		return addFilter(q, predicate{op: "empty"})
 	}
 	op := "IN ?"
 	if exclude {
 		op = "NOT IN ?"
 	}
-	return q.add(predicate{column: column, op: op, args: ownBuffers(args)})
+	return addFilter(q, predicate{column: column, op: op, args: ownBuffers(args)})
 }
 
 // WhereIn accepts typed slices without forcing callers to box each element.
 // Use Filter with a column's In method for typed values.
 func (b Bound[T, K, Q]) WhereIn(column string, values any) Q {
-	return b.next(b.Query.set(column, values, false))
+	return b.next(filterSet(b.Query, column, values, false))
 }
 
 // WhereNotIn treats an empty exclusion as no additional condition.
 // Use Filter with a column's NotIn method for typed values.
 func (b Bound[T, K, Q]) WhereNotIn(column string, values any) Q {
-	return b.next(b.Query.set(column, values, true))
+	return b.next(filterSet(b.Query, column, values, true))
 }
 
 // WhereIDs binds each complete identity once, preserving compound key correspondence.
 func (b Bound[T, K, Q]) WhereIDs(ids []K) Q {
 	if len(ids) == 0 {
-		return b.next(b.Query.add(predicate{op: "empty"}))
+		return b.next(addFilter(b.Query, predicate{op: "empty"}))
 	}
 	keys := b.model.keys()
 	if len(ids) > b.db.budget()/len(keys) {
@@ -140,7 +143,7 @@ func (b Bound[T, K, Q]) WhereIDs(ids []K) Q {
 		for i, id := range ids {
 			args[i] = id
 		}
-		return b.next(b.Query.ownedSet(keys[0], args, false))
+		return b.next(ownedSet(b.Query, keys[0], args, false))
 	}
 	if b.parts == nil {
 		b.err = errors.New("incomplete key")
@@ -161,7 +164,7 @@ func (b Bound[T, K, Q]) WhereIDs(ids []K) Q {
 		}
 		values = append(values, parts...)
 	}
-	return b.next(b.Query.add(keyTuples(keys, ownBuffers(values))))
+	return b.next(addFilter(b.Query, keyTuples(keys, ownBuffers(values))))
 }
 
 // keyTuples avoids rebuilding a query per identity and keeps SQL expression depth constant.
@@ -274,13 +277,13 @@ func (d DB) writeParam(b *strings.Builder, i int) {
 	b.Write(strconv.AppendInt(digits[:0], int64(i), 10))
 }
 
-// filtersSQL numbers placeholders after preceding assignments or subqueries.
-func (q Query[T]) filtersSQL(ctx context.Context, b *strings.Builder, args []any) ([]any, error) {
-	if len(q.filters) == 0 {
+// writeWhere numbers placeholders after preceding assignments or subqueries.
+func writeWhere(ctx context.Context, d DB, b *strings.Builder, filters []predicate, args []any) ([]any, error) {
+	if len(filters) == 0 {
 		return args, nil
 	}
 	b.WriteString(" WHERE ")
-	return writeFilters(ctx, q.db, b, q.filters, args)
+	return writeFilters(ctx, d, b, filters, args)
 }
 
 // writeFilters compiles an OR of AND groups with explicit parentheses.
@@ -357,12 +360,12 @@ func (d DB) budget() int {
 // WhereAny groups filtered queries with OR before applying the outer filters and policy.
 // Build each branch from the same unpaged root. Empty branches cannot authorize a write.
 func (b Bound[T, K, Q]) WhereAny(branches ...querySource[T]) Q {
-	return b.next(b.Query.branches(false, branches))
+	return b.next(filterBranches(b.Query, false, branches))
 }
 
 // WhereNot excludes a complete branch. Mandatory visibility predicates remain outside the negation.
 func (b Bound[T, K, Q]) WhereNot(branch querySource[T]) Q {
-	return b.next(b.Query.branches(true, []querySource[T]{branch}))
+	return b.next(filterBranches(b.Query, true, []querySource[T]{branch}))
 }
 
 // literalEmpty can discard a branch only if no sibling needs to compile a child policy.
@@ -377,8 +380,8 @@ func literalEmpty(filters []predicate) bool {
 	return empty
 }
 
-// branches validates every branch before deciding whether the group can restrict a write.
-func (q Query[T]) branches(negate bool, branches []querySource[T]) Query[T] {
+// filterBranches validates every branch before deciding whether the group can restrict a write.
+func filterBranches[T any](q Query[T], negate bool, branches []querySource[T]) Query[T] {
 	if len(branches) == 0 {
 		q.err = errors.New("expected at least one branch")
 		return q
@@ -407,13 +410,13 @@ func (q Query[T]) branches(negate bool, branches []querySource[T]) Query[T] {
 		if negate {
 			return q
 		}
-		return q.add(predicate{op: "empty"})
+		return addFilter(q, predicate{op: "empty"})
 	}
-	return q.add(groupPredicate(groups, negate))
+	return addFilter(q, groupPredicate(groups, negate))
 }
 
 // whereDisjunction validates all alternatives before adding a grouped predicate.
-func (q Query[T]) whereDisjunction(expr string, args []any) Query[T] {
+func whereDisjunction[T any](q Query[T], expr string, args []any) Query[T] {
 	var groups [][]predicate
 	for piece := range strings.SplitSeq(expr, " OR ") {
 		n := strings.Count(piece, "?")
@@ -436,7 +439,7 @@ func (q Query[T]) whereDisjunction(expr string, args []any) Query[T] {
 		return q
 	}
 	if len(groups) == 0 {
-		return q.add(predicate{op: "empty"})
+		return addFilter(q, predicate{op: "empty"})
 	}
 	// An empty exclusion matches everything. Validate all branches first,
 	// then drop the entire disjunction so it cannot authorize a write.
@@ -445,5 +448,5 @@ func (q Query[T]) whereDisjunction(expr string, args []any) Query[T] {
 			return q
 		}
 	}
-	return q.add(disjunction(groups))
+	return addFilter(q, disjunction(groups))
 }

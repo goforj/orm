@@ -242,7 +242,7 @@ func (q Query[T]) Load(ctx context.Context, rows []T) error {
 	if err != nil {
 		return err
 	}
-	if err := q.authorizePage(ctx, d, rows); err != nil {
+	if err := authorizePage(ctx, q, d, rows); err != nil {
 		return err
 	}
 	pending := slices.Clone(rows)
@@ -275,7 +275,7 @@ func Related[P, C any, K comparable](target *Model[C], column string, local func
 					q.perParent = limit
 				}
 				var err error
-				rows, err = q.ownedSet(column, ids, false).All(ctx)
+				rows, err = ownedSet(q, column, ids, false).All(ctx)
 				if err != nil {
 					return err
 				}
@@ -378,7 +378,7 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 		if len(parents) == 1 && direct {
 			linked := join.Query(d).Where(left+" = ?", parent(&parents[0]))
 			if limit > 0 {
-				q = q.stableOrder().Limit(limit)
+				q = stableOrder(q).Limit(limit)
 			}
 			rows, err := membership(q, right, linked, joinRight).All(ctx)
 			if err != nil {
@@ -395,13 +395,13 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 			for i := range group {
 				ids[i] = parent(&group[i])
 			}
-			linked := join.Query(d).ownedSet(left, ids, false)
+			linked := ownedSet(join.Query(d), left, ids, false)
 			owners := make(map[B][]A)
 			var rows []C
 			var err error
 			targets := q
 			if limit > 0 {
-				targets = q.stableOrder()
+				targets = stableOrder(q)
 			}
 			targets = membership(targets, right, linked, joinRight)
 			if direct && limit > 0 {
@@ -444,7 +444,7 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 // leave its owner under the limit, in which case the cursor runs to exhaustion.
 func limitedTargets[J, C any, A, B comparable](ctx context.Context, linked Query[J], q Query[C], owners map[B][]A, limit int, source func(*J) A, dest func(*J) B, key func(*C) B) ([]C, error) {
 	remaining := make(map[A]int)
-	err := linked.each(ctx, new(J), func(link *J) (bool, error) {
+	err := eachRow(ctx, linked, new(J), func(link *J) (bool, error) {
 		id, owner := dest(link), source(link)
 		owners[id] = append(owners[id], owner)
 		remaining[owner] = limit
@@ -454,7 +454,7 @@ func limitedTargets[J, C any, A, B comparable](ctx context.Context, linked Query
 		return nil, err
 	}
 	var selected []C
-	err = q.each(ctx, nil, func(row *C) (bool, error) {
+	err = eachRow(ctx, q, nil, func(row *C) (bool, error) {
 		keep := false
 		for _, owner := range owners[key(row)] {
 			if n := remaining[owner]; n > 0 {

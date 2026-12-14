@@ -21,7 +21,7 @@ func (q Query[T]) PageAfter(ctx context.Context, last *T) ([]T, bool, error) {
 	if q.limit <= 0 || q.limit == math.MaxInt {
 		return nil, false, errors.New("PageAfter requires a positive limit with room for one more row")
 	}
-	q = q.cursorPage(last)
+	q = cursorPage(q, last)
 	page := readWindow[T]{detectMore: true}
 	rows, err := read(ctx, q.Limit(q.limit+1), q.model.Columns, q.model.Bind, q.loads, nil, &page)
 	if err != nil {
@@ -32,20 +32,20 @@ func (q Query[T]) PageAfter(ctx context.Context, last *T) ([]T, bool, error) {
 
 // AllAfter reads records following last, preserving filters, ordering, limits and eager loads.
 func (q Query[T]) AllAfter(ctx context.Context, last T) ([]T, error) {
-	return q.cursorPage(&last).All(ctx)
+	return cursorPage(q, &last).All(ctx)
 }
 
 // cursorPage keeps the initial page and all continuations on a stable ordering.
-func (q Query[T]) cursorPage(last *T) Query[T] {
+func cursorPage[T any](q Query[T], last *T) Query[T] {
 	if q.offset != 0 {
 		q.err = errors.New("cursor cannot be combined with an offset")
 		return q
 	}
-	q = q.stableOrder().cursorSort()
+	q = cursorSort(stableOrder(q))
 	if last == nil || q.err != nil {
 		return q
 	}
-	return q.afterRow(last)
+	return afterRow(q, last)
 }
 
 // Batches releases each page's connection before calling visit. It applies Offset once,
@@ -58,7 +58,7 @@ func (q Query[T]) Batches(ctx context.Context, size int, visit func([]T) error) 
 	if q.err != nil {
 		return q.err
 	}
-	q = q.stableOrder().cursorSort()
+	q = cursorSort(stableOrder(q))
 	if q.err != nil {
 		return q.err
 	}
@@ -78,7 +78,7 @@ func (q Query[T]) Batches(ctx context.Context, size int, visit func([]T) error) 
 		window := readWindow[T]{}
 		if remaining != n {
 			window.advance = func(last *T) error {
-				next = q.afterRow(last)
+				next = afterRow(q, last)
 				return next.err
 			}
 		}
@@ -104,10 +104,10 @@ func (q Query[T]) Batches(ctx context.Context, size int, visit func([]T) error) 
 
 // afterRow builds a lexicographic comparison ending in the primary key.
 // For example, ORDER BY score DESC,id seeks lower scores or a higher ID at the same score.
-func (q Query[T]) afterRow(last *T) Query[T] {
+func afterRow[T any](q Query[T], last *T) Query[T] {
 	keys := q.model.keys()
 	if q.model.ID != nil && len(keys) == 1 && q.order == keys[0] {
-		return q.add(predicate{column: keys[0], op: "> ?", args: []any{*q.model.ID(last)}})
+		return addFilter(q, predicate{column: keys[0], op: "> ?", args: []any{*q.model.ID(last)}})
 	}
 	dest := make([]any, len(q.model.Columns))
 	q.model.Bind(last, dest)
@@ -156,5 +156,5 @@ func (q Query[T]) afterRow(last *T) Query[T] {
 		}
 		prefix = append(prefix, predicate{column: col, op: "= ?", args: args})
 	}
-	return q.add(disjunction(branches))
+	return addFilter(q, disjunction(branches))
 }

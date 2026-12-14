@@ -10,20 +10,20 @@ import (
 // Callers supply an exact unique index or omit columns for a caller-assigned primary key.
 // The operation is atomic. It never fills generated IDs or runs model create hooks.
 func (q Query[T]) InsertOrIgnore(ctx context.Context, rows []T, columns ...string) error {
-	if err := q.writable(false); err != nil {
+	if err := checkWrite(q, false); err != nil {
 		return err
 	}
 	if len(columns) == 0 {
 		columns = q.model.keys()
 	}
-	if err := q.conflictKey(columns); err != nil {
+	if err := conflictKey(q, columns); err != nil {
 		return err
 	}
 	if len(rows) == 0 {
 		return nil
 	}
 	return q.db.run(ctx, q.model.Name, "insert_or_ignore", true, true, func(ctx context.Context, d DB, e *Event) error {
-		scoped, err := q.secure(ctx, d, true)
+		scoped, err := secureQuery(ctx, q, d, true)
 		if err != nil {
 			return err
 		}
@@ -33,7 +33,7 @@ func (q Query[T]) InsertOrIgnore(ctx context.Context, rows []T, columns ...strin
 		}
 		suffix := ""
 		if d.cfg.Dialect == MySQL {
-			batch, err := scoped.mysqlConflict(ctx, table, columns)
+			batch, err := mysqlConflict(ctx, scoped, table, columns)
 			if err != nil {
 				return err
 			}
@@ -43,7 +43,7 @@ func (q Query[T]) InsertOrIgnore(ctx context.Context, rows []T, columns ...strin
 					return err
 				}
 				suffix = " ON DUPLICATE KEY UPDATE " + key + "=" + key
-				return scoped.batchConflict(ctx, e, table, rows, columns, suffix, true)
+				return batchConflict(ctx, scoped, e, table, rows, columns, suffix, true)
 			}
 		} else {
 			keys, err := d.columns(columns)
@@ -52,29 +52,29 @@ func (q Query[T]) InsertOrIgnore(ctx context.Context, rows []T, columns ...strin
 			}
 			suffix = " ON CONFLICT (" + keys + ") DO NOTHING"
 			if d.cfg.Policy == nil && q.model.Deleted == "" {
-				return scoped.batchConflict(ctx, e, table, rows, columns, suffix, true)
+				return batchConflict(ctx, scoped, e, table, rows, columns, suffix, true)
 			}
 		}
-		return scoped.insertVisible(ctx, e, table, rows, columns, suffix)
+		return insertVisible(ctx, scoped, e, table, rows, columns, suffix)
 	})
 }
 
 // insertVisible verifies hidden conflicts and avoids MySQL's broad INSERT IGNORE,
 // which can suppress unrelated constraint failures and truncate invalid data.
-func (q Query[T]) insertVisible(ctx context.Context, e *Event, table string, rows []T, columns []string, suffix string) error {
+func insertVisible[T any](ctx context.Context, q Query[T], e *Event, table string, rows []T, columns []string, suffix string) error {
 	d := q.db
-	stmt, err := q.insertInto(d, table, 1, false, suffix)
+	stmt, err := insertInto(q.model, d, table, 1, false, suffix)
 	if err != nil {
 		return err
 	}
 	args := make([]any, len(q.model.insertColumns()))
 	for i := range rows {
-		match, err := q.bindConflict(&rows[i], args, columns, true)
+		match, err := bindConflict(q, &rows[i], args, columns, true)
 		if err != nil {
 			return err
 		}
 		if d.cfg.Dialect == MySQL {
-			exists, err := match.conflictExists(ctx, table)
+			exists, err := conflictExists(ctx, match, table)
 			if err != nil {
 				return err
 			}
@@ -91,7 +91,7 @@ func (q Query[T]) insertVisible(ctx context.Context, e *Event, table string, row
 			return err
 		}
 		if n == 0 {
-			exists, err := match.conflictExists(ctx, table)
+			exists, err := conflictExists(ctx, match, table)
 			if err != nil {
 				return err
 			}
@@ -105,8 +105,8 @@ func (q Query[T]) insertVisible(ctx context.Context, e *Event, table string, row
 }
 
 // conflictExists checks the locked key on the same physical table as the write.
-func (q Query[T]) conflictExists(ctx context.Context, table string) (bool, error) {
-	text, params, err := q.conflictLookup(ctx, table, "1")
+func conflictExists[T any](ctx context.Context, q Query[T], table string) (bool, error) {
+	text, params, err := conflictLookup(ctx, q, table, "1")
 	if err != nil {
 		return false, err
 	}

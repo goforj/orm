@@ -19,7 +19,7 @@ func (q Query[T]) Add(ctx context.Context, column string, delta int64) (int64, e
 	if !q.model.numeric(column) {
 		return 0, errors.New("expected numeric column")
 	}
-	return q.modify(ctx, "update", []string{column}, []any{increment{delta}})
+	return modifyRows(ctx, q, "update", []string{column}, []any{increment{delta}})
 }
 
 // CompareAndSwap increments the revision only when the key, filters and revision all match.
@@ -33,7 +33,7 @@ func (b Bound[T, K, Q]) CompareAndSwap(ctx context.Context, key K, column string
 		return err
 	}
 	q := b.byKey(key).Where(column+" = ?", revision)
-	_, err = q.modifyChecked(ctx, "update", append(slices.Clip(cols), column), append(slices.Clip(values), increment{int64(1)}), requireRevision)
+	_, err = modifyRowsChecked(ctx, q, "update", append(slices.Clip(cols), column), append(slices.Clip(values), increment{int64(1)}), requireRevision)
 	return err
 }
 
@@ -43,7 +43,7 @@ func (b Bound[T, K, Q]) UpdateOne(ctx context.Context, id K, change Change[T]) e
 	if err != nil {
 		return err
 	}
-	_, err = b.byKey(id).modifyChecked(ctx, "update", cols, values, requireRow)
+	_, err = modifyRowsChecked(ctx, b.byKey(id), "update", cols, values, requireRow)
 	return err
 }
 
@@ -106,7 +106,7 @@ func (m *Model[T]) numeric(column string) bool {
 // UpdateColumn applies a single bound value to a mapped field.
 // Prefer Update with a column's Set method.
 func (q Query[T]) UpdateColumn(ctx context.Context, column string, value any) (int64, error) {
-	return q.modify(ctx, "update", []string{column}, []any{value})
+	return modifyRows(ctx, q, "update", []string{column}, []any{value})
 }
 
 // DeleteWhere applies the model's deletion policy to a caller-filtered set.
@@ -124,7 +124,7 @@ func (b Bound[T, K, Q]) UpdateByID(ctx context.Context, id K, values map[string]
 	for i, k := range cols {
 		args[i] = values[k]
 	}
-	_, err := b.byKey(id).modifyChecked(ctx, "update", cols, args, requireRow)
+	_, err := modifyRowsChecked(ctx, b.byKey(id), "update", cols, args, requireRow)
 	return err
 }
 

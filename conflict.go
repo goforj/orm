@@ -36,7 +36,7 @@ func (q Query[T]) UpsertMany(ctx context.Context, rows []T, target, update strin
 
 // Upsert applies rows in input order without retrieving generated IDs or replaying callbacks.
 func (q Query[T]) Upsert(ctx context.Context, rows []T, c Conflict) error {
-	return q.upsert(ctx, rows, c, nil)
+	return upsertRows(ctx, q, rows, c, nil)
 }
 
 // Upsert uses the selected key and replacement columns for every row in the batch.
@@ -49,17 +49,17 @@ func (r Replacement[T]) Upsert(ctx context.Context, rows []T) error {
 // As with Upsert, the input must have no generated ID or model create hooks.
 func (r Replacement[T]) UpsertReturning(ctx context.Context, row T) (T, error) {
 	var saved T
-	if err := r.source.upsert(ctx, []T{row}, r.target, &saved); err != nil {
+	if err := upsertRows(ctx, r.source, []T{row}, r.target, &saved); err != nil {
 		var zero T
 		return zero, err
 	}
 	return saved, nil
 }
 
-// upsert keeps the conflict rules identical for imports and single-row writes.
+// upsertRows keeps the conflict rules identical for imports and single-row writes.
 // Only a returning write needs to retain the lookup predicates on every dialect.
-func (q Query[T]) upsert(ctx context.Context, rows []T, c Conflict, saved *T) error {
-	if err := q.conflictKey(c.Columns); err != nil {
+func upsertRows[T any](ctx context.Context, q Query[T], rows []T, c Conflict, saved *T) error {
+	if err := conflictKey(q, c.Columns); err != nil {
 		return err
 	}
 	fields := q.model.insertColumns()
@@ -75,12 +75,12 @@ func (q Query[T]) upsert(ctx context.Context, rows []T, c Conflict, saved *T) er
 		return nil
 	}
 	return q.db.run(ctx, q.model.Name, "upsert", true, true, func(ctx context.Context, d DB, e *Event) error {
-		scoped, err := q.secure(ctx, d, true)
+		scoped, err := secureQuery(ctx, q, d, true)
 		if err != nil {
 			return err
 		}
 		for _, k := range c.Update {
-			if scoped.protected(k) {
+			if protectedColumn(scoped, k) {
 				return ErrScope
 			}
 		}
@@ -90,12 +90,12 @@ func (q Query[T]) upsert(ctx context.Context, rows []T, c Conflict, saved *T) er
 		}
 		suffix := ""
 		if d.cfg.Dialect == MySQL {
-			batch, err := scoped.mysqlConflict(ctx, table, c.Columns)
+			batch, err := mysqlConflict(ctx, scoped, table, c.Columns)
 			if err != nil {
 				return err
 			}
 			if batch && saved == nil {
-				return scoped.batchPrimary(ctx, e, table, rows, c)
+				return batchPrimary(ctx, scoped, e, table, rows, c)
 			}
 		} else {
 			keys, err := d.columns(c.Columns)
@@ -124,20 +124,20 @@ func (q Query[T]) upsert(ctx context.Context, rows []T, c Conflict, saved *T) er
 				suffix += " WHERE " + strings.Join(guards, " AND ")
 			}
 		}
-		insert, err := q.insertInto(d, table, 1, false, suffix)
+		insert, err := insertInto(q.model, d, table, 1, false, suffix)
 		if err != nil {
 			return err
 		}
 		args := make([]any, len(fields))
 		lookup := saved != nil || d.cfg.Dialect == MySQL
 		for i := range rows {
-			match, err := scoped.bindConflict(&rows[i], args, c.Columns, lookup)
+			match, err := bindConflict(scoped, &rows[i], args, c.Columns, lookup)
 			if err != nil {
 				return err
 			}
 			var updated bool
 			if d.cfg.Dialect == MySQL {
-				updated, err = match.replaceExisting(ctx, table, c.Update, args)
+				updated, err = replaceExisting(ctx, match, table, c.Update, args)
 				if err != nil {
 					return err
 				}
@@ -157,7 +157,7 @@ func (q Query[T]) upsert(ctx context.Context, rows []T, c Conflict, saved *T) er
 			}
 			e.Rows++
 			if saved != nil {
-				return match.reloadStored(ctx, table, saved, e)
+				return reloadStored(ctx, match, table, saved, e)
 			}
 		}
 		return nil
@@ -166,8 +166,8 @@ func (q Query[T]) upsert(ctx context.Context, rows []T, c Conflict, saved *T) er
 
 // replaceExisting avoids MySQL's implicit choice of any conflicting unique index.
 // A concurrent insert or a hidden key can fail the following INSERT, never redirect it.
-func (q Query[T]) replaceExisting(ctx context.Context, table string, cols []string, args []any) (bool, error) {
-	exists, err := q.conflictExists(ctx, table)
+func replaceExisting[T any](ctx context.Context, q Query[T], table string, cols []string, args []any) (bool, error) {
+	exists, err := conflictExists(ctx, q, table)
 	if err != nil || !exists {
 		return false, err
 	}
@@ -175,7 +175,7 @@ func (q Query[T]) replaceExisting(ctx context.Context, table string, cols []stri
 	for i, col := range cols {
 		vals[i] = args[slices.Index(q.model.insertColumns(), col)]
 	}
-	return true, q.changeTable(ctx, q.db, &Event{}, table, "update", cols, vals)
+	return true, changeTable(ctx, q, q.db, &Event{}, table, "update", cols, vals)
 }
 
 // MySQLBatchConflicts opts this query into MySQL duplicate-key statements.
@@ -188,13 +188,13 @@ func (q Query[T]) MySQLBatchConflicts() Query[T] {
 }
 
 // mysqlConflict restricts duplicate-key statements to an unambiguous assigned primary key.
-func (q Query[T]) mysqlConflict(ctx context.Context, table string, columns []string) (bool, error) {
+func mysqlConflict[T any](ctx context.Context, q Query[T], table string, columns []string) (bool, error) {
 	primary, err := q.db.uniqueIndex(ctx, table, columns)
 	return primary && q.mysqlBatch && q.db.cfg.Policy == nil && q.model.Deleted == "" && slices.Equal(columns, q.model.keys()), err
 }
 
 // batchPrimary uses duplicate-key replacement only when no other unique index can redirect a write.
-func (q Query[T]) batchPrimary(ctx context.Context, e *Event, table string, rows []T, c Conflict) error {
+func batchPrimary[T any](ctx context.Context, q Query[T], e *Event, table string, rows []T, c Conflict) error {
 	sets := make([]string, len(c.Update))
 	for i, col := range c.Update {
 		name, err := q.db.quote(col)
@@ -204,12 +204,12 @@ func (q Query[T]) batchPrimary(ctx context.Context, e *Event, table string, rows
 		sets[i] = name + "=VALUES(" + name + ")"
 	}
 	suffix := " ON DUPLICATE KEY UPDATE " + strings.Join(sets, ",")
-	return q.batchConflict(ctx, e, table, rows, c.Columns, suffix, false)
+	return batchConflict(ctx, q, e, table, rows, c.Columns, suffix, false)
 }
 
 // batchConflict keeps all chunks in the same transaction. MySQL can report zero,
 // one or two affected rows for an upsert, so count accepted input records there.
-func (q Query[T]) batchConflict(ctx context.Context, e *Event, table string, rows []T, columns []string, suffix string, ignore bool) error {
+func batchConflict[T any](ctx context.Context, q Query[T], e *Event, table string, rows []T, columns []string, suffix string, ignore bool) error {
 	d := q.db
 	width := len(q.model.insertColumns())
 	size := min(500, d.budget()/width, len(rows))
@@ -219,11 +219,11 @@ func (q Query[T]) batchConflict(ctx context.Context, e *Event, table string, row
 	args := make([]any, width*size)
 	for group := range slices.Chunk(rows, size) {
 		for i := range group {
-			if _, err := q.bindConflict(&group[i], args[i*width:(i+1)*width], columns, false); err != nil {
+			if _, err := bindConflict(q, &group[i], args[i*width:(i+1)*width], columns, false); err != nil {
 				return err
 			}
 		}
-		stmt, err := q.insertInto(d, table, len(group), false, suffix)
+		stmt, err := insertInto(q.model, d, table, len(group), false, suffix)
 		if err != nil {
 			return err
 		}
@@ -308,8 +308,8 @@ func (d DB) uniqueIndex(ctx context.Context, table string, keys []string) (bool,
 }
 
 // conflictKey restricts conflict resolution to explicit insert values with no create callbacks.
-func (q Query[T]) conflictKey(columns []string) error {
-	if err := q.writable(false); err != nil {
+func conflictKey[T any](q Query[T], columns []string) error {
+	if err := checkWrite(q, false); err != nil {
 		return err
 	}
 	if len(columns) == 0 || createHooks(new(T)) {
@@ -325,12 +325,12 @@ func (q Query[T]) conflictKey(columns []string) error {
 }
 
 // bindConflict freezes driver values so lookup and insertion agree even for stateful valuers.
-func (q Query[T]) bindConflict(row *T, args []any, columns []string, lookup bool) (Query[T], error) {
+func bindConflict[T any](q Query[T], row *T, args []any, columns []string, lookup bool) (Query[T], error) {
 	if q.model.ID != nil && *q.model.ID(row) != 0 {
 		return q, errors.New("conflict operation requires unset generated keys")
 	}
 	q.model.Values(row, args)
-	if err := q.validateValues(args); err != nil {
+	if err := validateValues(q, args); err != nil {
 		return q, err
 	}
 	for _, col := range columns {
@@ -351,16 +351,16 @@ func (q Query[T]) bindConflict(row *T, args []any, columns []string, lookup bool
 // The defaults must pass write policy and the winner must also pass read policy.
 func (q Query[T]) FindOrCreate(ctx context.Context, defaults T, columns ...string) (T, error) {
 	var saved T
-	if err := q.conflictKey(columns); err != nil {
+	if err := conflictKey(q, columns); err != nil {
 		return saved, err
 	}
 	err := q.db.run(ctx, q.model.Name, "find_or_create", true, true, func(ctx context.Context, d DB, e *Event) error {
-		scoped, err := q.secure(ctx, d, true)
+		scoped, err := secureQuery(ctx, q, d, true)
 		if err != nil {
 			return err
 		}
 		args := make([]any, len(q.model.insertColumns()))
-		match, err := scoped.bindConflict(&defaults, args, columns, true)
+		match, err := bindConflict(scoped, &defaults, args, columns, true)
 		if err != nil {
 			return err
 		}
@@ -380,7 +380,7 @@ func (q Query[T]) FindOrCreate(ctx context.Context, defaults T, columns ...strin
 			}
 			suffix = " ON CONFLICT (" + keys + ") DO NOTHING"
 		}
-		if err := match.findWinner(ctx, table, suffix, args, &saved); err != nil {
+		if err := findWinner(ctx, match, table, suffix, args, &saved); err != nil {
 			return err
 		}
 		e.Rows = 1
@@ -398,9 +398,9 @@ func (q Query[T]) FindOrCreate(ctx context.Context, defaults T, columns ...strin
 
 // findWinner locks an existing MySQL key before inserting because any unique index can
 // trigger ON DUPLICATE KEY. All dialects read back database defaults on the pinned writer.
-func (q Query[T]) findWinner(ctx context.Context, table, suffix string, args []any, saved *T) error {
+func findWinner[T any](ctx context.Context, q Query[T], table, suffix string, args []any, saved *T) error {
 	d := q.db
-	lookup, err := q.storedRow(ctx, table, saved)
+	lookup, err := storedRow(ctx, q, table, saved)
 	if err != nil {
 		return err
 	}
@@ -409,7 +409,7 @@ func (q Query[T]) findWinner(ctx context.Context, table, suffix string, args []a
 			return err
 		}
 	}
-	insert, err := q.insertInto(d, table, 1, false, suffix)
+	insert, err := insertInto(q.model, d, table, 1, false, suffix)
 	if err != nil {
 		return err
 	}
@@ -424,10 +424,10 @@ func (q Query[T]) findWinner(ctx context.Context, table, suffix string, args []a
 }
 
 // conflictLookup locks the exact key on the table already chosen for the insert.
-func (q Query[T]) conflictLookup(ctx context.Context, table, fields string) (string, []any, error) {
+func conflictLookup[T any](ctx context.Context, q Query[T], table, fields string) (string, []any, error) {
 	var b strings.Builder
 	b.WriteString("SELECT " + fields + " FROM " + table)
-	args, err := q.filtersSQL(ctx, &b, nil)
+	args, err := writeWhere(ctx, q.db, &b, q.filters, nil)
 	if err != nil {
 		return "", nil, err
 	}
@@ -438,9 +438,9 @@ func (q Query[T]) conflictLookup(ctx context.Context, table, fields string) (str
 }
 
 // storedRow prepares a scoped read on the original writer and physical table.
-func (q Query[T]) storedRow(ctx context.Context, table string, saved *T) (func() error, error) {
+func storedRow[T any](ctx context.Context, q Query[T], table string, saved *T) (func() error, error) {
 	d := q.db
-	visible, err := q.secure(ctx, d, false)
+	visible, err := secureQuery(ctx, q, d, false)
 	if err != nil {
 		return nil, err
 	}
@@ -448,7 +448,7 @@ func (q Query[T]) storedRow(ctx context.Context, table string, saved *T) (func()
 	if err != nil {
 		return nil, err
 	}
-	text, params, err := visible.conflictLookup(ctx, table, fields)
+	text, params, err := conflictLookup(ctx, visible, table, fields)
 	if err != nil {
 		return nil, err
 	}

@@ -123,14 +123,14 @@ func (g Report[T, R]) GroupBy(first column[T], more ...column[T]) Report[T, R] {
 	if g.keys != nil {
 		g.source.err = errors.New("duplicate group by")
 	}
-	g.keys = g.source.columnNames(first, more)
+	g.keys = columnNames(g.source, first, more)
 	return g
 }
 
 // groupSource prevents row-level paging or locks from silently changing group semantics.
-func (q Query[T]) groupSource() Query[T] {
+func groupSource[T any](q Query[T]) Query[T] {
 	if q.err == nil {
-		q.err = q.aggregateScope()
+		q.err = aggregateScope(q)
 	}
 	return q
 }
@@ -303,7 +303,7 @@ func (p groupPlan) position(field any) int {
 
 // statement repeats aggregate expressions in HAVING because PostgreSQL cannot use a select alias there.
 func (g Report[T, R]) statement(ctx context.Context, d DB, p groupPlan) (string, []any, error) {
-	q, err := g.source.secure(ctx, d, false)
+	q, err := secureQuery(ctx, g.source, d, false)
 	if err != nil {
 		return "", nil, err
 	}
@@ -313,7 +313,7 @@ func (g Report[T, R]) statement(ctx context.Context, d DB, p groupPlan) (string,
 	}
 	var b strings.Builder
 	b.WriteString("SELECT " + strings.Join(p.expressions, ",") + " FROM " + table)
-	args, err := q.filtersSQL(ctx, &b, nil)
+	args, err := writeWhere(ctx, q.db, &b, q.filters, nil)
 	if err != nil {
 		return "", nil, err
 	}
@@ -358,6 +358,6 @@ func (g Report[T, R]) statement(ctx context.Context, d DB, p groupPlan) (string,
 			}
 		}
 	}
-	q.writePage(&b, d)
+	writePage(&b, d, q.limit, q.offset)
 	return b.String(), args, nil
 }

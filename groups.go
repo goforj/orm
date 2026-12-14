@@ -20,7 +20,7 @@ type Groups[T any] struct {
 
 // GroupBy groups matching rows before applying group filters and pagination.
 func (q Query[T]) GroupBy(first column[T], more ...column[T]) Groups[T] {
-	return Groups[T]{report: Report[T, T]{source: q.groupSource()}, keys: q.columnNames(first, more)}
+	return Groups[T]{report: Report[T, T]{source: groupSource(q)}, keys: columnNames(q, first, more)}
 }
 
 // GroupBy counts duplicate entries even when the model has no identity.

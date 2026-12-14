@@ -60,11 +60,11 @@ func (q Query[T]) AllWithCount(ctx context.Context) ([]T, int64, error) {
 
 // Inspect returns parameterized SQL and argument count, without exposing bound values.
 func (q Query[T]) Inspect(ctx context.Context) (string, int, error) {
-	return q.inspectFields(ctx, nil, nil)
+	return inspectFields(ctx, q, nil, nil)
 }
 
 // inspectFields follows the execution path through routing, visibility and projection.
-func (q Query[T]) inspectFields(ctx context.Context, columns []string, calculations []Calculation[T]) (string, int, error) {
+func inspectFields[T any](ctx context.Context, q Query[T], columns []string, calculations []Calculation[T]) (string, int, error) {
 	if q.err != nil {
 		return "", 0, q.err
 	}
@@ -78,22 +78,22 @@ func (q Query[T]) inspectFields(ctx context.Context, columns []string, calculati
 	if err != nil {
 		return "", 0, err
 	}
-	q, err = q.secure(ctx, d, false)
+	q, err = secureQuery(ctx, q, d, false)
 	if err != nil {
 		return "", 0, err
 	}
-	text, args, err := q.selectFields(ctx, d, "", false, columns, calculations)
+	text, args, err := selectFields(ctx, q, d, "", false, columns, calculations)
 	return text, len(args), err
 }
 
 // Each streams scalar models on one connection. Returning an error closes the cursor.
 func (q Query[T]) Each(ctx context.Context, visit func(T) error) error {
-	return q.each(ctx, nil, func(row *T) (bool, error) { return true, visit(*row) }, nil)
+	return eachRow(ctx, q, nil, func(row *T) (bool, error) { return true, visit(*row) }, nil)
 }
 
-// each lets the loader release a cursor once all requested pages are full.
+// eachRow lets the loader release a cursor once all requested pages are full.
 // Only internal link scans can reuse a scratch row. A binding may retain pointers to its own fields.
-func (q Query[T]) each(ctx context.Context, scratch *T, visit func(*T) (bool, error), selected *[]T) error {
+func eachRow[T any](ctx context.Context, q Query[T], scratch *T, visit func(*T) (bool, error), selected *[]T) error {
 	if q.err != nil {
 		return q.err
 	}
@@ -101,11 +101,11 @@ func (q Query[T]) each(ctx context.Context, scratch *T, visit func(*T) (bool, er
 		return errors.New("streaming does not load relationships")
 	}
 	return q.db.run(ctx, q.model.Name, "select", q.lock, false, func(ctx context.Context, d DB, e *Event) error {
-		q, err := q.secure(ctx, d, false)
+		q, err := secureQuery(ctx, q, d, false)
 		if err != nil {
 			return err
 		}
-		query, args, err := q.selectFields(ctx, d, "", false, q.model.Columns, nil)
+		query, args, err := selectFields(ctx, q, d, "", false, q.model.Columns, nil)
 		if err != nil {
 			return err
 		}
@@ -178,7 +178,7 @@ func aggregateValue[R, T any](ctx context.Context, q Query[T], function, column 
 	if !mappedScalar(column, q.model.Columns) {
 		return nil, errColumn
 	}
-	if err := q.aggregateScope(); err != nil {
+	if err := aggregateScope(q); err != nil {
 		return nil, err
 	}
 	function = strings.ToUpper(function)
@@ -189,13 +189,13 @@ func aggregateValue[R, T any](ctx context.Context, q Query[T], function, column 
 	}
 	var value *R
 	err := q.db.run(ctx, q.model.Name, "aggregate", false, false, func(ctx context.Context, d DB, e *Event) error {
-		q, err := q.secure(ctx, d, false)
+		q, err := secureQuery(ctx, q, d, false)
 		if err != nil {
 			return err
 		}
 		var name strings.Builder
 		d.writeScalar(&name, column)
-		query, args, err := q.selectSQL(ctx, d, function+"("+name.String()+")", true)
+		query, args, err := selectSQL(ctx, q, d, function+"("+name.String()+")", true)
 		if err != nil {
 			return err
 		}
@@ -255,7 +255,7 @@ func Value[R, T any](ctx context.Context, source querySource[T], column string) 
 // DistinctValues applies the page after deduplication. Only the selected column can order it.
 func DistinctValues[R, T any](ctx context.Context, source querySource[T], column string) ([]R, error) {
 	q := source.queryHandle()
-	if err := q.checkDistinct(column); err != nil {
+	if err := checkDistinct(q, column); err != nil {
 		return nil, err
 	}
 	q.distinct = true
@@ -263,7 +263,7 @@ func DistinctValues[R, T any](ctx context.Context, source querySource[T], column
 }
 
 // checkDistinct keeps a distinct page ordered only by its selected expression.
-func (q Query[T]) checkDistinct(column string) error {
+func checkDistinct[T any](q Query[T], column string) error {
 	order := strings.TrimSuffix(q.order, " NULLS FIRST")
 	order = strings.TrimSuffix(order, " NULLS LAST")
 	if q.lock || order != "" && order != column && order != column+" DESC" {

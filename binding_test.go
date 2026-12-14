@@ -24,7 +24,7 @@ func TestCapturedArguments(t *testing.T) {
 	for _, source := range []Query[int]{direct, set} {
 		for _, item := range []Query[int]{source, source.Where("id <> ?", 1), source} {
 			var sql strings.Builder
-			values, err := item.filtersSQL(t.Context(), &sql, nil)
+			values, err := writeWhere(t.Context(), item.db, &sql, item.filters, nil)
 			if err != nil || !reflect.DeepEqual(values[0], []byte("abc")) || len(values) != len(item.filters) {
 				t.Fatal(values, err)
 			}
@@ -103,15 +103,15 @@ func TestFrozenPolicy(t *testing.T) {
 		return []Constraint{{Column: "tenant", Value: key}}, nil
 	}}}
 	model := Model[int64]{Columns: []string{"id", "tenant"}, ID: func(id *int64) *int64 { return id }}
-	q, err := model.Query(db).secure(t.Context(), db, true)
+	q, err := secureQuery(t.Context(), model.Query(db), db, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	copy(key, "west")
-	if err := q.validateValues([]any{key}); err != ErrScope {
+	if err := validateValues(q, []any{key}); err != ErrScope {
 		t.Fatal(err)
 	}
-	if err := q.validateValues([]any{[]byte("east")}); err != nil {
+	if err := validateValues(q, []any{[]byte("east")}); err != nil {
 		t.Fatal(err)
 	}
 	if string(q.filters[0].args[0].([]byte)) != "east" {
@@ -122,11 +122,11 @@ func TestFrozenPolicy(t *testing.T) {
 // TestIncompleteBindings rejects missing or null key components before inserting.
 func TestIncompleteBindings(t *testing.T) {
 	model := Model[int]{Columns: []string{"a", "b"}, Keys: []string{"a", "b"}, InsertColumns: []string{"a", "b"}}
-	if err := model.Query(DB{}).freezeKeys([]any{1, []byte(nil)}); err == nil {
+	if err := freezeKeys(model.Query(DB{}), []any{1, []byte(nil)}); err == nil {
 		t.Fatal("null component")
 	}
 	model.InsertColumns = []string{"a"}
-	if err := model.Query(DB{}).freezeKeys([]any{1}); err == nil {
+	if err := freezeKeys(model.Query(DB{}), []any{1}); err == nil {
 		t.Fatal("missing component")
 	}
 	model.Keys = nil

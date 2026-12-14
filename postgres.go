@@ -9,7 +9,7 @@ import (
 )
 
 // postgresKeys tags each result with its input position so gaps and suppressed inserts are observable.
-func (q Query[T]) postgresKeys(ctx context.Context, d DB, rows []T) error {
+func postgresKeys[T any](ctx context.Context, q Query[T], d DB, rows []T) error {
 	table, err := d.table(q.model.Name)
 	if err != nil {
 		return err
@@ -60,11 +60,11 @@ func (q Query[T]) postgresKeys(ctx context.Context, d DB, rows []T) error {
 		for i := range group {
 			values := args[i*width : (i+1)*width]
 			q.model.Values(&group[i], values)
-			if err := q.validateValues(values); err != nil {
+			if err := validateValues(q, values); err != nil {
 				return err
 			}
 		}
-		if err := q.readKeys(ctx, d, query, args[:len(group)*width], group); err != nil {
+		if err := readKeys(ctx, q, d, query, args[:len(group)*width], group); err != nil {
 			return err
 		}
 	}
@@ -72,7 +72,7 @@ func (q Query[T]) postgresKeys(ctx context.Context, d DB, rows []T) error {
 }
 
 // readKeys validates the entire result before the caller can see any generated ID.
-func (q Query[T]) readKeys(ctx context.Context, d DB, query string, args []any, group []T) error {
+func readKeys[T any](ctx context.Context, q Query[T], d DB, query string, args []any, group []T) error {
 	rows, err := d.conn().QueryContext(ctx, query, args...)
 	if err != nil {
 		return err

@@ -192,11 +192,11 @@ func (q Query[T]) Filter(conditions ...Condition[T]) Query[T] {
 			}
 			q.filters = append(q.filters, test)
 		} else if c.right != "" {
-			q = q.whereColumn(c.left, c.op, c.right)
+			q = whereColumn(q, c.left, c.op, c.right)
 		} else if !validIdentifier(c.left) || strings.Contains(c.op, "(") {
-			q = q.expressionWhere(c)
+			q = expressionWhere(q, c)
 		} else if len(c.args) == 0 && (c.op == "IN ?" || c.op == "NOT IN ?") {
-			q = q.ownedSet(c.left, nil, c.op == "NOT IN ?")
+			q = ownedSet(q, c.left, nil, c.op == "NOT IN ?")
 		} else {
 			q.filters = append(q.filters, predicate{column: c.left, op: c.op, args: c.args})
 		}
@@ -364,7 +364,7 @@ func (p conditionPair[T]) compileCondition(db DB, _ []string, _, _ string) (pred
 		}
 		return groupPredicate([][]predicate{both.filters}, false), nil
 	}
-	or := q.branches(false, []querySource[T]{q.Filter(p.left), q.Filter(p.right)})
+	or := filterBranches(q, false, []querySource[T]{q.Filter(p.left), q.Filter(p.right)})
 	if or.err != nil {
 		return predicate{}, or.err
 	}
