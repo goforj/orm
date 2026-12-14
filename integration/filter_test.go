@@ -262,7 +262,7 @@ func TestWideConditions(t *testing.T) {
 			}
 			filtered := q.Filter(pairs, allowed)
 			stmt, count, err := filtered.Inspect(ctx)
-			if err != nil || count != 900 || strings.Contains(stmt, "((((") {
+			if err != nil || count != 900 || !strings.Contains(stmt, ") IN (") || strings.Contains(stmt, "((((") {
 				t.Fatalf("expected flat groups with 900 parameters, got %d: %v", count, err)
 			}
 			rows, err := filtered.Sort(m.ID.Asc()).All(ctx)
@@ -280,6 +280,28 @@ func TestWideConditions(t *testing.T) {
 				}
 			}
 			if n, err := q.Count(ctx); err != nil || n != 4 {
+				t.Fatal(n, err)
+			}
+			if dialect == orm.SQLite {
+				if n, err := q.Filter(monitorPairs(500)).Delete(ctx); err == nil || n != 0 {
+					t.Fatal("admitted too many parameters", n, err)
+				}
+			}
+			if _, err := pool.Exec("INSERT INTO monitors VALUES(4,'d',true,'up',1),(5,'e',true,'up',NULL),(6,'f',true,'down',1)"); err != nil {
+				t.Fatal(err)
+			}
+			owner := m.OwnerID.Value()
+			up := m.LastStatus.Eq("up").And(owner.Eq(1))
+			match := up.Or(m.LastStatus.Eq("down").And(owner.Eq(2))).Or(up)
+			if n, err := q.Filter(m.ID.Gt(0), match, m.Enabled.Eq(true)).Update(ctx, m.Enabled.Set(false)); err != nil || n != 2 {
+				t.Fatal(n, err)
+			}
+			// Crossed pairs stay enabled. The unknown owner matches neither IN nor NOT IN.
+			unchanged, err := q.WhereNot(q.Filter(match)).Filter(m.Enabled.Eq(true)).Sort(m.ID.Asc()).All(ctx)
+			if err != nil || len(unchanged) != 3 || unchanged[0].ID != 3 || unchanged[1].ID != 6 || unchanged[2].ID != 300 {
+				t.Fatal(unchanged, err)
+			}
+			if n, err := q.Filter(m.Enabled.Eq(true), m.OwnerID.IsNull()).Count(ctx); err != nil || n != 1 {
 				t.Fatal(n, err)
 			}
 		})

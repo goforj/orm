@@ -351,43 +351,67 @@ func (p conditionPair[T]) conditionSession() DB {
 	return DB{}
 }
 
-// compileCondition flattens runs of the same operator so large filters do not exhaust a SQL parser's stack.
+// compileCondition groups mixed operators without nesting SQL for each repeated term.
 func (p conditionPair[T]) compileCondition(db DB, _ []string, _, _ string) (predicate, error) {
-	q := p.left.model.Query(db)
-	var groups [][]predicate
-	if p.and {
-		groups = [][]predicate{nil}
-	} else {
-		groups = make([][]predicate, 0, 2)
-	}
-	groups, err := p.appendGroups(q, groups)
+	groups, err := p.branches(p.left.model.Query(db), nil)
 	if err != nil {
 		return predicate{}, err
 	}
 	if len(groups) == 0 {
 		return predicate{op: "empty"}, nil
 	}
+	if membership, ok := tupleMembership(groups); ok {
+		return membership, nil
+	}
 	return groupPredicate(groups, false), nil
 }
 
-// appendGroups keeps mixed operators nested and validates even branches that cannot match.
-func (p conditionPair[T]) appendGroups(q Query[T], groups [][]predicate) ([][]predicate, error) {
-	start := 0
+// branches collects each alternative in SQL order without skipping subquery validation.
+func (p conditionPair[T]) branches(q Query[T], groups [][]predicate) ([][]predicate, error) {
 	if p.and {
-		start = len(groups[0])
+		terms, err := p.terms(q, nil)
+		if err != nil {
+			return nil, err
+		}
+		return append(groups, terms), nil
 	}
-	// Keep the two comparisons of a typical correlated pair in one filter allocation.
-	if p.and && start == 0 && p.left.source == nil && p.right.source == nil {
+	for _, c := range [...]Condition[T]{p.left, p.right} {
+		if child, ok := c.source.(conditionPair[T]); ok {
+			var err error
+			groups, err = child.branches(q, groups)
+			if err != nil {
+				return nil, err
+			}
+			continue
+		}
+		part := q.Filter(c)
+		if part.err != nil {
+			return nil, part.err
+		}
+		if len(part.filters) == 0 {
+			return nil, errors.New("expected filtered branches from the same unpaged root")
+		}
+		if !literalEmpty(part.filters) {
+			groups = append(groups, part.filters)
+		}
+	}
+	return groups, nil
+}
+
+// terms preserves parentheses around OR and rejects even nested empty conjunctions.
+func (p conditionPair[T]) terms(q Query[T], dst []predicate) ([]predicate, error) {
+	start := len(dst)
+	if start == 0 && p.left.source == nil && p.right.source == nil {
 		part := q.Filter(p.left, p.right)
 		if part.err != nil {
 			return nil, part.err
 		}
-		groups[0] = part.filters
+		dst = part.filters
 	} else {
 		for _, c := range [...]Condition[T]{p.left, p.right} {
-			if pair, ok := c.source.(conditionPair[T]); ok && pair.and == p.and {
+			if child, ok := c.source.(conditionPair[T]); ok && child.and {
 				var err error
-				groups, err = pair.appendGroups(q, groups)
+				dst, err = child.terms(q, dst)
 				if err != nil {
 					return nil, err
 				}
@@ -397,18 +421,43 @@ func (p conditionPair[T]) appendGroups(q Query[T], groups [][]predicate) ([][]pr
 			if part.err != nil {
 				return nil, part.err
 			}
-			switch {
-			case p.and:
-				groups[0] = append(groups[0], part.filters...)
-			case len(part.filters) == 0:
-				return nil, errors.New("expected filtered branches from the same unpaged root")
-			case !literalEmpty(part.filters):
-				groups = append(groups, part.filters)
+			dst = append(dst, part.filters...)
+		}
+	}
+	if len(dst) == start {
+		return nil, errors.New("empty conjunction cannot restrict a query")
+	}
+	return dst, nil
+}
+
+// tupleMembership reuses the composite-key compiler when every branch compares the same columns.
+// These are correlated values. Separate IN lists would also select crossed pairs.
+func tupleMembership(groups [][]predicate) (predicate, bool) {
+	if len(groups) < 2 || len(groups[0]) < 2 {
+		return predicate{}, false
+	}
+	columns := make([]string, 0, len(groups[0]))
+	for _, term := range groups[0] {
+		if slices.Contains(columns, term.column) {
+			return predicate{}, false
+		}
+		columns = append(columns, term.column)
+	}
+	for _, group := range groups {
+		if len(group) != len(columns) {
+			return predicate{}, false
+		}
+		for i, p := range group {
+			if p.compile != nil || p.column != columns[i] || p.op != "= ?" || len(p.args) != 1 {
+				return predicate{}, false
 			}
 		}
 	}
-	if p.and && len(groups[0]) == start {
-		return nil, errors.New("empty conjunction cannot restrict a query")
+	values := make([]any, 0, len(groups)*len(columns))
+	for _, group := range groups {
+		for _, p := range group {
+			values = append(values, p.args[0])
+		}
 	}
-	return groups, nil
+	return keyTuples(columns, values), true
 }

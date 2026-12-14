@@ -283,3 +283,53 @@ func TestTypedArgumentOwnership(t *testing.T) {
 		t.Fatal("copied an opaque pointer")
 	}
 }
+
+// TestCorrelatedConditions limits row membership to plain, identically ordered equalities.
+func TestCorrelatedConditions(t *testing.T) {
+	d := DB{cfg: &Config{Dialect: Postgres}}
+	m := Model[int]{Name: "items", Columns: []string{"id", "name", "data"}}
+	id := BindColumn[int, int](&m, 0)
+	name := BindTextColumn[int, string](&m, 1)
+	data := BindColumn[int, []byte](&m, 2)
+	q := m.Query(d)
+	left := id.Eq(1).And(name.Eq("one"))
+	right := id.Eq(2).And(name.Eq("two"))
+	pair := left.Or(right)
+	base := q.Filter(id.Gt(0))
+	text, args, err := selectSQL(t.Context(), base.Filter(pair, id.Lt(3)), d, "*", false)
+	if err != nil || !strings.Contains(text, `"id" > $1 AND ("id","name") IN (($2,$3),($4,$5)) AND "id" < $6`) ||
+		!reflect.DeepEqual(args, []any{0, 1, "one", 2, "two", 3}) || len(base.filters) != 1 {
+		t.Fatal(text, args, err)
+	}
+	sub := q.Filter(id.InQuery(q.Filter(name.Eq("first")), id), pair)
+	text, args, err = selectSQL(t.Context(), sub, d, "*", false)
+	if err != nil || !strings.Contains(text, `"name" = $1) AND ("id","name") IN (($2,$3),($4,$5))`) ||
+		!reflect.DeepEqual(args, []any{"first", 1, "one", 2, "two"}) {
+		t.Fatal(text, args, err)
+	}
+	buf := []byte("a")
+	triple := left.And(data.Eq(buf)).Or(id.Eq(2).And(name.Eq("two").And(data.Eq(nil))))
+	buf[0] = 'b'
+	text, args, err = selectSQL(t.Context(), q.Filter(triple), d, "*", false)
+	if err != nil || !strings.Contains(text, `("id","name","data") IN (($1,$2,$3),($4,$5,$6))`) ||
+		!reflect.DeepEqual(args, []any{1, "one", []byte("a"), 2, "two", []byte(nil)}) {
+		t.Fatal(text, args, err)
+	}
+	for _, test := range []Condition[int]{
+		left.Or(id.Eq(2)), left.Or(name.Eq("two").And(id.Eq(2))),
+		left.Or(id.Ne(2).And(name.Eq("two"))), left.Or(id.Eq(2).And(name.Lower().Eq("two"))),
+		id.Eq(1).And(id.Eq(1)).Or(id.Eq(2).And(id.Eq(2))),
+		left.Or(id.Eq(2).And(name.IsNull())), id.Eq(1).Or(id.Eq(2)),
+		left.Or(id.Eq(2).And(name.InQuery(q, name))),
+	} {
+		text, _, err := selectSQL(t.Context(), q.Filter(test), d, "*", false)
+		if err != nil || !strings.Contains(text, " OR ") || strings.Contains(text, ") IN (") {
+			t.Fatal(text, err)
+		}
+	}
+	other := m
+	invalid := right.And(BindColumn[int, int](&other, 0).Eq(3))
+	if q.Filter(pair.Or(invalid)).err == nil {
+		t.Fatal("accepted a branch from another mapping")
+	}
+}
