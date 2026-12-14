@@ -543,9 +543,11 @@ err = accounts.Upsert(ctx, incoming, orm.Conflict{
 })
 ```
 
-Choose one import path per batch. Exact inserts publish keys after the operation succeeds. PostgreSQL returns the input position with each key. MySQL reads each insert result. No path infers contiguous IDs. Caller-assigned string keys must be nonempty. Compound IDs use a generated key struct. No-ID imports chunk by width and reject create hooks.
+Use `InsertMany` when you need the generated IDs. It fills each input's key after the operation succeeds, even when a trigger creates gaps. PostgreSQL returns the input position with each key. MySQL reads each insert result. Caller-assigned string keys must be nonempty. Compound IDs use a generated key struct.
 
-SQLite starts with `RETURNING`. For at least 32 rows without record hooks, the runtime checks the physical table inside the writer transaction after the first insert. If the mapped key aliases SQLite's rowid, each remaining insert supplies its own ID. Other cases keep `RETURNING`, including when the driver cannot inspect the schema. [SQLite tests](integration/sqlite_keys_test.go) cover trigger gaps, ignored inserts and alternate key definitions.
+SQLite starts with `RETURNING`. For batches of eight or more rows without record hooks, the ORM checks whether the first key matches SQLite's rowid. If the schema confirms that the key aliases the rowid, the ORM reads each subsequent ID from its insert result. Otherwise it keeps using `RETURNING`. The [SQLite tests](integration/sqlite_keys_test.go) cover trigger gaps, ignored inserts, and alternate key definitions.
+
+If you only need to store the rows, `InsertManyWithoutIDs` groups them into multi-row statements and leaves their IDs unset. It rejects models with create hooks. [Compare both paths](benchmarks/README.md#compare-batch-inserts) on the same data.
 
 Use `InsertOrIgnore` to keep the first row for each unique key. Omit the columns for an assigned primary key. The operation returns an error for a hidden conflict and rolls back earlier chunks if a later write fails.
 

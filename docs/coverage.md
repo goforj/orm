@@ -13,7 +13,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
 | Start a typed model query | native | [models](../integration/cookbook_test.go#L40) | [ColumnOptIn](../cmd/ormgen/existing_test.go#L387) | | |
-| Use stateless selectors with a session or transaction | native | | [SelectorSession](../integration/selectors_test.go#L13) | | [FilterSyntax](../benchmarks/columns_test.go#L49) |
+| Use stateless selectors with a session or transaction | native | | [SelectorSession](../integration/selectors_test.go#L13) | | [FilterSyntax](../benchmarks/columns_test.go#L51) |
 | Resolve a table through the session | native | | [Routes](../integration/db_test.go#L48) | | |
 | Generate integer identities from schema metadata | native | | [NativeKeys](../cmd/ormgen/catalog_app_test.go#L239) | | |
 | Retain caller assigned keys | native | | [AssignedKeys](../integration/catalog_test.go#L245) | | |
@@ -33,9 +33,9 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Compose grouped predicates without a query per branch | native | | [ConditionGroups](../integration/query_dx_test.go#L130) | | |
 | Transform nullable text without losing NULL | native | | [ColumnErgonomics](../integration/query_dx_test.go#L76) | | |
 | Reuse a scoped query without changing its parent | native | [scope](../integration/cookbook_test.go#L48) | [ScopeIsolation](../integration/db_test.go#L326) | | |
-| Combine AND and OR with ranges and patterns | native | [predicates](../integration/cookbook_test.go#L94) | [QueryShapes](../benchmarks/shapes_test.go#L15) | [QueryShapes](../benchmarks/shapes_test.go#L15) | [FilterSyntax](../benchmarks/columns_test.go#L49) |
+| Combine AND and OR with ranges and patterns | native | [predicates](../integration/cookbook_test.go#L94) | [QueryShapes](../benchmarks/shapes_test.go#L15) | [QueryShapes](../benchmarks/shapes_test.go#L15) | [FilterSyntax](../benchmarks/columns_test.go#L51) |
 | Negate a group without escaping its scope | native | | [WhereNot](../integration/filter_test.go#L139) | | |
-| Exclude text patterns before loading a graph | native | [public](../integration/cookbook_test.go#L234) | [TypedGraphBudget](../benchmarks/columns_test.go#L84) | | [TypedGraph](../benchmarks/columns_test.go#L99) |
+| Exclude text patterns before loading a graph | native | [public](../integration/cookbook_test.go#L234) | [TypedGraphBudget](../benchmarks/columns_test.go#L102) | | [TypedGraph](../benchmarks/columns_test.go#L117) |
 | Compare columns and normalize text | native | [expressions](../integration/cookbook_test.go#L120) | [MappedExpressions](../integration/expression_test.go#L12) | | |
 | Bind values separately from mapped expressions | native | | [ScalarExpressions](../expression_test.go#L11) | | |
 | Retain nullable scalar and binary arguments in typed conditions | native | | [TypedArgumentOwnership](../expression_test.go#L256) | | |
@@ -208,7 +208,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
-| Insert rows and publish generated IDs | native | [many](../integration/cookbook_test.go#L482) | [WriteParity](../benchmarks/shapes_test.go#L466) | [WriteParity](../benchmarks/shapes_test.go#L466) | [Database](../benchmarks/crud_test.go#L60) |
+| Insert rows and publish generated IDs | native | [many](../integration/cookbook_test.go#L482) | [WriteParity](../benchmarks/shapes_test.go#L466) | [WriteParity](../benchmarks/shapes_test.go#L466) | [Database](../benchmarks/crud_test.go#L61) |
 | Skip ID readback for ingestion | native | [noids](../integration/cookbook_test.go#L501) | [AtomicIngestion](../benchmarks/ingestion_test.go#L204) | | [AtomicIngestion](../benchmarks/ingestion_test.go#L233) |
 | Choose database defaults by typed selector | native | [defaults](../integration/cookbook_test.go#L602) | [TypedWriteOptions](../integration/updates_test.go#L215) | | |
 | Read back trigger effects inside the writer transaction | native | | [StoredKeys](../integration/returning_test.go#L190) | | |
@@ -308,7 +308,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
 | Inspect reports and grouped counts before execution | native | [inspectgroups](../integration/cookbook_test.go#L146) | [ReportInspect](../integration/query_dx_test.go#L174) | | |
-| Inspect a query without execution | native | [inspect](../integration/cookbook_test.go#L139) | [TypedFilter](../benchmarks/columns_test.go#L27) | | [FilterSyntax](../benchmarks/columns_test.go#L49) |
+| Inspect a query without execution | native | [inspect](../integration/cookbook_test.go#L139) | [TypedFilter](../benchmarks/columns_test.go#L29) | | [FilterSyntax](../benchmarks/columns_test.go#L51) |
 | Isolate observer failures | native | | [ObserverPanic](../observe_test.go#L10) | | |
 | Export traces through the optional adapter | native | | [Observe](../plugins/otel/trace_test.go#L39) | | |
 | Register metrics without global state | native | | [Registry](../plugins/prometheus/metrics_test.go#L13) | | |
@@ -338,9 +338,9 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
-| Bound allocations for ordinary typed filters | native | | [TypedFilter](../benchmarks/columns_test.go#L27) | | [FilterSyntax](../benchmarks/columns_test.go#L49) |
+| Bound allocations for ordinary typed filters | native | | [TypedFilter](../benchmarks/columns_test.go#L29) | | [FilterSyntax](../benchmarks/columns_test.go#L51) |
 | Bound statement counts for nested loads | native | | [Reads](../benchmarks/isolated/reads_test.go#L259) | | [Read](../benchmarks/isolated/reads_test.go#L234) |
-| Bound construction costs for nested preloads | native | | [RelationshipAllocations](../benchmarks/columns_test.go#L110) | | [Build](../benchmarks/isolated/workload_test.go#L83) |
+| Bound construction costs for nested preloads | native | | [RelationshipAllocations](../benchmarks/columns_test.go#L128) | | [Build](../benchmarks/isolated/workload_test.go#L83) |
 | Check results and statement budgets for mixed workflows | native | | [Workload](../benchmarks/workload_test.go#L243) | | [Workload](../benchmarks/workload_test.go#L291) |
 | Compare dispatch through a deterministic driver | native | | [Dispatch](../benchmarks/isolated/workload_test.go#L203) | | [Dispatch](../benchmarks/isolated/workload_test.go#L153) |
 | Measure parallel reads and garbage collection | native | | [MonitorTraffic](../benchmarks/traffic_test.go#L225) | | [Parallel](../benchmarks/isolated/workload_test.go#L161) |

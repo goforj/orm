@@ -8,6 +8,8 @@ import (
 
 	"goforj.dev/orm"
 	"goforj.dev/orm/dashboard"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
 )
 
 // typedFilter includes selector construction in the cost of compiling an ordinary query.
@@ -69,6 +71,22 @@ func BenchmarkFilterSyntax(b *testing.B) {
 			}
 		})
 	}
+	b.Run("gorm", func(b *testing.B) {
+		dry, err := gorm.Open(postgres.New(postgres.Config{Conn: new(sql.DB)}), &gorm.Config{
+			DryRun: true, DisableAutomaticPing: true,
+		})
+		if err != nil {
+			b.Fatal(err)
+		}
+		dry = dry.WithContext(ctx)
+		b.ReportAllocs()
+		for b.Loop() {
+			r := dry.Where("enabled = ? AND id > ?", true, int64(1)).Order("name ASC").Find(&[]monitor{})
+			if r.Error != nil || r.Statement.SQL.Len() == 0 || len(r.Statement.Vars) != 2 {
+				b.Fatal(r.Statement.SQL.String(), r.Statement.Vars, r.Error)
+			}
+		}
+	})
 }
 
 // typedGraph includes path construction and the SQL compiler in the allocation budget.

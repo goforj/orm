@@ -41,7 +41,8 @@ func sqlClient(ctx context.Context, db *gorm.DB) client {
 		returning = ""
 	}
 	oneInsert := bind(insert + "(?,?,?,?)" + returning)
-	bulkInsert := bind(insert + strings.TrimSuffix(strings.Repeat("(?,?,?,?),", batchSize), ",") + returning)
+	withoutIDs := bind(insert + strings.TrimSuffix(strings.Repeat("(?,?,?,?),", batchSize), ","))
+	bulkInsert := withoutIDs + returning
 	update := bind("UPDATE monitors SET last_status=? WHERE id BETWEEN ? AND ?")
 	byID := bind("SELECT " + fields + " FROM monitors WHERE id=? ORDER BY id LIMIT 1")
 	page := bind("SELECT " + fields + " FROM monitors ORDER BY id LIMIT ?")
@@ -89,6 +90,14 @@ func sqlClient(ctx context.Context, db *gorm.DB) client {
 				return 0, fmt.Errorf("received %d IDs", i)
 			}
 			return records[i-1].ID, nil
+		},
+		withoutIDs: func() error {
+			args := make([]any, 0, batchSize*4)
+			for _, m := range monitorInputs() {
+				args = append(args, m.Name, m.Enabled, m.LastStatus, m.OwnerID)
+			}
+			_, err := tx.ExecContext(ctx, withoutIDs, args...)
+			return err
 		},
 		update: func(size int, status string) (int64, error) {
 			r, err := tx.ExecContext(ctx, update, status, 1, size)

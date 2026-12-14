@@ -51,6 +51,7 @@ func (check) TableName() string { return "checks" }
 type client struct {
 	insert     func() (int64, error)
 	bulkInsert func() (int64, error)
+	withoutIDs func() error
 	update     func(size int, status string) (int64, error)
 	byID       func() (int64, error)
 	page       func(children bool) (int64, error)
@@ -91,21 +92,7 @@ func BenchmarkDatabase(b *testing.B) {
 				})
 			}
 		}
-		b.Run("op=insert32_without_ids/api=goforj", func(b *testing.B) {
-			tx := fixture(b, db)
-			var iterations int64
-			b.ReportAllocs()
-			for b.Loop() {
-				rows := newMonitors()
-				if err := rows[0].Query(tx).InsertManyWithoutIDs(b.Context(), rows); err != nil {
-					b.Fatal(err)
-				}
-				iterations++
-			}
-			b.ReportMetric(batchSize, "parents/op")
-			checkInserted(b, tx, iterations*batchSize)
-		})
-		for _, op := range []string{"insert1", "update1", "select1", "select32", "update32", "insert32_loop", "insert32_bulk", "preload32"} {
+		for _, op := range []string{"insert1", "update1", "select1", "select32", "update32", "insert32_loop", "insert32_bulk", "insert32_without_ids", "preload32"} {
 			for _, api := range []string{"sql", "gorm", "goforj", "native"} {
 				b.Run("op="+op+"/api="+api, func(b *testing.B) {
 					tx := fixture(b, db)
@@ -127,6 +114,22 @@ func BenchmarkDatabase(b *testing.B) {
 	}
 	for _, d := range databaseDialects() {
 		b.Run("db="+d.Name(), func(b *testing.B) { run(b, d) })
+	}
+}
+
+// TestInsertWithoutIDs checks the stored values even when the timed benchmarks are skipped.
+func TestInsertWithoutIDs(t *testing.T) {
+	for _, dialect := range databaseDialects() {
+		t.Run(dialect.Name(), func(t *testing.T) {
+			tx := writeFixture(t, dialect)
+			ctx := t.Context()
+			for i, c := range []client{sqlClient(ctx, tx), gormClient(ctx, tx), forjClient(ctx, tx), nativeClient(ctx, tx)} {
+				if err := c.withoutIDs(); err != nil {
+					t.Fatal(err)
+				}
+				checkInserted(t, tx, int64(i+1)*batchSize)
+			}
+		})
 	}
 }
 
@@ -217,7 +220,8 @@ func measure(b *testing.B, tx *gorm.DB, c client, op string) {
 	statuses := [2]string{"down", "up"}
 	var iterations int64
 	size := 1
-	if op == "insert32_loop" || op == "insert32_bulk" || op == "update32" || op == "select32" || op == "preload32" {
+	switch op {
+	case "insert32_loop", "insert32_bulk", "insert32_without_ids", "update32", "select32", "preload32":
 		size = batchSize
 	}
 	b.ReportAllocs()
@@ -237,6 +241,8 @@ func measure(b *testing.B, tx *gorm.DB, c client, op string) {
 				}
 			}
 			want = seedRows + (iterations+1)*int64(size)
+		case "insert32_without_ids":
+			err = c.withoutIDs()
 		case "update1", "update32":
 			got, err = c.update(size, statuses[iterations%2])
 			want = int64(size)
@@ -259,7 +265,7 @@ func measure(b *testing.B, tx *gorm.DB, c client, op string) {
 	b.ReportMetric(float64(size), "parents/op")
 	var count int64
 	switch op {
-	case "insert1", "insert32_loop", "insert32_bulk":
+	case "insert1", "insert32_loop", "insert32_bulk", "insert32_without_ids":
 		checkInserted(b, tx, int64(size)*iterations)
 	case "update1", "update32":
 		if err := tx.Table("monitors").Where("last_status = ?", statuses[(iterations-1)%2]).Count(&count).Error; err != nil || count != int64(size) {
@@ -278,7 +284,7 @@ func newMonitors() []uptime.Monitor {
 }
 
 // checkInserted verifies persisted values outside the timed loop.
-func checkInserted(b *testing.B, tx *gorm.DB, want int64) {
+func checkInserted(b testing.TB, tx *gorm.DB, want int64) {
 	b.Helper()
 	var count int64
 	if err := tx.Table("monitors").Where("name = ? AND enabled = ? AND last_status = ? AND owner_id IS NULL", "new", true, "ready").Count(&count).Error; err != nil || count != want {
@@ -298,6 +304,10 @@ func forjClient(ctx context.Context, tx *gorm.DB) client {
 			rows := newMonitors()
 			err := rows[0].Query(tx).InsertMany(ctx, rows)
 			return rows[len(rows)-1].ID, err
+		},
+		withoutIDs: func() error {
+			rows := newMonitors()
+			return rows[0].Query(tx).InsertManyWithoutIDs(ctx, rows)
 		},
 		update: func(size int, status string) (int64, error) {
 			return uptime.Monitor{}.Query(tx).Where("id BETWEEN ? AND ?", 1, size).Update(ctx, uptime.MonitorStatusUpdate{LastStatus: status})
@@ -321,6 +331,23 @@ func forjClient(ctx context.Context, tx *gorm.DB) client {
 	}
 }
 
+// monitorInput leaves the generated key out of GORM's schema so Create skips ID readback.
+type monitorInput struct {
+	Name       string
+	Enabled    bool
+	LastStatus string
+	OwnerID    *int64
+}
+
+// monitorInputs supplies the same four values to the SQL and GORM inserts.
+func monitorInputs() []monitorInput {
+	rows := make([]monitorInput, batchSize)
+	for i := range rows {
+		rows[i] = monitorInput{Name: "new", Enabled: true, LastStatus: "ready"}
+	}
+	return rows
+}
+
 // gormClient uses the corresponding native, model-backed GORM operations on the same transaction.
 func gormClient(ctx context.Context, tx *gorm.DB) client {
 	returning := clause.Returning{Columns: []clause.Column{{Name: "id"}}}
@@ -337,6 +364,10 @@ func gormClient(ctx context.Context, tx *gorm.DB) client {
 			}
 			err := tx.WithContext(ctx).Clauses(returning).Create(&rows).Error
 			return rows[len(rows)-1].ID, err
+		},
+		withoutIDs: func() error {
+			rows := monitorInputs()
+			return tx.WithContext(ctx).Table("monitors").Create(&rows).Error
 		},
 		update: func(size int, status string) (int64, error) {
 			r := tx.WithContext(ctx).Model(&monitor{}).Where("id BETWEEN ? AND ?", 1, size).Update("last_status", status)

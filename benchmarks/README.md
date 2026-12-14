@@ -128,9 +128,22 @@ The `sql` and `gorm` cases also insert 128 checks per statement. The `gorm` case
 
 Each sample starts with 128 monitors and three checks per monitor. All implementations use the same driver and run serially inside an open transaction on one connection. Timing includes query construction, driver calls, row scanning, and relationship assembly. Connection setup, seeding, committing, and durable storage are outside the measurement. PostgreSQL timings include the round trip to the local Docker container. Allocation metrics cover the Go process.
 
-A single insert supplies four values and reads back the generated ID. Updates alternate the status so each iteration changes the target rows. A page reads 32 monitors in primary-key order. The preload reads the same page plus 96 checks using two queries and attaches the checks to their parents. Each GoForj operation starts through the public model API. Native GORM uses its model API with a warmed schema cache. Handwritten SQL reuses the query text and binds its values on each call.
+A single insert supplies four values and reads back the generated ID. Updates alternate the status so each iteration changes the target rows. A page reads 32 monitors in primary-key order. The preload reads the same page plus 96 checks using two queries and attaches the checks to their parents. The native client starts each query with `db.Query[dashboard.Monitor]()`. Native GORM uses its model API with a warmed schema cache. Handwritten SQL reuses the query text and binds its values on each call.
 
-The insert loop executes 32 inserts in the open transaction. The SQL and native GORM bulk cases use one multi-row INSERT. The GoForj bulk case calls InsertMany and includes the cost of protecting the batch inside the open transaction. The timing columns below are per complete operation.
+### Compare batch inserts
+
+Run both SQLite cases from the repository root. Each result covers 32 rows in an open transaction. The benchmark checks the stored values after the timer stops.
+
+```sh
+go -C benchmarks test -run '^TestInsertWithoutIDs$' -bench '^BenchmarkDatabase$/^db=sqlite$/^op=insert32_(bulk|without_ids)$/^api=(sql|gorm|native)$' -benchmem -benchtime=200ms -count=8 -cpu=4 .
+```
+
+Compare clients within the same case. `native` uses GoForj ORM, `gorm` uses GORM directly, and `sql` uses `database/sql`. The separate `goforj` label in the full suite identifies the GoForj GORM adapter.
+
+- `insert32_bulk` reads back generated IDs. SQLite runs one insert per row for GoForj's `InsertMany` so each input gets its own key. GORM and SQL use one multi-row insert and rely on the fixture's key order.
+- `insert32_without_ids` stores the same values in one multi-row insert. GoForj uses `InsertManyWithoutIDs`. GORM uses a struct without an ID field to skip key retrieval. SQL executes the insert without `RETURNING`.
+
+The GoForj timings include a savepoint for both cases. The separate `insert32_loop` benchmark measures 32 calls to the single-row API.
 
 ## Query setup, concurrent reads and committed writes
 
@@ -321,10 +334,10 @@ go -C integration test -run '^$' -bench '^BenchmarkUpsert$' -benchmem -count=6 -
 
 ### Typed filters
 
-Compare the typed selectors with the original filter syntax. Both paths compile the same two predicates and sort key. The typed benchmark includes the call to `Columns()`. The test checks that both paths produce identical PostgreSQL statements and enforces the typed allocation budget.
+Compile two predicates and a sort key for PostgreSQL without executing the query. The `typed` case includes `Columns()`, `plural` uses `db.Query[dashboard.Monitor]()` and `dashboard.Monitors`, and `original` uses string predicates. The test checks that these three forms produce identical SQL and enforces the allocation budget for both typed forms. The `gorm` case uses GORM's `DryRun` mode.
 
 ```sh
-go -C benchmarks test -run '^TestTypedFilter$' -bench '^BenchmarkFilterSyntax$' -benchmem -count=6 -cpu=4 .
+go -C benchmarks test -run '^TestTypedFilter$' -bench '^BenchmarkFilterSyntax$' -benchmem -benchtime=250ms -count=6 -cpu=4 .
 ```
 
 ### Compare typed queries with GORM
