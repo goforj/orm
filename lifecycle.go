@@ -192,7 +192,11 @@ func writeRecord[T any](ctx context.Context, q Query[T], row *T, op string) erro
 		if err != nil {
 			return err
 		}
-		if err := lockRow(ctx, scoped, d); err != nil {
+		table, err := d.table(scoped.model.Name)
+		if err != nil {
+			return err
+		}
+		if err := lockRow(ctx, scoped, table); err != nil {
 			return err
 		}
 		hook := d.callback(*e)
@@ -224,7 +228,7 @@ func writeRecord[T any](ctx context.Context, q Query[T], row *T, op string) erro
 			cols = []string{col}
 			values = []any{time.Now().UTC()}
 		}
-		if err := executeChange(ctx, scoped, d, e, op, cols, values); err != nil {
+		if err := changeTable(ctx, scoped, e, table, op, cols, values); err != nil {
 			return err
 		}
 		if e.Rows != 1 && !(d.cfg.Dialect == MySQL && op == "update" && e.Rows == 0) {
@@ -272,13 +276,12 @@ func (m *Model[T]) checkIdentity(row *T, want []any) error {
 	return nil
 }
 
-// lockRow checks visibility under the same transaction as the subsequent write.
-func lockRow[T any](ctx context.Context, q Query[T], d DB) error {
-	q.lock = d.cfg.Dialect != SQLite
-	text, args, err := selectSQL(ctx, q, d, "1", false)
+// lockRow checks visibility on the exact physical table selected for the write.
+func lockRow[T any](ctx context.Context, q Query[T], table string) error {
+	text, args, err := lockedLookup(ctx, q, table, "1")
 	if err != nil {
 		return err
 	}
 	var found int
-	return d.scanRow(ctx, text, args, &found)
+	return q.db.scanRow(ctx, text, args, &found)
 }

@@ -286,14 +286,19 @@ func writeWhere(ctx context.Context, d DB, b *strings.Builder, filters []predica
 	return writeFilters(ctx, d, b, filters, args)
 }
 
+// filterArgCount counts known bindings so a write can reserve space for all IDs in an IN list.
+func filterArgCount(filters []predicate) int {
+	n := 0
+	for _, p := range filters {
+		n += len(p.args)
+	}
+	return n
+}
+
 // writeFilters compiles an OR of AND groups with explicit parentheses.
 func writeFilters(ctx context.Context, d DB, b *strings.Builder, filters []predicate, args []any) ([]any, error) {
 	if len(filters) > 1 {
-		n := 0
-		for _, p := range filters {
-			n += len(p.args)
-		}
-		args = slices.Grow(args, n)
+		args = slices.Grow(args, filterArgCount(filters))
 	}
 	for i, p := range filters {
 		if i > 0 {

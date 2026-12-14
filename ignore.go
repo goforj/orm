@@ -106,12 +106,7 @@ func insertVisible[T any](ctx context.Context, q Query[T], e *Event, table strin
 
 // conflictExists checks the locked key on the same physical table as the write.
 func conflictExists[T any](ctx context.Context, q Query[T], table string) (bool, error) {
-	text, params, err := conflictLookup(ctx, q, table, "1")
-	if err != nil {
-		return false, err
-	}
-	var found int
-	err = q.db.scanRow(ctx, text, params, &found)
+	err := lockRow(ctx, q, table)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

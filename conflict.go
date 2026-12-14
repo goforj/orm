@@ -175,7 +175,7 @@ func replaceExisting[T any](ctx context.Context, q Query[T], table string, cols 
 	for i, col := range cols {
 		vals[i] = args[slices.Index(q.model.insertColumns(), col)]
 	}
-	return true, changeTable(ctx, q, q.db, &Event{}, table, "update", cols, vals)
+	return true, changeTable(ctx, q, &Event{}, table, "update", cols, vals)
 }
 
 // MySQLBatchConflicts opts this query into MySQL duplicate-key statements.
@@ -423,8 +423,8 @@ func findWinner[T any](ctx context.Context, q Query[T], table, suffix string, ar
 	return err
 }
 
-// conflictLookup locks the exact key on the table already chosen for the insert.
-func conflictLookup[T any](ctx context.Context, q Query[T], table, fields string) (string, []any, error) {
+// lockedLookup uses the resolved table for both record checks and conflict reads.
+func lockedLookup[T any](ctx context.Context, q Query[T], table, fields string) (string, []any, error) {
 	var b strings.Builder
 	b.WriteString("SELECT " + fields + " FROM " + table)
 	args, err := writeWhere(ctx, q.db, &b, q.filters, nil)
@@ -448,7 +448,7 @@ func storedRow[T any](ctx context.Context, q Query[T], table string, saved *T) (
 	if err != nil {
 		return nil, err
 	}
-	text, params, err := conflictLookup(ctx, visible, table, fields)
+	text, params, err := lockedLookup(ctx, visible, table, fields)
 	if err != nil {
 		return nil, err
 	}

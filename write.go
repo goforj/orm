@@ -114,12 +114,16 @@ func modifyRowsChecked[T any](ctx context.Context, q Query[T], op string, cols [
 		if err != nil {
 			return err
 		}
+		table, err := d.table(q.model.Name)
+		if err != nil {
+			return err
+		}
 		if lock {
-			if err := lockRow(ctx, q, d); err != nil {
+			if err := lockRow(ctx, q, table); err != nil {
 				return err
 			}
 		}
-		if err := executeChange(ctx, q, d, e, op, cols, values); err != nil {
+		if err := changeTable(ctx, q, e, table, op, cols, values); err != nil {
 			return err
 		}
 		n = e.Rows
@@ -429,17 +433,10 @@ func insertBatch[T any](ctx context.Context, q Query[T], rows []T) error {
 	})
 }
 
-// executeChange compiles assignments only after all mandatory predicates have been applied.
-func executeChange[T any](ctx context.Context, q Query[T], d DB, e *Event, op string, cols []string, values []any) error {
-	name, err := d.table(q.model.Name)
-	if err != nil {
-		return err
-	}
-	return changeTable(ctx, q, d, e, name, op, cols, values)
-}
-
-// changeTable keeps a conflict update on the physical table whose key was locked.
-func changeTable[T any](ctx context.Context, q Query[T], d DB, e *Event, name, op string, cols []string, values []any) error {
+// changeTable writes to the physical table selected before any row lock or record callback.
+func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op string, cols []string, values []any) error {
+	d := q.db
+	var bound []any
 	var b strings.Builder
 	if op == "delete" && len(cols) == 0 {
 		b.WriteString("DELETE FROM " + name)
@@ -460,23 +457,37 @@ func changeTable[T any](ctx context.Context, q Query[T], d DB, e *Event, name, o
 				b.WriteByte(',')
 			}
 			b.WriteString(id + "=")
-			if field, ok := values[i].(Assignment[T]); ok {
+			value := values[i]
+			field, typed := value.(Assignment[T])
+			if typed {
 				if field.model == nil || field.model != q.model || field.name != col {
 					return errColumn
 				}
-				if _, ok := field.value.(increment); ok && !q.model.numeric(col) {
+				value = field.value
+			}
+			step, add := value.(increment)
+			if add {
+				if typed && !q.model.numeric(col) {
 					return errors.New("expected numeric column")
 				}
-				values[i] = field.value
-			}
-			if step, ok := values[i].(increment); ok {
 				b.WriteString(id + "+")
-				values[i] = step.delta
+				value = step.delta
+			}
+			if typed || add {
+				// Change implementations may lend the same arguments to several writes.
+				if bound == nil {
+					bound = make([]any, len(values), len(values)+filterArgCount(q.filters))
+					copy(bound, values)
+				}
+				bound[i] = value
 			}
 			b.WriteString(d.param(i + 1))
 		}
 	}
-	args, err := writeWhere(ctx, q.db, &b, q.filters, slices.Clip(values))
+	if bound == nil {
+		bound = slices.Clip(values)
+	}
+	args, err := writeWhere(ctx, d, &b, q.filters, bound)
 	if err != nil {
 		return err
 	}
