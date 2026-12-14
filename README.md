@@ -331,7 +331,7 @@ page, count, err := active.Sort(m.ID.Asc()).Offset(1).Limit(1).AllWithCount(ctx)
 For a continuation, keep the same filters and order. Pass the last row back only when another page exists.
 
 ```go
-ordered := active.Sort(m.ID.Asc()).Limit(1)
+ordered := active.Sort(m.OwnerID.Asc().NullsLast(), m.ID.Desc()).Limit(1)
 part, more, err := ordered.PageAfter(ctx, nil)
 if err == nil && more {
 	part, more, err = ordered.PageAfter(ctx, &part[len(part)-1])

@@ -289,7 +289,7 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 			var zero R
 			result = append(result, zero)
 			bind(&result[len(result)-1], dest)
-			if err := rows.Scan(dest...); err != nil {
+			if err := scanColumns(rows, dest); err != nil {
 				return err
 			}
 		}
@@ -424,11 +424,15 @@ func Pluck[R, T any](ctx context.Context, q querySource[T], column string) ([]R,
 
 // stableOrder breaks ties across page boundaries without reversing explicit key directions.
 func (q Query[T]) stableOrder() Query[T] {
-	parts := strings.Split(q.order, ",")
-	for _, k := range q.model.keys() {
-		if !slices.Contains(parts, k) && !slices.Contains(parts, k+" DESC") {
-			q = q.OrderBy(k)
+keys:
+	for _, key := range q.model.keys() {
+		for item := range orderTerms(q.order) {
+			col, _, _ := strings.Cut(item, " ")
+			if col == key {
+				continue keys
+			}
 		}
+		q = q.OrderBy(key)
 	}
 	return q
 }

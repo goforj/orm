@@ -332,7 +332,7 @@ func joinRows[A, B, L, R any](ctx context.Context, l Query[L], local string, r Q
 			v := &out[len(out)-1]
 			left.bind(&v.Left, dest[:n])
 			right.bind(&v.Right, dest[n:])
-			if err := rows.Scan(dest...); err != nil {
+			if err := scanColumns(rows, dest); err != nil {
 				return err
 			}
 			e.Rows++

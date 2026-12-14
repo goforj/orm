@@ -45,6 +45,8 @@ Ordering,native,Order by fallback values and break ties,nullorder,ComputedFields
 Ordering,native,Set null placement across dialects,,ScalarExpressions,,,
 Pagination,native,Page by offset with a total count,page,Pages,Limit Offset,ColumnReads,
 Pagination,native,Continue by the last visible key,cursor,NativeCursors,,,NativeBatches
+Pagination,native,Preserve explicit null placement across cursor pages and batches,,NativeCursors,,,
+Pagination,native,Continue past null and empty binary keys without skipping rows,,BinaryCursors,,,
 Pagination,native,Continue with compound keys,,CompoundCursor,,,
 Pagination,native,Keep policy constraints outside cursor alternatives,,ScopedPages,,,
 Aggregation,native,Count rows without loading them,count,QuerySemantics,Count,ColumnReads,

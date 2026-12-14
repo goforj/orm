@@ -408,7 +408,8 @@ For arbitrary join conditions, derived tables, multi-column DISTINCT, unions, wi
 Use `PageAfter` to fetch a page and find out whether more rows exist. Start with a positive limit and no offset. For the next page, pass the last monitor from the previous page with its sort fields unchanged.
 
 ```go
-page := active.OrderByDesc("name").WithChecks().Limit(25)
+m := dashboard.Monitor{}.Columns()
+page := active.Sort(m.OwnerID.Asc().NullsLast(), m.ID.Desc()).WithChecks().Limit(25)
 var last *dashboard.Monitor
 for {
 	monitors, more, err := page.PageAfter(ctx, last)
@@ -425,7 +426,9 @@ for {
 }
 ```
 
-The query orders equal names by primary key. It reads one extra row to detect another page. Only the visible rows load relationships and run model hooks. Use `page.AllAfter(ctx, last)` when you only need the rows. It respects the same limit. Keep the filters, ordering and database consistent between calls. The cursor predicate uses extra bind parameters for sort values. [Pagination tests](integration/cursor_test.go) cover nullable sort values, compound keys and changes between batches.
+Monitors without an owner come last. Monitors with the same owner appear in descending ID order. If you omit the primary key, the ORM adds it as a tie-breaker. Use plain mapped columns so the cursor can read each sort value from the previous row.
+
+The query reads one extra row to detect another page. Only the visible rows load relationships and run model hooks. Use `page.AllAfter(ctx, last)` when you only need the rows. It respects the same limit. Keep the filters, ordering and database consistent between calls. The cursor predicate uses extra bind parameters for sort values. [Pagination tests](integration/cursor_test.go) cover nullable sort values, compound keys and changes between batches.
 
 ## Write records
 

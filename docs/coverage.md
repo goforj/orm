@@ -4,7 +4,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behaviors | Native | Partial | Explicit SQL | Missing | Excluded |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 186 | 167 | 6 | 6 | 3 | 4 |
+| 188 | 169 | 6 | 6 | 3 | 4 |
 
 26 rows link to direct comparisons and 36 to benchmarks. Links identify source code. They do not certify a passing run or support on every database. Empty cells indicate no separate evidence of that kind. Each example runs inside a cookbook test.
 
@@ -33,13 +33,13 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Exclude text patterns before loading a graph | native | [public](../integration/cookbook_test.go#L214) | [TypedGraphBudget](../benchmarks/columns_test.go#L74) | | [TypedGraph](../benchmarks/columns_test.go#L89) |
 | Compare columns and normalize text | native | [expressions](../integration/cookbook_test.go#L108) | [MappedExpressions](../integration/expression_test.go#L12) | | |
 | Bind values separately from mapped expressions | native | | [ScalarExpressions](../expression_test.go#L11) | | |
-| Retain nullable scalar and binary arguments in typed conditions | native | | [TypedArgumentOwnership](../expression_test.go#L251) | | |
-| Preserve typed inclusion and exclusion lists when callers reuse slices | native | | [TypedSetOwnership](../expression_test.go#L230) | | |
+| Retain nullable scalar and binary arguments in typed conditions | native | | [TypedArgumentOwnership](../expression_test.go#L256) | | |
+| Preserve typed inclusion and exclusion lists when callers reuse slices | native | | [TypedSetOwnership](../expression_test.go#L235) | | |
 | Keep empty exclusion lists from authorizing writes | native | | [EmptyExclusion](../integration/filter_test.go#L15) | | |
 | Reject bulk writes through negated empty membership queries | native | | [EmptyMembershipGuard](../integration/filter_test.go#L167) | | |
 | Check child visibility even on statically empty membership queries | native | | [EmptyMembershipPolicy](../integration/filter_test.go#L217) | | |
 | Filter by pairs of keys | native | | [KeyPairs](../integration/filter_test.go#L44) | | [NativeKeyLists](../integration/filter_test.go#L71) |
-| Reject a foreign model or session in a subquery | native | | [TypedMembership](../expression_test.go#L159) | | |
+| Reject a foreign model or session in a subquery | native | | [TypedMembership](../expression_test.go#L164) | | |
 
 ## Retrieval
 
@@ -50,7 +50,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Fetch a sorted set of IDs | native | [ids](../integration/cookbook_test.go#L73) | [KeyListValidation](../binding_test.go#L63) | | [NativeKeyLists](../integration/filter_test.go#L71) |
 | Test existence without returning a record | native | [exists](../integration/cookbook_test.go#L81) | | [WriteParity](../benchmarks/shapes_test.go#L466) | |
 | Stream one row at a time | native | [each](../integration/cookbook_test.go#L153) | [EachBindingOwnership](../integration/read_test.go#L223) | | |
-| Read bounded batches | native | [batches](../integration/cookbook_test.go#L163) | [NativeCursors](../integration/cursor_test.go#L18) | | [NativeBatches](../integration/cursor_test.go#L218) |
+| Read bounded batches | native | [batches](../integration/cookbook_test.go#L163) | [NativeCursors](../integration/cursor_test.go#L18) | | [NativeBatches](../integration/cursor_test.go#L278) |
 | Read one typed value | native | [value](../integration/cookbook_test.go#L309) | [ColumnReads](../benchmarks/shapes_test.go#L369) | [ColumnReads](../benchmarks/shapes_test.go#L369) | |
 | Read a single column | native | [pluck](../integration/cookbook_test.go#L316) | [ColumnReads](../benchmarks/shapes_test.go#L369) | [ColumnReads](../benchmarks/shapes_test.go#L369) | |
 | Remove duplicate values | native | [distinct](../integration/cookbook_test.go#L323) | [ColumnReads](../benchmarks/shapes_test.go#L369) | [ColumnReads](../benchmarks/shapes_test.go#L369) | |
@@ -82,9 +82,11 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
 | Page by offset with a total count | native | [page](../integration/cookbook_test.go#L134) | [Pages](../integration/read_test.go#L16) | [ColumnReads](../benchmarks/shapes_test.go#L369) | |
-| Continue by the last visible key | native | [cursor](../integration/cookbook_test.go#L141) | [NativeCursors](../integration/cursor_test.go#L18) | | [NativeBatches](../integration/cursor_test.go#L218) |
-| Continue with compound keys | native | | [CompoundCursor](../integration/cursor_test.go#L98) | | |
-| Keep policy constraints outside cursor alternatives | native | | [ScopedPages](../integration/cursor_test.go#L257) | | |
+| Continue by the last visible key | native | [cursor](../integration/cookbook_test.go#L141) | [NativeCursors](../integration/cursor_test.go#L18) | | [NativeBatches](../integration/cursor_test.go#L278) |
+| Preserve explicit null placement across cursor pages and batches | native | | [NativeCursors](../integration/cursor_test.go#L18) | | |
+| Continue past null and empty binary keys without skipping rows | native | | [BinaryCursors](../integration/cursor_test.go#L107) | | |
+| Continue with compound keys | native | | [CompoundCursor](../integration/cursor_test.go#L154) | | |
+| Keep policy constraints outside cursor alternatives | native | | [ScopedPages](../integration/cursor_test.go#L317) | | |
 
 ## Aggregation
 

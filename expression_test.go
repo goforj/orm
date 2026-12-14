@@ -138,7 +138,12 @@ func TestExpressionOrdering(t *testing.T) {
 	for _, dialect := range []Dialect{SQLite, MySQL, Postgres} {
 		d := DB{cfg: &Config{Dialect: dialect}}
 		root := m.Query(d).OrderBy("id")
-		for _, order := range []Ordering[int]{name.Trim().Asc(), name.Desc().NullsFirst(), name.Asc().NullsLast()} {
+		id := BindColumn[int, int](&m, 0)
+		ordered := m.Query(d).Sort(name.Asc().NullsLast(), id.Desc().NullsFirst())
+		if page := ordered.cursorPage(nil); page.err != nil || page.order != ordered.order {
+			t.Fatal("changed explicit cursor order", page.order, page.err)
+		}
+		for _, order := range []Ordering[int]{name.Trim().Asc(), name.Lower().Desc().NullsFirst(), name.Upper().Asc().NullsLast()} {
 			q := root.Sort(order).Limit(2)
 			var b strings.Builder
 			q.writeOrder(&b, d)

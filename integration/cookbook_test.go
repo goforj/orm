@@ -139,7 +139,7 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	}
 
 	// readme:begin cursor
-	ordered := active.Sort(m.ID.Asc()).Limit(1)
+	ordered := active.Sort(m.OwnerID.Asc().NullsLast(), m.ID.Desc()).Limit(1)
 	part, more, err := ordered.PageAfter(ctx, nil)
 	if err == nil && more {
 		part, more, err = ordered.PageAfter(ctx, &part[len(part)-1])

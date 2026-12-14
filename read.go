@@ -111,7 +111,7 @@ func (q Query[T]) each(ctx context.Context, scratch *T, visit func(*T) (bool, er
 				*row = zero
 			}
 			q.model.Bind(row, dest)
-			if err := rows.Scan(dest...); err != nil {
+			if err := scanColumns(rows, dest); err != nil {
 				return err
 			}
 			e.Rows++

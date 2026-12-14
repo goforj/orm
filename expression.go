@@ -222,8 +222,8 @@ func (q Query[T]) cursorSort() Query[T] {
 		return q
 	}
 	for item := range orderTerms(q.order) {
-		col, suffix, _ := strings.Cut(item, " ")
-		if !validIdentifier(col) || suffix != "" && suffix != "DESC" {
+		col, _, _ := strings.Cut(item, " ")
+		if !validIdentifier(col) {
 			q.err = errors.New("cursor requires simple mapped column ordering")
 			return q
 		}

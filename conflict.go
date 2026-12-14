@@ -465,7 +465,7 @@ func (q Query[T]) storedRow(ctx context.Context, table string, saved *T) (func()
 			}
 			return sql.ErrNoRows
 		}
-		if err := rows.Scan(dest...); err != nil {
+		if err := scanColumns(rows, dest); err != nil {
 			return err
 		}
 		if rows.Next() {

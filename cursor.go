@@ -114,7 +114,7 @@ func (q Query[T]) afterRow(last *T) Query[T] {
 	var prefix []predicate
 	var branches [][]predicate
 	for item := range strings.SplitSeq(q.order, ",") {
-		col, _, desc := strings.Cut(item, " ")
+		col, suffix, _ := strings.Cut(item, " ")
 		idx := slices.Index(q.model.Columns, col)
 		if idx < 0 {
 			q.err = errors.New("unknown cursor column")
@@ -126,12 +126,16 @@ func (q Query[T]) afterRow(last *T) Query[T] {
 			return q
 		}
 		primary := slices.Contains(keys, col)
-		if primary && value == nil {
-			q.err = errors.New("missing cursor key")
-			return q
+		desc := strings.HasPrefix(suffix, "DESC")
+		nullsLast := (q.db.cfg.Dialect == Postgres) != desc
+		if _, placement, explicit := strings.Cut(suffix, "NULLS "); explicit {
+			nullsLast = placement == "LAST"
 		}
-		nullsLast := !primary && ((q.db.cfg.Dialect == Postgres) != desc)
-		if value == nil {
+		if nullValue(value) {
+			if primary {
+				q.err = errors.New("missing cursor key")
+				return q
+			}
 			if !nullsLast {
 				branches = append(branches, append(slices.Clip(prefix), predicate{column: col, op: "IS NOT NULL"}))
 			}
@@ -144,7 +148,7 @@ func (q Query[T]) afterRow(last *T) Query[T] {
 			op = "< ?"
 		}
 		branches = append(branches, append(slices.Clip(prefix), predicate{column: col, op: op, args: args}))
-		if nullsLast {
+		if nullsLast && !primary {
 			branches = append(branches, append(slices.Clip(prefix), predicate{column: col, op: "IS NULL"}))
 		}
 		if primary && len(keys) == 1 {

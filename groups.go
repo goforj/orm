@@ -102,7 +102,7 @@ func readGroups[T, S, R any](ctx context.Context, g Report[T, S], plan func(DB) 
 			var zero R
 			out = append(out, zero)
 			bind(&out[len(out)-1], p, dest)
-			if err := rows.Scan(dest...); err != nil {
+			if err := scanColumns(rows, dest); err != nil {
 				return err
 			}
 		}
