@@ -1,7 +1,9 @@
 package integration_test
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"testing"
 
 	"goforj.dev/orm"
@@ -157,6 +159,73 @@ func TestWhereNot(t *testing.T) {
 	for _, bad := range []catalog.AccountQuery{q, q.Limit(1), q.Where("missing = ?", 1), q.OnlyDeleted().WhereID(1)} {
 		if _, err := q.WhereNot(bad).Count(t.Context()); err == nil {
 			t.Fatal("invalid branch accepted")
+		}
+	}
+}
+
+// TestEmptyMembershipGuard checks that wrapping an empty selection cannot authorize a bulk write.
+func TestEmptyMembershipGuard(t *testing.T) {
+	for _, dialect := range []orm.Dialect{orm.SQLite, orm.Postgres, orm.MySQL} {
+		t.Run(string(dialect), func(t *testing.T) {
+			ctx := t.Context()
+			pool := poolFor(t, dialect)
+			db := orm.Open(pool, orm.Config{Dialect: dialect})
+			q := dashboard.Monitor{}.Query(db)
+			if err := q.InsertMany(ctx, []dashboard.Monitor{{Name: "one"}, {Name: "two"}}); err != nil {
+				t.Fatal(err)
+			}
+			m, c := dashboard.Monitor{}.Columns(), dashboard.Check{}.Columns()
+			child := dashboard.Check{}.Query(db).WhereIDs(nil)
+			path := dashboard.Monitor{}.WithChecks().Filter(c.ID.In())
+			empty := q.Filter(m.ID.InQuery(child, c.MonitorID))
+			missing := q.WhereMissing(path)
+			for label, all := range map[string]dashboard.MonitorQuery{
+				"subquery": q.WhereNot(empty),
+				"has":      q.WhereNot(q.WhereHas(path)),
+				"missing":  missing,
+				"or":       q.WhereAny(missing, q.WhereID(1)),
+				"double":   q.WhereNot(q.WhereNot(missing)),
+				"nested":   q.WhereNot(q.WhereAny(empty, q.WhereIDs(nil))),
+			} {
+				t.Run(label, func(t *testing.T) {
+					if n, err := all.Count(ctx); err != nil || n != 2 {
+						t.Fatal(n, err)
+					}
+					if n, err := all.Update(ctx, m.Enabled.Set(true)); err == nil || n != 0 {
+						t.Fatalf("unrestricted update affected %d rows, got %v", n, err)
+					}
+					if n, err := all.Delete(ctx); err == nil || n != 0 {
+						t.Fatalf("unrestricted delete affected %d rows, got %v", n, err)
+					}
+					if n, err := all.WhereID(1).Update(ctx, m.LastStatus.Set(label)); err != nil || n != 1 {
+						t.Fatal(n, err)
+					}
+				})
+			}
+
+			if n, err := q.WhereAny(empty, q.WhereID(2)).Update(ctx, m.Name.Set("changed")); err != nil || n != 1 {
+				t.Fatal(n, err)
+			}
+			if n, err := q.WhereNot(missing).Count(ctx); err != nil || n != 0 {
+				t.Fatal(n, err)
+			}
+		})
+	}
+}
+
+// TestEmptyMembershipPolicy ensures static write checks never erase a child's read policy.
+func TestEmptyMembershipPolicy(t *testing.T) {
+	db := orm.Open(poolFor(t, orm.SQLite), orm.Config{Dialect: orm.SQLite, Policy: func(_ context.Context, route orm.Route) ([]orm.Constraint, error) {
+		if route.Table == "checks" {
+			return nil, orm.ErrScope
+		}
+		return nil, nil
+	}})
+	q := dashboard.Monitor{}.Query(db)
+	path := dashboard.Monitor{}.WithChecks().Filter(dashboard.Check{}.Columns().ID.In())
+	for _, query := range []dashboard.MonitorQuery{q.WhereMissing(path), q.WhereNot(q.WhereHas(path))} {
+		if _, err := query.Count(t.Context()); !errors.Is(err, orm.ErrScope) {
+			t.Fatal(err)
 		}
 	}
 }

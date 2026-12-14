@@ -199,9 +199,45 @@ func disjunction(groups [][]predicate) predicate {
 	return groupPredicate(groups, false)
 }
 
+// filterScope tracks only guarantees from explicit empty sets. A database lookup
+// that happens to find no rows is still a real filter.
+func filterScope(filters []predicate) string {
+	scope := "all"
+	for i := range filters {
+		switch filters[i].op {
+		case "empty":
+			return "empty"
+		case "all":
+		default:
+			scope = ""
+		}
+	}
+	return scope
+}
+
+// groupScope combines AND branches under OR before applying an optional NOT.
+func groupScope(groups [][]predicate, negate bool) string {
+	scope := "empty"
+	for _, group := range groups {
+		switch filterScope(group) {
+		case "all":
+			if negate {
+				return "empty"
+			}
+			return "all"
+		case "":
+			scope = ""
+		}
+	}
+	if negate && scope == "empty" {
+		return "all"
+	}
+	return scope
+}
+
 // groupPredicate preserves argument order when a nested branch contains subqueries.
 func groupPredicate(groups [][]predicate, negate bool) predicate {
-	return predicate{compile: func(ctx context.Context, d DB, b *strings.Builder, args []any) ([]any, error) {
+	return predicate{op: groupScope(groups, negate), compile: func(ctx context.Context, d DB, b *strings.Builder, args []any) ([]any, error) {
 		if negate {
 			b.WriteString("NOT ")
 		}
@@ -254,7 +290,7 @@ func writeFilters(ctx context.Context, d DB, b *strings.Builder, filters []predi
 		if i > 0 {
 			b.WriteString(" AND ")
 		}
-		if p.op == "empty" {
+		if p.op == "empty" && p.compile == nil {
 			b.WriteString("1=0")
 			continue
 		}
@@ -323,10 +359,10 @@ func (b Bound[T, K, Q]) WhereNot(branch querySource[T]) Q {
 	return b.next(b.Query.branches(true, []querySource[T]{branch}))
 }
 
-// impossible identifies explicit empty sets, even when a surrounding group is negated.
+// impossible drops only literal empty sets. Compiled subqueries must still check child policies.
 func impossible(filters []predicate) bool {
 	for _, p := range filters {
-		if p.op == "empty" {
+		if p.op == "empty" && p.compile == nil {
 			return true
 		}
 	}

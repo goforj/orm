@@ -87,6 +87,9 @@ func (q Query[T]) modifyChecked(ctx context.Context, op string, cols []string, v
 	if err := q.writable(true); err != nil {
 		return 0, err
 	}
+	if filterScope(q.filters) == "all" {
+		return 0, errors.New("unsafe write scope")
+	}
 	q.deletedOnly = op == "restore"
 	// MySQL reports changed rows. Lock the match first so an unchanged value
 	// cannot be mistaken for a missing row or a concurrent insert.
