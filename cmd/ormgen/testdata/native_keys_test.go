@@ -34,7 +34,7 @@ func TestRoundTrip(t *testing.T) {
 	}
 	defer pool.Close()
 	db := orm.Open(pool, orm.Config{Dialect: dialect})
-	entries := Entry{}.Query(db)
+	entries := db.Query[Entry]()
 	if err := entries.InsertMany(ctx, []Entry{{Message: "same"}, {Message: "same"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestRoundTrip(t *testing.T) {
 	if err := owner.Query(db).Insert(ctx, &owner); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := owner.Query(db).ByID(ctx, 42); err != nil || got.ID != owner.ID || got.Name != owner.Name {
+	if got, err := db.Query[Owner]().ByID(ctx, 42); err != nil || got.ID != owner.ID || got.Name != owner.Name {
 		t.Fatal(got, err)
 	}
 	if _, err := orm.InsertRelated(ctx, owner.Query(db), owner.ID, owner.WithEntries(), Entry{Message: "other"}); err == nil {

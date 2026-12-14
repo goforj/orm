@@ -1,5 +1,6 @@
 domain,support,behavior,example,test,gorm,comparison,benchmark
 Models,native,Start a typed model query,models,ColumnOptIn,Model,,
+Models,native,Use stateless selectors with a session or transaction,,SelectorSession,,,FilterSyntax
 Models,native,Resolve a table through the session,,Routes,Table,,
 Models,native,Generate integer identities from schema metadata,,NativeKeys,,,
 Models,native,Retain caller assigned keys,,AssignedKeys,,,

@@ -9,6 +9,14 @@ import (
 
 // invalidQueries exercises compile-time boundaries on generated app models.
 func invalidQueries(ctx context.Context, db orm.DB) {
+	db.Query[struct{ ID int64 }]()                                          // reject
+	db.Query[*dashboard.Monitor]()                                          // reject
+	db.Query[dashboard.Monitor]().Filter(dashboard.Checks.Status.Eq("bad")) // reject
+	dashboard.Monitors.Name = dashboard.Monitors.LastStatus                 // reject
+	dashboard.Monitors.Enabled.Eq("yes")                                    // reject
+	dashboard.Monitors.ID.Like("bad")                                       // reject
+	dashboard.Monitors.Name.Set(1)                                          // reject
+	db.Query[dashboard.Monitor]().Select(dashboard.Checks.ID)               // reject
 	m := dashboard.Monitor{}.Columns()
 	c := dashboard.Check{}.Columns()
 	q := dashboard.Monitor{}.Query(db)

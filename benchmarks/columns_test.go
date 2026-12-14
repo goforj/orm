@@ -16,6 +16,13 @@ func typedFilter(ctx context.Context, db orm.DB) (string, int, error) {
 	return dashboard.Monitor{}.Query(db).Filter(m.Enabled.Eq(true), m.ID.Gt(1)).Sort(m.Name.Asc()).Inspect(ctx)
 }
 
+// pluralFilter compiles the same predicate with stateless package selectors.
+func pluralFilter(ctx context.Context, db orm.DB) (string, int, error) {
+	return db.Query[dashboard.Monitor]().
+		Filter(dashboard.Monitors.Enabled.Eq(true), dashboard.Monitors.ID.Gt(1)).
+		Sort(dashboard.Monitors.Name.Asc()).Inspect(ctx)
+}
+
 // TestTypedFilter checks the generated query against the released filter path and its allocation budget.
 func TestTypedFilter(t *testing.T) {
 	ctx := t.Context()
@@ -24,15 +31,17 @@ func TestTypedFilter(t *testing.T) {
 	if err != nil || n != 2 {
 		t.Fatal(expected, n, err)
 	}
-	count := testing.AllocsPerRun(100, func() {
-		text, params, err := typedFilter(ctx, db)
-		if err != nil || text != expected || params != n {
-			t.Fatal(text, params, err)
+	for _, build := range []func(context.Context, orm.DB) (string, int, error){typedFilter, pluralFilter} {
+		count := testing.AllocsPerRun(100, func() {
+			text, params, err := build(ctx, db)
+			if err != nil || text != expected || params != n {
+				t.Fatal(text, params, err)
+			}
+		})
+		// Race instrumentation can add a single allocation to the typed call.
+		if count > 8 {
+			t.Fatalf("typed filter used %.0f allocations, budget 8", count)
 		}
-	})
-	// Race instrumentation can add a single allocation to the typed call.
-	if count > 8 {
-		t.Fatalf("typed filter used %.0f allocations, budget 8", count)
 	}
 }
 
@@ -45,6 +54,7 @@ func BenchmarkFilterSyntax(b *testing.B) {
 		build func(context.Context, orm.DB) (string, int, error)
 	}{
 		{"typed", typedFilter},
+		{"plural", pluralFilter},
 		{"original", func(ctx context.Context, db orm.DB) (string, int, error) {
 			return dashboard.Monitor{}.Query(db).Where("enabled = ?", true).Where("id > ?", int64(1)).OrderBy("name").Inspect(ctx)
 		}},

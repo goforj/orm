@@ -33,10 +33,10 @@ With an open SQLite pool and a request context, use the [dashboard models](dashb
 
 ```go
 db := orm.Open(pool, orm.Config{Dialect: orm.SQLite})
-m := dashboard.Monitor{}.Columns()
-active := dashboard.Monitor{}.Query(db).
-	Filter(m.Enabled.Eq(true))
-monitors, err := active.Sort(m.ID.Desc()).Limit(50).
+monitors, err := db.Query[dashboard.Monitor]().
+	Filter(dashboard.Monitors.Enabled.Eq(true)).
+	Sort(dashboard.Monitors.ID.Desc()).
+	Limit(50).
 	WithChecks().
 	All(ctx)
 if err != nil {
@@ -50,6 +50,8 @@ for _, monitor := range monitors {
 	}
 }
 ```
+
+Use the singular type `dashboard.Monitor` for rows and the plural `dashboard.Monitors` for typed columns. Inside a transaction, start the same query with `tx.Query[dashboard.Monitor]()`.
 
 For a nonempty page, the ORM runs **two queries**. The first selects the monitors. The second fetches checks for all their IDs. The limit applies to monitors, so a monitor with 100 checks still occupies one place on the page. Reading `monitor.Checks` makes no database calls.
 
@@ -80,10 +82,13 @@ Use the [query method reference](docs/query-methods.md) to look up a method by n
 
 The operations team labels the Checkout monitor "Production". A single check records "HTTP 200". Both notes live in the same table, and both owners have ID 1.
 
-Reuse the `active` query above. Pass `dashboard.Check{}.WithNotes()` inside `WithChecks` for the check notes. Chain `WithNotes()` on the monitor query for the monitor notes.
+Pass `dashboard.Check{}.WithNotes()` inside `WithChecks` for the check notes. Chain `WithNotes()` on the monitor query for the monitor notes.
 
 ```go
-page, err := active.Sort(m.ID.Desc()).Limit(50).
+page, err := db.Query[dashboard.Monitor]().
+	Filter(dashboard.Monitors.Enabled.Eq(true)).
+	Sort(dashboard.Monitors.ID.Desc()).
+	Limit(50).
 	WithChecks(dashboard.Check{}.WithNotes()).
 	WithNotes().
 	All(ctx)
@@ -157,7 +162,7 @@ When two kinds point to the same owner type, give the second relationship its ow
 
 ### Preview and apply the changes
 
-New models already include `//orm:columns`. For an existing model, place the directive above the struct to enable `Columns()`. Sync identifies the model by its literal `TableName()` method. Ordinary result structs need neither.
+New models already include `//orm:columns`. For an existing model, place the directive above the struct and run sync to generate the plural selectors and `Columns()`. Sync identifies the model by its literal `TableName()` method. Ordinary result structs need neither.
 
 Run these commands from the app's module root. Review the diff before you apply it.
 
@@ -232,13 +237,14 @@ Run the [cookbook tests](integration/cookbook_test.go) from this checkout with `
 Start with `ctx`, an open `db`, and two [dashboard models](dashboard). The fixture has two enabled monitors and one disabled monitor. Checkout has three checks, Search has one, and Worker has none.
 
 ```go
-monitors := dashboard.Monitor{}.Query(db)
-checks := dashboard.Check{}.Query(db)
-m := dashboard.Monitor{}.Columns()
-c := dashboard.Check{}.Columns()
+monitors := db.Query[dashboard.Monitor]()
+checks := db.Query[dashboard.Check]()
+m, c := dashboard.Monitors, dashboard.Checks
 active := monitors.Filter(m.Enabled.Eq(true))
 failed := checks.Filter(c.Status.Eq("down"))
 ```
+
+The short names `m` and `c` keep repeated expressions in the cookbook compact. Use the plural selectors directly for a single query. Existing `dashboard.Monitor{}.Query(db)` and `dashboard.Monitor{}.Columns()` calls still work. If your package already defines `Monitors`, sync keeps that name available to your code and reports the conflict. Use `dashboard.Monitor{}.Columns()` in that case.
 
 Each query is reusable. Adding a filter to `active` leaves `monitors` unchanged. Pass a query through a Go function to reuse a scope.
 
@@ -790,7 +796,7 @@ stats, err := accounts.Report[Versions]().GroupBy(a.TenantID).
 Insert two tags with assigned string keys and attach both to the account.
 
 ```go
-tags := catalog.Tag{}.Query(db)
+tags := db.Query[catalog.Tag]()
 err = tags.InsertMany(ctx, []catalog.Tag{
 	{ID: "api", TenantID: 1}, {ID: "ops", TenantID: 1},
 })
@@ -803,7 +809,7 @@ Use the generated key to look up a single join row. `WhereIDs` also accepts a sl
 
 ```go
 key := catalog.MembershipKey{AccountID: account.ID, TagID: "ops"}
-link, err := catalog.Membership{}.Query(db).ByID(ctx, key)
+link, err := db.Query[catalog.Membership]().ByID(ctx, key)
 ```
 
 Create a one-to-one child and load the inverse relationship alongside the tag collection.

@@ -194,6 +194,8 @@ Counts return zero when nothing matches. `Min`, `Max`, `Sum`, and `Avg` return n
 
 ### Filter and sort with Go fields
 
+Use `db.Query[dashboard.Monitor]()` for a typed query and `dashboard.Monitors.Name` for a column. The plural selectors have no stored values. Each selector identifies one column by its type, so the same selector works across transactions. Run `ormgen sync` with the matching runtime and generator to add these names to an existing package. If a plural is already in use or two models share it, sync warns and leaves the name alone. The local `dashboard.Monitor{}.Columns()` form remains available for those models and for reassigning transformed expressions.
+
 New models from `make:model` include `//orm:columns` unless a field already uses the name `Columns`. For handwritten models, place the directive above the struct and run `ormgen sync -native`. GORM compatibility bindings ignore the directive with a warning. See [Monitor](dashboard/monitor.go) and its [generated selectors](dashboard/queries_gen.go). Ordinary updates with a change struct work without this directive.
 
 To find a monitor by name, apply the same database functions to the column and the search value. The driver receives the search value as a bound argument.

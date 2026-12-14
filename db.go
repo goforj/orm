@@ -81,6 +81,13 @@ func Open(pool *sql.DB, config Config) DB {
 	return DB{cfg: &config, pool: pool}
 }
 
+// Query binds a generated model to this session, preserving its key and relationship methods.
+// Use the value type, as in db.Query[Monitor](), including inside a transaction.
+func (d DB) Query[M interface{ Query(DB) Q }, Q querySource[M]]() Q {
+	var model M
+	return model.Query(d)
+}
+
 // Shard selects an application-defined partition before resolving a connection.
 func (d DB) Shard(key string) DB {
 	if d.pinned && d.shard != key {

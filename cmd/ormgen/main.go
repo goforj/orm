@@ -43,6 +43,7 @@ type model struct {
 	Keyless                bool
 	AllowCleanup           bool
 	TypedColumns           bool
+	Selectors              string // Package selector name, when the application leaves it available.
 	KeyParts               []field
 	keyBases               map[string]string
 	HasRelationships       bool

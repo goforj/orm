@@ -38,10 +38,9 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	db := reportDB(t, pool, orm.Config{Dialect: dialect})
 
 	// readme:begin models
-	monitors := dashboard.Monitor{}.Query(db)
-	checks := dashboard.Check{}.Query(db)
-	m := dashboard.Monitor{}.Columns()
-	c := dashboard.Check{}.Columns()
+	monitors := db.Query[dashboard.Monitor]()
+	checks := db.Query[dashboard.Check]()
+	m, c := dashboard.Monitors, dashboard.Checks
 	active := monitors.Filter(m.Enabled.Eq(true))
 	failed := checks.Filter(c.Status.Eq("down"))
 	// readme:end models
@@ -651,7 +650,7 @@ func TestCookbookCatalog(t *testing.T) {
 	}
 
 	// readme:begin attach
-	tags := catalog.Tag{}.Query(db)
+	tags := db.Query[catalog.Tag]()
 	err = tags.InsertMany(ctx, []catalog.Tag{
 		{ID: "api", TenantID: 1}, {ID: "ops", TenantID: 1},
 	})
@@ -665,7 +664,7 @@ func TestCookbookCatalog(t *testing.T) {
 
 	// readme:begin composite
 	key := catalog.MembershipKey{AccountID: account.ID, TagID: "ops"}
-	link, err := catalog.Membership{}.Query(db).ByID(ctx, key)
+	link, err := db.Query[catalog.Membership]().ByID(ctx, key)
 	// readme:end composite
 	if err != nil || link.TagID != "ops" {
 		t.Fatalf("composite failed, error %v", err)

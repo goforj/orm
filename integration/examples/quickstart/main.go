@@ -59,10 +59,10 @@ func run(ctx context.Context, pool *sql.DB) error {
 	}
 
 	// readme:begin read
-	m := dashboard.Monitor{}.Columns()
-	active := dashboard.Monitor{}.Query(db).
-		Filter(m.Enabled.Eq(true))
-	monitors, err := active.Sort(m.ID.Desc()).Limit(50).
+	monitors, err := db.Query[dashboard.Monitor]().
+		Filter(dashboard.Monitors.Enabled.Eq(true)).
+		Sort(dashboard.Monitors.ID.Desc()).
+		Limit(50).
 		WithChecks().
 		All(ctx)
 	if err != nil {
@@ -92,7 +92,10 @@ func run(ctx context.Context, pool *sql.DB) error {
 	}
 
 	// readme:begin nested
-	page, err := active.Sort(m.ID.Desc()).Limit(50).
+	page, err := db.Query[dashboard.Monitor]().
+		Filter(dashboard.Monitors.Enabled.Eq(true)).
+		Sort(dashboard.Monitors.ID.Desc()).
+		Limit(50).
 		WithChecks(dashboard.Check{}.WithNotes()).
 		WithNotes().
 		All(ctx)

@@ -2,11 +2,13 @@ package contract
 
 import (
 	"go/ast"
+	"go/format"
 	"go/importer"
 	"go/parser"
 	"go/token"
 	"go/types"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -217,19 +219,72 @@ func TestGeneratedBudget(t *testing.T) {
 	for _, fixture := range []struct {
 		path           string
 		methods, lines int
+		tables, fields int
 	}{
-		{"dashboard/queries_gen.go", 20, 278},
-		{"integration/catalog/queries_gen.go", 15, 259},
+		{"dashboard/queries_gen.go", 20, 278, 2, 8},
+		{"integration/catalog/queries_gen.go", 15, 259, 3, 12},
 	} {
 		fs, file := parse(t, filepath.Join(root, fixture.path))
-		methods := 0
+		methods, tables := 0, 0
 		for _, decl := range file.Decls {
 			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv != nil {
+				if fn.Name.Name == "ORMFields" {
+					tables++
+					continue
+				}
 				methods++
 			}
 		}
-		if lines := fs.File(file.Pos()).LineCount(); methods > fixture.methods || lines > fixture.lines {
+		// Allow one private binding per selector group and one declaration per field.
+		// Keep the original budgets on query methods and the rest of the generated file.
+		if tables != fixture.tables {
+			t.Errorf("%s has %d selector bindings, want %d", fixture.path, tables, fixture.tables)
+		}
+		if lines := fs.File(file.Pos()).LineCount(); methods > fixture.methods || lines > fixture.lines+9*fixture.tables+fixture.fields {
 			t.Errorf("%s grew to %d methods and %d lines, review generator output", fixture.path, methods, lines)
+		}
+	}
+}
+
+// TestSelectorMethods keeps package selectors and local columns in sync, including generic methods.
+func TestSelectorMethods(t *testing.T) {
+	methods := map[string]map[string]string{}
+	paths, err := filepath.Glob(root + "/*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		fs, file := parse(t, path)
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv == nil || !fn.Name.IsExported() {
+				continue
+			}
+			recv, ok := fn.Recv.List[0].Type.(*ast.IndexListExpr)
+			if !ok {
+				continue
+			}
+			name := recv.X.(*ast.Ident).Name
+			if !strings.HasSuffix(name, "Column") && !strings.HasSuffix(name, "Field") {
+				continue
+			}
+			if methods[name] == nil {
+				methods[name] = make(map[string]string)
+			}
+			var signature strings.Builder
+			if err := format.Node(&signature, fs, fn.Type); err != nil {
+				t.Fatal(err)
+			}
+			methods[name][fn.Name.Name] = signature.String()
+		}
+	}
+	for _, prefix := range []string{"", "Text", "Nullable", "NullableText", "Number", "NullableNumber", "Float", "NullableFloat"} {
+		columns, selectors := methods[prefix+"Column"], methods[prefix+"Field"]
+		if len(columns) == 0 || !maps.Equal(columns, selectors) {
+			t.Errorf("%sField methods %v differ from %sColumn methods %v", prefix, selectors, prefix, columns)
 		}
 	}
 }

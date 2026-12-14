@@ -37,7 +37,7 @@ func TestDomains(t *testing.T) {
 	if err := a.Query(db).Insert(ctx, &a); err != nil {
 		t.Fatal(err)
 	}
-	accounts := a.Query(db)
+	accounts := db.Query[catalog.Account]()
 	if err := accounts.UpdateOne(ctx, a.ID, catalog.AccountNameUpdate{}); err != nil {
 		t.Fatal(err)
 	}
@@ -48,8 +48,8 @@ func TestDomains(t *testing.T) {
 	if err := e.Query(db).Insert(ctx, &e); err != nil {
 		t.Fatal(err)
 	}
-	events := e.Query(db)
-	fields := e.Columns()
+	events := db.Query[audit.Event]()
+	fields := audit.Events
 	if n, err := events.Filter(fields.ID.Eq(e.ID)).Update(ctx, fields.Delta.Add(0.25).And(fields.Temperature.Add(1.5))); err != nil || n != 1 {
 		t.Fatal(n, err)
 	}
@@ -57,7 +57,7 @@ func TestDomains(t *testing.T) {
 	if err != nil || fresh.Temperature != nil || fresh.Delta != 0.25 {
 		t.Fatal(fresh, err)
 	}
-	pairs, err := a.Query(db).Join(ctx, catalog.Account{}.Columns().ID, events, fields.AccountID)
+	pairs, err := accounts.Join(ctx, catalog.Accounts.ID, events, fields.AccountID)
 	if err != nil || len(pairs) != 1 || !pairs[0].Right.Custom() || pairs[0].Left.ID != a.ID || pairs[0].Left.Name != "renamed" {
 		t.Fatal(pairs, err)
 	}
@@ -98,7 +98,7 @@ func TestReport(t *testing.T) {
 // TestMonitorHistory exercises generated nested loads across a page boundary.
 func TestMonitorHistory(t *testing.T) {
 	ctx, _, db := appDB(t)
-	q := dashboard.Monitor{}.Query(db)
+	q := db.Query[dashboard.Monitor]()
 	for _, name := range []string{"api", "web"} {
 		m := dashboard.Monitor{Name: name, Enabled: true}
 		if err := q.Insert(ctx, &m); err != nil {
@@ -107,7 +107,7 @@ func TestMonitorHistory(t *testing.T) {
 		if err := dashboard.RecordCheck(ctx, db, m.ID, "down"); err != nil {
 			t.Fatal(err)
 		}
-		check, err := dashboard.Check{}.Query(db).Where("monitor_id = ?", m.ID).First(ctx)
+		check, err := db.Query[dashboard.Check]().Filter(dashboard.Checks.MonitorID.Eq(m.ID)).First(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -116,8 +116,7 @@ func TestMonitorHistory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	c := dashboard.Check{}.Columns()
-	m := dashboard.Monitor{}.Columns()
+	c, m := dashboard.Checks, dashboard.Monitors
 	if err := q.OnConflict(m.Name).Replace(m.Enabled).Upsert(ctx, []dashboard.Monitor{{Name: "api", Enabled: true}}); err != nil {
 		t.Fatal(err)
 	}

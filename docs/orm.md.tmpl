@@ -35,6 +35,8 @@ With an open SQLite pool and a request context, use the [dashboard models](dashb
 {{read}}
 ```
 
+Use the singular type `dashboard.Monitor` for rows and the plural `dashboard.Monitors` for typed columns. Inside a transaction, start the same query with `tx.Query[dashboard.Monitor]()`.
+
 For a nonempty page, the ORM runs **two queries**. The first selects the monitors. The second fetches checks for all their IDs. The limit applies to monitors, so a monitor with 100 checks still occupies one place on the page. Reading `monitor.Checks` makes no database calls.
 
 Run the [complete example](integration/examples/quickstart/main.go) from the repository root with Go 1.27 or newer. It creates an in-memory [SQLite](https://github.com/goforj/sqlite) database, records a check, then loads the notes below.
@@ -64,7 +66,7 @@ Use the [query method reference](docs/query-methods.md) to look up a method by n
 
 The operations team labels the Checkout monitor "Production". A single check records "HTTP 200". Both notes live in the same table, and both owners have ID 1.
 
-Reuse the `active` query above. Pass `dashboard.Check{}.WithNotes()` inside `WithChecks` for the check notes. Chain `WithNotes()` on the monitor query for the monitor notes.
+Pass `dashboard.Check{}.WithNotes()` inside `WithChecks` for the check notes. Chain `WithNotes()` on the monitor query for the monitor notes.
 
 ```go
 {{nested}}
@@ -117,7 +119,7 @@ When two kinds point to the same owner type, give the second relationship its ow
 
 ### Preview and apply the changes
 
-New models already include `//orm:columns`. For an existing model, place the directive above the struct to enable `Columns()`. Sync identifies the model by its literal `TableName()` method. Ordinary result structs need neither.
+New models already include `//orm:columns`. For an existing model, place the directive above the struct and run sync to generate the plural selectors and `Columns()`. Sync identifies the model by its literal `TableName()` method. Ordinary result structs need neither.
 
 Run these commands from the app's module root. Review the diff before you apply it.
 
@@ -173,6 +175,8 @@ Start with `ctx`, an open `db`, and two [dashboard models](dashboard). The fixtu
 ```go
 {{models}}
 ```
+
+The short names `m` and `c` keep repeated expressions in the cookbook compact. Use the plural selectors directly for a single query. Existing `dashboard.Monitor{}.Query(db)` and `dashboard.Monitor{}.Columns()` calls still work. If your package already defines `Monitors`, sync keeps that name available to your code and reports the conflict. Use `dashboard.Monitor{}.Columns()` in that case.
 
 Each query is reusable. Adding a filter to `active` leaves `monitors` unchanged. Pass a query through a Go function to reuse a scope.
 

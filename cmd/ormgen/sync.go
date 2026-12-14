@@ -604,6 +604,7 @@ func planPackage(db *catalog, dir string, p *packageSource, known map[string]str
 		}
 	}
 	if queries {
+		occupied := make(map[string]bool)
 		for _, m := range models {
 			names := []string{m.Name + "Query", "ormMapping" + m.Name}
 			if native {
@@ -618,10 +619,14 @@ func planPackage(db *catalog, dir string, p *packageSource, known map[string]str
 				}
 			}
 			for _, name := range names {
+				occupied[name] = true
 				if packageNameUsed(p.file, name) {
 					return nil, fmt.Errorf("%s: %s conflicts with the generated query for %s", dir, name, m.Name)
 				}
 			}
+		}
+		if native {
+			assignSelectors(p.file, models, occupied, options.warnings)
 		}
 		method := "ORMColumns"
 		if native {
@@ -873,4 +878,35 @@ func replaceFile(c change) error {
 		return closeErr
 	}
 	return os.Rename(f.Name(), c.path)
+}
+
+// assignSelectors leaves application names and existing Columns methods intact on upgrades.
+func assignSelectors(file *ast.File, models []model, occupied map[string]bool, warnings io.Writer) {
+	for _, imp := range file.Imports {
+		path, _ := strconv.Unquote(imp.Path.Value)
+		occupied[importName(imp, path)] = true
+	}
+	counts := make(map[string]int)
+	for _, m := range models {
+		if len(m.KeyParts) != 0 {
+			occupied[m.Key] = true
+		}
+		if m.TypedColumns {
+			counts[inflection.Plural(m.Name)]++
+		}
+	}
+	for i, m := range models {
+		if !m.TypedColumns {
+			continue
+		}
+		name := inflection.Plural(m.Name)
+		binding := "orm" + m.Name + "Table"
+		if counts[name] > 1 || occupied[name] || occupied[binding] || packageNameUsed(file, name) || packageNameUsed(file, binding) {
+			if warnings != nil {
+				fmt.Fprintf(warnings, "%s: selector name is taken, use %s{}.Columns()\n", name, m.Name)
+			}
+			continue
+		}
+		models[i].Selectors = name
+	}
 }

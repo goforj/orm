@@ -1,6 +1,6 @@
 # Choosing a query method
 
-Start with `dashboard.Monitor{}.Query(db)`. Each filter returns a new query. Reuse the original to build another branch. The [cookbook](../README.md#query-index) shows complete calls.
+Start with `db.Query[dashboard.Monitor]()`. Use `dashboard.Monitors.Name` for a typed column. The model-first call `dashboard.Monitor{}.Query(db)` returns the same query type. Each filter returns a new query. Reuse the original to build another branch. The [cookbook](../README.md#query-index) shows complete calls.
 
 ## Read and filter
 
