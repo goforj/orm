@@ -31,9 +31,9 @@ func (Check) Relationships(r orm.Relationships) {
 func RecordCheck(ctx context.Context, db orm.DB, monitorID int64, status string) error {
 	return db.Transaction(ctx, func(tx orm.DB) error {
 		check := Check{MonitorID: monitorID, Status: status}
-		if err := check.Query(tx).Insert(ctx, &check); err != nil {
+		if err := tx.Query[Check]().Insert(ctx, &check); err != nil {
 			return err
 		}
-		return Monitor{}.Query(tx).UpdateOne(ctx, monitorID, Monitor{}.Columns().LastStatus.Set(status))
+		return tx.Query[Monitor]().UpdateOne(ctx, monitorID, Monitors.LastStatus.Set(status))
 	})
 }

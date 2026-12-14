@@ -14,7 +14,7 @@ defer tx.Rollback()
 models := db.BindTx(tx)
 report := queries.WithTx(tx)
 a := catalog.Account{TenantID: 1, Name: "edge"}
-if err := a.Query(models).Insert(ctx, &a); err != nil {
+if err := models.Query[catalog.Account]().Insert(ctx, &a); err != nil {
     return err
 }
 summary, err := report.AccountSummary(ctx, reports.AccountSummaryParams{
@@ -43,8 +43,8 @@ return legacy.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
     if err != nil {
         return err
     }
-    monitors := dashboard.Monitor{}.Query(db)
-    if _, err := monitors.WhereID(id).UpdateColumn(ctx, "enabled", false); err != nil {
+    monitors := db.Query[dashboard.Monitor]()
+    if err := monitors.UpdateOne(ctx, id, dashboard.Monitors.Enabled.Set(false)); err != nil {
         return err
     }
     return tx.Exec("DELETE FROM checks WHERE monitor_id = ?", id).Error
@@ -64,7 +64,7 @@ return db.TransactionWith(ctx, &sql.TxOptions{
     Isolation: sql.LevelSerializable,
 }, func(tx orm.DB) error {
     return tx.Prepared(8, func(session orm.DB) error {
-        q := dashboard.Monitor{}.Query(session)
+        q := session.Query[dashboard.Monitor]()
         m, err := q.ForUpdate().ByID(ctx, monitorID)
         if err != nil {
             return err
@@ -117,7 +117,7 @@ db := orm.Open(nil, orm.Config{
     },
     Policy: tenantPolicy,
 })
-a, err := catalog.Account{}.Query(db.Shard("1").Primary()).ByID(ctx, id)
+a, err := db.Shard("1").Primary().Query[catalog.Account]().ByID(ctx, id)
 ```
 
 Choose a shard from authenticated application state before running the query. The application owns key placement. Use the pair of shard and local ID when IDs can overlap. A route alone does not authorize rows. For table partitioning, set `Config.Table` to return the physical table from a trusted mapping. The compiler accepts single identifiers. [Routing tests](integration/db_test.go) exercise both dimensions. [Endpoint tests](integration/session_test.go) use separate PostgreSQL servers with deliberately divergent data.
@@ -144,7 +144,7 @@ Provide a rule for every permitted table. The [catalog fixture](integration/cata
 Use `DeletedAt orm.DeletedAt` on a nullable timestamp column to enable soft deletion. A normal timestamp field alone does not opt in. Ordinary queries exclude deleted rows. Restore keeps the tenant predicate.
 
 ```go
-q := catalog.Account{}.Query(db.Shard("1")).WhereID(id)
+q := db.Shard("1").Query[catalog.Account]().WhereID(id)
 deleted, err := q.DeleteWhere(ctx)
 restored, err := q.Restore(ctx)
 ```

@@ -474,9 +474,9 @@ func cookbookWrites(t *testing.T, dialect orm.Dialect) {
 	ctx := t.Context()
 	pool := poolFor(t, dialect)
 	db := orm.Open(pool, orm.Config{Dialect: dialect})
-	monitors := dashboard.Monitor{}.Query(db)
-	checks := dashboard.Check{}.Query(db)
-	m := dashboard.Monitor{}.Columns()
+	monitors := db.Query[dashboard.Monitor]()
+	checks := db.Query[dashboard.Check]()
+	m := dashboard.Monitors
 	owner := int64(9)
 
 	// readme:begin many
@@ -600,8 +600,8 @@ func TestCookbookCatalog(t *testing.T) {
 	pool, db := catalogDB(t)
 
 	// readme:begin defaults
-	accounts := catalog.Account{}.Query(db)
-	a := catalog.Account{}.Columns()
+	accounts := db.Query[catalog.Account]()
+	a := catalog.Accounts
 	account, err := accounts.Defaults(a.Version).InsertReturning(ctx,
 		catalog.Account{TenantID: 1, Name: "Operations"})
 	// readme:end defaults
@@ -731,7 +731,7 @@ func TestCookbookCatalog(t *testing.T) {
 	// readme:begin prepared
 	err = db.Transaction(ctx, func(tx orm.DB) error {
 		return tx.Prepared(4, func(session orm.DB) error {
-			_, err := catalog.Account{}.Query(session).ByID(ctx, account.ID)
+			_, err := session.Query[catalog.Account]().ByID(ctx, account.ID)
 			return err
 		})
 	})
@@ -744,7 +744,7 @@ func TestCookbookCatalog(t *testing.T) {
 	discard := errors.New("discard trial edit")
 	err = db.Transaction(ctx, func(tx orm.DB) error {
 		err := tx.Transaction(ctx, func(trial orm.DB) error {
-			if err := (catalog.Account{}).Query(trial).UpdateOne(ctx, account.ID, a.Name.Set("Trial")); err != nil {
+			if err := trial.Query[catalog.Account]().UpdateOne(ctx, account.ID, a.Name.Set("Trial")); err != nil {
 				return err
 			}
 			return discard
@@ -766,7 +766,7 @@ func TestCookbookCatalog(t *testing.T) {
 	tx, err := pool.BeginTx(ctx, nil)
 	if err == nil {
 		defer tx.Rollback()
-		_, err = catalog.Account{}.Query(db.BindTx(tx)).ByID(ctx, account.ID)
+		_, err = db.BindTx(tx).Query[catalog.Account]().ByID(ctx, account.ID)
 		if err == nil {
 			err = tx.Commit()
 		}
@@ -784,14 +784,14 @@ func TestCookbookLocks(t *testing.T) {
 			ctx := t.Context()
 			db := orm.Open(poolFor(t, dialect), orm.Config{Dialect: dialect})
 			row := dashboard.Monitor{Name: "Checkout", Enabled: true}
-			if err := row.Query(db).Insert(ctx, &row); err != nil {
+			if err := db.Query[dashboard.Monitor]().Insert(ctx, &row); err != nil {
 				t.Fatal(err)
 			}
 
 			// readme:begin lock
 			err := db.Transaction(ctx, func(tx orm.DB) error {
-				m := dashboard.Monitor{}.Columns()
-				pending := dashboard.Monitor{}.Query(tx).Filter(m.Enabled.Eq(true))
+				m := dashboard.Monitors
+				pending := tx.Query[dashboard.Monitor]().Filter(m.Enabled.Eq(true))
 				rows, err := pending.Sort(m.ID.Asc()).ForUpdate().SkipLocked().Limit(8).All(ctx)
 				if err != nil {
 					return err
@@ -807,7 +807,7 @@ func TestCookbookLocks(t *testing.T) {
 			if err != nil {
 				t.Fatalf("lock failed, error %v", err)
 			}
-			got, err := row.Query(db).ByID(ctx, row.ID)
+			got, err := db.Query[dashboard.Monitor]().ByID(ctx, row.ID)
 			if err != nil || got.Enabled {
 				t.Fatal(got, err)
 			}
@@ -863,7 +863,7 @@ func TestCookbookBoundary(t *testing.T) {
 		Dialect: orm.SQLite,
 		Resolve: orm.Replicas(primary, reader),
 	})
-	latest, err := dashboard.Monitor{}.Query(routed.Primary()).ByID(ctx, 1)
+	latest, err := routed.Primary().Query[dashboard.Monitor]().ByID(ctx, 1)
 	// readme:end route
 	if err != nil || latest.Name != "Checkout" {
 		t.Fatalf("route failed, error %v", err)

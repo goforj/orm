@@ -39,7 +39,37 @@ For GORM, import `goforj.dev/sqlite/gorm` and keep calling `gorm.Open(sqlite.Ope
 
 ### Existing applications
 
-The module path changed before the first release. Replace the prefix `github.com/goforj/orm` with `goforj.dev/orm` in application imports, module requirements, replacements and generator commands. Keep suffixes such as `/plugins/gormbridge`. Choose the row that matches your current code. Update handwritten files first, then regenerate the bindings with the matching generator.
+#### Upgrade from v0.1.0
+
+The native runtime now requires Go 1.27 for generic methods. v0.1.0 required Go 1.25. The standalone generator still builds with Go 1.26. No database migration is needed.
+
+For this unreleased version, follow the [local checkout steps](#generate-a-model-package) and skip `make:model` for existing tables. The core and generator have separate tags, such as `v0.1.0` and `cmd/ormgen/v0.1.0`. Use the generator from the same revision as the runtime. Upgrade any [optional modules](MODULES.md) separately.
+
+Your existing `Monitor{}.Query(db)` calls still work. To use `Monitors.Name`, add `//orm:columns` above the model if it is missing. With `ORM_DATABASE` set, preview the changes and regenerate the package.
+
+```sh
+"$bin/ormgen" sync -native -diff -dir internal/uptime
+"$bin/ormgen" sync -native -dir internal/uptime
+go mod tidy
+"$bin/ormgen" sync -native -check -dir internal/uptime
+go test ./...
+```
+
+You can migrate one query at a time. Both forms below use the same mapping and connection.
+
+```go
+// Existing query
+rows, err := Monitor{}.Query(db).Where("enabled = ?", true).All(ctx)
+
+// With the updated bindings
+rows, err = db.Query[Monitor]().Filter(Monitors.Enabled.Eq(true)).All(ctx)
+```
+
+If a plural name conflicts with a declaration or import in the package, including its tests, sync warns and leaves that name alone. Use `Monitor{}.Columns().Enabled` in place of `Monitors.Enabled`. To roll back, restore the previous module versions, generated bindings, and callers together.
+
+#### Migrate older imports and GORM bindings
+
+If your code predates v0.1.0, replace the prefix `github.com/goforj/orm` with `goforj.dev/orm` in imports, module requirements, replacements, and generator commands. Keep suffixes such as `/plugins/gormbridge`. Update handwritten files before regenerating the bindings.
 
 | Current code | Import and generation |
 |---|---|
@@ -74,7 +104,7 @@ Sync checks how the database supplies primary keys. Leave a generated ID unset w
 For a log with no primary key, run `ormgen make:model -table entries -dir internal/logs -append-only` followed by `ormgen sync -dir internal/logs`. The generator marks the type with `//orm:append-only`. Use the same directive above an existing struct.
 
 ```go
-entries := Entry{}.Query(db)
+entries := db.Query[Entry]()
 if err := entries.Insert(ctx, &entry); err != nil {
     return err
 }
@@ -118,7 +148,7 @@ func (Account) Relationships(r orm.Relationships) {
 
 If the join table has no primary key, mark the join model with `//orm:keyless`. Each endpoint still needs a primary key. Detaching a membership removes all matching links, including duplicates. Use a database uniqueness constraint on the pair to prevent duplicate links across concurrent writers.
 
-The receiver tells you what `WithChecks` does. On `Monitor{}.Query(db)`, it adds checks to the result. On `Monitor{}`, it describes a path you can filter or pass to another load. Neither method runs SQL until you execute the query.
+The receiver tells you what `WithChecks` does. On `db.Query[Monitor]()`, it adds checks to the result. On `Monitor{}`, it describes a path you can filter or pass to another load. Neither method runs SQL until you execute the query.
 
 Keep bidirectional paths in one package. Across domains, use scalar foreign keys and compose a join or subquery at the call site. [Fresh application test](scripts/test-native-app)
 
@@ -130,9 +160,9 @@ The examples use the checked-in dashboard and catalog packages, a caller-owned p
 
 ```go
 db := orm.Open(pool, orm.Config{Dialect: orm.SQLite})
-monitors := dashboard.Monitor{}.Query(db)
-active := monitors.Where("enabled = ?", true)
-page, total, err := active.OrderByDesc("id").Limit(32).
+monitors := db.Query[dashboard.Monitor]()
+active := monitors.Filter(dashboard.Monitors.Enabled.Eq(true))
+page, total, err := active.Sort(dashboard.Monitors.ID.Desc()).Limit(32).
     WithChecks(dashboard.Check{}.WithNotes()).
     WithNotes().AllWithCount(ctx)
 ```
@@ -140,9 +170,9 @@ page, total, err := active.OrderByDesc("id").Limit(32).
 For a populated page with up to 500 monitors and 500 checks, this issues a count, one page read, one check read and two note reads. The two discriminator values keep monitor notes separate from check notes. For just the nested graph, omit the second `WithNotes` and call `All` for three reads. Empty parent sets stop early. Direct paths split after 500 parents. A many-to-many path reads links and then matching targets. Ordered pivots sort the full visible target set before trimming each collection in memory.
 
 ```go
-down := dashboard.Monitor{}.WithChecks().Where("status = ?", "down")
+down := dashboard.Monitor{}.WithChecks().Filter(dashboard.Checks.Status.Eq("down"))
 rows, err := active.WhereHas(down).
-    With(down.OrderByDesc("id").Limit(1)).All(ctx)
+    With(down.Sort(dashboard.Checks.ID.Desc()).Limit(1)).All(ctx)
 ```
 
 `WhereHas` filters parents. `With` controls which children appear. A limited direct path uses a partitioned window with key tie breakers. `WithChecks()` loads only checks. Add nested paths as arguments. Reuse a base query by value. For models already in memory, call `monitors.WithChecks().Load(ctx, rows)` on an unfiltered root. Under a policy or soft deletion, Load checks the supplied identities. It cannot authenticate arbitrary scalar values supplied by the caller.
@@ -151,7 +181,7 @@ To show only failed checks that have notes, put `WhereHas` on the child path. Re
 
 ```go
 monitor := dashboard.Monitor{}
-annotated := monitor.WithChecks().Where("status = ?", "down").
+annotated := monitor.WithChecks().Filter(dashboard.Checks.Status.Eq("down")).
     WhereHas(dashboard.Check{}.WithNotes())
 flagged, err := active.WhereHasAtLeast(annotated, 2).With(annotated).All(ctx)
 ```
@@ -165,7 +195,7 @@ A limit on a many-to-many path applies to each parent. The loader adds the targe
 Build each `WhereAny` branch from the same unpaged query. Conditions within a branch use AND. The outer filters and policy apply to the whole group.
 
 ```go
-m := dashboard.Monitor{}.Columns()
+m := dashboard.Monitors
 alerts := active.WhereAny(
     monitors.Filter(m.LastStatus.Eq("down")),
     monitors.Filter(m.LastStatus.Eq("slow"), m.OwnerID.IsNull()),
@@ -194,14 +224,14 @@ Counts return zero when nothing matches. `Min`, `Max`, `Sum`, and `Avg` return n
 
 ### Filter and sort with Go fields
 
-Use `db.Query[dashboard.Monitor]()` for a typed query and `dashboard.Monitors.Name` for a column. The plural selectors have no stored values. Each selector identifies one column by its type, so the same selector works across transactions. Run `ormgen sync` with the matching runtime and generator to add these names to an existing package. If a plural is already in use or two models share it, sync warns and leaves the name alone. The local `dashboard.Monitor{}.Columns()` form remains available for those models and for reassigning transformed expressions.
+Start a typed query with `db.Query[dashboard.Monitor]()` and select columns with names such as `dashboard.Monitors.Name`. The plural selectors have no stored values. Each selector identifies one column by its type, so the same selector works across transactions. Run `ormgen sync` with the matching runtime and generator to add these names to an existing package. If a plural is already in use or two models share it, sync warns and leaves the name alone. Use `dashboard.Monitor{}.Columns()` if you need to reassign a transformed column locally.
 
 New models from `make:model` include `//orm:columns` unless a field already uses the name `Columns`. For handwritten models, place the directive above the struct and run `ormgen sync -native`. GORM compatibility bindings ignore the directive with a warning. See [Monitor](dashboard/monitor.go) and its [generated selectors](dashboard/queries_gen.go). Ordinary updates with a change struct work without this directive.
 
 To find a monitor by name, apply the same database functions to the column and the search value. The driver receives the search value as a bound argument.
 
 ```go
-m := dashboard.Monitor{}.Columns()
+m := dashboard.Monitors
 name := m.Name.Trim().Lower()
 matches, err := active.Filter(name.Matches(input)).
 	Sort(m.OwnerID.Asc().NullsLast(), m.ID.Asc()).
@@ -211,7 +241,7 @@ matches, err := active.Filter(name.Matches(input)).
 Pass several conditions to `Filter` to require all of them. Start each alternative from the same unpaged query. `WhereAny` matches at least one alternative and `WhereNot` excludes the whole branch. Both preserve the session's visibility rules.
 
 ```go
-monitors := dashboard.Monitor{}.Query(db)
+monitors := db.Query[dashboard.Monitor]()
 recent := monitors.Filter(m.ID.Gt(100), m.Enabled.Eq(true))
 unassigned := monitors.Filter(m.OwnerID.IsNull())
 public := monitors.Filter(m.Name.NotLike("internal-%"))
@@ -267,9 +297,9 @@ type Summary struct {
 	ChecksCount int64
 }
 
-m := dashboard.Monitor{}.Columns()
-c := dashboard.Check{}.Columns()
-page := dashboard.Monitor{}.Query(db).Filter(m.Enabled.Eq(true)).Sort(m.ID.Asc()).Limit(32)
+m := dashboard.Monitors
+c := dashboard.Checks
+page := db.Query[dashboard.Monitor]().Filter(m.Enabled.Eq(true)).Sort(m.ID.Asc()).Limit(32)
 failed := dashboard.Monitor{}.WithChecks().Filter(c.Status.Eq("down"))
 rows, err := page.Report[Summary]().WithCount(failed).All(ctx)
 ```
@@ -299,8 +329,8 @@ Use `page.Report[Alert]().WithExists(failed)` with a `ChecksExists bool` field. 
 Use `failed.Count(ctx)` for one total or `failed.GroupBy(c.MonitorID).Count(ctx)` for a count per monitor. To rank monitors by failures, filter the checks first. Applying the limit to a page of monitors before counting could exclude the monitor with the most failures.
 
 ```go
-c := dashboard.Check{}.Columns()
-failed := dashboard.Check{}.Query(db).Filter(c.Status.Eq("down"))
+c := dashboard.Checks
+failed := db.Query[dashboard.Check]().Filter(c.Status.Eq("down"))
 rows, err := failed.GroupBy(c.MonitorID).
 	HavingAtLeast(2).
 	OrderByCountDesc().
@@ -358,8 +388,8 @@ rows, err := failed.Report(&r).GroupBy(c.MonitorID).
 For a mapped relationship, `WhereHas` already knows the keys. For two independent queries, `InQuery` matches compatible columns and keeps generated relationship methods available. Both queries must use the same session.
 
 ```go
-m, c := dashboard.Monitor{}.Columns(), dashboard.Check{}.Columns()
-checks := dashboard.Check{}.Query(db).Filter(c.Status.Eq("down"))
+m, c := dashboard.Monitors, dashboard.Checks
+checks := db.Query[dashboard.Check]().Filter(c.Status.Eq("down"))
 matching := active.Filter(m.ID.InQuery(checks, c.MonitorID))
 rows, err := matching.Sort(m.ID.Asc()).WithChecks().All(ctx)
 ```
@@ -401,7 +431,7 @@ Joins and subqueries require the same session. Both inputs receive mandatory pre
 ```go
 names, err := orm.Project(ctx, active, []string{"name"},
     func(name *string, dest []any) { dest[0] = name })
-err = active.OrderBy("id").Each(ctx, consumeMonitor)
+err = active.Sort(dashboard.Monitors.ID.Asc()).Each(ctx, consumeMonitor)
 err = active.WithChecks().Batches(ctx, 100, consumePage)
 text, parameterCount, err := active.Limit(20).Inspect(ctx)
 ```
@@ -435,7 +465,7 @@ For arbitrary join conditions, derived tables, unions, window functions or diale
 Use `PageAfter` to fetch a page and find out whether more rows exist. Start with a positive limit and no offset. For the next page, pass the last monitor from the previous page with its sort fields unchanged.
 
 ```go
-m := dashboard.Monitor{}.Columns()
+m := dashboard.Monitors
 page := active.Sort(m.OwnerID.Asc().NullsLast(), m.ID.Desc()).WithChecks().Limit(25)
 var last *dashboard.Monitor
 for {
@@ -463,7 +493,7 @@ Choose defaulted columns for an insert and use a field assignment for a single c
 
 ```go
 m := dashboard.Monitor{Name: "edge"}
-cols := m.Columns()
+cols := dashboard.Monitors
 err := monitors.Defaults(cols.Enabled, cols.LastStatus).Insert(ctx, &m)
 err = monitors.UpdateOne(ctx, m.ID, cols.LastStatus.Set(""))
 ```
@@ -473,7 +503,7 @@ err = monitors.UpdateOne(ctx, m.ID, cols.LastStatus.Set(""))
 Use `InsertReturning` to read the stored row on the writer before commit. The insert and reload share one physical table and one create event. The reload applies read policy and runs `AfterFind`.
 
 ```go
-account, err := catalog.Account{}.Query(db).Defaults(catalog.Account{}.Columns().Version).
+account, err := db.Query[catalog.Account]().Defaults(catalog.Accounts.Version).
     InsertReturning(ctx, catalog.Account{TenantID: 1, Name: "edge"})
 ```
 
@@ -493,8 +523,8 @@ The same protection covers `WhereNot` around an `InQuery` with an explicit empty
 To disable the selected monitors and clear their owners, choose the columns with `Select` and pass a regular model to `Update`.
 
 ```go
-m := dashboard.Monitor{}.Columns()
-monitors := dashboard.Monitor{}.Query(db)
+m := dashboard.Monitors
+monitors := db.Query[dashboard.Monitor]()
 n, err := monitors.WhereIDs(ids).
 	Select(m.Enabled, m.OwnerID).
 	Update(ctx, dashboard.Monitor{
@@ -510,8 +540,8 @@ For an operation you reuse across queries, you can still define a change struct 
 For one field, pass a single assignment to `Update`. Combine assignments with `And` to update several fields in one statement. For a slice built at runtime, pass `orm.Changes(fields...)`.
 
 ```go
-accounts := catalog.Account{}.Query(db)
-a := catalog.Account{}.Columns()
+accounts := db.Query[catalog.Account]()
+a := catalog.Accounts
 change := a.Name.Set(name).And(a.Version.Add(1))
 n, err := accounts.WhereIDs(ids).Update(ctx, change)
 ```
@@ -521,8 +551,8 @@ The same change works with `UpdateOne` and `UpdateEach`. The ORM checks numeric 
 For optimistic concurrency, pass the revision you read to `AtVersion`. A successful write increments it. A stale revision returns `orm.ErrConflict`.
 
 ```go
-accounts := catalog.Account{}.Query(db)
-fields := catalog.Account{}.Columns()
+accounts := db.Query[catalog.Account]()
+fields := catalog.Accounts
 err := accounts.AtVersion(fields.Version, expected).UpdateOne(ctx, id, fields.Name.Set("renamed"))
 n, err := accounts.WhereIDs(ids).Update(ctx, fields.Version.Add(1))
 n, err = accounts.UpdateEach(ctx,
@@ -552,7 +582,7 @@ If you only need to store the rows, `InsertManyWithoutIDs` groups them into mult
 Use `InsertOrIgnore` to keep the first row for each unique key. Omit the columns for an assigned primary key. The operation returns an error for a hidden conflict and rolls back earlier chunks if a later write fails.
 
 ```go
-tags := catalog.Tag{}.Query(db)
+tags := db.Query[catalog.Tag]()
 err := tags.InsertOrIgnore(ctx, []catalog.Tag{
     {ID: "urgent", TenantID: 1, Label: "Urgent"},
     {ID: "urgent", TenantID: 1, Label: "Priority"},
@@ -564,8 +594,8 @@ If the key was absent, the stored label is `Urgent`. The operation event counts 
 Use `FindOrCreate` when the existing row should win. Here the database has a unique index on `(tenant_id, name)`. An existing account keeps its current version.
 
 ```go
-accounts := catalog.Account{}.Query(db)
-a := catalog.Account{}.Columns()
+accounts := db.Query[catalog.Account]()
+a := catalog.Accounts
 saved, err := accounts.OnConflict(a.TenantID, a.Name).FindOrCreate(ctx, catalog.Account{
     TenantID: 1, Name: "edge", Version: 1,
 })
@@ -576,7 +606,7 @@ Pass an unfiltered query, non-null key values and an unset generated ID. The wri
 Use `UpsertReturning` when you need the stored row after an insert or replacement. The database must enforce a unique key on the conflict columns.
 
 ```go
-a := catalog.Account{}.Columns()
+a := catalog.Accounts
 write := accounts.OnConflict(a.TenantID, a.Name).Replace(a.Version)
 saved, err := write.UpsertReturning(ctx, catalog.Account{
 	TenantID: 1, Name: "edge", Version: 2,
@@ -596,7 +626,7 @@ err = links.Replace(ctx, "urgent", "billing")
 err = links.Detach(ctx, "billing")
 err = links.Clear(ctx)
 key := catalog.MembershipKey{AccountID: account.ID, TagID: "urgent"}
-link, err := catalog.Membership{}.Query(db).ByID(ctx, key)
+link, err := db.Query[catalog.Membership]().ByID(ctx, key)
 ```
 
 These are separate operations. Clearing the visible links makes a later lookup of one of those links return `sql.ErrNoRows`. Pivot edits check both endpoints and preserve hidden targets. Direct use of the pivot model needs its own table policy. [Visibility tests](integration/catalog_test.go)
@@ -620,7 +650,7 @@ writer := sql.OpenDB(orm.MySQLBatchConnector(connector))
 defer writer.Close()
 
 db := orm.Open(writer, orm.Config{Dialect: orm.MySQL})
-return dashboard.Monitor{}.Query(db).InsertMany(ctx, batch)
+return db.Query[dashboard.Monitor]().InsertMany(ctx, batch)
 ```
 
 Both driver settings apply to every command on this pool. Keep arbitrary SQL off it and pass values as arguments. The driver escapes parameters and permits multiple statements per command. Use transactions from this pool when calling `BindTx`. Code that inspects `Conn.Raw` or `DB.Driver` sees the wrapper.

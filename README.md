@@ -199,7 +199,7 @@ The quick start inserts the monitor before it reads the page. With the same `db`
 
 ```go
 monitor := dashboard.Monitor{Name: "Checkout", Enabled: true}
-if err := monitor.Query(db).Insert(ctx, &monitor); err != nil {
+if err := db.Query[dashboard.Monitor]().Insert(ctx, &monitor); err != nil {
 	return err
 }
 ```
@@ -212,10 +212,10 @@ Add [RecordCheck](dashboard/check.go) to `internal/uptime/check.go` and import `
 func RecordCheck(ctx context.Context, db orm.DB, monitorID int64, status string) error {
 	return db.Transaction(ctx, func(tx orm.DB) error {
 		check := Check{MonitorID: monitorID, Status: status}
-		if err := check.Query(tx).Insert(ctx, &check); err != nil {
+		if err := tx.Query[Check]().Insert(ctx, &check); err != nil {
 			return err
 		}
-		return Monitor{}.Query(tx).UpdateOne(ctx, monitorID, Monitor{}.Columns().LastStatus.Set(status))
+		return tx.Query[Monitor]().UpdateOne(ctx, monitorID, Monitors.LastStatus.Set(status))
 	})
 }
 ```
@@ -751,8 +751,8 @@ These examples use the [catalog schema](integration/catalog/schema.sql). The ses
 Ask the database to supply a default and return the stored value. Use `accounts.Defaults(a.Version).Insert(ctx, &account)` when you only need the generated identity.
 
 ```go
-accounts := catalog.Account{}.Query(db)
-a := catalog.Account{}.Columns()
+accounts := db.Query[catalog.Account]()
+a := catalog.Accounts
 account, err := accounts.Defaults(a.Version).InsertReturning(ctx,
 	catalog.Account{TenantID: 1, Name: "Operations"})
 ```
@@ -866,7 +866,7 @@ Keep prepared statements inside a transaction. A nested transaction uses a savep
 ```go
 err = db.Transaction(ctx, func(tx orm.DB) error {
 	return tx.Prepared(4, func(session orm.DB) error {
-		_, err := catalog.Account{}.Query(session).ByID(ctx, account.ID)
+		_, err := session.Query[catalog.Account]().ByID(ctx, account.ID)
 		return err
 	})
 })
@@ -878,7 +878,7 @@ Roll back a trial edit while letting the outer transaction continue. Propagate u
 discard := errors.New("discard trial edit")
 err = db.Transaction(ctx, func(tx orm.DB) error {
 	err := tx.Transaction(ctx, func(trial orm.DB) error {
-		if err := (catalog.Account{}).Query(trial).UpdateOne(ctx, account.ID, a.Name.Set("Trial")); err != nil {
+		if err := trial.Query[catalog.Account]().UpdateOne(ctx, account.ID, a.Name.Set("Trial")); err != nil {
 			return err
 		}
 		return discard
@@ -896,7 +896,7 @@ Share a caller-owned transaction with `database/sql` or [sqlc](integration/sqlc_
 tx, err := pool.BeginTx(ctx, nil)
 if err == nil {
 	defer tx.Rollback()
-	_, err = catalog.Account{}.Query(db.BindTx(tx)).ByID(ctx, account.ID)
+	_, err = db.BindTx(tx).Query[catalog.Account]().ByID(ctx, account.ID)
 	if err == nil {
 		err = tx.Commit()
 	}
@@ -907,8 +907,8 @@ On PostgreSQL or MySQL, acquire row locks in a writer transaction. Process the r
 
 ```go
 err := db.Transaction(ctx, func(tx orm.DB) error {
-	m := dashboard.Monitor{}.Columns()
-	pending := dashboard.Monitor{}.Query(tx).Filter(m.Enabled.Eq(true))
+	m := dashboard.Monitors
+	pending := tx.Query[dashboard.Monitor]().Filter(m.Enabled.Eq(true))
 	rows, err := pending.Sort(m.ID.Asc()).ForUpdate().SkipLocked().Limit(8).All(ctx)
 	if err != nil {
 		return err
@@ -959,7 +959,7 @@ routed := orm.Open(primary, orm.Config{
 	Dialect: orm.SQLite,
 	Resolve: orm.Replicas(primary, reader),
 })
-latest, err := dashboard.Monitor{}.Query(routed.Primary()).ByID(ctx, 1)
+latest, err := routed.Primary().Query[dashboard.Monitor]().ByID(ctx, 1)
 ```
 
 ### Use explicit SQL

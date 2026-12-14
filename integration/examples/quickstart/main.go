@@ -49,7 +49,7 @@ func run(ctx context.Context, pool *sql.DB) error {
 
 	// readme:begin insert
 	monitor := dashboard.Monitor{Name: "Checkout", Enabled: true}
-	if err := monitor.Query(db).Insert(ctx, &monitor); err != nil {
+	if err := db.Query[dashboard.Monitor]().Insert(ctx, &monitor); err != nil {
 		return err
 	}
 	// readme:end insert
@@ -86,7 +86,7 @@ func run(ctx context.Context, pool *sql.DB) error {
 		{OwnerID: monitor.ID, OwnerKind: "monitor", Body: "Production"},
 		{OwnerID: checkID, OwnerKind: "check", Body: "HTTP 200"},
 	} {
-		if err := note.Query(db).Insert(ctx, &note); err != nil {
+		if err := db.Query[dashboard.Note]().Insert(ctx, &note); err != nil {
 			return err
 		}
 	}
