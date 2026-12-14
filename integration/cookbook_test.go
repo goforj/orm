@@ -409,6 +409,18 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 		t.Fatalf("multiple failed, error %v", err)
 	}
 
+	// readme:begin pairs
+	type MonitorStatus struct {
+		MonitorID int64
+		Status    string
+	}
+	distinctPairs, err := checks.Report[MonitorStatus]().GroupBy(c.MonitorID, c.Status).All(ctx)
+	// readme:end pairs
+	if err != nil || len(distinctPairs) != 3 || !slices.Contains(distinctPairs, MonitorStatus{1, "up"}) ||
+		!slices.Contains(distinctPairs, MonitorStatus{1, "down"}) || !slices.Contains(distinctPairs, MonitorStatus{2, "up"}) {
+		t.Fatal(distinctPairs, err)
+	}
+
 	// readme:begin summary
 	type FailureSummary struct {
 		MonitorID int64

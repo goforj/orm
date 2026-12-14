@@ -434,6 +434,12 @@ Group by several columns. Here the database returns three combinations across th
 {{multiple}}
 ```
 
+To get just the distinct pairs, use a report with one field per grouping key. Two failed checks on the same monitor produce a single row for that status.
+
+```go
+{{pairs}}
+```
+
 Add the highest failing check ID to each count. The result type names the grouping key and the two measures.
 
 ```go

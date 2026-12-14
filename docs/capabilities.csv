@@ -10,6 +10,7 @@ Models,native,Append records without inventing an identity,appendonly,AppendOnly
 Models,native,Remove matching duplicates with a keyless mapping,cleanup,KeylessCleanup,,,
 Models,partial,Use flat mapped fields for embedded application data,,ExistingScalarValidation,,,
 Predicates,native,Compare nullable IDs without allocating pointers,ownerids,ColumnErgonomics,,,
+Predicates,native,Match correlated pairs without crossing keys,,WideConditions,,,
 Predicates,native,Compose grouped predicates without a query per branch,,ConditionGroups,,,
 Predicates,native,Transform nullable text without losing NULL,,ColumnErgonomics,,,
 Predicates,native,Reuse a scoped query without changing its parent,scope,ScopeIsolation,Scopes,,
@@ -64,6 +65,7 @@ Aggregation,native,Sum a numeric column without a report struct,numeric,ColumnAg
 Aggregation,native,Average a numeric column without truncating fractions,,ColumnAggregates,,ColumnReads,
 Aggregation,native,Rank groups and filter by count,rank,QueryShapes,Group Having Count,QueryShapes,GroupedReport
 Aggregation,native,Group by more than one field,multiple,GroupedReport,,,
+Aggregation,native,Read distinct combinations without a count,pairs,DistinctGroups,,,
 Aggregation,native,Count duplicate keyless rows,duplicates,AppendReports,,,
 Aggregation,native,Rank counts with a maximum using inferred fields,summary,InferredReport,,QueryShapes,ReportBinding
 Aggregation,native,Use a typed expression in scalar grouped and related aggregates,,InferredExpressions,,,

@@ -118,7 +118,8 @@ func (g Report[T, R]) appendMeasure(m measure) Report[T, R] {
 	return g
 }
 
-// GroupBy checks that the selected keys match the non-aggregate fields in the report.
+// GroupBy returns one row per combination of keys, with or without aggregate values.
+// The keys must match the report's non-aggregate fields.
 func (g Report[T, R]) GroupBy(first column[T], more ...column[T]) Report[T, R] {
 	if g.keys != nil {
 		g.source.err = errors.New("duplicate group by")

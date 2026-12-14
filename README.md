@@ -571,6 +571,16 @@ Group by several columns. Here the database returns three combinations across th
 totals, err := checks.GroupBy(c.MonitorID, c.Status).Count(ctx)
 ```
 
+To get just the distinct pairs, use a report with one field per grouping key. Two failed checks on the same monitor produce a single row for that status.
+
+```go
+type MonitorStatus struct {
+	MonitorID int64
+	Status    string
+}
+distinctPairs, err := checks.Report[MonitorStatus]().GroupBy(c.MonitorID, c.Status).All(ctx)
+```
+
 Add the highest failing check ID to each count. The result type names the grouping key and the two measures.
 
 ```go

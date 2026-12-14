@@ -62,8 +62,8 @@ func (g Report[T, R]) grouped() (bool, error) {
 		return false, nil
 	}
 	switch {
-	case len(g.measures) == 0:
-		return false, errors.New("grouped report needs a measure such as Count before ordering or filtering groups")
+	case len(g.measures) == 0 && g.keys == nil:
+		return false, errors.New("group ordering and filters require GroupBy or an aggregate")
 	case len(g.calculations) > 0:
 		return false, errors.New("grouped report cannot include projected calculations")
 	case g.paged:
