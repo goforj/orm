@@ -3,6 +3,7 @@ package orm
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 )
@@ -250,16 +251,25 @@ func joinModels[L, R any](ctx context.Context, l Query[L], local string, r Query
 // JoinAs selects two report structs using the same column rules as ProjectWith.
 // Join keys may be omitted from either result. Model callbacks do not run on reports.
 func JoinAs[A, B, L, R any](ctx context.Context, left querySource[L], local string, right querySource[R], foreign string) ([]Joined[A, B], error) {
-	l, r := left.queryHandle(), right.queryHandle()
-	a, err := reportFields[A](l, nil)
+	return joinReports[A, B](ctx, left.queryHandle(), local, right.queryHandle(), foreign, false, reflect.StructField.IsExported)
+}
+
+// joinReports validates only the right side of a left join for unmatched rows.
+func joinReports[A, B, L, R any](ctx context.Context, l Query[L], local string, r Query[R], foreign string, outer bool, include func(reflect.StructField) bool) ([]Joined[A, B], error) {
+	a, err := reportFields[A](l, nil, include)
 	if err != nil {
 		return nil, err
 	}
-	b, err := reportFields[B](r, nil)
+	b, err := reportFields[B](r, nil, include)
 	if err != nil {
 		return nil, err
 	}
-	return joinRows(ctx, l, local, r, foreign, a, b, false)
+	if outer {
+		if err := nullableReport[B](); err != nil {
+			return nil, err
+		}
+	}
+	return joinRows(ctx, l, local, r, foreign, a, b, outer)
 }
 
 // joinColumns qualifies each field so the join keys remain private to the derived tables.

@@ -147,8 +147,12 @@ func correlated[T any](ctx context.Context, d DB, q Query[T], expr, remote, cond
 // ProjectWith selects only the named scalar fields and related calculations in one statement.
 // Root fields match mapped columns ignoring case and underscores. Calculations name Go fields.
 func ProjectWith[R, T any](ctx context.Context, source querySource[T], calculations ...Calculation[T]) ([]R, error) {
-	q := source.queryHandle()
-	fields, err := reportFields[R](q, calculations)
+	return projectRows[R](ctx, source.queryHandle(), calculations, reflect.StructField.IsExported)
+}
+
+// projectRows keeps legacy projections and typed reports on the same scan path.
+func projectRows[R, T any](ctx context.Context, q Query[T], calculations []Calculation[T], include func(reflect.StructField) bool) ([]R, error) {
+	fields, err := reportFields[R](q, calculations, include)
 	if err != nil {
 		return nil, err
 	}
@@ -161,9 +165,14 @@ type projection[R any] struct {
 	bind    func(*R, []any)
 }
 
+// reportField omits application state from typed projections, joins and aggregates.
+func reportField(f reflect.StructField) bool {
+	return f.IsExported() && f.Tag.Get("db") != "-"
+}
+
 // reportFields resolves names once for a projection or one side of a join.
-func reportFields[R, T any](q Query[T], calculations []Calculation[T]) (projection[R], error) {
-	cols, indexes, err := reportLayout(q, reflect.TypeFor[R](), calculations)
+func reportFields[R, T any](q Query[T], calculations []Calculation[T], include func(reflect.StructField) bool) (projection[R], error) {
+	cols, indexes, err := reportLayout(q, reflect.TypeFor[R](), calculations, include)
 	if err != nil {
 		return projection[R]{}, err
 	}
@@ -180,7 +189,7 @@ func bindReport(row reflect.Value, indexes []int, dest []any) {
 }
 
 // reportLayout shares column resolution between named projections, joins and receiver scans.
-func reportLayout[T any](q Query[T], typ reflect.Type, calculations []Calculation[T]) ([]string, []int, error) {
+func reportLayout[T any](q Query[T], typ reflect.Type, calculations []Calculation[T], include func(reflect.StructField) bool) ([]string, []int, error) {
 	if q.err != nil {
 		return nil, nil, q.err
 	}
@@ -195,7 +204,7 @@ func reportLayout[T any](q Query[T], typ reflect.Type, calculations []Calculatio
 			return nil, nil, errSession
 		}
 		f, ok := typ.FieldByName(c.field)
-		if !ok || !f.IsExported() || len(f.Index) != 1 || c.compile == nil || slices.Contains(targets[:i], f.Index[0]) {
+		if !ok || !include(f) || len(f.Index) != 1 || c.compile == nil || slices.Contains(targets[:i], f.Index[0]) {
 			return nil, nil, fmt.Errorf("invalid calculation field %q", c.field)
 		}
 		if c.expected != nil && f.Type != c.expected && !reflect.PointerTo(f.Type).Implements(reflect.TypeFor[sql.Scanner]()) {
@@ -205,7 +214,7 @@ func reportLayout[T any](q Query[T], typ reflect.Type, calculations []Calculatio
 	}
 	for i := range typ.NumField() {
 		f := typ.Field(i)
-		if !f.IsExported() {
+		if !include(f) {
 			continue
 		}
 		column, err := mappedReportColumn(f.Name, q.model.Columns)

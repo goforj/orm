@@ -4,7 +4,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behaviors | Native | Partial | Explicit SQL | Missing | Excluded |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 205 | 186 | 6 | 6 | 3 | 4 |
+| 206 | 187 | 6 | 6 | 3 | 4 |
 
 26 rows link to direct comparisons and 36 to benchmarks. Links identify source code. They do not certify a passing run or support on every database. Empty cells indicate no separate evidence of that kind. Each example runs inside a cookbook test.
 
@@ -65,13 +65,14 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
 | Project a subset into a report | native | [project](../integration/cookbook_test.go#L305) | [CookbookReads](../integration/cookbook_test.go#L15) | | [ProjectionScan](../benchmarks/report_test.go#L152) |
-| Discard partial reports on conversion or callback failure | native | | [ScanAtomic](../integration/scan_test.go#L154) | | |
-| Reject invalid aliases and mismatched report types | native | | [ScanErrors](../integration/scan_test.go#L109) | | |
+| Ignore presentation fields in typed reports and joins | native | | [ScanIgnoredFields](../integration/scan_test.go#L269) | | |
+| Discard partial reports on conversion or callback failure | native | | [ScanAtomic](../integration/scan_test.go#L155) | | |
+| Reject invalid aliases and mismatched report types | native | | [ScanErrors](../integration/scan_test.go#L110) | | |
 | Alias a computed field and bind a fallback | native | | [ComputedFields](../integration/expression_test.go#L69) | | |
 | Project a computed field under its original mapped name | native | [transformed](../integration/cookbook_test.go#L316) | [InferredReads](../integration/inferred_test.go#L148) | | [ComputedReport](../benchmarks/report_test.go#L241) |
 | Reject duplicate or incompatible inferred output fields | native | | [ReadBindingErrors](../integration/inferred_test.go#L201) | | |
 | Read a computed scalar directly or as a subquery | native | | [ExpressionReads](../integration/expression_test.go#L116) | | |
-| Read the first typed report row and preserve a zero limit | native | | [ScanAtomic](../integration/scan_test.go#L154) | | |
+| Read the first typed report row and preserve a zero limit | native | | [ScanAtomic](../integration/scan_test.go#L155) | | |
 | Use an explicit result instead of a dynamic exclusion list | partial | | [Reports](../integration/report_test.go#L15) | | |
 | Use a scan callback for caller controlled cursor access | partial | | [EachBindingOwnership](../integration/read_test.go#L223) | | |
 
@@ -100,7 +101,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Count rows without loading them | native | [count](../integration/cookbook_test.go#L88) | [QuerySemantics](../benchmarks/shapes_test.go#L229) | [ColumnReads](../benchmarks/shapes_test.go#L369) | |
 | Read a nullable minimum or maximum | native | [scalar](../integration/cookbook_test.go#L351) | [ComputedFields](../integration/expression_test.go#L69) | [ColumnReads](../benchmarks/shapes_test.go#L369) | |
 | Return a single pointer for nullable extrema on empty and mixed inputs | native | | [ExpressionReads](../integration/expression_test.go#L116) | | |
-| Reject incompatible inferred aggregate destinations | native | | [ReportBinding](../integration/scan_test.go#L182) | | |
+| Reject incompatible inferred aggregate destinations | native | | [ReportBinding](../integration/scan_test.go#L183) | | |
 | Bind named nullable measures for empty and all-null groups | native | | [GroupedReport](../integration/group_test.go#L16) | | |
 | Count distinct non-null owners | native | [nullagg](../integration/cookbook_test.go#L358) | [ColumnAggregates](../integration/column_aggregate_test.go#L11) | [ColumnReads](../benchmarks/shapes_test.go#L369) | |
 | Count non-null values independently of row count | native | | [ColumnAggregates](../integration/column_aggregate_test.go#L11) | [ColumnReads](../benchmarks/shapes_test.go#L369) | |
@@ -108,22 +109,22 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Average a numeric column without truncating fractions | native | | [ColumnAggregates](../integration/column_aggregate_test.go#L11) | [ColumnReads](../benchmarks/shapes_test.go#L369) | |
 | Rank groups and filter by count | native | [rank](../integration/cookbook_test.go#L403) | [QueryShapes](../benchmarks/shapes_test.go#L15) | [QueryShapes](../benchmarks/shapes_test.go#L15) | [GroupedReport](../benchmarks/report_test.go#L65) |
 | Group by more than one field | native | [multiple](../integration/cookbook_test.go#L414) | [GroupedReport](../integration/group_test.go#L16) | | |
-| Read distinct combinations without a count | native | [pairs](../integration/cookbook_test.go#L421) | [DistinctGroups](../integration/scan_test.go#L230) | | |
+| Read distinct combinations without a count | native | [pairs](../integration/cookbook_test.go#L421) | [DistinctGroups](../integration/scan_test.go#L231) | | |
 | Count duplicate keyless rows | native | [duplicates](../integration/cookbook_test.go#L843) | [AppendReports](../integration/append_test.go#L97) | | |
 | Rank counts with a maximum using inferred fields | native | [summary](../integration/cookbook_test.go#L433) | [InferredReport](../integration/inferred_test.go#L13) | [QueryShapes](../benchmarks/shapes_test.go#L15) | [ReportBinding](../benchmarks/report_test.go#L191) |
 | Use a typed expression in scalar grouped and related aggregates | native | | [InferredExpressions](../integration/inferred_test.go#L261) | | |
 | Reject missing and ambiguous inferred measures | native | | [InferredErrors](../integration/inferred_test.go#L102) | | |
 | Filter and sort grouped measures by typed report fields | native | | [GroupedReport](../integration/group_test.go#L16) | [QueryShapes](../benchmarks/shapes_test.go#L15) | [GroupedReport](../benchmarks/report_test.go#L65) |
 | Compute a sum and a fractional average | native | [averages](../integration/cookbook_test.go#L638) | [GroupedReport](../integration/group_test.go#L16) | | |
-| Infer the count field from a filtered path | native | | [ScanReport](../integration/scan_test.go#L41) | | |
+| Infer the count field from a filtered path | native | | [ScanReport](../integration/scan_test.go#L42) | | |
 | Return one named relationship aggregate without a sample | native | [countpath](../integration/cookbook_test.go#L365) | [InferredAlias](../integration/inferred_test.go#L341) | | [FailureReport](../benchmarks/report_test.go#L15) |
 | Count two subsets of one path under separate aliases | native | [parent](../integration/cookbook_test.go#L376) | [CookbookReads](../integration/cookbook_test.go#L15) | | [FailureReport](../benchmarks/report_test.go#L15) |
-| Test related existence without loading children | native | [presence](../integration/cookbook_test.go#L392) | [ScanReport](../integration/scan_test.go#L41) | | |
-| Select a nullable maximum from a filtered path | native | [relatedagg](../integration/cookbook_test.go#L452) | [ScanReport](../integration/scan_test.go#L41) | | |
+| Test related existence without loading children | native | [presence](../integration/cookbook_test.go#L392) | [ScanReport](../integration/scan_test.go#L42) | | |
+| Select a nullable maximum from a filtered path | native | [relatedagg](../integration/cookbook_test.go#L452) | [ScanReport](../integration/scan_test.go#L42) | | |
 | Read two maxima from different columns on one relationship | native | | [InferredReads](../integration/inferred_test.go#L148) | | |
-| Compute a nullable sum from a filtered path | native | | [ScanReport](../integration/scan_test.go#L41) | | |
-| Compute a nullable average from a filtered path | native | | [ScanReport](../integration/scan_test.go#L41) | | |
-| Select a nullable minimum from a filtered path | native | | [ScanReport](../integration/scan_test.go#L41) | | |
+| Compute a nullable sum from a filtered path | native | | [ScanReport](../integration/scan_test.go#L42) | | |
+| Compute a nullable average from a filtered path | native | | [ScanReport](../integration/scan_test.go#L42) | | |
+| Select a nullable minimum from a filtered path | native | | [ScanReport](../integration/scan_test.go#L42) | | |
 | Exclude hidden rows from grouped results | native | | [GroupedVisibility](../integration/group_test.go#L105) | | |
 
 ## Subqueries

@@ -232,7 +232,7 @@ func (g Report[T, R]) plan(d DB) (groupPlan, error) {
 	used := make([]bool, len(g.measures))
 	for i := range typ.NumField() {
 		f := typ.Field(i)
-		if !f.IsExported() || f.Tag.Get("db") == "-" {
+		if !reportField(f) {
 			continue
 		}
 		var addr any

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -261,5 +262,90 @@ func TestDistinctGroups(t *testing.T) {
 		if _, _, err := invalid.Inspect(ctx); err == nil {
 			t.Fatal("accepted invalid grouped query")
 		}
+	}
+}
+
+// TestScanIgnoredFields keeps presentation state out of projections even when its name matches a column.
+func TestScanIgnoredFields(t *testing.T) {
+	for _, dialect := range []orm.Dialect{orm.SQLite, orm.Postgres, orm.MySQL} {
+		t.Run(string(dialect), func(t *testing.T) {
+			ctx := t.Context()
+			pool := poolFor(t, dialect)
+			for _, stmt := range []string{
+				"INSERT INTO monitors(id,name,enabled,last_status) VALUES(1,'first',true,'up'),(2,'second',true,'down')",
+				"INSERT INTO checks(id,monitor_id,status) VALUES(1,1,'down')",
+			} {
+				if _, err := pool.Exec(stmt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			db := reportDB(t, pool, orm.Config{Dialect: dialect})
+			q := dashboard.Monitor{}.Query(db)
+			checks := dashboard.Check{}.Query(db)
+			m, c := dashboard.Monitor{}.Columns(), dashboard.Check{}.Columns()
+			type card struct {
+				Name string
+				ID   int64  `db:"-"`
+				URL  string `db:"-"`
+			}
+			view := q.Sort(m.ID.Asc()).Report[card]()
+			stmt, _, err := view.Inspect(ctx)
+			if err != nil || strings.Contains(strings.Split(strings.ToLower(stmt), " from ")[0], "id") {
+				t.Fatal(stmt, err)
+			}
+			rows, err := view.All(ctx)
+			if err != nil || !slices.Equal(rows, []card{{Name: "first"}, {Name: "second"}}) {
+				t.Fatal(rows, err)
+			}
+			type state struct {
+				ID     *int64
+				Status string `db:"-"`
+			}
+			pairs, err := q.InnerJoinAs[card, state](ctx, m.ID, checks, c.MonitorID)
+			if err != nil || len(pairs) != 1 || pairs[0].Left != rows[0] || pairs[0].Right.ID == nil || *pairs[0].Right.ID != 1 || pairs[0].Right.Status != "" {
+				t.Fatal(pairs, err)
+			}
+			all, err := q.LeftJoinAs[card, state](ctx, m.ID, checks, c.MonitorID)
+			if err != nil || len(all) != 2 {
+				t.Fatal(all, err)
+			}
+			for _, pair := range all {
+				if (pair.Right.ID == nil) != (pair.Left.Name == "second") || pair.Right.Status != "" {
+					t.Fatal(pair)
+				}
+			}
+			type total struct {
+				ChecksCount string `db:"-"`
+				Visits      int64
+			}
+			path := dashboard.Monitor{}.WithChecks()
+			count, err := q.Filter(m.ID.Eq(1)).Report[total]().WithCount(path).First(ctx)
+			if err != nil || count != (total{Visits: 1}) {
+				t.Fatal(count, err)
+			}
+			type ignored struct {
+				ID int64 `db:"-"`
+			}
+			var x ignored
+			for _, bad := range []orm.Report[dashboard.Monitor, ignored]{
+				q.Report(&x), q.Report(&x).Field(m.ID), q.Report(&x).Field(m.ID, &x.ID), q.Report(&x).WithCount(path, &x.ID),
+			} {
+				if _, _, err := bad.Inspect(ctx); err == nil {
+					t.Fatal("inspected an ignored destination")
+				}
+				if _, err := bad.All(ctx); err == nil {
+					t.Fatal("read an ignored destination")
+				}
+			}
+			// The original package functions selected every exported field regardless of tags.
+			legacy, err := orm.ProjectWith[ignored](ctx, q.Filter(m.ID.Eq(1)))
+			if err != nil || !slices.Equal(legacy, []ignored{{ID: 1}}) {
+				t.Fatal(legacy, err)
+			}
+			joined, err := orm.JoinAs[ignored, ignored](ctx, q, "id", checks, "monitor_id")
+			if err != nil || len(joined) != 1 || joined[0].Left.ID != 1 || joined[0].Right.ID != 1 {
+				t.Fatal(joined, err)
+			}
+		})
 	}
 }

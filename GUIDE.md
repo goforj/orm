@@ -286,7 +286,7 @@ health, err := page.Report[Health]().WithCount(failed).All(ctx)
 
 For two custom counts like `Failures` and `Successes`, [bind each field explicitly](README.md#aggregate-and-rank). The ORM never assigns counts by field order. Regenerate older bindings with `ormgen sync -native` to use inferred names.
 
-For a plain projection, call `page.Report[Card]().All(ctx)` or `page.Report[Card]().First(ctx)`. The released `ProjectWith` function remains available.
+For a plain projection, call `page.Report[Card]().All(ctx)` or `page.Report[Card]().First(ctx)`. Mark application-only fields with `db:"-"` to keep them out of `Report`, `InnerJoinAs` and `LeftJoinAs`. This also skips fields that share a name with a stored column. The released `ProjectWith` and `JoinAs` functions still consider all exported fields.
 
 Root fields match mapped columns without regard to case or underscores. For example, `LastStatus` selects `last_status`. A computed `Field` can reuse the mapped name. Unknown fields, duplicate destinations and relationship calculations that replace a mapped column return an error. An index on `checks(monitor_id, status)` supports this lookup.
 

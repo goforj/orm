@@ -18,21 +18,21 @@ func (left Query[L]) Join[R, V any](ctx context.Context, local comparableColumn[
 }
 
 // InnerJoinAs pairs projected rows on two keys with matching Go value types.
-// Each filtered source keeps its own visibility rules.
+// Each filtered source keeps its own visibility rules. Both projections honor `db:"-"`.
 func (left Query[L]) InnerJoinAs[A, B, R, V any](ctx context.Context, local comparableColumn[L, V], right querySource[R], foreign comparableColumn[R, V]) ([]Joined[A, B], error) {
 	if missingInput(right) {
 		return nil, errColumn
 	}
 	l, r := left, right.queryHandle()
-	return JoinAs[A, B](ctx, l, columnName(l.model, local), r, columnName(r.model, foreign))
+	return joinReports[A, B](ctx, l, columnName(l.model, local), r, columnName(r.model, foreign), false, reportField)
 }
 
 // LeftJoinAs selects report pairs in one statement, retaining visible left rows
 // with no visible right match. Each match repeats the left report; an unmatched
 // row has SQL NULL in every right field. Both sources retain their policy and
 // soft-delete scopes and must have no ordering, limits, offsets, locks or loads.
-// Reports follow ProjectWith's column rules and do not run model callbacks.
-// Every exported right field must be a pointer, a byte slice, or implement
+// Both projections skip fields marked `db:"-"` and bypass model callbacks.
+// Every selected right field must be a pointer, a byte slice, or implement
 // sql.Scanner through its address. Scanner implementations must accept nil.
 // Include a non-null right key as a nullable field to distinguish a missing row
 // from a matching row whose selected values are all NULL. Result order is unspecified.
@@ -41,18 +41,7 @@ func (left Query[L]) LeftJoinAs[A, B, R, V any](ctx context.Context, local compa
 		return nil, errColumn
 	}
 	l, r := left, right.queryHandle()
-	a, err := reportFields[A](l, nil)
-	if err != nil {
-		return nil, err
-	}
-	b, err := reportFields[B](r, nil)
-	if err != nil {
-		return nil, err
-	}
-	if err := nullableReport[B](); err != nil {
-		return nil, err
-	}
-	return joinRows(ctx, l, columnName(l.model, local), r, columnName(r.model, foreign), a, b, true)
+	return joinReports[A, B](ctx, l, columnName(l.model, local), r, columnName(r.model, foreign), true, reportField)
 }
 
 // nullableReport rejects destinations that cannot represent an unmatched right row.
@@ -60,7 +49,7 @@ func nullableReport[R any]() error {
 	typ := reflect.TypeFor[R]()
 	for i := range typ.NumField() {
 		f := typ.Field(i)
-		if !f.IsExported() {
+		if !reportField(f) {
 			continue
 		}
 		if f.Type.Kind() == reflect.Pointer || reflect.PointerTo(f.Type).Implements(reflect.TypeFor[sql.Scanner]()) || f.Type.Kind() == reflect.Slice && f.Type.Elem().Kind() == reflect.Uint8 {

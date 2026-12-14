@@ -37,6 +37,7 @@ Retrieval,native,Read a single column,pluck,ColumnReads,Pluck,ColumnReads,
 Retrieval,native,Remove duplicate values,distinct,ColumnReads,Distinct,ColumnReads,
 Retrieval,native,Order distinct nullable values before limiting the result,,ExpressionReads,,,
 Selection,native,Project a subset into a report,project,CookbookReads,Select Scan,,ProjectionScan
+Selection,native,Ignore presentation fields in typed reports and joins,,ScanIgnoredFields,,,
 Selection,native,Discard partial reports on conversion or callback failure,,ScanAtomic,,,
 Selection,native,Reject invalid aliases and mismatched report types,,ScanErrors,,,
 Selection,native,Alias a computed field and bind a fallback,,ComputedFields,MapColumns,,

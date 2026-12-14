@@ -10,7 +10,7 @@ import (
 )
 
 // Report selects a result type directly or infers it from a sample used for field addresses.
-// The sample is never modified.
+// Fields marked `db:"-"` stay out of the projection. The sample is never modified.
 func (q Query[T]) Report[R any](sample ...*R) Report[T, R] {
 	g := Report[T, R]{source: q, paged: q.limit >= 0 || q.offset != 0}
 	if q.err != nil {
@@ -42,7 +42,7 @@ func (g Report[T, R]) All(ctx context.Context) ([]R, error) {
 		return nil, err
 	}
 	if !grouped {
-		return ProjectWith[R](ctx, g.source, g.calculations...)
+		return projectRows[R](ctx, g.source, g.calculations, reportField)
 	}
 	return readGroups(ctx, g, g.plan, func(row *R, p groupPlan, dest []any) {
 		bindReport(reflect.ValueOf(row).Elem(), p.indexes, dest)
@@ -82,7 +82,7 @@ func (g Report[T, R]) Inspect(ctx context.Context) (string, int, error) {
 	if grouped {
 		return g.inspectGroups(ctx, g.plan)
 	}
-	cols, _, err := reportLayout(g.source, reflect.TypeFor[R](), g.calculations)
+	cols, _, err := reportLayout(g.source, reflect.TypeFor[R](), g.calculations, reportField)
 	if err != nil {
 		return "", 0, err
 	}
@@ -145,7 +145,7 @@ func inferredField[R any](prefix, column string) string {
 	for i := range typ.NumField() {
 		f := typ.Field(i)
 		rest, ok := strings.CutPrefix(f.Name, prefix)
-		if !ok || !f.IsExported() || (rest != "" && !reportColumn(strings.ReplaceAll(rest, "_", ""), column)) {
+		if !ok || !reportField(f) || (rest != "" && !reportColumn(strings.ReplaceAll(rest, "_", ""), column)) {
 			continue
 		}
 		if name != "" {
@@ -203,7 +203,7 @@ func singleResultField[R, V any](columns []string) string {
 	var name string
 	for i := range typ.NumField() {
 		f := typ.Field(i)
-		if !f.IsExported() {
+		if !reportField(f) {
 			continue
 		}
 		col, err := mappedReportColumn(f.Name, columns)

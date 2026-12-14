@@ -465,7 +465,7 @@ allPairs, err := active.LeftJoinAs[Service, OptionalCheck](ctx, m.ID, failed, c.
 
 ### Select fields and values
 
-Choose the result type with `Report[Card]()`. The exported fields determine which columns the database reads. This query returns a `[]Card` containing just the IDs and names.
+Choose the result type with `Report[Card]()`. The database reads the columns that match the exported fields. Mark application-only fields with `db:"-"` to skip them. This query returns a `[]Card` containing just the IDs and names.
 
 ```go
 type Card struct {
