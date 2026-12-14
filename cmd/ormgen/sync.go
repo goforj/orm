@@ -607,6 +607,12 @@ func planPackage(db *catalog, dir string, p *packageSource, known map[string]str
 		for _, m := range models {
 			names := []string{m.Name + "Query", "ormMapping" + m.Name}
 			if native {
+				if !m.Keyless {
+					names = append(names, "ormQuery"+m.Name)
+				}
+				if m.TypedColumns {
+					names = append(names, "orm"+m.Name+"Columns")
+				}
 				for _, link := range m.QueryLinks {
 					names = append(names, nativePathName(m, link))
 				}

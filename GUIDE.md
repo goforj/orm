@@ -61,7 +61,7 @@ Use `db:"-"` for an application-only field. If another SQL reader needs a tag fo
 OwnerName string `db:"owner_name" json:"owner_name,omitempty"` //orm:column -
 ```
 
-Sync leaves `OwnerName` out of base-table reads, writes and column selectors. Your join reader can still populate it. Sync rejects either form of exclusion on `orm.DeletedAt` to preserve soft deletion.
+Sync leaves `OwnerName` out of base-table reads, writes and column selectors. Your join reader can still populate it. Sync rejects either form of exclusion on `orm.DeletedAt` to preserve soft deletion. When moving a model from GORM to native queries, replace `gorm.DeletedAt` with `orm.DeletedAt` from `goforj.dev/orm`. The column stays nullable. Check `row.DeletedAt != nil` in place of `row.DeletedAt.Valid`.
 
 Run `ormgen sync -native -diff` before regenerating. If a nullable column maps to a plain value such as `string`, sync warns that reading NULL can fail. Use a pointer to distinguish a missing value from an empty one, or use a type that implements `sql.Scanner` and `driver.Valuer`. Add a `db` tag for imported scanner types. The [round-trip test](cmd/ormgen/testdata/existing/models_test.go) reads and writes both nullable values and a custom scanner. Test how your own scanners handle NULL, since sync cannot infer that behavior.
 

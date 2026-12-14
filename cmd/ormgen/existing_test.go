@@ -144,9 +144,22 @@ func TestExistingImportNames(t *testing.T) {
 			t.Fatal(got, tc.want)
 		}
 	}
+	// Only the compatibility templates always import GORM.
+	models := []model{{TypedColumns: true, Fields: []field{{Imports: map[string]string{"gorm": gormImport}}}}}
+	for _, native := range []bool{true, false} {
+		want := ""
+		if native {
+			want = `"gorm.io/gorm"`
+		}
+		imports, err := scalarImports(models, native)
+		if err != nil || strings.Join(imports, ",") != want {
+			t.Fatalf("native=%v: %v, %v", native, imports, err)
+		}
+	}
 	for _, fields := range [][]field{
 		{{Imports: map[string]string{"value": "example.com/one"}}, {Imports: map[string]string{"value": "example.com/two"}}},
 		{{Imports: map[string]string{"orm": "example.com/other"}}},
+		{{Imports: map[string]string{"orm": ormImport}}},
 	} {
 		if _, err := scalarImports([]model{{Fields: fields}}, false); err == nil {
 			t.Fatal("accepted ambiguous scalar imports")

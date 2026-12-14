@@ -60,11 +60,22 @@ func TestSyncPreflight(t *testing.T) {
 		t.Fatal("changed the application alias", err)
 	}
 	softDelete := strings.Replace(alias, "package models", "package models\nimport \"goforj.dev/orm\"", 1)
+	legacy := strings.Replace(model, "package models", "package models\nimport \"gorm.io/gorm\"", 1)
+	legacy = strings.Replace(legacy, "Label string", "Label gorm.DeletedAt `db:\"label\"`", 1)
+	write(legacy)
+	if err := schemaCommand("sync", []string{"-native", "-dir", dir}); err == nil || !strings.Contains(err.Error(), "orm.DeletedAt") {
+		t.Errorf("expected a soft deletion migration diagnostic, got %v", err)
+	}
+	if got, err := os.ReadFile(bindings); err != nil || !bytes.Equal(original, got) {
+		t.Fatal("rejected legacy timestamp replaced working bindings", err)
+	}
 	for _, tc := range []struct{ src, want string }{
 		{strings.Replace(alias, "//orm:column -", "//orm:column --", 1), "invalid or duplicate mapping"},
 		{strings.Replace(softDelete, "Owner string", "Owner orm.DeletedAt", 1), "cannot ignore the soft deletion timestamp"},
 		{model + "type DeviceQuery struct{}", "DeviceQuery"},
 		{model + "var ormMappingDevice int", "ormMappingDevice"},
+		{model + "func ormQueryDevice() {}", "ormQueryDevice"},
+		{strings.Replace(model, "type Device", "//orm:columns\ntype Device", 1) + "type ormDeviceColumns struct{}", "ormDeviceColumns"},
 		{strings.Replace(model, "Label string", "Label string\nOther string //orm:column label\n", 1), "Other"},
 	} {
 		write(tc.src)

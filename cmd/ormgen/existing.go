@@ -64,9 +64,17 @@ func (m model) KeyName() string {
 
 // scalarImports includes only types named by the generated target, avoiding unused scanner imports.
 func scalarImports(models []model, native bool) ([]string, error) {
+	runtimePath := compatImport
+	if native {
+		runtimePath = ormImport
+	}
 	paths := map[string]string{}
 	for _, m := range models {
 		for _, f := range m.Fields {
+			// A plain scanner preserves the timestamp but loses GORM's row visibility rules.
+			if name, typ, _ := strings.Cut(strings.TrimPrefix(f.Type, "*"), "."); native && typ == "DeletedAt" && f.Imports[name] == gormImport {
+				return nil, fmt.Errorf("%s.%s: replace %s with orm.DeletedAt from %s to preserve soft deletion", m.Name, f.Name, f.Type, ormImport)
+			}
 			if native && !m.TypedColumns && !(len(m.KeyParts) == 0 && f.Name == m.KeyName()) && !containsKeyPart(m, f.Name) {
 				continue
 			}
@@ -74,10 +82,10 @@ func scalarImports(models []model, native bool) ([]string, error) {
 				if previous, ok := paths[name]; ok && previous != path {
 					return nil, fmt.Errorf("generated type import %s is ambiguous between %s and %s; use distinct import names", name, previous, path)
 				}
-				if (name == "orm" && path != ormImport && path != compatImport) || (name == "gorm" && path != gormImport) || (name == "context" && path != "context") || (name == "time" && path != "time") {
+				if (name == "orm" && path != runtimePath) || (name == "gorm" && path != gormImport) || (name == "context" && path != "context") || (name == "time" && path != "time") {
 					return nil, fmt.Errorf("generated type import %s conflicts with a runtime import; use a distinct import name", name)
 				}
-				if (name == "orm" && (path == ormImport || path == compatImport)) || (name == "gorm" && path == gormImport) || (name == "context" && path == "context") {
+				if name == "orm" || !native && (name == "gorm" || name == "context") {
 					continue
 				}
 				paths[name] = path
