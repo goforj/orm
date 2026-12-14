@@ -141,7 +141,8 @@ func TestLifecycleMarker(t *testing.T) {
 		{"goforj.dev/orm/gorm", "Retired db.DeletedAt", ""},
 		{"goforj.dev/orm/gorm", "A db.DeletedAt; B db.DeletedAt", "multiple soft deletion timestamps"},
 		{"other/orm", "Retired db.DeletedAt", "unsupported"},
-		{"goforj.dev/orm/gorm", "Retired *db.DeletedAt", "unsupported"},
+		{"goforj.dev/orm/gorm", "Retired *db.DeletedAt", "extra pointer"},
+		{"goforj.dev/orm", "Retired *db.DeletedAt `db:\"retired\"`", "extra pointer"},
 	} {
 		set := token.NewFileSet()
 		src := "package example\nimport db \"" + tc.pkg + "\"\ntype Item struct{ ID int64; " + tc.fields + " }"
@@ -202,6 +203,7 @@ func TestKeyDeclarations(t *testing.T) {
 		{"type Key = External[int64]", true},
 		{"type Key = (string)", true},
 		{"type Key = Other;type Other Key", false},
+		{"type Key = Other;type Other = Key", false},
 		{"type Key []int64", false},
 	} {
 		fset := token.NewFileSet()

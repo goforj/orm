@@ -79,12 +79,26 @@ func (p bindingPackage) UsesTime() bool {
 	return false
 }
 
-// timestampField recognizes supported timestamp types in the field's own import scope.
-func timestampField(fset *token.FileSet, file *ast.File, expr ast.Expr) string {
-	prefix := ""
-	if ptr, ok := expr.(*ast.StarExpr); ok {
-		prefix = "*"
-		expr = ptr.X
+// timestampField follows local aliases in the declaring file's import scope.
+// Keep ordinary time aliases in their original spelling for generated updates.
+func timestampField(fset *token.FileSet, file *ast.File, expr ast.Expr, aliases map[string]ast.Expr) string {
+	pointers, followed := 0, 0
+	for {
+		expr = ast.Unparen(expr)
+		if ptr, ok := expr.(*ast.StarExpr); ok {
+			pointers++
+			expr = ptr.X
+			continue
+		}
+		id, ok := expr.(*ast.Ident)
+		if !ok || aliases[id.Name] == nil {
+			break
+		}
+		if followed == len(aliases) {
+			return ""
+		}
+		followed++
+		expr = aliases[id.Name]
 	}
 	sel, ok := expr.(*ast.SelectorExpr)
 	if !ok || (sel.Sel.Name != "Time" && sel.Sel.Name != "DeletedAt") {
@@ -105,10 +119,13 @@ func timestampField(fset *token.FileSet, file *ast.File, expr ast.Expr) string {
 			if id.Name != importName(item, path) {
 				continue
 			}
-			if path == "time" && sel.Sel.Name == "Time" {
-				return prefix + "time.Time"
+			if path == "time" && sel.Sel.Name == "Time" && followed == 0 && pointers <= 1 {
+				return strings.Repeat("*", pointers) + "time.Time"
 			}
-			if (path == compatImport || path == ormImport) && sel.Sel.Name == "DeletedAt" && prefix == "" {
+			if (path == compatImport || path == ormImport) && sel.Sel.Name == "DeletedAt" {
+				if pointers != 0 {
+					return "*orm.DeletedAt"
+				}
 				return "orm.DeletedAt"
 			}
 		}
@@ -207,6 +224,7 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 	appendOnly := map[string]bool{}
 	cleanup := map[string]bool{}
 	typedColumns := map[string]bool{}
+	aliases := map[string]ast.Expr{}
 	structs := map[string]*ast.StructType{}
 	for _, decl := range file.Decls {
 		group, ok := decl.(*ast.GenDecl)
@@ -215,6 +233,9 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 		}
 		for _, item := range group.Specs {
 			spec := item.(*ast.TypeSpec)
+			if spec.Assign.IsValid() {
+				aliases[spec.Name.Name] = spec.Type
+			}
 			if st, ok := spec.Type.(*ast.StructType); ok {
 				structs[spec.Name.Name] = st
 				appendOnly[spec.Name.Name] = modelDirective(group, spec, "//orm:append-only")
@@ -275,7 +296,10 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 				}
 				delete(cols, name+"."+n)
 			}
-			if typ := timestampField(fset, file, f.Type); typ != "" {
+			if typ := timestampField(fset, file, f.Type, aliases); typ != "" {
+				if typ == "*orm.DeletedAt" {
+					return nil, fmt.Errorf("%s.%s: use orm.DeletedAt without an extra pointer because it is already nullable", name, n)
+				}
 				col.Type = typ
 				if typ == "orm.DeletedAt" {
 					if taggedColumn == "-" {

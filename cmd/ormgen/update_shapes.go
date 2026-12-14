@@ -151,7 +151,7 @@ func (p *updateParser) collect(out *updateShape, name, prefix string) error {
 		if err := format.Node(&typ, p.fset, f.Type); err != nil {
 			return err
 		}
-		spelling := timestampField(p.fset, p.file, f.Type)
+		spelling := timestampField(p.fset, p.file, f.Type, nil)
 		if spelling == "" {
 			spelling = typ.String()
 			if strings.TrimPrefix(spelling, "*") == "time.Time" {
