@@ -144,6 +144,13 @@ func nullableValue(f field) (string, string) {
 		case "String":
 			return "String", "string"
 		}
+	case "github.com/goforj/null/v6":
+		switch typ {
+		case "Int", "Int64":
+			return "Int64", "int64"
+		case "String":
+			return "String", "string"
+		}
 	}
 	return "", ""
 }

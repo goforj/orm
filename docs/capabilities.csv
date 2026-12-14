@@ -10,7 +10,7 @@ Models,native,Append records without inventing an identity,appendonly,AppendOnly
 Models,native,Remove matching duplicates with a keyless mapping,cleanup,KeylessCleanup,,,
 Models,partial,Use flat mapped fields for embedded application data,,ExistingScalarValidation,,,
 Predicates,native,Compare nullable IDs without allocating pointers,ownerids,ColumnErgonomics,,,
-Predicates,native,Match correlated pairs without crossing keys,,WideConditions,,,
+Predicates,native,Match correlated pairs without crossing keys,paired,WideConditions,,,
 Predicates,native,Compose grouped predicates without a query per branch,,ConditionGroups,,,
 Predicates,native,Transform nullable text without losing NULL,,ColumnErgonomics,,,
 Predicates,native,Reuse a scoped query without changing its parent,scope,ScopeIsolation,Scopes,,
@@ -96,7 +96,7 @@ Joins,native,Pair matching reports on typed keys,inner,JoinVisibility,Joins Inne
 Joins,native,Preserve unmatched and nullable right rows,left,LeftJoinAs,Joins,JoinVisibility,
 Joins,native,Scope both inputs and exclude deleted rows,,LeftJoinScopes,,,
 Joins,sql,Join a table twice with a non-equality condition,compound,,,,
-Joins,sql,Select distinct tuples,tuples,,,,
+Joins,sql,Count distinct pairs in a derived table,tuples,,,,
 Joins,missing,Build a full outer join with typed projections,,,,,
 Advanced SQL,sql,Rank rows in a common table expression,window,WindowReport,,WindowReport,
 Advanced SQL,sql,Combine results with a union,union,,,,
@@ -106,6 +106,9 @@ Advanced SQL,sql,Execute bound application SQL in a shared transaction,,SharedTr
 Relationships,native,Declare a one-to-one relationship and its inverse,inverse,BelongsTo,,,References
 Relationships,native,Traverse a self-reference to a finite depth,,Tree,,,Tree
 Relationships,native,Resolve polymorphic owners with discriminator checks,,RelatedKeys,,,
+Relationships,native,Use separate inverses for two kinds of the same owner,,MorphInverse,,,
+Relationships,native,Edit memberships on a keyless join table,,KeylessPivot,,,
+Relationships,native,Recognize nullable GoForj integer and string references,,GoForjNullableReferences,,,
 Relationships,native,Map a many-to-many pivot with attributes,,LabelPaths,,,Memberships
 Eager loading,native,Merge repeated loads and reject competing scopes,,RepeatedLoads,,,
 Eager loading,native,Load nested and sibling relationships,graph,GraphPages,Preload,,Read

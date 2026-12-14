@@ -14,6 +14,7 @@ import (
 type modelDeclaration struct {
 	parent, child, key, name    string
 	kindField, kindValue        string
+	inverse                     string
 	pivot, sourceKey, targetKey string
 	one, belongsTo, native      bool
 	pos                         token.Position
@@ -125,7 +126,14 @@ func parseModelRelation(stmt ast.Stmt, parent, receiver, param string) (modelDec
 	default:
 		return d, fmt.Errorf("unsupported relationship method %s.%s", param, method.Sel.Name)
 	}
-	if len(call.Args) < required || len(call.Args) > required+1 || call.Ellipsis.IsValid() {
+	maxArgs := required + 1
+	if method.Sel.Name == "MorphMany" {
+		maxArgs++
+	}
+	if len(call.Args) < required || len(call.Args) > maxArgs || call.Ellipsis.IsValid() {
+		if method.Sel.Name == "MorphMany" {
+			return d, fmt.Errorf("MorphMany expects %s, an optional navigation field and an optional child inverse field", arguments)
+		}
 		return d, fmt.Errorf("%s expects %s and an optional navigation field", method.Sel.Name, arguments)
 	}
 	if method.Sel.Name == "ManyToMany" {
@@ -160,6 +168,13 @@ func parseModelRelation(stmt ast.Stmt, parent, receiver, param string) (modelDec
 			return d, fmt.Errorf("MorphMany needs a nonempty stored kind string literal")
 		}
 		d.kindField, d.kindValue = kind, value
+		if len(call.Args) == 5 {
+			target, inverse, err := modelField(call.Args[4])
+			if err != nil || target != child {
+				return d, fmt.Errorf("MorphMany inverse must be an exported field on %s, such as %s{}.Parent", child, child)
+			}
+			d.inverse = inverse
+		}
 	}
 	d.name = child
 	if !d.one {
@@ -243,6 +258,12 @@ func modelField(expr ast.Expr) (string, string, error) {
 
 // inverseName uses the role in a key such as CreatedByID, falling back to the parent for custom column names.
 func (d modelDeclaration) inverseName() string {
+	if d.inverse != "" {
+		return d.inverse
+	}
+	if d.kindField != "" {
+		return d.parent
+	}
 	if role, ok := strings.CutSuffix(d.key, "ID"); ok && role != "" {
 		return role
 	}

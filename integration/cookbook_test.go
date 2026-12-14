@@ -102,6 +102,15 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 		t.Fatalf("predicates failed, error %v", err)
 	}
 
+	// readme:begin paired
+	primary := c.MonitorID.Eq(1).And(c.Status.Eq("down"))
+	secondary := c.MonitorID.Eq(2).And(c.Status.Eq("up"))
+	selectedChecks, err := checks.Filter(primary.Or(secondary)).Sort(c.ID.Asc()).All(ctx)
+	// readme:end paired
+	if err != nil || len(selectedChecks) != 3 || selectedChecks[0].ID != 2 || selectedChecks[1].ID != 3 || selectedChecks[2].ID != 4 {
+		t.Fatal(selectedChecks, err)
+	}
+
 	// readme:begin ownerids
 	assigned, err := active.Filter(m.OwnerID.Value().In(9, 12)).All(ctx)
 	// readme:end ownerids

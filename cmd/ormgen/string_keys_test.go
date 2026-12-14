@@ -331,6 +331,15 @@ func TestAppendOnlyRelationships(t *testing.T) {
 			t.Fatal(d, err)
 		}
 	}
+	models[0].AllowCleanup = true
+	for _, d := range []modelDeclaration{
+		{parent: "Entry", child: "Owner"},
+		{parent: "Owner", child: "Entry", pivot: "Link"},
+	} {
+		if err := inferRelationships(nil, models, nil, []modelDeclaration{d}); err == nil || !strings.Contains(err.Error(), "append-only") {
+			t.Fatal("keyless endpoint", d, err)
+		}
+	}
 	models[0].Updates = []updateShape{{Name: "EntryMessageUpdate"}}
 	if _, err := renderNative("records", models); err == nil || !strings.Contains(err.Error(), "cannot declare updates") {
 		t.Fatal(err)

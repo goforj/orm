@@ -97,6 +97,17 @@ func (Monitor) Relationships(r orm.Relationships) {
 }
 ```
 
+By default, the inverse of a polymorphic relationship uses the parent type name. When two kinds refer to the same parent type, give the second collection its own inverse field. Both directions check the stored kind.
+
+```go
+func (p Post) Relationships(r orm.Relations) {
+    r.MorphMany(Comment{}.OwnerID, Comment{}.OwnerKind, "post", p.Comments)
+    r.MorphMany(Comment{}.OwnerID, Comment{}.OwnerKind, "mention", p.Mentions, Comment{}.MentionedPost)
+}
+```
+
+Run `ormgen sync` to add the fields. A comment with kind `"mention"` loads its owner through `WithMentionedPost()`. The ordinary `WithPost()` path leaves that comment’s `Post` field nil.
+
 Use `HasOne` for a single child and `orm.Relations` for an explicit `BelongsTo`. The [catalog example](integration/catalog/account.go) combines an inferred nullable profile with a typed pivot.
 
 ```go
@@ -104,6 +115,8 @@ func (Account) Relationships(r orm.Relationships) {
     r.ManyToMany(Tag{}, Membership{}.AccountID, Membership{}.TagID)
 }
 ```
+
+If the join table has no primary key, mark the join model with `//orm:keyless`. Each endpoint still needs a primary key. Detaching a membership removes all matching links, including duplicates. Use a database uniqueness constraint on the pair to prevent duplicate links across concurrent writers.
 
 The receiver tells you what `WithChecks` does. On `Monitor{}.Query(db)`, it adds checks to the result. On `Monitor{}`, it describes a path you can filter or pass to another load. Neither method runs SQL until you execute the query.
 
@@ -411,7 +424,9 @@ Start with a generated model query. `Filter` and `Sort` take typed selectors. Ex
 | Set zero values, increment counters, or edit different rows together | `Select`, `Update`, `UpdateOne`, `UpdateEach`, `AtVersion` | [Typed changes](integration/updates_test.go) |
 | Row locks, savepoints, or a shared transaction | `ForUpdate`, `SkipLocked`, `NoWait`, nested `Transaction`, `BindTx` | [Sessions](SESSIONS.md) |
 
-For arbitrary join conditions, derived tables, multi-column DISTINCT, unions, window functions or dialect-specific clauses, use an application-owned statement. [The window report](benchmarks/shapes_test.go) combines a common table expression, tuple membership and a window function with a typed Go result. It uses explicit SQL. `DB.Raw` rejects sessions with a policy, table router, resolver or shard. For scoped SQL, supply the visibility predicates and choose the connection explicitly. [Sharing a transaction with sqlc](SESSIONS.md#share-a-transaction-with-sqlc) shows how.
+Use `checks.Report[MonitorStatus]().GroupBy(c.MonitorID, c.Status).All(ctx)` to get each distinct pair once. The result struct needs just `MonitorID` and `Status`. To count the pairs in one statement, see the [derived table example](README.md#use-explicit-sql).
+
+For arbitrary join conditions, derived tables, unions, window functions or dialect-specific clauses, use an application-owned statement. [The window report](benchmarks/shapes_test.go) combines a common table expression, tuple membership and a window function with a typed Go result. It uses explicit SQL. `DB.Raw` rejects sessions with a policy, table router, resolver or shard. For scoped SQL, supply the visibility predicates and choose the connection explicitly. [Sharing a transaction with sqlc](SESSIONS.md#share-a-transaction-with-sqlc) shows how.
 
 ### Resume a page
 

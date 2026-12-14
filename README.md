@@ -153,6 +153,8 @@ func (Check) Relationships(r orm.Relationships) {
 }
 ```
 
+When two kinds point to the same owner type, give the second relationship its own [inverse field](GUIDE.md#relationships).
+
 ### Preview and apply the changes
 
 New models already include `//orm:columns`. For an existing model, place the directive above the struct to enable `Columns()`. Sync identifies the model by its literal `TableName()` method. Ordinary result structs need neither.
@@ -289,6 +291,14 @@ checkoutName := m.ID.Between(1, 2).And(m.Name.Like("Che%"))
 matches, err := active.
 	Filter(checkoutName.Or(m.OwnerID.IsNull()), m.LastStatus.NotIn("idle", "paused")).
 	All(ctx)
+```
+
+Match each monitor with a specific status. Two independent `In` filters would also return the other combinations. The ORM compiles matching groups of equality checks into a single row comparison with `IN`.
+
+```go
+primary := c.MonitorID.Eq(1).And(c.Status.Eq("down"))
+secondary := c.MonitorID.Eq(2).And(c.Status.Eq("up"))
+selectedChecks, err := checks.Filter(primary.Or(secondary)).Sort(c.ID.Asc()).All(ctx)
 ```
 
 Compare a nullable ID with ordinary numbers through `Value()`. Use `IsNull()` or `IsNotNull()` to test for missing values. SQL comparisons with a nil argument match neither case.
@@ -948,7 +958,7 @@ latest, err := dashboard.Monitor{}.Query(routed.Primary()).ByID(ctx, 1)
 
 ### Use explicit SQL
 
-Use SQL for a derived table, a window, a union, an arbitrary join predicate, or a multi-column DISTINCT. Keep values in parameters. This SQLite example uses a common table expression and a window to select the last failure per monitor.
+Use SQL for a derived table, a window, a union, an arbitrary join predicate, or a count over distinct pairs. Keep values in parameters. This SQLite example uses a common table expression and a window to select the last failure per monitor.
 
 Use `Raw` only on an unscoped writer. It rejects policies, table routing, resolvers, and shard sessions. For scoped SQL, own the tenant predicates and connection choice explicitly.
 
@@ -990,7 +1000,7 @@ var groupCount int64
 err = pool.QueryRowContext(ctx, countGroups, "down", 2).Scan(&groupCount)
 ```
 
-Match complete tuples and count distinct monitor and status pairs.
+Count distinct monitor and status pairs in one statement. The outer count avoids loading each pair into Go.
 
 ```go
 const countPairs = `SELECT COUNT(*) FROM (

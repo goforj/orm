@@ -219,7 +219,7 @@ func declaredKeys(db *catalog, child *model, declarations []declaredLink, rows [
 					return nil, fmt.Errorf("conflicting polymorphic mapping for %s.%s kind %q", child.SQL, column, decl.kindValue)
 				}
 			}
-			rows = append(rows, foreignKey{Column: column, Target: parent.SQL, TargetColumn: parent.KeySQL, Required: !strings.HasPrefix(scalar, "*"), collection: decl.name, inverse: parent.Name, kindField: field.Name, kindColumn: field.SQL, kindValue: decl.kindValue})
+			rows = append(rows, foreignKey{Column: column, Target: parent.SQL, TargetColumn: parent.KeySQL, Required: !strings.HasPrefix(scalar, "*"), collection: decl.name, inverse: decl.inverse, kindField: field.Name, kindColumn: field.SQL, kindValue: decl.kindValue})
 			continue
 		}
 		matched := false
@@ -265,7 +265,7 @@ func inferRelationships(db *catalog, models []model, known map[string]string, de
 			return fmt.Errorf("%s: %s and %s must both be mapped models in this package", d.pos, d.parent, d.child)
 		}
 		pivot := byName[d.pivot]
-		if parent.Keyless || (d.pivot != "" && byName[d.child].Keyless) || (pivot != nil && pivot.Keyless) {
+		if parent.Keyless || (d.pivot != "" && byName[d.child].Keyless) || (pivot != nil && pivot.Keyless && !pivot.AllowCleanup) {
 			return fmt.Errorf("%s: append-only rows cannot identify a relationship owner or pivot", d.pos)
 		}
 		if len(parent.KeyParts) > 0 || (d.pivot != "" && len(byName[d.child].KeyParts) > 0) {
@@ -364,6 +364,9 @@ func inferRelationships(db *catalog, models []model, known map[string]string, de
 				parent.QueryLinks = append(parent.QueryLinks, link)
 			}
 			if err := ownedField(child, field{Name: inverse, Type: parent.Name, Kind: "one"}); err != nil {
+				if fk.kindField != "" {
+					return fmt.Errorf("%w (use the fifth MorphMany argument to declare a distinct child inverse field)", err)
+				}
 				return err
 			}
 			link.Inverse = true

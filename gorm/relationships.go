@@ -10,6 +10,7 @@ type Relationships interface {
 	// ManyToMany follows two fields on the same join model to the target model.
 	ManyToMany(target any, sourceKey, targetKey any, destination ...any)
 	// MorphMany selects child rows by both their shared owner key and stored owner kind.
+	// Supply the parent collection and child inverse fields when several kinds share an owner type.
 	MorphMany(childKey any, kindField string, kind string, destination ...any)
 }
 

@@ -177,6 +177,12 @@ func TestExistingReferenceConversions(t *testing.T) {
 		{"sql.NullString", "database/sql", false, false},
 		{"sql.NullInt64", "database/sql", true, false},
 		{"null.Int", "github.com/volatiletech/null/v8", false, true},
+		{"null.Int", "github.com/goforj/null/v6", false, true},
+		{"null.Int64", "github.com/goforj/null/v6", false, true},
+		{"null.Int", "github.com/goforj/null/v6", true, false},
+		{"null.String", "github.com/goforj/null/v6", false, false},
+		{"null.Uint64", "github.com/goforj/null/v6", false, false},
+		{"null.Int", "github.com/goforj/null/v7", false, false},
 		{"null.Int", "example.com/other", false, false},
 		{"int32", "", true, true},
 		{"*int32", "", false, true},
@@ -188,6 +194,162 @@ func TestExistingReferenceConversions(t *testing.T) {
 		if got := compatibleReference(&model{}, f, &model{Key: "int64"}, tc.required); got != tc.valid {
 			t.Fatal(tc, got)
 		}
+	}
+}
+
+// TestGoForjNullableReferences preserves the wrapper's promoted values and rejects narrowing keys.
+func TestGoForjNullableReferences(t *testing.T) {
+	for _, tc := range []struct{ typ, value, key string }{
+		{"Int", "Int64", "int64"},
+		{"Int64", "Int64", "int64"},
+		{"String", "String", "string"},
+	} {
+		f := field{Name: "OwnerID", Type: "null." + tc.typ, Imports: map[string]string{"null": "github.com/goforj/null/v6"}}
+		if !compatibleReference(&model{}, f, &model{Key: tc.key}, false) {
+			t.Fatal("rejected nullable reference", tc.typ)
+		}
+		want := "if !c.OwnerID.Valid{return nil};k:=" + tc.key + "(c.OwnerID." + tc.value + ");return &k"
+		if got := referenceBody("c", f, tc.key, true); got != want {
+			t.Fatal(got, want)
+		}
+		if compatibleReference(&model{}, f, &model{Key: "int"}, false) {
+			t.Fatal("accepted incompatible int key", tc.typ)
+		}
+	}
+}
+
+// TestKeylessPivot compiles set-based membership edits without assigning an identity to bridge rows.
+func TestKeylessPivot(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(t.TempDir(), "pivot.db")
+	t.Setenv("ORM_KEYLESS_PIVOT_DB", dbPath)
+	db, err := gorm.Open(sqlite.Open(dbPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	for _, ddl := range []string{
+		"CREATE TABLE owners(id INTEGER PRIMARY KEY)",
+		"CREATE TABLE tags(id INTEGER PRIMARY KEY)",
+		"CREATE TABLE links(owner_id INTEGER NOT NULL,tag_id INTEGER NOT NULL)",
+	} {
+		if err := db.Exec(ddl).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	source := `package pivot
+import "goforj.dev/orm"
+type Owner struct { ID int64; Tags []Tag }
+func (Owner) TableName() string { return "owners" }
+func (m Owner) Relationships(r orm.Relations) { r.ManyToMany(Tag{}, Link{}.OwnerID, Link{}.TagID, m.Tags) }
+type Tag struct { ID int64 }
+func (Tag) TableName() string { return "tags" }
+//orm:keyless
+type Link struct { OwnerID int64; TagID int64 }
+func (Link) TableName() string { return "links" }
+`
+	if err := os.WriteFile(filepath.Join(dir, "models.go"), []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runSync(testCatalogDB(db), dir, false, syncOutput{native: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runSync(testCatalogDB(db), dir, false, syncOutput{native: true, check: true}); err != nil {
+		t.Fatal(err)
+	}
+	fixture, err := os.ReadFile("testdata/keylesspivot/models_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "models_test.go"), fixture, 0600); err != nil {
+		t.Fatal(err)
+	}
+	runGeneratedApp(t, dir, "sqlite")
+}
+
+// TestMorphInverse compiles independent discriminator paths and rejects conflicting child destinations.
+func TestMorphInverse(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "morph.db")
+	t.Setenv("ORM_MORPH_INVERSE_DB", dbPath)
+	db, err := gorm.Open(sqlite.Open(dbPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	for _, ddl := range []string{
+		"CREATE TABLE posts(id INTEGER PRIMARY KEY)",
+		"CREATE TABLE comments(id INTEGER PRIMARY KEY,owner_id INTEGER NOT NULL,owner_kind TEXT NOT NULL)",
+	} {
+		if err := db.Exec(ddl).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ name, inverse, fields, method, want string }{
+		{"explicit", ", Comment{}.MentionedPost", "Post *Post; MentionedPost *Post", "", ""},
+		{"generated field", ", Comment{}.MentionedPost", "", "", ""},
+		{"ambiguous default", "", "", "", "fifth MorphMany argument"},
+		{"duplicate inverse", ", Comment{}.Post", "", "", "ambiguous Comment.Post"},
+		{"scalar inverse", ", Comment{}.MentionedPost", "MentionedPost string", "", "ambiguous Comment.MentionedPost"},
+		{"wrong model inverse", ", Comment{}.MentionedPost", "MentionedPost *Comment", "", "ambiguous Comment.MentionedPost"},
+		{"method inverse", ", Comment{}.MentionedPost", "", "func (Comment) MentionedPost() {}", "conflicts with a method"},
+		{"load method", ", Comment{}.MentionedPost", "", "func (Comment) WithMentionedPost() {}", "conflicts with a generated eager-load method"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			source := `package morph
+import "goforj.dev/orm"
+type Post struct { ID int64; Comments []Comment; Mentions []Comment }
+func (Post) TableName() string { return "posts" }
+func (m Post) Relationships(r orm.Relations) {
+ r.MorphMany(Comment{}.OwnerID, Comment{}.OwnerKind, "post", m.Comments)
+ r.MorphMany(Comment{}.OwnerID, Comment{}.OwnerKind, "mention", m.Mentions` + tc.inverse + `)
+}
+type Comment struct { ID int64; OwnerID int64; OwnerKind string; ` + tc.fields + ` }
+func (Comment) TableName() string { return "comments" }
+` + tc.method
+			path := filepath.Join(dir, "models.go")
+			if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+				t.Fatal(err)
+			}
+			err := runSync(testCatalogDB(db), dir, false, syncOutput{native: true})
+			if tc.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatal(tc.want, err)
+				}
+				if after, err := os.ReadFile(path); err != nil || string(after) != source {
+					t.Fatal("rewrote rejected model", err)
+				}
+				if _, err := os.Stat(filepath.Join(dir, "queries_gen.go")); !os.IsNotExist(err) {
+					t.Fatal("wrote rejected bindings", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := runSync(testCatalogDB(db), dir, false, syncOutput{native: true, check: true}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.name != "explicit" {
+				return
+			}
+			fixture, err := os.ReadFile("testdata/morphinverse/models_test.go")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "models_test.go"), fixture, 0600); err != nil {
+				t.Fatal(err)
+			}
+			runGeneratedApp(t, dir, "sqlite")
+		})
 	}
 }
 
