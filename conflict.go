@@ -124,7 +124,7 @@ func upsertRows[T any](ctx context.Context, q Query[T], rows []T, c Conflict, sa
 				suffix += " WHERE " + strings.Join(guards, " AND ")
 			}
 		}
-		insert, err := insertInto(q.model, d, table, 1, false, suffix)
+		insert, err := insertInto(q.model, d, table, 1, suffix)
 		if err != nil {
 			return err
 		}
@@ -223,7 +223,7 @@ func batchConflict[T any](ctx context.Context, q Query[T], e *Event, table strin
 				return err
 			}
 		}
-		stmt, err := insertInto(q.model, d, table, len(group), false, suffix)
+		stmt, err := insertInto(q.model, d, table, len(group), suffix)
 		if err != nil {
 			return err
 		}
@@ -409,7 +409,7 @@ func findWinner[T any](ctx context.Context, q Query[T], table, suffix string, ar
 			return err
 		}
 	}
-	insert, err := insertInto(q.model, d, table, 1, false, suffix)
+	insert, err := insertInto(q.model, d, table, 1, suffix)
 	if err != nil {
 		return err
 	}

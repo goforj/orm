@@ -28,7 +28,7 @@ func TestSQLiteBatchKeys(t *testing.T) {
 			}
 			db := orm.Open(pool, orm.Config{Dialect: orm.SQLite, Table: func(string, string) (string, error) { return "mapped", nil }})
 			q := dashboard.Check{}.Query(db)
-			for _, n := range []int{31, 32, 129} {
+			for _, n := range []int{7, 8, 31, 32, 129} {
 				rows := make([]dashboard.Check, n)
 				for i := range rows {
 					rows[i].MonitorID = int64(n*1000 + i)
@@ -141,6 +141,68 @@ func TestSQLiteResultFallback(t *testing.T) {
 	for i, row := range rows {
 		if row.ID != int64(i+1) {
 			t.Fatal(i, row)
+		}
+	}
+}
+
+// TestSQLiteBatchCoincidence guards against treating a matching first ID as proof of a rowid alias.
+func TestSQLiteBatchCoincidence(t *testing.T) {
+	pool := poolFor(t, orm.SQLite)
+	if _, err := pool.Exec("CREATE TABLE derived (id INTEGER GENERATED ALWAYS AS (monitor_id) STORED UNIQUE, monitor_id INTEGER, status TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	db := orm.Open(pool, orm.Config{Dialect: orm.SQLite, Table: func(string, string) (string, error) { return "derived", nil }})
+	rows := make([]dashboard.Check, 8)
+	for i := range rows {
+		rows[i].MonitorID = int64(1 + 3*i)
+	}
+	if err := (dashboard.Check{}).Query(db).InsertMany(t.Context(), rows); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if r.ID != r.MonitorID {
+			t.Fatal(r)
+		}
+	}
+}
+
+// TestSQLiteBatchFirstSuppressed checks that an empty probe never publishes a stale connection key.
+func TestSQLiteBatchFirstSuppressed(t *testing.T) {
+	pool := poolFor(t, orm.SQLite)
+	if _, err := pool.Exec("CREATE TEMP TRIGGER skip BEFORE INSERT ON checks WHEN NEW.status='skip' BEGIN SELECT RAISE(IGNORE); END"); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	db := orm.Open(pool, orm.Config{Dialect: orm.SQLite})
+	rows := make([]dashboard.Check, 8)
+	rows[0].Status = "skip"
+	err := db.Transaction(ctx, func(tx orm.DB) error {
+		return tx.Prepared(4, func(prepared orm.DB) error {
+			q := dashboard.Check{}.Query(prepared)
+			if err := q.Insert(ctx, &dashboard.Check{Status: "keep"}); err != nil {
+				return err
+			}
+			if err := q.InsertMany(ctx, rows); err != sql.ErrNoRows {
+				return fmt.Errorf("suppressed first row returned %v", err)
+			}
+			for _, r := range rows {
+				if r.ID != 0 {
+					return fmt.Errorf("leaked ID %d", r.ID)
+				}
+			}
+			if n, err := q.Count(ctx); err != nil || n != 1 {
+				return fmt.Errorf("expected one retained row, got %d with error %v", n, err)
+			}
+			rows[0].Status = "retry"
+			return q.InsertMany(ctx, rows)
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range rows {
+		if r.ID != int64(i+2) {
+			t.Fatal(i, r)
 		}
 	}
 }

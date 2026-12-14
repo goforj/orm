@@ -199,7 +199,7 @@ func aggregateValue[R, T any](ctx context.Context, q Query[T], function, column 
 		if err != nil {
 			return err
 		}
-		if err := d.scanRow(ctx, &value, query, args...); err != nil {
+		if err := d.scanRow(ctx, query, args, &value); err != nil {
 			return err
 		}
 		e.Rows = 1

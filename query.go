@@ -423,7 +423,7 @@ func readScalar[T any](ctx context.Context, q Query[T], mode scalarMode, column 
 		if exists {
 			query += " LIMIT 1"
 		}
-		err = d.scanRow(ctx, &n, query, args...)
+		err = d.scanRow(ctx, query, args, &n)
 		if exists && errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}

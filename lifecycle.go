@@ -280,5 +280,5 @@ func lockRow[T any](ctx context.Context, q Query[T], d DB) error {
 		return err
 	}
 	var found int
-	return d.scanRow(ctx, &found, text, args...)
+	return d.scanRow(ctx, text, args, &found)
 }

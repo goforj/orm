@@ -63,7 +63,7 @@ func (q Query[T]) InsertOrIgnore(ctx context.Context, rows []T, columns ...strin
 // which can suppress unrelated constraint failures and truncate invalid data.
 func insertVisible[T any](ctx context.Context, q Query[T], e *Event, table string, rows []T, columns []string, suffix string) error {
 	d := q.db
-	stmt, err := insertInto(q.model, d, table, 1, false, suffix)
+	stmt, err := insertInto(q.model, d, table, 1, suffix)
 	if err != nil {
 		return err
 	}
@@ -111,7 +111,7 @@ func conflictExists[T any](ctx context.Context, q Query[T], table string) (bool,
 		return false, err
 	}
 	var found int
-	err = q.db.scanRow(ctx, &found, text, params...)
+	err = q.db.scanRow(ctx, text, params, &found)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

@@ -126,18 +126,18 @@ func (s preparedConn) QueryContext(ctx context.Context, text string, args ...any
 }
 
 // scanRow preserves preparation failures before a single-row scan.
-func (d DB) scanRow(ctx context.Context, dest any, text string, args ...any) error {
+func (d DB) scanRow(ctx context.Context, text string, args []any, dest ...any) error {
 	if c, ok := d.conn().(preparedConn); ok {
 		stmt, err := c.lookup(ctx, text)
 		if err != nil {
 			return err
 		}
 		if stmt != nil {
-			return stmt.QueryRowContext(ctx, args...).Scan(dest)
+			return stmt.QueryRowContext(ctx, args...).Scan(dest...)
 		}
 	}
 	if d.tx != nil {
-		return d.tx.QueryRowContext(ctx, text, args...).Scan(dest)
+		return d.tx.QueryRowContext(ctx, text, args...).Scan(dest...)
 	}
-	return d.pool.QueryRowContext(ctx, text, args...).Scan(dest)
+	return d.pool.QueryRowContext(ctx, text, args...).Scan(dest...)
 }

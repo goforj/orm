@@ -190,8 +190,15 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 		if err != nil {
 			return err
 		}
-		returning := q.model.ID != nil && d.cfg.Dialect != MySQL
-		query, err := insertInto(q.model, d, name, 1, returning, "")
+		var returning string
+		if q.model.ID != nil && d.cfg.Dialect != MySQL {
+			key, err := d.quote(q.model.Columns[0])
+			if err != nil {
+				return err
+			}
+			returning = " RETURNING " + key
+		}
+		query, err := insertInto(q.model, d, name, 1, returning)
 		if err != nil {
 			return err
 		}
@@ -213,14 +220,6 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 			exec = func(ctx context.Context, _ string, a ...any) (sql.Result, error) { return stmt.ExecContext(ctx, a...) }
 		}
 		for i := range pending {
-			// Inspect the schema only after the first write holds the SQLite transaction.
-			if i == 1 && d.cfg.Dialect == SQLite && len(pending) >= 32 && !hooks && d.rowIDAlias(ctx, name, q.model.Columns[0]) {
-				returning = false
-				query, err = insertInto(q.model, d, name, 1, false, "")
-				if err != nil {
-					return err
-				}
-			}
 			row := &pending[i]
 			if hooks {
 				if err := beforeWrite(ctx, d.callback(*e), row, "create"); err != nil {
@@ -243,7 +242,7 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 					return err
 				}
 			}
-			if !returning {
+			if returning == "" {
 				result, err := exec(ctx, query, args...)
 				if err != nil {
 					return err
@@ -251,7 +250,18 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 				if err := d.insertResult(ctx, result, id); err != nil {
 					return err
 				}
-			} else if err := d.scanRow(ctx, id, query, args...); err != nil {
+			} else if i == 0 && d.cfg.Dialect == SQLite && len(pending) >= 8 && !hooks {
+				// A mismatch rules out a rowid alias. A match still needs schema
+				// verification while the first write holds the transaction.
+				var last int64
+				if err := d.scanRow(ctx, query+", last_insert_rowid()", args, id, &last); err != nil {
+					return err
+				}
+				if last == *id && d.rowIDAlias(ctx, name, q.model.Columns[0]) {
+					query = strings.TrimSuffix(query, returning)
+					returning = ""
+				}
+			} else if err := d.scanRow(ctx, query, args, id); err != nil {
 				return err
 			}
 			if hooks {
@@ -294,7 +304,7 @@ func (d DB) insertResult(ctx context.Context, result sql.Result, id *int64) erro
 	n, err := result.RowsAffected()
 	if err != nil && d.cfg.Dialect == SQLite && id != nil {
 		var changes int64
-		err = d.scanRow(ctx, &changes, "SELECT changes()")
+		err = d.scanRow(ctx, "SELECT changes()", nil, &changes)
 		n = changes
 	}
 	if err != nil {
@@ -308,33 +318,30 @@ func (d DB) insertResult(ctx context.Context, result sql.Result, id *int64) erro
 	}
 	*id, err = result.LastInsertId()
 	if err != nil && d.cfg.Dialect == SQLite {
-		return d.scanRow(ctx, id, "SELECT last_insert_rowid()")
+		return d.scanRow(ctx, "SELECT last_insert_rowid()", nil, id)
 	}
 	return err
 }
 
-// insertSQL emits numbered placeholders without reparsing user SQL.
-func insertSQL[T any](q Query[T], d DB, n int, suffix string) (string, error) {
-	name, err := d.table(q.model.Name)
-	if err != nil {
-		return "", err
-	}
-	return insertInto(q.model, d, name, n, false, suffix)
-}
-
 // insertInto reuses a single resolved table name throughout a batch.
-func insertInto[T any](model *Model[T], d DB, name string, n int, returning bool, suffix string) (string, error) {
+func insertInto[T any](model *Model[T], d DB, name string, n int, suffix string) (string, error) {
 	cols := model.insertColumns()
 	if len(cols) == 0 {
 		return "", errors.New("no writable columns")
 	}
-	fields, err := d.columns(cols)
-	if err != nil {
+	var b strings.Builder
+	width := 2
+	if d.cfg.Dialect == Postgres {
+		width = 6
+	}
+	b.Grow(24 + len(name) + columnWidth(cols) + n*(width*len(cols)+2) + len(suffix))
+	b.WriteString("INSERT INTO ")
+	b.WriteString(name)
+	b.WriteString(" (")
+	if err := d.writeColumns(&b, cols); err != nil {
 		return "", err
 	}
-	var b strings.Builder
-	b.Grow(64 + n*len(cols)*6)
-	b.WriteString("INSERT INTO " + name + " (" + fields + ") VALUES ")
+	b.WriteString(") VALUES ")
 	for i := range n {
 		if i > 0 {
 			b.WriteByte(',')
@@ -347,13 +354,6 @@ func insertInto[T any](model *Model[T], d DB, name string, n int, returning bool
 			b.WriteString(d.param(i*len(cols) + j + 1))
 		}
 		b.WriteByte(')')
-	}
-	if returning {
-		key, err := d.quote(model.Columns[0])
-		if err != nil {
-			return "", err
-		}
-		b.WriteString(" RETURNING " + key)
 	}
 	b.WriteString(suffix)
 	return b.String(), nil
@@ -391,12 +391,16 @@ func insertBatch[T any](ctx context.Context, q Query[T], rows []T) error {
 		if err != nil {
 			return err
 		}
+		table, err := d.table(q.model.Name)
+		if err != nil {
+			return err
+		}
 		args := make([]any, size*width)
 		query := ""
 		for chunk := range slices.Chunk(rows, size) {
 			if query == "" || len(chunk) != size {
 				var err error
-				query, err = insertSQL(q, d, len(chunk), "")
+				query, err = insertInto(q.model, d, table, len(chunk), "")
 				if err != nil {
 					return err
 				}
@@ -528,9 +532,9 @@ func omitDefaults[T any](q Query[T], omit []string) Query[T] {
 // A descending primary key or a WITHOUT ROWID table has its own index.
 // When schema inspection is unavailable, keep using RETURNING for every row.
 func (d DB) rowIDAlias(ctx context.Context, quoted, key string) bool {
-	const check = `SELECT EXISTS (SELECT 1 FROM pragma_table_info(?) WHERE name=? AND type='INTEGER' AND pk=1)
- AND NOT EXISTS (SELECT 1 FROM pragma_index_list(?) WHERE origin='pk')`
+	const check = `SELECT NOT EXISTS (SELECT 1 FROM pragma_index_list(?1) WHERE origin='pk')
+ FROM pragma_table_info(?1) WHERE name=?2 AND type='INTEGER' AND pk=1`
 	table := strings.Trim(quoted, `"`)
 	var alias bool
-	return d.scanRow(ctx, &alias, check, table, key, table) == nil && alias
+	return d.scanRow(ctx, check, []any{table, key}, &alias) == nil && alias
 }
