@@ -111,7 +111,10 @@ func Membership[P, J, C any, A, B comparable](db DB, parent *Model[P], join *Mod
 					return err
 				}
 			}
-			return join.Query(tx).InsertManyWithoutIDs(ctx, insert)
+			batch := join.Query(tx)
+			// A generated keyless bridge has no assigned identity, even when a payload field comes first.
+			_, batch.appendOnly = any((*J)(nil)).(interface{ Query(DB) KeylessQuery[J] })
+			return batch.InsertManyWithoutIDs(ctx, insert)
 		})
 	}}
 }

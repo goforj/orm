@@ -235,7 +235,7 @@ func TestKeylessPivot(t *testing.T) {
 	for _, ddl := range []string{
 		"CREATE TABLE owners(id INTEGER PRIMARY KEY)",
 		"CREATE TABLE tags(id INTEGER PRIMARY KEY)",
-		"CREATE TABLE links(owner_id INTEGER NOT NULL,tag_id INTEGER NOT NULL)",
+		"CREATE TABLE links(note TEXT NOT NULL,owner_id INTEGER NOT NULL,tag_id INTEGER NOT NULL)",
 	} {
 		if err := db.Exec(ddl).Error; err != nil {
 			t.Fatal(err)
@@ -249,7 +249,7 @@ func (m Owner) Relationships(r orm.Relations) { r.ManyToMany(Tag{}, Link{}.Owner
 type Tag struct { ID int64 }
 func (Tag) TableName() string { return "tags" }
 //orm:keyless
-type Link struct { OwnerID int64; TagID int64 }
+type Link struct { Note string; OwnerID int64; TagID int64 }
 func (Link) TableName() string { return "links" }
 `
 	if err := os.WriteFile(filepath.Join(dir, "models.go"), []byte(source), 0600); err != nil {
