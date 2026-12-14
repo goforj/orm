@@ -327,12 +327,14 @@ func joinRows[A, B, L, R any](ctx context.Context, l Query[L], local string, r Q
 		defer rows.Close()
 		n := len(left.columns)
 		dest := make([]any, n+len(right.columns))
+		var binary binaryColumns
 		for rows.Next() {
 			out = append(out, Joined[A, B]{})
 			v := &out[len(out)-1]
 			left.bind(&v.Left, dest[:n])
 			right.bind(&v.Right, dest[n:])
-			if err := scanColumns(rows, dest); err != nil {
+			binary.bind(dest)
+			if err := rows.Scan(dest...); err != nil {
 				return err
 			}
 			e.Rows++

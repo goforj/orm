@@ -453,6 +453,8 @@ func (q Query[T]) storedRow(ctx context.Context, table string, saved *T) (func()
 	}
 	dest := make([]any, len(q.model.Columns))
 	q.model.Bind(saved, dest)
+	var binary binaryColumns
+	binary.bind(dest)
 	return func() error {
 		rows, err := d.conn().QueryContext(ctx, text, params...)
 		if err != nil {
@@ -465,7 +467,7 @@ func (q Query[T]) storedRow(ctx context.Context, table string, saved *T) (func()
 			}
 			return sql.ErrNoRows
 		}
-		if err := scanColumns(rows, dest); err != nil {
+		if err := rows.Scan(dest...); err != nil {
 			return err
 		}
 		if rows.Next() {

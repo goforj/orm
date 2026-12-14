@@ -27,12 +27,21 @@ func (v *binaryValue) Scan(src any) error {
 	return nil
 }
 
-// scanColumns preserves empty BLOBs before database/sql collapses a typed nil into a nil slice.
-func scanColumns(rows *sql.Rows, dest []any) error {
+// binaryColumns skips the field walk after a result's first binding has ruled out BLOBs.
+type binaryColumns struct {
+	plain bool
+}
+
+// bind lets the scanner distinguish a typed nil BLOB from SQL NULL before database/sql copies it.
+func (c *binaryColumns) bind(dest []any) {
+	if c.plain {
+		return
+	}
+	c.plain = true
 	for i, field := range dest {
 		if b, ok := field.(*[]byte); ok {
 			dest[i] = (*binaryValue)(b)
+			c.plain = false
 		}
 	}
-	return rows.Scan(dest...)
 }

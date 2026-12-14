@@ -278,6 +278,7 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 		defer rows.Close()
 		result = make([]R, 0, max(q.hint, min(256, q.limit)))
 		dest := make([]any, len(cols)+len(calculations))
+		var binary binaryColumns
 		for rows.Next() {
 			if page != nil && page.detectMore && len(result) == q.limit-1 {
 				page.more = true
@@ -289,7 +290,8 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 			var zero R
 			result = append(result, zero)
 			bind(&result[len(result)-1], dest)
-			if err := scanColumns(rows, dest); err != nil {
+			binary.bind(dest)
+			if err := rows.Scan(dest...); err != nil {
 				return err
 			}
 		}

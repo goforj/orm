@@ -98,11 +98,13 @@ func readGroups[T, S, R any](ctx context.Context, g Report[T, S], plan func(DB) 
 		defer rows.Close()
 		out = make([]R, 0, max(q.hint, min(256, q.limit)))
 		dest := make([]any, len(p.expressions))
+		var binary binaryColumns
 		for rows.Next() {
 			var zero R
 			out = append(out, zero)
 			bind(&out[len(out)-1], p, dest)
-			if err := scanColumns(rows, dest); err != nil {
+			binary.bind(dest)
+			if err := rows.Scan(dest...); err != nil {
 				return err
 			}
 		}

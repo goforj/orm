@@ -102,6 +102,7 @@ func (q Query[T]) each(ctx context.Context, scratch *T, visit func(*T) (bool, er
 		}
 		defer rows.Close()
 		dest := make([]any, len(q.model.Columns))
+		var binary binaryColumns
 		for rows.Next() {
 			row := scratch
 			if row == nil {
@@ -111,7 +112,8 @@ func (q Query[T]) each(ctx context.Context, scratch *T, visit func(*T) (bool, er
 				*row = zero
 			}
 			q.model.Bind(row, dest)
-			if err := scanColumns(rows, dest); err != nil {
+			binary.bind(dest)
+			if err := rows.Scan(dest...); err != nil {
 				return err
 			}
 			e.Rows++
