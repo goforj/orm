@@ -109,15 +109,21 @@ func renderNative(pkg string, models []model) ([]byte, error) {
 func (m *model) columnBinding(f field) (string, string) {
 	elem, nullable := strings.CutPrefix(f.Type, "*")
 	switch m.keyBase(elem) {
-	case "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr", "byte", "rune", "float32", "float64":
+	case "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr", "byte", "rune":
 		if nullable {
 			return "NullableNumberColumn", elem
 		}
 		return "NumberColumn", elem
-	case "string":
-		if !nullable {
-			return "TextColumn", elem
+	case "float32", "float64":
+		if nullable {
+			return "NullableFloatColumn", elem
 		}
+		return "FloatColumn", elem
+	case "string":
+		if nullable {
+			return "NullableTextColumn", elem
+		}
+		return "TextColumn", elem
 	}
 	if nullable {
 		return "NullableColumn", elem

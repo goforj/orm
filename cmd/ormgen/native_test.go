@@ -254,11 +254,12 @@ func TestColumnBinding(t *testing.T) {
 	for _, test := range []struct{ input, kind, value string }{
 		{"string", "TextColumn", "string"},
 		{"Alias", "TextColumn", "Alias"},
-		{"*State", "NullableColumn", "State"},
+		{"*State", "NullableTextColumn", "State"},
 		{"*int64", "NullableNumberColumn", "int64"},
 		{"Counter", "NumberColumn", "Counter"},
 		{"*Counter", "NullableNumberColumn", "Counter"},
-		{"float64", "NumberColumn", "float64"},
+		{"float64", "FloatColumn", "float64"},
+		{"*float32", "NullableFloatColumn", "float32"},
 		{"sql.NullString", "Column", "sql.NullString"},
 		{"bool", "Column", "bool"},
 	} {

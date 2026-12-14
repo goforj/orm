@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -28,8 +29,21 @@ func (q Query[T]) writable(filtered bool) error {
 	if q.err != nil {
 		return q.err
 	}
-	if q.deletedOnly || (len(q.filters) > 0) != filtered || q.offset != 0 || q.limit >= 0 || q.order != "" || q.lock || len(q.loads) > 0 {
-		return errors.New("unsafe write scope")
+	switch {
+	case filtered && len(q.filters) == 0:
+		return errors.New("write requires a predicate. Use WhereID or Filter")
+	case !filtered && len(q.filters) > 0:
+		return errors.New("this write requires an unfiltered query")
+	case q.order != "":
+		return errors.New("write cannot use Sort. Start from the filtered query before ordering")
+	case q.offset != 0 || q.limit >= 0:
+		return errors.New("write cannot use Limit or Offset. Select the target IDs first")
+	case len(q.loads) > 0:
+		return errors.New("write cannot load relationships. Remove With")
+	case q.lock:
+		return errors.New("write cannot use ForUpdate")
+	case q.deletedOnly:
+		return errors.New("write cannot use OnlyDeleted")
 	}
 	return nil
 }
@@ -88,7 +102,7 @@ func (q Query[T]) modifyChecked(ctx context.Context, op string, cols []string, v
 		return 0, err
 	}
 	if filterScope(q.filters) == "all" {
-		return 0, errors.New("unsafe write scope")
+		return 0, errors.New("write requires a restrictive predicate")
 	}
 	q.deletedOnly = op == "restore"
 	// MySQL reports changed rows. Lock the match first so an unchanged value
@@ -428,8 +442,11 @@ func (q Query[T]) changeTable(ctx context.Context, d DB, e *Event, name, op stri
 	} else {
 		b.WriteString("UPDATE " + name + " SET ")
 		for i, col := range cols {
-			if q.protected(col) || op == "update" && !q.model.writable(col) || slices.Contains(cols[:i], col) {
-				return errors.New("invalid update column")
+			if q.protected(col) || op == "update" && !q.model.writable(col) {
+				return q.model.updateColumnError(col)
+			}
+			if slices.Contains(cols[:i], col) {
+				return fmt.Errorf("update assigns %s more than once", col)
 			}
 			id, err := d.quote(col)
 			if err != nil {
@@ -450,7 +467,7 @@ func (q Query[T]) changeTable(ctx context.Context, d DB, e *Event, name, op stri
 			}
 			if step, ok := values[i].(increment); ok {
 				b.WriteString(id + "+")
-				values[i] = int64(step)
+				values[i] = step.delta
 			}
 			b.WriteString(d.param(i + 1))
 		}
@@ -468,6 +485,7 @@ func (q Query[T]) changeTable(ctx context.Context, d DB, e *Event, name, op stri
 }
 
 // InsertWithDefaults omits explicitly named defaulted columns without treating zero as missing.
+// Use Defaults with typed columns before Insert.
 // Read the row again to observe computed fields and database defaults.
 func (q Query[T]) InsertWithDefaults(ctx context.Context, row *T, first string, more ...string) error {
 	return q.omitDefaults(append([]string{first}, more...)).Insert(ctx, row)

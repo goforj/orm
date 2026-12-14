@@ -22,9 +22,8 @@ if [ "$#" -eq 0 ]; then go mod edit -replace="goforj.dev/orm=$root"; fi
 go mod edit -require="goforj.dev/sqlite@$sqlite_version"
 export ORM_DATABASE="$tmp/app.sqlite"
 sqlite3 "$ORM_DATABASE" < "$root/integration/catalog/schema.sql"
-grep -Ev "^CREATE TABLE (tags|monitor_tags) " "$root/gorm/examples/dashboard/schema.sql" >"$tmp/dashboard.sql"
-sqlite3 "$ORM_DATABASE" <"$tmp/dashboard.sql"
-sqlite3 "$ORM_DATABASE" 'CREATE TABLE events(id INTEGER PRIMARY KEY,account_id INTEGER NOT NULL REFERENCES accounts(id),title TEXT NOT NULL);'
+sqlite3 "$ORM_DATABASE" <"$root/dashboard/schema.sql"
+sqlite3 "$ORM_DATABASE" 'CREATE TABLE events(id INTEGER PRIMARY KEY,account_id INTEGER NOT NULL REFERENCES accounts(id),title TEXT NOT NULL,description TEXT,temperature REAL,delta REAL NOT NULL DEFAULT 0);'
 mkdir -p internal/catalog internal/monitoring/dashboard
 for dir in "$root/integration/catalog" "$root/dashboard"; do
     target=internal/catalog

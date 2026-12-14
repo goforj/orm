@@ -35,9 +35,8 @@ With an open SQLite pool and a request context, use the [dashboard models](dashb
 db := orm.Open(pool, orm.Config{Dialect: orm.SQLite})
 m := dashboard.Monitor{}.Columns()
 active := dashboard.Monitor{}.Query(db).
-	Filter(m.Enabled.Eq(true)).
-	Sort(m.ID.Desc())
-monitors, err := active.Limit(50).
+	Filter(m.Enabled.Eq(true))
+monitors, err := active.Sort(m.ID.Desc()).Limit(50).
 	WithChecks().
 	All(ctx)
 if err != nil {
@@ -84,7 +83,7 @@ The operations team labels the Checkout monitor "Production". A single check rec
 Reuse the `active` query above. Pass `dashboard.Check{}.WithNotes()` inside `WithChecks` for the check notes. Chain `WithNotes()` on the monitor query for the monitor notes.
 
 ```go
-page, err := active.Limit(50).
+page, err := active.Sort(m.ID.Desc()).Limit(50).
 	WithChecks(dashboard.Check{}.WithNotes()).
 	WithNotes().
 	All(ctx)
@@ -124,7 +123,7 @@ For the published version, follow the [v0.1.0 instructions](https://github.com/g
 
 ### Start with your tables
 
-These commands assume `ormgen` is on your path and your SQLite database has the [example tables](gorm/examples/dashboard/schema.sql). Skip `make:model` for models that already define a literal `TableName` method. See the [generator guide](GUIDE.md#generate-a-model-package) for PostgreSQL and MySQL connections.
+These commands assume `ormgen` is on your path and your SQLite database has the [example tables](dashboard/schema.sql). Skip `make:model` for models that already define a literal `TableName` method. See the [generator guide](GUIDE.md#generate-a-model-package) for PostgreSQL and MySQL connections.
 
 ```sh
 export ORM_DATABASE=/path/to/app.sqlite
@@ -156,7 +155,7 @@ func (Check) Relationships(r orm.Relationships) {
 
 ### Preview and apply the changes
 
-Add `//orm:columns` directly above the `Monitor` and `Check` struct declarations to generate the selectors used below.
+New models already include `//orm:columns`. For an existing model, place the directive above the struct to enable `Columns()`. Sync identifies the model by its literal `TableName()` method. Ordinary result structs need neither.
 
 Run these commands from the app's module root. Review the diff before you apply it.
 
@@ -220,7 +219,7 @@ For multiple rows, see [bulk inserts, upserts, and updates](GUIDE.md#write-recor
 
 Check the [capability report](docs/coverage.md) for examples, tests, and gaps. The [GORM comparison](docs/gorm-queries.md) explains differences in results and write behavior.
 
-Add `//orm:columns` above each model that needs typed selectors, as in [monitor.go](dashboard/monitor.go). Run `ormgen sync -native` with the matching generator. The selectors share the model mapping. Selecting a column from the wrong model [fails to compile](testdata/nativeapp/invalid.go.txt).
+The examples use the [generated selectors](dashboard/queries_gen.go) from the dashboard models. The selectors share the model mapping. Selecting a column from the wrong model [fails to compile](testdata/nativeapp/invalid.go.txt).
 
 The examples share query variables within each section. Each snippet shows the operation and its result variables. Check `err` before using a result or continuing to the next operation. The linked tests include the setup, error checks, and expected rows.
 
@@ -283,17 +282,22 @@ total, err := failed.Count(ctx)
 
 ### Combine predicates
 
-Pass conditions together for AND. Use separate branches for OR. This keeps the enabled check outside both alternatives.
+Use `And` and `Or` to group conditions. Here the enabled and status filters apply to both alternatives. Keep `WhereAny` for branches built from separate queries.
 
 ```go
+checkoutName := m.ID.Between(1, 2).And(m.Name.Like("Che%"))
 matches, err := active.
-	WhereAny(
-		monitors.Filter(m.ID.Between(1, 2), m.Name.Like("Che%")),
-		monitors.Filter(m.OwnerID.IsNull()),
-	).
-	Filter(m.LastStatus.NotIn("idle", "paused")).
+	Filter(checkoutName.Or(m.OwnerID.IsNull()), m.LastStatus.NotIn("idle", "paused")).
 	All(ctx)
 ```
+
+Compare a nullable ID with ordinary numbers through `Value()`. Use `IsNull()` or `IsNotNull()` to test for missing values. SQL comparisons with a nil argument match neither case.
+
+```go
+assigned, err := active.Filter(m.OwnerID.Value().In(9, 12)).All(ctx)
+```
+
+Nullable strings support `Like`, `NotLike`, `Matches`, `Trim`, `Upper`, and `Lower`. The result of a text transformation stays nullable.
 
 Compare two columns, normalize a name, and set the placement of nulls.
 
@@ -318,6 +322,13 @@ Inspect a parameterized statement before execution. The second result counts arg
 
 ```go
 statement, arguments, err := active.Filter(m.ID.NotIn(2, 3)).Inspect(ctx)
+```
+
+Call `Inspect` on a report or a grouped count to review its projection, filters, and grouping without fetching rows.
+
+```go
+groups := failed.GroupBy(c.MonitorID).HavingAtLeast(2).OrderByCountDesc()
+statement, arguments, err = groups.Inspect(ctx)
 ```
 
 ### Page and stream
@@ -369,6 +380,8 @@ graph, err := monitors.
 	WithChecks(dashboard.Check{}.WithNotes()).
 	ByID(ctx, checkout.ID)
 ```
+
+Repeated loads of the same path share a query and retain nested children. If filters, order, or limits conflict, build one path with the intended scope.
 
 Load the newest matching child **per parent**. The order and limit belong to the relationship. A parent with no match stays in the result.
 
@@ -666,6 +679,8 @@ Filtered updates require a predicate. They return the driver's affected count. M
 
 ### Handle conflicts
 
+The [example schema](dashboard/schema.sql) declares `monitors.name` unique. Check the unique constraint in your own schema before using that field as a conflict target.
+
 Find a monitor by a unique name. Defaults apply only when creating the row.
 
 ```go
@@ -716,7 +731,7 @@ account, err := accounts.Defaults(a.Version).InsertReturning(ctx,
 	catalog.Account{TenantID: 1, Name: "Operations"})
 ```
 
-Increment a counter in the same statement as a replacement. This avoids a read followed by a stale write.
+Increment a counter in the same statement as a replacement. Floating-point fields also accept fractional increments such as `reading.Temperature.Add(0.25)`. This avoids a read followed by a stale write.
 
 ```go
 change := a.Name.Set("Platform").And(a.Version.Add(1))

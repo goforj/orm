@@ -12,6 +12,9 @@ func invalidQueries(ctx context.Context, db orm.DB) {
 	m := dashboard.Monitor{}.Columns()
 	c := dashboard.Check{}.Columns()
 	q := dashboard.Monitor{}.Query(db)
+	q.Filter(m.Enabled.Eq(true).Or(c.Status.Eq("down")))                                                    // reject
+	m.OwnerID.Value().In("bad")                                                                             // reject
+	m.ID.Add(0.25)                                                                                          // reject
 	q.Filter(c.Status.Eq("down"))                                                                           // reject
 	m.Enabled.Eq("yes")                                                                                     // reject
 	m.OwnerID.Set(3)                                                                                        // reject

@@ -3,6 +3,8 @@ package orm
 import (
 	"context"
 	"errors"
+	"fmt"
+	"reflect"
 	"slices"
 )
 
@@ -12,6 +14,7 @@ type Load[P any] interface {
 	filter(Query[P], int) Query[P]
 	loadScope() (*DB, error)
 	retainPath(Load[P]) Load[P]
+	mergeLoad(Load[P]) (Load[P], error)
 }
 
 // Path keeps child predicates and per-parent limits independent of the root.
@@ -27,6 +30,7 @@ type pathState[P, C any] struct {
 // pathData holds the mapping and scoped options shared by copies of a path.
 // Only paths with membership subqueries require a particular session.
 type pathData[P, C any] struct {
+	origin              *pathData[P, C]
 	child               Query[C]
 	unchanged           func() bool
 	match               func(Query[P], Query[C], int) Query[P]
@@ -39,6 +43,7 @@ type pathData[P, C any] struct {
 // newPath builds a session-free template shared by generated helpers.
 func newPath[P, C any](target *Model[C], remote string) Path[P, C] {
 	data := &pathData[P, C]{remote: remote, child: target.Query(DB{})}
+	data.origin = data
 	return Path[P, C]{&pathState[P, C]{pathData: data, limit: -1}}
 }
 
@@ -69,13 +74,44 @@ func (p Path[P, C]) retainPath(source Load[P]) Load[P] {
 	return saved
 }
 
-// appendLoads keeps the caller's slice and derived queries independent.
-func appendLoads[P any](base, paths []Load[P]) []Load[P] {
+// appendLoads combines shared branches without editing the parent query's load list.
+func appendLoads[P any](base, paths []Load[P]) ([]Load[P], error) {
 	loads := slices.Grow(slices.Clip(base), len(paths))
+next:
 	for _, path := range paths {
-		loads = append(loads, path.retainPath(path))
+		path = path.retainPath(path)
+		for i, existing := range loads {
+			combined, err := existing.mergeLoad(path)
+			if err != nil {
+				return nil, err
+			}
+			if combined != nil {
+				loads[i] = combined
+				continue next
+			}
+		}
+		loads = append(loads, path)
 	}
-	return loads
+	return loads, nil
+}
+
+// mergeLoad identifies a destination by its original binding. Different fields can target the same table.
+func (p Path[P, C]) mergeLoad(other Load[P]) (Load[P], error) {
+	next, ok := other.(Path[P, C])
+	if !ok || p.origin != next.origin {
+		return nil, nil
+	}
+	if p.limit != next.limit || p.child.order != next.child.order || p.child.appendOnly != next.child.appendOnly ||
+		p.pathData != next.pathData && !reflect.DeepEqual(p.child.filters, next.child.filters) {
+		return nil, fmt.Errorf("conflicting loads for %s: set filters, order and limit on one path", p.name)
+	}
+	p = p.With(next.children...)
+	if next.unchanged != nil {
+		before, after := p.unchanged, next.unchanged
+		p = p.scoped()
+		p.unchanged = func() bool { return (before == nil || before()) && after() }
+	}
+	return p, p.loadError()
 }
 
 // Named records the relationship field once so reports can infer destination names.
@@ -110,7 +146,12 @@ func (p Path[P, C]) With(children ...Load[C]) Path[P, C] {
 		return Path[P, C]{&branch.state}
 	}
 	state := *p.pathState
-	state.children = appendLoads(p.children, children)
+	state.children, err = appendLoads(p.children, children)
+	if err != nil {
+		p = p.scoped()
+		p.child.err = err
+		return p
+	}
 	return Path[P, C]{&state}
 }
 

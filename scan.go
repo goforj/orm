@@ -37,22 +37,56 @@ func (g Report[T, R]) First(ctx context.Context) (R, error) {
 
 // All returns complete report rows or a single error, including any callback failure.
 func (g Report[T, R]) All(ctx context.Context) ([]R, error) {
-	q := g.source
-	if q.err != nil {
-		return nil, q.err
+	grouped, err := g.grouped()
+	if err != nil {
+		return nil, err
 	}
-	if q.model == nil {
-		return nil, errColumn
-	}
-	if len(g.measures) == 0 && g.keys == nil && len(g.having) == 0 && len(g.order) == 0 {
-		return ProjectWith[R](ctx, q, g.calculations...)
-	}
-	if len(g.measures) == 0 || len(g.calculations) != 0 || g.paged || q.lock || q.order != "" || len(q.loads) > 0 {
-		return nil, errors.New("grouped reports require measures on an unpaged, unordered query without loads, calculations or locks")
+	if !grouped {
+		return ProjectWith[R](ctx, g.source, g.calculations...)
 	}
 	return readGroups(ctx, g, g.plan, func(row *R, p groupPlan, dest []any) {
 		bindReport(reflect.ValueOf(row).Elem(), p.indexes, dest)
 	})
+}
+
+// grouped keeps report validation identical for inspection and execution.
+func (g Report[T, R]) grouped() (bool, error) {
+	q := g.source
+	if q.err != nil {
+		return false, q.err
+	}
+	if q.model == nil {
+		return false, errColumn
+	}
+	if len(g.measures) == 0 && g.keys == nil && len(g.having) == 0 && len(g.order) == 0 {
+		return false, nil
+	}
+	switch {
+	case len(g.measures) == 0:
+		return false, errors.New("grouped report needs a measure such as Count before ordering or filtering groups")
+	case len(g.calculations) > 0:
+		return false, errors.New("grouped report cannot include projected calculations")
+	case g.paged:
+		return false, errors.New("apply Limit and Offset to the grouped report instead of the source query")
+	}
+	q.limit, q.offset = -1, 0
+	return true, q.aggregateScope()
+}
+
+// Inspect returns the parameterized statement and argument count that All would use.
+func (g Report[T, R]) Inspect(ctx context.Context) (string, int, error) {
+	grouped, err := g.grouped()
+	if err != nil {
+		return "", 0, err
+	}
+	if grouped {
+		return g.inspectGroups(ctx, g.plan)
+	}
+	cols, _, err := g.source.reportLayout(reflect.TypeFor[R](), g.calculations)
+	if err != nil {
+		return "", 0, err
+	}
+	return g.source.inspectFields(ctx, cols, g.calculations)
 }
 
 // Field keeps the source field name unless a result field supplies an alias.

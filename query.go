@@ -76,7 +76,9 @@ func (q Query[T]) With(paths ...Load[T]) Query[T] {
 		q.err = err
 		return q
 	}
-	q.loads = appendLoads(q.loads, paths)
+	if q.err == nil {
+		q.loads, q.err = appendLoads(q.loads, paths)
+	}
 	return q
 }
 
@@ -368,6 +370,21 @@ const (
 	checkExists
 )
 
+// aggregateScope identifies the modifier to move after a count or grouping.
+func (q Query[T]) aggregateScope() error {
+	switch {
+	case q.order != "":
+		return errors.New("aggregate requires an unordered query. Apply Sort only to the page")
+	case q.offset != 0 || q.limit >= 0:
+		return errors.New("aggregate before applying Limit or Offset")
+	case len(q.loads) > 0:
+		return errors.New("aggregate before loading relationships with With")
+	case q.lock:
+		return errors.New("aggregate cannot lock rows")
+	}
+	return nil
+}
+
 // scalar rejects options that would silently change a count or a lock.
 func (q Query[T]) scalar(ctx context.Context, mode scalarMode, column string) (int64, error) {
 	if (mode == countNonNull || mode == countDistinct) && (q.model == nil || !mappedScalar(column, q.model.Columns)) {
@@ -377,8 +394,8 @@ func (q Query[T]) scalar(ctx context.Context, mode scalarMode, column string) (i
 	if q.err != nil {
 		return 0, q.err
 	}
-	if q.lock || q.offset != 0 || q.limit >= 0 || q.order != "" || len(q.loads) > 0 {
-		return 0, errors.New("aggregate requires a filtered query without a page")
+	if err := q.aggregateScope(); err != nil {
+		return 0, err
 	}
 	var n int64
 	err := q.db.run(ctx, q.model.Name, "aggregate", false, false, func(ctx context.Context, d DB, e *Event) error {

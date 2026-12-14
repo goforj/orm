@@ -129,8 +129,8 @@ func (g Report[T, R]) GroupBy(first column[T], more ...column[T]) Report[T, R] {
 
 // groupSource prevents row-level paging or locks from silently changing group semantics.
 func (q Query[T]) groupSource() Query[T] {
-	if q.err == nil && (q.model == nil || q.order != "" || q.limit >= 0 || q.offset != 0 || q.lock || len(q.loads) != 0) {
-		q.err = errors.New("expected a report, measures and an unordered source without loads, locks or paging")
+	if q.err == nil {
+		q.err = q.aggregateScope()
 	}
 	return q
 }

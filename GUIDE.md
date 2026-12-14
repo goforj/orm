@@ -23,7 +23,7 @@ go mod tidy
 "$bin/ormgen" sync -check -dir internal/uptime
 ```
 
-Run `ormgen -h` for the workflow or `ormgen sync -h` for sync options. For PostgreSQL or MySQL, pass `-driver postgres` or `-driver mysql` on each command with a matching DSN. Skip `make:model` if your models already have literal `TableName` methods.
+Run `ormgen -h` for the workflow or `ormgen sync -h` for sync options. For PostgreSQL or MySQL, pass `-driver postgres` or `-driver mysql` on each command with a matching DSN. Skip `make:model` if your models already have literal `TableName` methods. Sync recognizes value and pointer receivers. Return the table name as a string literal. A constant or helper call cannot identify the table. Sync stops before removing existing bindings if the method becomes dynamic.
 
 In the dashboard example, edit [monitor.go](dashboard/monitor.go) and [check.go](dashboard/check.go) to change fields, relationships or update types. Run `sync -diff` to preview changes against the live schema. In your models, `sync` maintains the fields between `//orm:begin relationships` and `//orm:end relationships`. Keep your own methods outside those markers. The generator replaces [queries_gen.go](dashboard/queries_gen.go) as a whole, once per package. If you remove the last model, the next sync removes the generated file. Preview that deletion with `sync -diff`.
 
@@ -173,7 +173,7 @@ Counts return zero when nothing matches. `Min`, `Max`, `Sum`, and `Avg` return n
 
 ### Filter and sort with Go fields
 
-To filter by Go field name and value type, add `//orm:columns` immediately above the model declaration and run `ormgen sync -native`. See [Monitor](dashboard/monitor.go) and its [generated selectors](dashboard/queries_gen.go). Ordinary updates with a change struct work without this directive.
+New models from `make:model` include `//orm:columns` unless a field already uses the name `Columns`. For handwritten models, place the directive above the struct and run `ormgen sync -native`. GORM compatibility bindings ignore the directive with a warning. See [Monitor](dashboard/monitor.go) and its [generated selectors](dashboard/queries_gen.go). Ordinary updates with a change struct work without this directive.
 
 To find a monitor by name, apply the same database functions to the column and the search value. The driver receives the search value as a bound argument.
 
@@ -196,6 +196,8 @@ public := monitors.Filter(m.Name.NotLike("internal-%"))
 rows, err := public.WhereAny(recent, unassigned).
 	Sort(m.ID.Desc()).Limit(32).All(ctx)
 ```
+
+For a nullable ID, `m.OwnerID.Value().Eq(7)` and `m.OwnerID.Value().In(7, 9)` take numbers directly. Use the original column for nullable reads and `Set(nil)`. Use `IsNull()` and `IsNotNull()` for SQL NULL checks.
 
 Typed filters and `Set` capture nullable numbers, booleans, strings, timestamps and byte slices when you build the condition or assignment. You can reuse a variable after calling `m.OwnerID.Eq(&owner)` or `m.OwnerID.Set(&owner)`. Keep custom values that hold pointers or implement their own database conversions stable until execution.
 

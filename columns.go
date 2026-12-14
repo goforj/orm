@@ -112,3 +112,33 @@ type NullableNumberColumn[T any, V number] struct{ NullableColumn[T, V] }
 func BindNullableNumberColumn[T any, V number](model *Model[T], position int) NullableNumberColumn[T, V] {
 	return NullableNumberColumn[T, V]{BindNullableColumn[T, V](model, position)}
 }
+
+// Value compares present values without requiring a pointer. Use IsNull to match missing values.
+// For reads that can return NULL, use From on the original nullable column.
+func (c NullableColumn[T, V]) Value() Column[T, V] {
+	return Column[T, V]{c.model, c.name}
+}
+
+// NullableTextColumn keeps SQL NULL intact through text transformations.
+type NullableTextColumn[T any, V ~string] struct{ NullableColumn[T, V] }
+
+// BindNullableTextColumn connects generated nullable text selectors to the model scanner.
+func BindNullableTextColumn[T any, V ~string](model *Model[T], position int) NullableTextColumn[T, V] {
+	return NullableTextColumn[T, V]{BindNullableColumn[T, V](model, position)}
+}
+
+// FloatColumn accepts fractional increments while retaining numeric projections.
+type FloatColumn[T any, V ~float32 | ~float64] struct{ NumberColumn[T, V] }
+
+// BindFloatColumn connects a generated floating-point selector to its scanner.
+func BindFloatColumn[T any, V ~float32 | ~float64](model *Model[T], position int) FloatColumn[T, V] {
+	return FloatColumn[T, V]{BindNumberColumn[T, V](model, position)}
+}
+
+// NullableFloatColumn leaves missing measurements null during arithmetic.
+type NullableFloatColumn[T any, V ~float32 | ~float64] struct{ NullableNumberColumn[T, V] }
+
+// BindNullableFloatColumn connects a nullable floating-point selector to its scanner.
+func BindNullableFloatColumn[T any, V ~float32 | ~float64](model *Model[T], position int) NullableFloatColumn[T, V] {
+	return NullableFloatColumn[T, V]{BindNullableNumberColumn[T, V](model, position)}
+}

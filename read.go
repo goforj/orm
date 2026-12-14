@@ -9,6 +9,7 @@ import (
 )
 
 // OrderBy keeps the generated path methods after applying an ascending order.
+// Use Sort with a column's Asc method for a typed key.
 func (b Bound[T, K, Q]) OrderBy(col string) Q { return b.next(b.Query.OrderBy(col)) }
 
 // Offset skips root rows before loading children.
@@ -24,6 +25,7 @@ func (b Bound[T, K, Q]) Offset(n int) Q {
 func (b Bound[T, K, Q]) ForUpdate() Q { return b.next(b.Query.ForUpdate()) }
 
 // OrderBy keeps a stable child order across parent groups.
+// Use Sort with a column's Asc method for a typed key.
 func (p Path[P, C]) OrderBy(col string) Path[P, C] {
 	p = p.scoped()
 	p.child = p.child.OrderBy(col)
@@ -58,8 +60,19 @@ func (q Query[T]) AllWithCount(ctx context.Context) ([]T, int64, error) {
 
 // Inspect returns parameterized SQL and argument count, without exposing bound values.
 func (q Query[T]) Inspect(ctx context.Context) (string, int, error) {
+	return q.inspectFields(ctx, nil, nil)
+}
+
+// inspectFields follows the execution path through routing, visibility and projection.
+func (q Query[T]) inspectFields(ctx context.Context, columns []string, calculations []Calculation[T]) (string, int, error) {
 	if q.err != nil {
 		return "", 0, q.err
+	}
+	if q.model == nil {
+		return "", 0, errColumn
+	}
+	if columns == nil && len(calculations) == 0 {
+		columns = q.model.Columns
 	}
 	d, err := q.db.pin(ctx, q.model.Name, q.lock)
 	if err != nil {
@@ -69,7 +82,7 @@ func (q Query[T]) Inspect(ctx context.Context) (string, int, error) {
 	if err != nil {
 		return "", 0, err
 	}
-	text, args, err := q.selectFields(ctx, d, "", false, q.model.Columns, nil)
+	text, args, err := q.selectFields(ctx, d, "", false, columns, calculations)
 	return text, len(args), err
 }
 
@@ -162,8 +175,11 @@ func aggregateValue[R, T any](ctx context.Context, q Query[T], function, column 
 	if q.err != nil {
 		return nil, q.err
 	}
-	if !mappedScalar(column, q.model.Columns) || q.limit >= 0 || q.offset != 0 || q.order != "" || q.lock || len(q.loads) > 0 {
-		return nil, errors.New("invalid aggregate source")
+	if !mappedScalar(column, q.model.Columns) {
+		return nil, errColumn
+	}
+	if err := q.aggregateScope(); err != nil {
+		return nil, err
 	}
 	function = strings.ToUpper(function)
 	switch function {

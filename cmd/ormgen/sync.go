@@ -218,6 +218,10 @@ func scaffoldModel(db *catalog, dir, table, name, mode string) error {
 	if !identifier.MatchString(filepath.Base(filepath.Clean(dir))) && dir != "." {
 		return fmt.Errorf("invalid package directory")
 	}
+	// Native selectors must not shadow an application column named Columns.
+	if _, conflict := fieldNames["Columns"]; !conflict && mode != "keyless" {
+		directive += "//orm:columns\n"
+	}
 	pkg := filepath.Base(filepath.Clean(dir))
 	if abs, err := filepath.Abs(dir); err == nil {
 		pkg = filepath.Base(abs)
@@ -279,7 +283,7 @@ type packageSource struct {
 
 // tableMethod recognizes GORM's ordinary literal TableName method without executing application code.
 func tableMethod(fn *ast.FuncDecl) (string, string) {
-	if fn.Name.Name != "TableName" || fn.Recv == nil || fn.Body == nil || len(fn.Body.List) != 1 || fn.Type.Params.NumFields() != 0 || fn.Type.Results.NumFields() != 1 {
+	if fn.Name.Name != "TableName" || fn.Recv == nil || fn.Type.Params.NumFields() != 0 || fn.Type.Results.NumFields() != 1 {
 		return "", ""
 	}
 	if result, ok := fn.Type.Results.List[0].Type.(*ast.Ident); !ok || result.Name != "string" {
@@ -293,19 +297,36 @@ func tableMethod(fn *ast.FuncDecl) (string, string) {
 	if !ok {
 		return "", ""
 	}
+	if fn.Body == nil || len(fn.Body.List) != 1 {
+		return name.Name, ""
+	}
 	ret, ok := fn.Body.List[0].(*ast.ReturnStmt)
 	if !ok || len(ret.Results) != 1 {
-		return "", ""
+		return name.Name, ""
 	}
 	value, ok := ret.Results[0].(*ast.BasicLit)
 	if !ok || value.Kind != token.STRING {
-		return "", ""
+		return name.Name, ""
 	}
 	table, err := strconv.Unquote(value.Value)
 	if err != nil || !identifier.MatchString(table) {
-		return "", ""
+		return name.Name, ""
 	}
 	return name.Name, table
+}
+
+// checkTableBinding prevents cleanup from pruning a model whose TableName stopped being literal.
+func checkTableBinding(dir, name string) error {
+	for _, file := range []string{"queries_gen.go", "store_gen.go"} {
+		data, err := os.ReadFile(filepath.Join(dir, file))
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if bytes.HasPrefix(data, []byte(syncHeader)) && (bytes.Contains(data, []byte("func ("+name+") Query(")) || bytes.Contains(data, []byte("type "+name+"Table struct"))) {
+			return fmt.Errorf("%s.TableName must return a string literal to keep its generated bindings", name)
+		}
+	}
+	return nil
 }
 
 const blockStart = "//orm:begin relationships"
@@ -407,6 +428,12 @@ func readPackage(dir string) (*packageSource, error) {
 	for _, d := range p.file.Decls {
 		if fn, ok := d.(*ast.FuncDecl); ok {
 			if n, t := tableMethod(fn); n != "" {
+				if t == "" {
+					if err := checkTableBinding(dir, n); err != nil {
+						return nil, err
+					}
+					continue
+				}
 				tables[n] = t
 			}
 		}
@@ -555,7 +582,11 @@ func planPackage(db *catalog, dir string, p *packageSource, known map[string]str
 	for i := range models {
 		models[i].Native = native
 		if !native && models[i].TypedColumns {
-			return nil, fmt.Errorf("%s: //orm:columns requires native queries", models[i].Name)
+			// A scaffold can also be synced into an existing GORM package.
+			models[i].TypedColumns = false
+			if options.warnings != nil {
+				fmt.Fprintf(options.warnings, "%s: skipping //orm:columns because selectors require native queries\n", models[i].Name)
+			}
 		}
 		if !native && !models[i].Keyless && len(models[i].KeyParts) == 0 {
 			switch models[i].keyBase(models[i].Key) {

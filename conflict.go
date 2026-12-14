@@ -29,6 +29,7 @@ func (c ConflictTarget[T]) InsertOrIgnore(ctx context.Context, rows []T) error {
 }
 
 // UpsertMany handles a single conflict column and one replacement field.
+// Use OnConflict and Replace for typed keys and fields.
 func (q Query[T]) UpsertMany(ctx context.Context, rows []T, target, update string) error {
 	return q.Upsert(ctx, rows, Conflict{Columns: []string{target}, Update: []string{update}})
 }

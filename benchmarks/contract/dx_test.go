@@ -19,7 +19,7 @@ import (
 func TestPackageFunctions(t *testing.T) {
 	classes := []string{
 		// Session construction and generated bindings.
-		"Open Bind AppendOnly Keyless BindColumn BindTextColumn BindNullableColumn BindNumberColumn BindNullableNumberColumn Chain Logging Replicas MySQLBatchConnector",
+		"Open Bind AppendOnly Keyless BindColumn BindTextColumn BindNullableColumn BindNumberColumn BindNullableNumberColumn BindNullableTextColumn BindFloatColumn BindNullableFloatColumn Chain Logging Replicas MySQLBatchConnector",
 		// Changes accepts a runtime slice of heterogeneous assignments.
 		"Changes",
 		// Released functions retained for existing callers and generated models.

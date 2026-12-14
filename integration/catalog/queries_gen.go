@@ -157,7 +157,7 @@ type ormProfileColumns struct {
 	ID          orm.NumberColumn[Profile, int64]
 	AccountID   orm.NullableNumberColumn[Profile, int64]
 	TenantID    orm.NumberColumn[Profile, int64]
-	Description orm.NullableColumn[Profile, string]
+	Description orm.NullableTextColumn[Profile, string]
 }
 
 // Columns returns typed selectors for Profile without opening a session.
@@ -166,7 +166,7 @@ func (Profile) Columns() ormProfileColumns {
 		ID:          orm.BindNumberColumn[Profile, int64](&ormMappingProfile, 0),
 		AccountID:   orm.BindNullableNumberColumn[Profile, int64](&ormMappingProfile, 1),
 		TenantID:    orm.BindNumberColumn[Profile, int64](&ormMappingProfile, 2),
-		Description: orm.BindNullableColumn[Profile, string](&ormMappingProfile, 3),
+		Description: orm.BindNullableTextColumn[Profile, string](&ormMappingProfile, 3),
 	}
 }
 

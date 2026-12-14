@@ -32,6 +32,7 @@ func (m *Model[T]) PrepareQuery[K comparable, Q ~struct{ Bound[T, K, Q] }](parts
 func (b Bound[T, K, Q]) next(q Query[T]) Q { b.Query = q; return b.wrap(b) }
 
 // Where retains typed paths on a filtered query.
+// Prefer Filter with typed columns for new predicates.
 func (b Bound[T, K, Q]) Where(s string, a ...any) Q { return b.next(b.Query.Where(s, a...)) }
 
 // With retains typed paths when several loads share a root.
@@ -41,6 +42,7 @@ func (b Bound[T, K, Q]) With(paths ...Load[T]) Q { return b.next(b.Query.With(pa
 func (b Bound[T, K, Q]) Limit(n int) Q { return b.next(b.Query.Limit(n)) }
 
 // OrderByDesc keeps typed paths after sorting.
+// Use Sort with a column's Desc method for a typed key.
 func (b Bound[T, K, Q]) OrderByDesc(col string) Q { return b.next(b.Query.OrderByDesc(col)) }
 
 // ByID filters on every part of the generated key.

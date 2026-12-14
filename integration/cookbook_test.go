@@ -93,16 +93,20 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	}
 
 	// readme:begin predicates
+	checkoutName := m.ID.Between(1, 2).And(m.Name.Like("Che%"))
 	matches, err := active.
-		WhereAny(
-			monitors.Filter(m.ID.Between(1, 2), m.Name.Like("Che%")),
-			monitors.Filter(m.OwnerID.IsNull()),
-		).
-		Filter(m.LastStatus.NotIn("idle", "paused")).
+		Filter(checkoutName.Or(m.OwnerID.IsNull()), m.LastStatus.NotIn("idle", "paused")).
 		All(ctx)
 	// readme:end predicates
 	if err != nil || len(matches) != 2 {
 		t.Fatalf("predicates failed, error %v", err)
+	}
+
+	// readme:begin ownerids
+	assigned, err := active.Filter(m.OwnerID.Value().In(9, 12)).All(ctx)
+	// readme:end ownerids
+	if err != nil || len(assigned) != 1 || assigned[0].ID != 1 {
+		t.Fatal(assigned, err)
 	}
 
 	// readme:begin expressions
@@ -129,6 +133,14 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	// readme:end inspect
 	if err != nil || statement == "" || arguments != 3 {
 		t.Fatalf("inspect failed, error %v", err)
+	}
+
+	// readme:begin inspectgroups
+	groups := failed.GroupBy(c.MonitorID).HavingAtLeast(2).OrderByCountDesc()
+	statement, arguments, err = groups.Inspect(ctx)
+	// readme:end inspectgroups
+	if err != nil || statement == "" || arguments != 2 {
+		t.Fatal(statement, arguments, err)
 	}
 
 	// readme:begin page

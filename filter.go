@@ -114,11 +114,13 @@ func (q Query[T]) ownedSet(column string, args []any, exclude bool) Query[T] {
 }
 
 // WhereIn accepts typed slices without forcing callers to box each element.
+// Use Filter with a column's In method for typed values.
 func (b Bound[T, K, Q]) WhereIn(column string, values any) Q {
 	return b.next(b.Query.set(column, values, false))
 }
 
 // WhereNotIn treats an empty exclusion as no additional condition.
+// Use Filter with a column's NotIn method for typed values.
 func (b Bound[T, K, Q]) WhereNotIn(column string, values any) Q {
 	return b.next(b.Query.set(column, values, true))
 }

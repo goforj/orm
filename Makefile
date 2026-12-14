@@ -56,7 +56,7 @@ parity:
 .PHONY: test-mariadb
 test-mariadb:
 	./scripts/test-mysql --mariadb ./cmd/ormgen -run 'TestNativeKeys|TestMySQLSchema'
-	./scripts/test-mysql --mariadb ./integration -count=1 -run 'TestCookbook|TestScan|TestPivotReport|TestGroupedReport|TestLeftJoin|TestUpsertReturning|TestMappedExpressions|TestComputedFields|TestExpressionReads|TestInferred|TestColumnAggregates|TestReadBinding|TestEmptyMembership|TestReusableNullableValues|TestNativeCursors|TestBinaryCursors'
+	./scripts/test-mysql --mariadb ./integration -count=1 -run 'TestCookbook|TestScan|TestPivotReport|TestGroupedReport|TestLeftJoin|TestUpsertReturning|TestMappedExpressions|TestComputedFields|TestExpressionReads|TestInferred|TestColumnAggregates|TestReadBinding|TestEmptyMembership|TestReusableNullableValues|TestNativeCursors|TestBinaryCursors|TestRepeatedLoads|TestColumnErgonomics'
 
 bench-regression:
 	@test -n "$$BASE" || { echo 'Usage: make bench-regression BASE=<git-revision>'; exit 1; }

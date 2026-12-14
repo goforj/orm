@@ -1,6 +1,7 @@
 package orm
 
 import (
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -12,7 +13,7 @@ type Condition[T any] struct {
 	model           *Model[T]
 	left, op, right string
 	args            []any
-	membership      membershipSource
+	source          conditionSource
 }
 
 // Eq compares this expression with a bound value of the field's Go type.
@@ -183,8 +184,8 @@ func (q Query[T]) Filter(conditions ...Condition[T]) Query[T] {
 			q.err = errColumn
 			return q
 		}
-		if c.membership != nil {
-			test, err := c.membership.compileMembership(q.db, q.model.Columns, c.left, c.right)
+		if c.source != nil {
+			test, err := c.source.compileCondition(q.db, q.model.Columns, c.left, c.right)
 			if err != nil {
 				q.err = err
 				return q
@@ -210,9 +211,8 @@ func (b Bound[T, K, Q]) Filter(c ...Condition[T]) Q { return b.next(b.Query.Filt
 func (p Path[P, C]) Filter(c ...Condition[C]) Path[P, C] {
 	p = p.scoped()
 	for _, condition := range c {
-		if condition.membership != nil && p.child.db.cfg == nil {
-			p.child.db = condition.membership.membershipSession()
-			break
+		if condition.source != nil && p.child.db.cfg == nil {
+			p.child.db = condition.source.conditionSession()
 		}
 	}
 	p.child = p.child.Filter(c...)
@@ -289,4 +289,84 @@ func reportFieldName(report, field any) string {
 		}
 	}
 	return ""
+}
+
+// Like compares present strings against the database's pattern syntax.
+func (c NullableTextColumn[T, V]) Like(pattern V) Condition[T] { return c.compare("LIKE ?", pattern) }
+
+// NotLike excludes matching strings and leaves NULL unmatched.
+func (c NullableTextColumn[T, V]) NotLike(pattern V) Condition[T] {
+	return c.compare("NOT LIKE ?", pattern)
+}
+
+// Trim removes surrounding spaces without replacing NULL.
+func (c NullableTextColumn[T, V]) Trim() NullableTextColumn[T, V] {
+	c.name = "TRIM(" + c.name + ")"
+	return c
+}
+
+// Lower uses database case mapping and preserves NULL.
+func (c NullableTextColumn[T, V]) Lower() NullableTextColumn[T, V] {
+	c.name = "LOWER(" + c.name + ")"
+	return c
+}
+
+// Upper uses database case mapping and preserves NULL.
+func (c NullableTextColumn[T, V]) Upper() NullableTextColumn[T, V] {
+	c.name = "UPPER(" + c.name + ")"
+	return c
+}
+
+// Matches applies the same transformations to the bound text and the nullable expression.
+func (c NullableTextColumn[T, V]) Matches(value V) Condition[T] {
+	return TextColumn[T, V]{c.Value()}.Matches(value)
+}
+
+// Or groups two alternatives so later filters apply to both branches.
+func (c Condition[T]) Or(other Condition[T]) Condition[T] {
+	return Condition[T]{model: c.model, source: conditionPair[T]{left: c, right: other}}
+}
+
+// And keeps a conjunction together when it forms one side of an Or.
+func (c Condition[T]) And(other Condition[T]) Condition[T] {
+	return Condition[T]{model: c.model, source: conditionPair[T]{left: c, right: other, and: true}}
+}
+
+// conditionPair preserves the caller's grouping until the owning query supplies its session.
+type conditionPair[T any] struct {
+	left, right Condition[T]
+	and         bool
+}
+
+// conditionSession lets a child path inherit the first subquery session. Compilation checks both.
+func (p conditionPair[T]) conditionSession() DB {
+	if p.left.source != nil {
+		if db := p.left.source.conditionSession(); db.cfg != nil {
+			return db
+		}
+	}
+	if p.right.source != nil {
+		return p.right.source.conditionSession()
+	}
+	return DB{}
+}
+
+// compileCondition uses the same predicate groups and empty-set checks as WhereAny.
+func (p conditionPair[T]) compileCondition(db DB, _ []string, _, _ string) (predicate, error) {
+	q := p.left.model.Query(db)
+	if p.and {
+		both := q.Filter(p.left, p.right)
+		if both.err != nil {
+			return predicate{}, both.err
+		}
+		if len(both.filters) == 0 {
+			return predicate{}, errors.New("empty conjunction cannot restrict a query")
+		}
+		return groupPredicate([][]predicate{both.filters}, false), nil
+	}
+	or := q.branches(false, []querySource[T]{q.Filter(p.left), q.Filter(p.right)})
+	if or.err != nil {
+		return predicate{}, or.err
+	}
+	return or.filters[0], nil
 }

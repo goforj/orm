@@ -11,17 +11,19 @@ import (
 // ErrConflict means the expected revision was no longer visible.
 var ErrConflict = errors.New("orm: revision conflict")
 
-type increment int64
+type increment struct{ delta any }
 
 // Add applies a signed delta without a read-modify-write race.
+// Use Update with a numeric column's Add method for a typed increment.
 func (q Query[T]) Add(ctx context.Context, column string, delta int64) (int64, error) {
 	if !q.model.numeric(column) {
 		return 0, errors.New("expected numeric column")
 	}
-	return q.modify(ctx, "update", []string{column}, []any{increment(delta)})
+	return q.modify(ctx, "update", []string{column}, []any{increment{delta}})
 }
 
 // CompareAndSwap increments the revision only when the key, filters and revision all match.
+// Use AtVersion and UpdateOne for a typed revision check.
 func (b Bound[T, K, Q]) CompareAndSwap(ctx context.Context, key K, column string, revision int64, change Change[T]) error {
 	if !b.model.numeric(column) {
 		return errors.New("expected numeric revision")
@@ -31,7 +33,7 @@ func (b Bound[T, K, Q]) CompareAndSwap(ctx context.Context, key K, column string
 		return err
 	}
 	q := b.byKey(key).Where(column+" = ?", revision)
-	_, err = q.modifyChecked(ctx, "update", append(slices.Clip(cols), column), append(slices.Clip(values), increment(1)), requireRevision)
+	_, err = q.modifyChecked(ctx, "update", append(slices.Clip(cols), column), append(slices.Clip(values), increment{int64(1)}), requireRevision)
 	return err
 }
 
@@ -102,14 +104,17 @@ func (m *Model[T]) numeric(column string) bool {
 }
 
 // UpdateColumn applies a single bound value to a mapped field.
+// Prefer Update with a column's Set method.
 func (q Query[T]) UpdateColumn(ctx context.Context, column string, value any) (int64, error) {
 	return q.modify(ctx, "update", []string{column}, []any{value})
 }
 
 // DeleteWhere applies the model's deletion policy to a caller-filtered set.
+// Delete applies the same scope.
 func (q Query[T]) DeleteWhere(ctx context.Context) (int64, error) { return q.Delete(ctx) }
 
 // UpdateByID keeps caller predicates and sorts dynamic assignments for statement reuse.
+// Use WhereID and Select for a fixed set of typed fields.
 func (b Bound[T, K, Q]) UpdateByID(ctx context.Context, id K, values map[string]any) error {
 	if len(values) == 0 {
 		return errors.New("missing assignments")

@@ -238,7 +238,7 @@ func TestColumnOptIn(t *testing.T) {
 	}
 }
 
-// TestColumnBackend rejects an explicit request for selectors on compatibility bindings.
+// TestColumnBackend keeps native selector directives inert on compatibility bindings.
 func TestColumnBackend(t *testing.T) {
 	dir := t.TempDir()
 	db, err := gorm.Open(sqlite.Open(":memory:"))
@@ -257,7 +257,64 @@ func TestColumnBackend(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "item.go"), src, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := runSync(testCatalogDB(db), dir, false, syncOutput{store: true}); err == nil || !strings.Contains(err.Error(), "//orm:columns requires native") {
+	var warnings bytes.Buffer
+	if err := runSync(testCatalogDB(db), dir, false, syncOutput{store: true, warnings: &warnings}); err != nil || !strings.Contains(warnings.String(), "selectors require native") {
+		t.Fatal(err, warnings.String())
+	}
+}
+
+// TestScaffoldDiscovery protects existing bindings when a table method becomes dynamic.
+func TestScaffoldDiscovery(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "devices")
+	db, err := gorm.Open(sqlite.Open(":memory:"))
+	if err != nil {
 		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	cat := testCatalogDB(db)
+	for _, ddl := range []string{"CREATE TABLE devices(id INTEGER PRIMARY KEY,name TEXT,temperature REAL,delta REAL NOT NULL)", "CREATE TABLE reports(id INTEGER PRIMARY KEY,columns TEXT)"} {
+		if err := db.Exec(ddl).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, table := range []string{"devices", "reports"} {
+		if err := scaffold(cat, dir, table, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sync := func() error { return runSync(cat, dir, false, syncOutput{}) }
+	if err := sync(); err != nil {
+		t.Fatal(err)
+	}
+	generated := filepath.Join(dir, "queries_gen.go")
+	original, err := os.ReadFile(generated)
+	if err != nil || !bytes.Contains(original, []byte("func (Device) Columns()")) || bytes.Contains(original, []byte("func (Report) Columns()")) {
+		t.Fatal(err, string(original))
+	}
+	path := filepath.Join(dir, "device.go")
+	for _, body := range []string{"return table", "name := table; return name"} {
+		src := "package devices\nconst table = \"devices\"\ntype Device struct{ID int64}\nfunc (*Device) TableName() string {" + body + "}\n"
+		if err := os.WriteFile(path, []byte(src), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := sync(); err == nil || !strings.Contains(err.Error(), "Device.TableName must return a string literal") {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(generated); err != nil || !bytes.Equal(got, original) {
+			t.Fatal("lost existing bindings", err)
+		}
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := sync(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(generated); err != nil || bytes.Contains(got, []byte("DeviceQuery")) {
+		t.Fatal("stale device", err)
 	}
 }

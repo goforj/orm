@@ -114,17 +114,17 @@ func (v ColumnQuery[T, V, A]) aggregate[R any](ctx context.Context, function str
 	return aggregateValue[R](ctx, v.source, function, v.name)
 }
 
-// membershipSource retains the filtered query without allocating a closure for each condition.
-type membershipSource interface {
-	membershipSession() DB
-	compileMembership(DB, []string, string, string) (predicate, error)
+// conditionSource retains the filtered query without allocating a closure for each condition.
+type conditionSource interface {
+	conditionSession() DB
+	compileCondition(DB, []string, string, string) (predicate, error)
 }
 
-// membershipSession lets a relationship remember the session required by its first subquery.
-func (v Query[T]) membershipSession() DB { return v.db }
+// conditionSession lets a relationship remember the session required by its first subquery.
+func (v Query[T]) conditionSession() DB { return v.db }
 
-// compileMembership refuses to combine queries from different sessions.
-func (v Query[T]) compileMembership(db DB, columns []string, local, foreign string) (predicate, error) {
+// compileCondition refuses to combine queries from different sessions.
+func (v Query[T]) compileCondition(db DB, columns []string, local, foreign string) (predicate, error) {
 	if v.model == nil {
 		return predicate{}, errColumn
 	}
@@ -144,7 +144,7 @@ func (c Column[T, V]) InQuery[R any, C comparableColumn[R, V]](source querySourc
 	if model == nil || model != q.model || name == "" {
 		return Condition[T]{}
 	}
-	return Condition[T]{model: c.model, left: c.name, right: name, membership: q}
+	return Condition[T]{model: c.model, left: c.name, right: name, source: q}
 }
 
 // InQuery compares the underlying values, leaving SQL NULL unmatched.

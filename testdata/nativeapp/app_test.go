@@ -48,7 +48,16 @@ func TestDomains(t *testing.T) {
 	if err := e.Query(db).Insert(ctx, &e); err != nil {
 		t.Fatal(err)
 	}
-	pairs, err := orm.Join(ctx, a.Query(db), "id", e.Query(db), "account_id")
+	events := e.Query(db)
+	fields := e.Columns()
+	if n, err := events.Filter(fields.ID.Eq(e.ID)).Update(ctx, fields.Delta.Add(0.25).And(fields.Temperature.Add(1.5))); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	fresh, err := events.Filter(fields.Description.IsNull().Or(fields.Description.Trim().Like("a%"))).First(ctx)
+	if err != nil || fresh.Temperature != nil || fresh.Delta != 0.25 {
+		t.Fatal(fresh, err)
+	}
+	pairs, err := a.Query(db).Join(ctx, catalog.Account{}.Columns().ID, events, fields.AccountID)
 	if err != nil || len(pairs) != 1 || !pairs[0].Right.Custom() || pairs[0].Left.ID != a.ID || pairs[0].Left.Name != "renamed" {
 		t.Fatal(pairs, err)
 	}
@@ -109,6 +118,9 @@ func TestMonitorHistory(t *testing.T) {
 	}
 	c := dashboard.Check{}.Columns()
 	m := dashboard.Monitor{}.Columns()
+	if err := q.OnConflict(m.Name).Replace(m.Enabled).Upsert(ctx, []dashboard.Monitor{{Name: "api", Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
 	down := dashboard.Monitor{}.WithChecks().Filter(c.Status.Eq("down"))
 	type summary struct {
 		ChecksCount int64

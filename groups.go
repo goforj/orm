@@ -54,13 +54,34 @@ func (g Groups[T]) Offset(n int) Groups[T] {
 
 // Count returns one row per distinct key, ordered by the grouping columns unless ranked by count.
 func (g Groups[T]) Count(ctx context.Context) ([]Group[T], error) {
+	if err := g.validate(); err != nil {
+		return nil, err
+	}
+	q := g.report.source
+	fields := make([]any, len(q.model.Columns))
+	return readGroups(ctx, g.ordered(), g.plan, func(row *Group[T], p groupPlan, dest []any) {
+		q.model.Bind(&row.Key, fields)
+		dest[0] = &row.Count
+		for i, pos := range p.indexes {
+			dest[i+1] = fields[pos]
+		}
+	})
+}
+
+// validate ensures a grouped count can populate its model key before routing the query.
+func (g Groups[T]) validate() error {
 	q := g.report.source
 	if q.err != nil {
-		return nil, q.err
+		return q.err
 	}
 	if q.model == nil || q.model.Bind == nil {
-		return nil, errColumn
+		return errColumn
 	}
+	return nil
+}
+
+// ordered uses the same tie breakers for Count and Inspect.
+func (g Groups[T]) ordered() Report[T, T] {
 	g.report.order = make([]reportOrder, 0, len(g.keys)+1)
 	if g.descending {
 		g.report.order = append(g.report.order, reportOrder{field: 0, desc: true})
@@ -68,14 +89,36 @@ func (g Groups[T]) Count(ctx context.Context) ([]Group[T], error) {
 	for i := range g.keys {
 		g.report.order = append(g.report.order, reportOrder{field: i + 1})
 	}
-	fields := make([]any, len(q.model.Columns))
-	return readGroups(ctx, g.report, g.plan, func(row *Group[T], p groupPlan, dest []any) {
-		q.model.Bind(&row.Key, fields)
-		dest[0] = &row.Count
-		for i, pos := range p.indexes {
-			dest[i+1] = fields[pos]
-		}
-	})
+	return g.report
+}
+
+// Inspect returns the parameterized group count and argument count without fetching rows.
+func (g Groups[T]) Inspect(ctx context.Context) (string, int, error) {
+	if err := g.validate(); err != nil {
+		return "", 0, err
+	}
+	return g.ordered().inspectGroups(ctx, g.plan)
+}
+
+// inspectGroups shares the grouping plan, policy and SQL compiler with readGroups.
+func (g Report[T, R]) inspectGroups(ctx context.Context, plan func(DB) (groupPlan, error)) (string, int, error) {
+	q := g.source
+	if q.err != nil {
+		return "", 0, q.err
+	}
+	if q.model == nil {
+		return "", 0, errColumn
+	}
+	d, err := q.db.pin(ctx, q.model.Name, false)
+	if err != nil {
+		return "", 0, err
+	}
+	p, err := plan(d)
+	if err != nil {
+		return "", 0, err
+	}
+	text, args, err := g.statement(ctx, d, p)
+	return text, len(args), err
 }
 
 // readGroups shares cursor and callback handling across model counts and custom reports.

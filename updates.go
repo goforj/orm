@@ -2,6 +2,7 @@ package orm
 
 import (
 	"context"
+	"fmt"
 	"slices"
 )
 
@@ -19,12 +20,12 @@ func (c Column[T, V]) Set(value V) Assignment[T] {
 
 // Add changes a numeric column in the same statement as the other assignments.
 func (c NumberColumn[T, V]) Add(amount int64) Assignment[T] {
-	return Assignment[T]{c.model, c.name, increment(amount)}
+	return Assignment[T]{c.model, c.name, increment{amount}}
 }
 
 // Add increments a present numeric value and preserves SQL NULL.
 func (c NullableNumberColumn[T, V]) Add(amount int64) Assignment[T] {
-	return Assignment[T]{c.model, c.name, increment(amount)}
+	return Assignment[T]{c.model, c.name, increment{amount}}
 }
 
 // Assignments keeps the mapping attached until the query checks the target.
@@ -85,9 +86,30 @@ func (s Selection[T]) Update(ctx context.Context, row T) (int64, error) {
 	for i, name := range s.columns {
 		pos := slices.Index(fields, name)
 		if pos < 0 {
-			return 0, errColumn
+			return 0, q.model.updateColumnError(name)
 		}
 		args[i] = values[pos]
 	}
 	return q.modify(ctx, "update", s.columns, args)
+}
+
+// Add keeps the increment in the SQL statement, including fractional deltas.
+func (c FloatColumn[T, V]) Add[N number](amount N) Assignment[T] {
+	return Assignment[T]{c.model, c.name, increment{float64(amount)}}
+}
+
+// Add leaves SQL NULL unchanged and accepts fractional deltas.
+func (c NullableFloatColumn[T, V]) Add[N number](amount N) Assignment[T] {
+	return Assignment[T]{c.model, c.name, increment{float64(amount)}}
+}
+
+// updateColumnError names only known fields, never user-provided values or expressions.
+func (m *Model[T]) updateColumnError(name string) error {
+	if slices.Contains(m.keys(), name) {
+		return fmt.Errorf("cannot update primary key %s", name)
+	}
+	if slices.Contains(m.Columns, name) {
+		return fmt.Errorf("cannot update protected or generated column %s", name)
+	}
+	return fmt.Errorf("update requires a plain mapped column from %s", m.Name)
 }
