@@ -92,7 +92,7 @@ go -C benchmarks test -run '^TestQueryShapes$' -bench '^Benchmark(ProjectionScan
 
 `BenchmarkProjectionScan` selects the ID and name of 32 monitors with `ProjectWith` and `Report[card]().All(ctx)`.
 
-`BenchmarkFailureReport` counts filtered checks for 32 monitors. Compare `report` (the receiver API) with `native` (the released `ProjectWith` function) and `goforj` (the GORM adapter). All three use the same root filter, order, limit and relationship predicate.
+`BenchmarkFailureReport` counts filtered checks for 32 monitors. Compare `inferred` (the single unmapped field), `report` (an explicit field address), `native` (the released `ProjectWith` function) and `goforj` (the GORM adapter). All four use the same root filter, order, limit and relationship predicate.
 
 The [report benchmark](report_test.go) compares the native model query (`model`) and the custom projection (`native`) on the same indexed fixture. The model query stores a model-sized key per result. The projection stores only the two selected values.
 

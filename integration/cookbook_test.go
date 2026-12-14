@@ -343,12 +343,12 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 
 	// readme:begin countpath
 	type Overview struct {
-		Name        string
-		ChecksCount int64
+		Name     string
+		Failures int64
 	}
 	overview, err := active.Sort(m.ID.Asc()).Report[Overview]().WithCount(down).All(ctx)
 	// readme:end countpath
-	if err != nil || len(overview) != 2 || overview[0].ChecksCount != 2 || overview[1].ChecksCount != 0 {
+	if err != nil || len(overview) != 2 || overview[0].Failures != 2 || overview[1].Failures != 0 {
 		t.Fatal(overview, err)
 	}
 

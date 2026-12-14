@@ -129,6 +129,7 @@ func (g Report[T, R]) calculate(c Calculation[T]) Report[T, R] {
 }
 
 // WithCount counts matching children, including zero when no children are visible.
+// Without an explicit alias it uses the path name plus Count, or the only unmapped field if it is int64.
 func (g Report[T, R]) WithCount[C any](path Path[T, C], field ...*int64) Report[T, R] {
 	return g.related(path, "COUNT", "Count", nil, field)
 }
@@ -158,6 +159,34 @@ func (g Report[T, R]) WithMax[C, V any](path Path[T, C], c comparableColumn[C, V
 	return g.related(path, "MAX", "Max", c, field)
 }
 
+// singleResultField allows a custom alias only when the model leaves one exact destination.
+// Never use field order, driver conversions or the contents of a filter to choose a field.
+func singleResultField[R, V any](columns []string) string {
+	typ := reflect.TypeFor[R]()
+	if typ.Kind() != reflect.Struct {
+		return ""
+	}
+	var name string
+	for i := range typ.NumField() {
+		f := typ.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		col, err := mappedReportColumn(f.Name, columns)
+		if err != nil {
+			return ""
+		}
+		if col != "" {
+			continue
+		}
+		if name != "" || f.Type != reflect.TypeFor[V]() {
+			return ""
+		}
+		name = f.Name
+	}
+	return name
+}
+
 // related validates inferred field types before database/sql can silently convert a result.
 func (g Report[T, R]) related[C, V any](p Path[T, C], fn, suffix string, c column[C], fields []*V) Report[T, R] {
 	if g.source.err != nil {
@@ -180,8 +209,11 @@ func (g Report[T, R]) related[C, V any](p Path[T, C], fn, suffix string, c colum
 	case 0:
 		if p.name != "" {
 			name = inferredField[R](p.name+suffix, column)
+			if name == "" && g.source.model != nil {
+				name = singleResultField[R, V](g.source.model.Columns)
+			}
 			if name == "" {
-				g.source.err = fmt.Errorf("expected one %s%s field on %s for %s", p.name, suffix, reflect.TypeFor[R](), fn)
+				g.source.err = fmt.Errorf("expected %s%s or one unmapped %s field on %s for %s", p.name, suffix, reflect.TypeFor[V](), reflect.TypeFor[R](), fn)
 				return g
 			}
 		}

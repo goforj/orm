@@ -19,7 +19,7 @@ func BenchmarkFailureReport(b *testing.B) {
 		Failures int64
 	}
 	for _, d := range databaseDialects() {
-		for _, backend := range []string{"goforj", "native", "report"} {
+		for _, backend := range []string{"goforj", "native", "report", "inferred"} {
 			b.Run(d.Name()+"/"+backend, func(b *testing.B) {
 				tx := writeFixture(b, d)
 				if err := tx.Exec("UPDATE checks SET status='down' WHERE monitor_id>1").Error; err != nil {
@@ -32,6 +32,9 @@ func BenchmarkFailureReport(b *testing.B) {
 						m := dashboard.Monitor{}
 						page := m.Query(db).Where("enabled = ?", true).OrderBy("id").Limit(32)
 						failed := m.WithChecks().Where("status = ?", "down")
+						if backend == "inferred" {
+							return page.Report[summary]().WithCount(failed).All(ctx)
+						}
 						if backend == "report" {
 							var r summary
 							return page.Report(&r).WithCount(failed, &r.Failures).All(ctx)

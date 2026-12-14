@@ -503,17 +503,17 @@ distinct, err := m.OwnerID.From(active).CountDistinct(ctx)
 
 Use `Sum` or `Avg` on a numeric column. For example, `c.ID.From(failed).Avg(ctx)` returns a `*float64`. For several aggregates in one statement, use a [grouped report](#defaults-and-concurrent-edits).
 
-Count failed checks without loading any checks. The `down` filter changes which checks count. The relationship name supplies the field name, so `Checks` maps to `ChecksCount`. Search stays in the result with a count of zero.
+Count failed checks without loading any checks. The database selects `Name` and counts matching checks in one statement. `Failures` is the only field outside the monitor model and has the exact count type, `int64`. Search stays in the result with a count of zero.
 
 ```go
 type Overview struct {
-	Name        string
-	ChecksCount int64
+	Name     string
+	Failures int64
 }
 overview, err := active.Sort(m.ID.Asc()).Report[Overview]().WithCount(down).All(ctx)
 ```
 
-Both `down` and `up` would fill `ChecksCount`. To count both in one query, bind each path to a different field. The addresses identify the fields. `All` returns a `[]Health` and leaves `h` untouched.
+The ORM looks for `ChecksCount` first. If the report has two custom fields like `Failures` and `Successes`, bind each count to its destination. The addresses identify the fields. `All` returns a `[]Health` and leaves `h` untouched.
 
 ```go
 type Health struct {

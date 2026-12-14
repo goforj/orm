@@ -16,6 +16,8 @@ Predicates,native,Exclude text patterns before loading a graph,public,TypedGraph
 Predicates,native,Compare columns and normalize text,expressions,MappedExpressions,,,
 Predicates,native,Bind values separately from mapped expressions,,ScalarExpressions,,,
 Predicates,native,Keep empty exclusion lists from authorizing writes,,EmptyExclusion,,,
+Predicates,native,Reject bulk writes through negated empty membership queries,,EmptyMembershipGuard,,,
+Predicates,native,Check child visibility even on statically empty membership queries,,EmptyMembershipPolicy,,,
 Predicates,native,Filter by pairs of keys,,KeyPairs,,,NativeKeyLists
 Predicates,native,Reject a foreign model or session in a subquery,,TypedMembership,,,
 Retrieval,native,Read a record by key,key,ColumnReads,Take,ColumnReads,Dispatch
@@ -60,7 +62,8 @@ Aggregation,native,Use a typed expression in scalar grouped and related aggregat
 Aggregation,native,Reject missing and ambiguous inferred measures,,InferredErrors,,,
 Aggregation,native,Filter and sort grouped measures by typed report fields,,GroupedReport,,QueryShapes,GroupedReport
 Aggregation,native,Compute a sum and a fractional average,averages,GroupedReport,,,
-Aggregation,native,Infer the count field from a filtered path,countpath,ScanReport,,,
+Aggregation,native,Infer the count field from a filtered path,,ScanReport,,,
+Aggregation,native,Return one named relationship aggregate without a sample,countpath,InferredAlias,,,FailureReport
 Aggregation,native,Count two subsets of one path under separate aliases,parent,CookbookReads,,,FailureReport
 Aggregation,native,Test related existence without loading children,presence,ScanReport,,,
 Aggregation,native,Select a nullable maximum from a filtered path,relatedagg,ScanReport,,,

@@ -15,7 +15,7 @@ Put each operation where a caller would look for it in autocomplete.
 | Transform a field | `active.Report[Label]().Field(m.Name.Trim()).All(ctx)` | The expression keeps the mapped field name. |
 | Join complete models | `active.Join(ctx, m.ID, failed, c.MonitorID)` | The two queries supply the result types. |
 | Count matching children | `active.Report[Overview]().WithCount(down).All(ctx)` | The path identifies both the relationship and the default result field. |
-| Name a count | `active.Report(&h).WithCount(down, &h.Failures).All(ctx)` | The field address names a specific result on this report. |
+| Name a count | `active.Report[Health]().WithCount(down).All(ctx)` | After checking the conventional name, accept a single unmapped field of the exact result type. |
 | Count distinct owners | `m.OwnerID.From(active).CountDistinct(ctx)` | Counting in SQL avoids a report struct and skips NULL. |
 | Read a column | `c.Status.From(checks).Distinct(ctx)` | The field supplies its result type and mapped name. |
 | Match related rows | `active.WhereHas(down).With(down).All(ctx)` | The same path can qualify parents and filter children. |

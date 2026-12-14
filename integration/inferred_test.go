@@ -336,3 +336,54 @@ func TestInferredExpressionBindings(t *testing.T) {
 		t.Fatal("accepted an overlong child expression")
 	}
 }
+
+// TestInferredAlias keeps model fields out of the choice even when they have the count's type.
+func TestInferredAlias(t *testing.T) {
+	for _, dialect := range []orm.Dialect{orm.SQLite, orm.Postgres, orm.MySQL} {
+		t.Run(string(dialect), func(t *testing.T) {
+			pool := poolFor(t, dialect)
+			ctx := t.Context()
+			for _, stmt := range []string{
+				"INSERT INTO monitors VALUES (10,'API',true,'down',NULL),(20,'Web',true,'up',NULL)",
+				"INSERT INTO checks VALUES(1,10,'up'),(2,10,'down'),(3,10,'down')",
+			} {
+				if _, err := pool.ExecContext(ctx, stmt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m, c := dashboard.Monitor{}.Columns(), dashboard.Check{}.Columns()
+			page := dashboard.Monitor{}.Query(orm.Open(pool, orm.Config{Dialect: dialect})).Sort(m.ID.Asc()).Limit(32)
+			down := dashboard.Monitor{}.WithChecks().Filter(c.Status.Eq("down"))
+			type Health struct {
+				Failures int64
+				Name     string
+				ID       int64
+			}
+			rows, err := page.Report[Health]().WithCount(down).All(ctx)
+			if err != nil || !reflect.DeepEqual(rows, []Health{{2, "API", 10}, {0, "Web", 20}}) {
+				t.Fatal(rows, err)
+			}
+			type latest struct{ LastFailure *int64 }
+			row, err := page.Report[latest]().WithMax(down, c.ID).First(ctx)
+			if err != nil || row.LastFailure == nil || *row.LastFailure != 3 {
+				t.Fatal(row, err)
+			}
+			type split struct{ Failures, Successes int64 }
+			if _, err := page.Report[split]().WithCount(down).WithCount(dashboard.Monitor{}.WithChecks()).All(ctx); err == nil {
+				t.Fatal("assigned counts by position")
+			}
+			type mapped struct{ ID int64 }
+			if _, err := page.Report[mapped]().WithCount(down).All(ctx); err == nil {
+				t.Fatal("replaced a model field")
+			}
+			type wrong struct{ Failures string }
+			if _, err := page.Report[wrong]().WithCount(down).All(ctx); err == nil {
+				t.Fatal("accepted a different result type")
+			}
+			type scanner struct{ Failures sql.NullString }
+			if _, err := page.Report[scanner]().WithCount(down).All(ctx); err == nil {
+				t.Fatal("inferred an arbitrary scanner")
+			}
+		})
+	}
+}

@@ -247,16 +247,17 @@ rows, err := page.Report[Summary]().WithCount(failed).All(ctx)
 
 Use `WhereHas(failed)` to exclude monitors with no failures. Use `With(failed)` to load the matching children. Combine them when you need both behaviors. Use `WithChecks()` after `WhereHas(failed)` when the result must include successful checks too.
 
-The field name comes from the generated relationship. Regenerate older bindings with `ormgen sync -native` to use inferred names. To keep a result field called `Failures`, bind it directly. This works with older bindings too.
+The ORM looks for `ChecksCount` first. You can choose a custom name when exactly one exported field has no matching model column and its type matches the aggregate. Here `Failures` is the only such field.
 
 ```go
 type Health struct {
 	Name     string
 	Failures int64
 }
-var h Health
-health, err := page.Report(&h).WithCount(failed, &h.Failures).All(ctx)
+health, err := page.Report[Health]().WithCount(failed).All(ctx)
 ```
+
+For two custom counts like `Failures` and `Successes`, [bind each field explicitly](README.md#aggregate-and-rank). The ORM never assigns counts by field order. Regenerate older bindings with `ormgen sync -native` to use inferred names.
 
 For a plain projection, call `page.Report[Card]().All(ctx)` or `page.Report[Card]().First(ctx)`. The released `ProjectWith` function remains available.
 
@@ -450,6 +451,8 @@ check, err := monitors.InsertRelated(ctx, monitorID,
 Use `UpdateOne` for a typed change to one key. It keeps earlier filters and returns `sql.ErrNoRows` for missing, filtered or hidden rows. An unchanged value succeeds. On MySQL this method locks the matching row with `SELECT ... FOR UPDATE` inside the writer transaction because the driver normally counts only changed rows.
 
 Use `WhereIDs` with a slice of IDs or generated compound keys. Each compound key matches one complete pair. An empty ID list matches no rows. An empty `WhereNotIn` list leaves the query unchanged, so it cannot authorize a bulk update or delete by itself. In an `OR` group, an empty exclusion makes the whole group true. Other filters and the application's visibility policy still apply.
+
+The same protection covers `WhereNot` around an `InQuery` with an explicit empty ID list, and `WhereMissing` on a path filtered by that list. Either can match every visible row. Add an independent restriction such as `WhereIDs(ids)` before an update or delete. A subquery that finds no rows at execution time still acts as a normal database filter.
 
 To disable the selected monitors and clear their owners, choose the columns with `Select` and pass a regular model to `Update`.
 
