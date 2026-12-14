@@ -2,7 +2,6 @@ package contract
 
 import (
 	"go/ast"
-
 	"go/importer"
 	"go/parser"
 	"go/token"
@@ -187,8 +186,23 @@ func TestQuerySurface(t *testing.T) {
 			exported = append(exported, method.Name())
 		}
 	}
-	if len(exported) > 67 || !slices.Contains(exported, "Report") {
-		t.Fatalf("review MonitorQuery's %d exported methods: %v", len(exported), exported)
+	guide, err := os.ReadFile(root + "/docs/query-methods.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var documented []string
+	for line := range strings.Lines(string(guide)) {
+		if strings.HasPrefix(line, "| `") {
+			cell, _, _ := strings.Cut(line[2:], " |")
+			for _, method := range strings.Split(cell, ", ") {
+				documented = append(documented, strings.Trim(method, "`"))
+			}
+		}
+	}
+	slices.Sort(documented)
+	slices.Sort(exported)
+	if len(exported) > 68 || !slices.Equal(documented, exported) {
+		t.Fatalf("review MonitorQuery's %d methods against docs/query-methods.md\nexported: %v\ndocumented: %v", len(exported), exported, documented)
 	}
 }
 
@@ -198,8 +212,8 @@ func TestGeneratedBudget(t *testing.T) {
 		path           string
 		methods, lines int
 	}{
-		{"dashboard/queries_gen.go", 20, 287},
-		{"integration/catalog/queries_gen.go", 15, 272},
+		{"dashboard/queries_gen.go", 20, 278},
+		{"integration/catalog/queries_gen.go", 15, 259},
 	} {
 		fs, file := parse(t, filepath.Join(root, fixture.path))
 		methods := 0

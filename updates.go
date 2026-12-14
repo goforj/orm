@@ -78,9 +78,10 @@ func (s Selection[T]) Update(ctx context.Context, row T) (int64, error) {
 		return 0, errColumn
 	}
 	fields := q.model.insertColumns()
-	values := make([]any, len(fields))
-	q.model.Values(&row, values)
-	args := make([]any, len(s.columns))
+	// Keep the row and the ordered subset disjoint even when the selection reverses two fields.
+	values := make([]any, len(fields)+len(s.columns))
+	args := values[len(fields):]
+	q.model.Values(&row, values[:len(fields):len(fields)])
 	for i, name := range s.columns {
 		pos := slices.Index(fields, name)
 		if pos < 0 {

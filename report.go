@@ -44,8 +44,16 @@ func (p Path[P, C]) Max(column, field string) Calculation[P] {
 	return p.calculation("MAX", column, field)
 }
 
-// calculation preserves relationship metadata without adding report fields to stored models.
+// calculation keeps the string API limited to individual column names.
 func (p Path[P, C]) calculation(fn, column, field string) Calculation[P] {
+	if column != "" && !validIdentifier(column) {
+		return Calculation[P]{field: field}
+	}
+	return p.relatedCalculation(fn, column, field)
+}
+
+// relatedCalculation shares typed aggregate expressions with grouped reports.
+func (p Path[P, C]) relatedCalculation(fn, column, field string) Calculation[P] {
 	return Calculation[P]{field: field, compile: func(ctx context.Context, d DB, m *Model[P], args []any) (string, []any, error) {
 		if err := p.loadError(); err != nil {
 			return "", nil, err
@@ -67,14 +75,10 @@ func (p Path[P, C]) calculation(fn, column, field string) Calculation[P] {
 		if fn == "EXISTS" {
 			expr = "1"
 		} else if fn != "COUNT" {
-			if !slices.Contains(c.model.Columns, column) {
-				return "", nil, fmt.Errorf("unknown aggregate column %q", column)
-			}
-			col, err := d.quote(column)
+			expr, err = (measure{function: fn, column: column}).expression(d, c.model.Columns)
 			if err != nil {
 				return "", nil, err
 			}
-			expr = fn + "(" + col + ")"
 		}
 		if p.through != nil {
 			var links string

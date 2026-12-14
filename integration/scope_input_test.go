@@ -186,7 +186,7 @@ func TestPreloadAllocations(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Allow one extra allocation for differences in compiler escape analysis.
-	if allocations > 4 {
+	if allocations > 3 {
 		t.Fatalf("nested preload used %.1f allocations per query", allocations)
 	}
 }

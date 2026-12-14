@@ -2,10 +2,11 @@ package orm
 
 import (
 	"context"
-
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 )
 
 // Report selects a result type directly or infers it from a sample used for field addresses.
@@ -54,24 +55,71 @@ func (g Report[T, R]) All(ctx context.Context) ([]R, error) {
 	})
 }
 
-// Field projects a typed expression into the selected field, even when its name matches a column.
-func (g Report[T, R]) Field[V any](source valueColumn[T, V], field *V) Report[T, R] {
+// Field keeps the source field name unless a result field supplies an alias.
+func (g Report[T, R]) Field[V any](source valueColumn[T, V], field ...*V) Report[T, R] {
 	if missingInput(source) {
 		g.source.err = errColumn
 		return g
 	}
 	c := source.scalar()
-	return g.calculate(c.model.selectAs(c.name, reportFieldName(g.result, field)))
+	return g.projectField(c.model, c.name, c.name, field)
 }
 
-// OrDefault substitutes a bound fallback for a null input.
-func (g Report[T, R]) OrDefault[V any](source valueColumn[T, *V], fallback V, field *V) Report[T, R] {
+// OrDefault replaces SQL NULL with a bound value in the projected row.
+func (g Report[T, R]) OrDefault[V any](source valueColumn[T, *V], fallback V, field ...*V) Report[T, R] {
 	if missingInput(source) {
 		g.source.err = errColumn
 		return g
 	}
 	c := source.scalar()
-	return g.calculate(c.model.selectAs("COALESCE("+c.name+",?)", reportFieldName(g.result, field), fallback))
+	return g.projectField(c.model, "COALESCE("+c.name+",?)", c.name, field, fallback)
+}
+
+// projectField checks the result type before the driver can coerce a computed value.
+func (g Report[T, R]) projectField[V any](model *Model[T], expression, column string, fields []*V, args ...any) Report[T, R] {
+	if g.source.err != nil {
+		return g
+	}
+	var name string
+	switch len(fields) {
+	case 0:
+		name = inferredField[R]("", column)
+	case 1:
+		name = reportFieldName(g.result, fields[0])
+	}
+	if model == nil || model != g.source.model {
+		g.source.err = errColumn
+		return g
+	}
+	if name == "" {
+		g.source.err = fmt.Errorf("expected one exported field on %s for %s", reflect.TypeFor[R](), expression)
+		return g
+	}
+	calc := model.selectAs(expression, name, args...)
+	calc.expected = reflect.TypeFor[V]()
+	return g.calculate(calc)
+}
+
+// inferredField rejects ambiguous spellings instead of relying on struct declaration order.
+func inferredField[R any](prefix, column string) string {
+	typ := reflect.TypeFor[R]()
+	if typ.Kind() != reflect.Struct || prefix == "" && column == "" {
+		return ""
+	}
+	column = scalarName(column)
+	var name string
+	for i := range typ.NumField() {
+		f := typ.Field(i)
+		rest, ok := strings.CutPrefix(f.Name, prefix)
+		if !ok || !f.IsExported() || (rest != "" && !reportColumn(strings.ReplaceAll(rest, "_", ""), column)) {
+			continue
+		}
+		if name != "" {
+			return ""
+		}
+		name = f.Name
+	}
+	return name
 }
 
 // calculate keeps independently derived projections from sharing writable slice capacity.
@@ -131,7 +179,11 @@ func (g Report[T, R]) related[C, V any](p Path[T, C], fn, suffix string, c colum
 	switch len(fields) {
 	case 0:
 		if p.name != "" {
-			name = p.name + suffix
+			name = inferredField[R](p.name+suffix, column)
+			if name == "" {
+				g.source.err = fmt.Errorf("expected one %s%s field on %s for %s", p.name, suffix, reflect.TypeFor[R](), fn)
+				return g
+			}
 		}
 	case 1:
 		name = reportFieldName(g.result, fields[0])
@@ -140,7 +192,7 @@ func (g Report[T, R]) related[C, V any](p Path[T, C], fn, suffix string, c colum
 		g.source.err = errors.New("expected a named relationship or one exported field from this report")
 		return g
 	}
-	calc := p.calculation(fn, column, name)
+	calc := p.relatedCalculation(fn, column, name)
 	calc.expected = reflect.TypeFor[V]()
 	return g.calculate(calc)
 }
@@ -159,9 +211,15 @@ func (g Report[T, R]) Having[V any](field *V, op Operator, value V) Report[T, R]
 	return g.addHaving(comparison{field, comparisonOps[op], value})
 }
 
-// HavingAtLeast includes groups whose selected measure reaches the threshold.
-func (g Report[T, R]) HavingAtLeast[V any](field *V, value V) Report[T, R] {
-	return g.Having(field, GE, value)
+// HavingAtLeast selects groups with at least n rows, regardless of nullable measures.
+func (g Report[T, R]) HavingAtLeast(n int64) Report[T, R] {
+	return g.addHaving(comparison{op: ">=", value: n})
+}
+
+// OrderByCountDesc ranks by count, using grouping keys in report order to break ties.
+func (g Report[T, R]) OrderByCountDesc() Report[T, R] {
+	g.order = append(slices.Clip(g.order), reportOrder{desc: true})
+	return g
 }
 
 // OrderBy appends an ascending group sort key.

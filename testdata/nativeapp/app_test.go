@@ -108,14 +108,36 @@ func TestMonitorHistory(t *testing.T) {
 		}
 	}
 	c := dashboard.Check{}.Columns()
+	m := dashboard.Monitor{}.Columns()
 	down := dashboard.Monitor{}.WithChecks().Filter(c.Status.Eq("down"))
 	type summary struct {
 		ChecksCount int64
-		ChecksMax   *int64
+		ChecksMaxID *int64
+		Name        string
 	}
-	counts, err := q.Report[summary]().WithCount(down).WithMax(down, c.ID).All(ctx)
-	if err != nil || len(counts) != 2 || counts[0].ChecksCount != 1 || counts[1].ChecksCount != 1 || counts[0].ChecksMax == nil || counts[1].ChecksMax == nil {
+	counts, err := q.Report[summary]().Field(m.Name.Upper()).WithCount(down).WithMax(down, c.ID).All(ctx)
+	if err != nil || len(counts) != 2 || counts[0].ChecksCount != 1 || counts[1].ChecksCount != 1 || counts[0].ChecksMaxID == nil || counts[1].ChecksMaxID == nil {
 		t.Fatal(counts, err)
+	}
+	type failureSummary struct{ MonitorID, Count, MaxID int64 }
+	failed := dashboard.Check{}.Query(db).Filter(c.Status.Eq("down"))
+	if n, err := c.MonitorID.From(failed).CountDistinct(ctx); err != nil || n != 2 {
+		t.Fatal(n, err)
+	}
+	if avg, err := c.ID.From(failed).Avg(ctx); err != nil || avg == nil || *avg != 1.5 {
+		t.Fatal(avg, err)
+	}
+	pairs, err := q.Join(ctx, m.ID, failed, c.MonitorID)
+	if err != nil || len(pairs) != 2 || pairs[0].Left.ID != pairs[0].Right.MonitorID {
+		t.Fatal(pairs, err)
+	}
+	if n, err := q.Filter(m.ID.InQuery(failed, c.MonitorID)).Count(ctx); err != nil || n != 2 {
+		t.Fatal(n, err)
+	}
+	ranked, err := failed.Report[failureSummary]().GroupBy(c.MonitorID).
+		Count().Max(c.ID).HavingAtLeast(1).OrderByCountDesc().Limit(32).All(ctx)
+	if err != nil || len(ranked) != 2 || ranked[0].Count != 1 || ranked[1].MaxID == 0 {
+		t.Fatal(ranked, err)
 	}
 	history := q.Sort(dashboard.Monitor{}.Columns().ID.Asc()).Limit(1).WithChecks(dashboard.Check{}.WithNotes())
 	var last *dashboard.Monitor

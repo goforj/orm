@@ -83,8 +83,12 @@ To include PostgreSQL in a temporary Docker container, use the repository's test
 Run the same report with raw SQL, GORM, and the native ORM. Each query counts matching checks per monitor, filters the groups with `HAVING`, and returns the first 32 monitors in ID order. The benchmark verifies every count before timing the query and scan.
 
 ```sh
-go -C benchmarks test -run '^TestQueryShapes$' -bench '^Benchmark(ProjectionScan|FailureReport|GroupedReport|SelectedUpdate)$' -benchmem -count=6 -cpu=4 .
+go -C benchmarks test -run '^TestQueryShapes$' -bench '^Benchmark(ProjectionScan|FailureReport|GroupedReport|ReportBinding|ComputedReport|SelectedUpdate)$' -benchmem -count=6 -cpu=4 .
 ```
+
+`BenchmarkReportBinding` compares inferred names, explicit field addresses and GORM for the same grouped count and maximum. It checks that all three queries return the same 32 rows before timing.
+
+`BenchmarkComputedReport` compares the same two binding styles on 32 monitors. It uppercases names, replaces missing owners with zero, counts matching checks and selects the highest matching check ID.
 
 `BenchmarkProjectionScan` selects the ID and name of 32 monitors with `ProjectWith` and `Report[card]().All(ctx)`.
 

@@ -1,6 +1,8 @@
 package benchmarks
 
 import (
+	"reflect"
+	"slices"
 	"testing"
 
 	"goforj.dev/orm"
@@ -101,7 +103,7 @@ func BenchmarkGroupedReport(b *testing.B) {
 						var r result
 						c := dashboard.Check{}.Columns()
 						q := dashboard.Check{}.Query(db).Filter(c.Status.Eq("ok"))
-						return q.Report(&r).GroupBy(c.MonitorID).Count(&r.Total).HavingAtLeast(&r.Total, 2).OrderBy(&r.MonitorID).Limit(32).All(ctx)
+						return q.Report(&r).GroupBy(c.MonitorID).Count(&r.Total).HavingAtLeast(2).OrderBy(&r.MonitorID).Limit(32).All(ctx)
 					case "gorm":
 						var out []result
 						err := tx.WithContext(ctx).Table("checks").Select("monitor_id, COUNT(*) AS total").Where("status = ?", "ok").Group("monitor_id").Having("COUNT(*) >= ?", 2).Order("monitor_id").Limit(32).Find(&out).Error
@@ -179,5 +181,104 @@ func BenchmarkProjectionScan(b *testing.B) {
 				}
 			})
 		}
+	}
+}
+
+// BenchmarkReportBinding compares the same count, maximum, tie break and row layout.
+func BenchmarkReportBinding(b *testing.B) {
+	for _, d := range databaseDialects() {
+		b.Run(d.Name(), func(b *testing.B) {
+			tx := writeFixture(b, d)
+			ctx := b.Context()
+			c := dashboard.Check{}.Columns()
+			checks := dashboard.Check{}.Query(nativeSession(tx)).Filter(c.Status.Eq("ok"))
+			type result struct{ MonitorID, Count, MaxID int64 }
+			var sample result
+			explicit := func() ([]result, error) {
+				return checks.Report(&sample).GroupBy(c.MonitorID).Count(&sample.Count).MaxAs(c.ID, &sample.MaxID).
+					Having(&sample.Count, orm.GE, 2).OrderByDesc(&sample.Count).OrderBy(&sample.MonitorID).Limit(32).All(ctx)
+			}
+			inferred := func() ([]result, error) {
+				return checks.Report[result]().GroupBy(c.MonitorID).Count().Max(c.ID).
+					HavingAtLeast(2).OrderByCountDesc().Limit(32).All(ctx)
+			}
+			gormRead := func() ([]result, error) {
+				var rows []result
+				err := tx.WithContext(ctx).Table("checks").Select("monitor_id, COUNT(*) AS count, MAX(id) AS max_id").
+					Where("status = ?", "ok").Group("monitor_id").Having("COUNT(*) >= ?", 2).
+					Order("COUNT(*) DESC, monitor_id").Limit(32).Find(&rows).Error
+				return rows, err
+			}
+			want, err := gormRead()
+			if err != nil || len(want) != 32 {
+				b.Fatal(want, err)
+			}
+			for _, test := range []struct {
+				name string
+				read func() ([]result, error)
+			}{{"explicit", explicit}, {"inferred", inferred}, {"gorm", gormRead}} {
+				b.Run(test.name, func(b *testing.B) {
+					got, err := test.read()
+					if err != nil || !slices.Equal(got, want) {
+						b.Fatal(got, want, err)
+					}
+					b.ReportAllocs()
+					for b.Loop() {
+						if _, err := test.read(); err != nil {
+							b.Fatal(err)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+// BenchmarkComputedReport verifies both binding styles select the same 32 rows before timing them.
+func BenchmarkComputedReport(b *testing.B) {
+	type summary struct {
+		ID          int64
+		Name        string
+		OwnerID     int64
+		ChecksCount int64
+		ChecksMaxID *int64
+	}
+	for _, d := range databaseDialects() {
+		b.Run(d.Name(), func(b *testing.B) {
+			tx := writeFixture(b, d)
+			ctx, db := b.Context(), nativeSession(tx)
+			m, c := dashboard.Monitor{}.Columns(), dashboard.Check{}.Columns()
+			page := dashboard.Monitor{}.Query(db).Sort(m.ID.Asc()).Limit(32)
+			ok := dashboard.Monitor{}.WithChecks().Filter(c.Status.Eq("ok"))
+			var target summary
+			explicit := func() ([]summary, error) {
+				return page.Report(&target).Field(m.Name.Upper(), &target.Name).OrDefault(m.OwnerID, 0, &target.OwnerID).
+					WithCount(ok, &target.ChecksCount).WithMax(ok, c.ID, &target.ChecksMaxID).All(ctx)
+			}
+			inferred := func() ([]summary, error) {
+				return page.Report[summary]().Field(m.Name.Upper()).OrDefault(m.OwnerID, 0).
+					WithCount(ok).WithMax(ok, c.ID).All(ctx)
+			}
+			want, err := explicit()
+			if err != nil || len(want) != 32 || want[0].ChecksMaxID == nil || want[0].ChecksCount != checksPerMonitor || want[0].Name != "SEED" {
+				b.Fatal(want, err)
+			}
+			for _, test := range []struct {
+				name string
+				read func() ([]summary, error)
+			}{{"explicit", explicit}, {"inferred", inferred}} {
+				b.Run(test.name, func(b *testing.B) {
+					if rows, err := test.read(); err != nil || !reflect.DeepEqual(rows, want) {
+						b.Fatal(rows, err)
+					}
+					b.ReportAllocs()
+					for b.Loop() {
+						if _, err := test.read(); err != nil {
+							b.Fatal(err)
+						}
+					}
+				})
+			}
+		})
 	}
 }

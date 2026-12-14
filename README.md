@@ -65,6 +65,8 @@ go -C integration run ./examples/quickstart
 
 ## Query index
 
+Use the [query method reference](docs/query-methods.md) to look up a method by name or find the typed alternative to a call that takes mapped names.
+
 | Task | Start here |
 | --- | --- |
 | Find records | [Lookups](#find-one-or-many), [filters](#combine-predicates), [pagination and streaming](#page-and-stream) |
@@ -409,10 +411,16 @@ flagged, err := monitors.WhereHas(annotated).All(ctx)
 Prefer `WhereHas` for a declared relationship. For independent queries on the same session, use a single-column membership subquery. The inner and outer columns must have compatible Go types.
 
 ```go
-affected, err := active.Filter(m.ID.InQuery(c.MonitorID.From(failed))).All(ctx)
+affected, err := active.Filter(m.ID.InQuery(failed, c.MonitorID)).All(ctx)
 ```
 
-Return a pair for each matching check. An inner join can repeat a monitor. Use a relationship load if you want a slice on each monitor.
+Use `Join` for complete models. Each failing check produces a pair with a monitor in `Left` and a check in `Right`. A monitor with two failures appears twice. Use `WithChecks` to get one monitor with a slice of checks.
+
+```go
+joined, err := active.Join(ctx, m.ID, failed, c.MonitorID)
+```
+
+When you only need the monitor name and check status, use `InnerJoinAs` to select those fields. The join keys can stay out of both results.
 
 ```go
 type Service struct{ Name string }
@@ -420,7 +428,7 @@ type Failure struct{ Status string }
 pairs, err := active.InnerJoinAs[Service, Failure](ctx, m.ID, failed, c.MonitorID)
 ```
 
-Both join keys must belong to their source models and share a Go value type. For complete models, the existing `Join` function accepts mapped column names.
+Both join keys must belong to their source models and share an underlying value type. A null key never matches another row.
 
 Keep unmatched parents with a left join. A nil child ID distinguishes an absent row from a nullable value on an existing row.
 
@@ -446,19 +454,20 @@ cards, err := active.Sort(m.ID.Asc()).Report[Card]().All(ctx)
 
 For one card, call `active.Report[Card]().First(ctx)`. An empty result returns `sql.ErrNoRows` from `First` and an empty slice from `All`. A scan or callback error discards partial results. Use `active.All(ctx)` for full models and eager loads.
 
-Rename a result, transform a column, and supply a fallback for SQL NULL. Use addresses from one result variable.
+Uppercase each name and substitute zero for a missing owner. Each expression keeps its source field name.
 
 ```go
 type Label struct {
-	Title string
-	Owner int64
+	Name    string
+	OwnerID int64
 }
-var label Label
-labels, err := active.Sort(m.ID.Asc()).Report(&label).
-	Field(m.Name.Upper(), &label.Title).
-	OrDefault(m.OwnerID, 0, &label.Owner).
+labels, err := active.Sort(m.ID.Asc()).Report[Label]().
+	Field(m.Name.Upper()).
+	OrDefault(m.OwnerID, 0).
 	All(ctx)
 ```
+
+The result contains `CHECKOUT` with owner 9 and `SEARCH` with owner 0. The stored values stay unchanged. To rename a field, pass its address as shown in the [projection guide](GUIDE.md#filter-and-sort-with-go-fields).
 
 Read a single value from one matching row.
 
@@ -480,19 +489,19 @@ unique, err := c.Status.From(checks).Distinct(ctx)
 
 ### Aggregate and rank
 
-Use `Min` or `Max` for the lowest or highest value. A nil result means no non-null values contributed.
+For a single aggregate, choose the column and pass the filtered query to `From`. Use `Min` or `Max` for the lowest or highest value. A nil result means no non-null values contributed.
 
 ```go
 lastID, err := c.ID.From(failed).Max(ctx)
 ```
 
-Count distinct owners without transferring their IDs. With no grouping fields, the projection returns one aggregate row. SQL excludes NULL owners from this count.
+Count distinct owners without transferring their IDs. `active.Count(ctx)` counts monitors, `m.OwnerID.From(active).Count(ctx)` counts assigned monitors, and `CountDistinct` counts different owners. Both column counts skip NULL.
 
 ```go
-type Distinct struct{ Owners int64 }
-var result Distinct
-distinct, err := active.Report(&result).CountDistinct(m.OwnerID, &result.Owners).All(ctx)
+distinct, err := m.OwnerID.From(active).CountDistinct(ctx)
 ```
+
+Use `Sum` or `Avg` on a numeric column. For example, `c.ID.From(failed).Avg(ctx)` returns a `*float64`. For several aggregates in one statement, use a [grouped report](#defaults-and-concurrent-edits).
 
 Count failed checks without loading any checks. The `down` filter changes which checks count. The relationship name supplies the field name, so `Checks` maps to `ChecksCount`. Search stays in the result with a count of zero.
 
@@ -504,7 +513,7 @@ type Overview struct {
 overview, err := active.Sort(m.ID.Asc()).Report[Overview]().WithCount(down).All(ctx)
 ```
 
-To count two subsets of the same relationship, give each count its own field. `Report(&h)` infers the row type from `h`. The field addresses select the aliases. `All` returns a `[]Health` and leaves `h` untouched.
+Both `down` and `up` would fill `ChecksCount`. To count both in one query, bind each path to a different field. The addresses identify the fields. `All` returns a `[]Health` and leaves `h` untouched.
 
 ```go
 type Health struct {
@@ -549,32 +558,34 @@ Group by several columns. Here the database returns three combinations across th
 totals, err := checks.GroupBy(c.MonitorID, c.Status).Count(ctx)
 ```
 
-Use a report for several measures or a different sort. `GroupBy` checks that the keys match the fields left after assigning measures. Omit it to infer the keys from those fields.
+Add the highest failing check ID to each count. The result type names the grouping key and the two measures.
 
 ```go
-type Summary struct {
-	MonitorID                      int64
-	Total, States, FirstID, LastID int64
+type FailureSummary struct {
+	MonitorID int64
+	Count     int64
+	MaxID     int64
 }
-var r Summary
-report, err := checks.Report(&r).GroupBy(c.MonitorID).
-	Count(&r.Total).
-	CountDistinct(c.Status, &r.States).
-	Min(c.ID, &r.FirstID).
-	Max(c.ID, &r.LastID).
-	HavingAtLeast(&r.Total, 2).
-	OrderByDesc(&r.Total).OrderBy(&r.MonitorID).
+summaries, err := failed.Report[FailureSummary]().
+	GroupBy(c.MonitorID).
+	Count().
+	Max(c.ID).
+	HavingAtLeast(2).
+	OrderByCountDesc().
+	Limit(32).
 	All(ctx)
 ```
 
-Use the same result variable throughout. The [aggregate tests](integration/group_test.go) also exercise sums, averages, nullable results, empty inputs, and grouped pagination.
+`Count()` fills `Count`. For other measures, combine the operation and the mapped column name. For example, `Max(c.ID)` fills `MaxID`. The ORM checks names and measure types before running the query. A missing or ambiguous field returns an error. Ties sort by the grouping keys in report order.
 
-Get the largest matching check ID for each monitor. A monitor without failures has a nil `ChecksMax`. The same pattern works for `WithMin`, `WithSum` and `WithAvg`. Use a pointer to the child field type for sums and extrema, and `*float64` for averages. Sums and averages accept only numeric columns.
+For [custom field names](GUIDE.md#combine-several-measures), bind aliases explicitly. The [report tests](integration/inferred_test.go) exercise both forms against the same data.
+
+Get the largest matching check ID for each monitor. The relationship, operation and column give the result its name, `ChecksMaxID`. A monitor without failures has a nil `ChecksMaxID`. The same pattern works for `WithMin`, `WithSum` and `WithAvg`. Use a pointer to the child field type for sums and extrema, and `*float64` for averages. Sums and averages accept only numeric columns.
 
 ```go
 type Latest struct {
-	ID        int64
-	ChecksMax *int64
+	ID          int64
+	ChecksMaxID *int64
 }
 lastFailures, err := active.Sort(m.ID.Asc()).Report[Latest]().WithMax(down, c.ID).All(ctx)
 ```
@@ -649,6 +660,8 @@ if err == nil {
 }
 ```
 
+For different values per key, use `UpdateEach`. For the same change across many keys, use `WhereIDs` and one `Update`. For a replacement and an increment in the same statement, [combine typed assignments](#defaults-and-concurrent-edits).
+
 Filtered updates require a predicate. They return the driver's affected count. MySQL can report zero when a write leaves the value unchanged.
 
 ### Handle conflicts
@@ -716,18 +729,24 @@ Require a known revision. A stale revision returns `orm.ErrConflict`. A successf
 err = accounts.AtVersion(a.Version, 2).UpdateOne(ctx, account.ID, a.Name.Set("Infra"))
 ```
 
-For each tenant, put the sum in `Total` and the average in `Version`. Use a pointer or `sql.Null[T]` for a grouped measure that can return SQL NULL. The [catalog](integration/catalog) session exposes only the authorized tenant.
+For a single total, use the numeric column directly. `Sum` returns a pointer to the column's value type. `versions.Avg(ctx)` returns a `*float64`. Both return nil if every value is NULL or no row matches.
+
+```go
+versions := a.Version.From(accounts)
+total, err := versions.Sum(ctx)
+```
+
+For several aggregates in one statement, put the sum in `SumVersion` and the average in `AvgVersion`. Use a pointer or `sql.Null[T]` for a grouped measure that can return SQL NULL. The [catalog](integration/catalog) session exposes only the authorized tenant.
 
 ```go
 type Versions struct {
-	TenantID int64
-	Total    int64
-	Version  float64
+	TenantID   int64
+	SumVersion int64
+	AvgVersion float64
 }
-var versions Versions
-stats, err := accounts.Report(&versions).GroupBy(a.TenantID).
-	Sum(a.Version, &versions.Total).
-	Avg(a.Version, &versions.Version).
+stats, err := accounts.Report[Versions]().GroupBy(a.TenantID).
+	Sum(a.Version).
+	Avg(a.Version).
 	All(ctx)
 ```
 

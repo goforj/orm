@@ -341,16 +341,30 @@ func (q Query[T]) ByID(ctx context.Context, id int64) (T, error) {
 }
 
 // Count counts the entire filtered set.
-func (q Query[T]) Count(ctx context.Context) (int64, error) { return q.scalar(ctx, false) }
+func (q Query[T]) Count(ctx context.Context) (int64, error) { return q.scalar(ctx, countAll, "") }
 
 // Exists stops after the first matching row.
 func (q Query[T]) Exists(ctx context.Context) (bool, error) {
-	n, err := q.scalar(ctx, true)
+	n, err := q.scalar(ctx, checkExists, "")
 	return n != 0, err
 }
 
+// scalarMode distinguishes counting rows from counting a nullable expression.
+type scalarMode uint8
+
+const (
+	countAll scalarMode = iota
+	countNonNull
+	countDistinct
+	checkExists
+)
+
 // scalar rejects options that would silently change a count or a lock.
-func (q Query[T]) scalar(ctx context.Context, exists bool) (int64, error) {
+func (q Query[T]) scalar(ctx context.Context, mode scalarMode, column string) (int64, error) {
+	if (mode == countNonNull || mode == countDistinct) && (q.model == nil || !mappedScalar(column, q.model.Columns)) {
+		return 0, errColumn
+	}
+	exists := mode == checkExists
 	if q.err != nil {
 		return 0, q.err
 	}
@@ -366,6 +380,15 @@ func (q Query[T]) scalar(ctx context.Context, exists bool) (int64, error) {
 		projection := "COUNT(*)"
 		if exists {
 			projection = "1"
+		} else if column != "" {
+			var b strings.Builder
+			b.WriteString("COUNT(")
+			if mode == countDistinct {
+				b.WriteString("DISTINCT ")
+			}
+			d.writeScalar(&b, column)
+			b.WriteByte(')')
+			projection = b.String()
 		}
 		query, args, err := q.selectSQL(ctx, d, projection, true)
 		if err != nil {

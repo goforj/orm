@@ -158,8 +158,8 @@ func TestExpressionReads(t *testing.T) {
 				t.Fatal(err)
 			}
 			c := dashboard.Check{}.Columns()
-			statuses := c.Status.Lower().From(dashboard.Check{}.Query(db))
-			if count, err := q.Filter(normalized.InQuery(statuses)).Count(ctx); err != nil || count != 2 {
+			checks := dashboard.Check{}.Query(db)
+			if count, err := q.Filter(normalized.InQuery(checks, c.Status.Lower())).Count(ctx); err != nil || count != 2 {
 				t.Fatal(count, err)
 			}
 

@@ -34,6 +34,14 @@ func TestUpdatesExplicitValues(t *testing.T) {
 					t.Fatal(got, err)
 				}
 			}
+			if n, err := q.WhereID(rows[0].ID).Select(m.LastStatus, m.Name).
+				Update(t.Context(), dashboard.Monitor{Name: "renamed", LastStatus: "healthy", Enabled: true}); err != nil || n != 1 {
+				t.Fatal(n, err)
+			}
+			reordered, err := q.ByID(t.Context(), rows[0].ID)
+			if err != nil || reordered.Name != "renamed" || reordered.LastStatus != "healthy" || reordered.Enabled {
+				t.Fatal(reordered, err)
+			}
 			if n, err := q.WhereIDs(ids).Filter(m.Enabled.Eq(true)).Update(t.Context(), m.LastStatus.Set("missed")); err != nil || n != 0 {
 				t.Fatal(n, err)
 			}

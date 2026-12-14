@@ -142,15 +142,15 @@ func (q Query[T]) Filter(conditions ...Condition[T]) Query[T] {
 			q.err = errColumn
 			return q
 		}
-		if c.right != "" {
-			q = q.whereColumn(c.left, c.op, c.right)
-		} else if c.membership != nil {
-			test, err := c.membership.compileMembership(q.db, q.model.Columns, c.left)
+		if c.membership != nil {
+			test, err := c.membership.compileMembership(q.db, q.model.Columns, c.left, c.right)
 			if err != nil {
 				q.err = err
 				return q
 			}
 			q.filters = append(q.filters, test)
+		} else if c.right != "" {
+			q = q.whereColumn(c.left, c.op, c.right)
 		} else if !validIdentifier(c.left) || strings.Contains(c.op, "(") {
 			q = q.expressionWhere(c)
 		} else if c.op == "IN ?" || c.op == "NOT IN ?" {

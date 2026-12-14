@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-// Report describes a read-only projection. Its field pointers identify output columns.
+// Report maps a query to a read-only result by field name or explicit field address.
 type Report[T, R any] struct {
 	source       Query[T]
 	result       *R
@@ -27,39 +27,84 @@ type Report[T, R any] struct {
 type measure struct {
 	function, column string
 	field            any
+	inferred         reflect.Type
+	nullType         reflect.Type
 }
 
-// Count counts every visible row, including rows with null values.
-func (g Report[T, R]) Count(field *int64) Report[T, R] {
-	return g.appendMeasure(measure{function: "COUNT", field: field})
+// Count includes every visible row and defaults to the Count field.
+func (g Report[T, R]) Count(field ...*int64) Report[T, R] {
+	return g.count("COUNT", "", field)
 }
 
-// CountDistinct excludes duplicate and null values.
-func (g Report[T, R]) CountDistinct(c column[T], field *int64) Report[T, R] {
-	return g.aggregate("COUNT DISTINCT", c, field)
+// CountDistinct excludes NULL and defaults to CountDistinct followed by the column name.
+func (g Report[T, R]) CountDistinct(c column[T], field ...*int64) Report[T, R] {
+	return g.count("COUNT DISTINCT", columnName(g.source.model, c), field)
+}
+
+// count keeps explicit aliases typed while rejecting multiple destinations.
+func (g Report[T, R]) count(fn, col string, fields []*int64) Report[T, R] {
+	m := measure{function: fn, column: col}
+	switch len(fields) {
+	case 0:
+		m.inferred = reflect.TypeFor[int64]()
+	case 1:
+		m.field = fields[0]
+	default:
+		g.source.err = errors.New("expected at most one count field")
+		return g
+	}
+	return g.appendMeasure(m)
 }
 
 // aggregateTarget accepts concrete fields and typed nullable fields without erasing the source type.
 type aggregateTarget[V any] interface{ *V | **V | *sql.Null[V] }
 
-// Sum totals non-null numeric values in each group.
-func (g Report[T, R]) Sum[V number, F aggregateTarget[V]](c comparableColumn[T, V], field F) Report[T, R] {
+// Sum adds non-null values into the matching field, such as SumAmount.
+func (g Report[T, R]) Sum[V number](c comparableColumn[T, V]) Report[T, R] {
+	return g.inferMeasure[V]("SUM", c)
+}
+
+// SumAs totals non-null numeric values in each group.
+func (g Report[T, R]) SumAs[V number, F aggregateTarget[V]](c comparableColumn[T, V], field F) Report[T, R] {
 	return g.aggregate("SUM", c, field)
 }
 
-// Avg preserves fractional results even for integer columns.
-func (g Report[T, R]) Avg[V number, F aggregateTarget[float64]](c comparableColumn[T, V], field F) Report[T, R] {
+// Avg averages non-null values into a floating point field, such as AvgDuration.
+func (g Report[T, R]) Avg[V number](c comparableColumn[T, V]) Report[T, R] {
+	return g.inferMeasure[float64]("AVG", c)
+}
+
+// AvgAs preserves fractional results even for integer columns.
+func (g Report[T, R]) AvgAs[V number, F aggregateTarget[float64]](c comparableColumn[T, V], field F) Report[T, R] {
 	return g.aggregate("AVG", c, field)
 }
 
-// Min selects the smallest non-null value in each group.
-func (g Report[T, R]) Min[V any, F aggregateTarget[V]](c comparableColumn[T, V], field F) Report[T, R] {
+// Min selects the smallest non-null value into the matching field, such as MinID.
+func (g Report[T, R]) Min[V any](c comparableColumn[T, V]) Report[T, R] {
+	return g.inferMeasure[V]("MIN", c)
+}
+
+// MinAs selects the smallest non-null value in each group.
+func (g Report[T, R]) MinAs[V any, F aggregateTarget[V]](c comparableColumn[T, V], field F) Report[T, R] {
 	return g.aggregate("MIN", c, field)
 }
 
-// Max selects the largest non-null value in each group.
-func (g Report[T, R]) Max[V any, F aggregateTarget[V]](c comparableColumn[T, V], field F) Report[T, R] {
+// Max selects the largest non-null value into the matching field, such as MaxID.
+func (g Report[T, R]) Max[V any](c comparableColumn[T, V]) Report[T, R] {
+	return g.inferMeasure[V]("MAX", c)
+}
+
+// MaxAs selects the largest non-null value in each group.
+func (g Report[T, R]) MaxAs[V any, F aggregateTarget[V]](c comparableColumn[T, V], field F) Report[T, R] {
 	return g.aggregate("MAX", c, field)
+}
+
+// inferMeasure retains the value type so the driver cannot silently convert a mismatched field.
+func (g Report[T, R]) inferMeasure[V any](fn string, c column[T]) Report[T, R] {
+	return g.appendMeasure(measure{
+		function: fn, column: columnName(g.source.model, c),
+		inferred: reflect.TypeFor[V](), nullType: reflect.TypeFor[sql.Null[V]](),
+	})
 }
 
 // aggregate resolves the source binding before the group planner matches the destination by address.
@@ -130,17 +175,20 @@ func (m measure) expression(d DB, columns []string) (string, error) {
 	if m.function == "COUNT" {
 		return "COUNT(*)", nil
 	}
-	if m.function == "" || !slices.Contains(columns, m.column) {
+	if m.function == "" || !mappedScalar(m.column, columns) {
 		return "", errors.New("invalid measure column")
 	}
-	col, err := d.quote(m.column)
-	if err != nil {
-		return "", err
-	}
+	var b strings.Builder
+	b.Grow(len(m.function) + len(m.column) + 5)
 	if m.function == "COUNT DISTINCT" {
-		return "COUNT(DISTINCT " + col + ")", nil
+		b.WriteString("COUNT(DISTINCT ")
+	} else {
+		b.WriteString(m.function)
+		b.WriteByte('(')
 	}
-	return m.function + "(" + col + ")", nil
+	d.writeScalar(&b, m.column)
+	b.WriteByte(')')
+	return b.String(), nil
 }
 
 // groupPlan keeps output positions aligned with the scan even for interleaved measures.
@@ -150,16 +198,33 @@ type groupPlan struct {
 	indexes           []int
 }
 
+// matches resolves a conventional output by name alone, independent of struct and call order.
+func (m measure) matches(name string) bool {
+	if m.function == "COUNT" {
+		return name == "Count"
+	}
+	prefix := m.function
+	if prefix == "COUNT DISTINCT" {
+		prefix = "CountDistinct"
+	}
+	return len(name) > len(prefix) && strings.EqualFold(name[:len(prefix)], prefix) && reportColumn(strings.ReplaceAll(name[len(prefix):], "_", ""), scalarName(m.column))
+}
+
+// accepts reserves nullable destinations for aggregates that can produce SQL NULL.
+func (m measure) accepts(t reflect.Type) bool {
+	return t == m.inferred || m.nullType != nil && (t == m.nullType || t == reflect.PointerTo(m.inferred))
+}
+
 // plan resolves the result shape once per execution, before acquiring a cursor.
 func (g Report[T, R]) plan(d DB) (groupPlan, error) {
 	var p groupPlan
 	typ := reflect.TypeFor[R]()
 	n := typ.NumField()
 	dest := reflect.ValueOf(g.result).Elem()
-	if !dest.IsValid() {
-		return p, errors.New("grouped measures require a report sample")
+
+	if dest.IsValid() {
+		p.fields = make([]any, 0, n)
 	}
-	p.fields = make([]any, 0, n)
 	p.expressions = make([]string, 0, n)
 	p.keys = make([]string, 0, max(0, n-len(g.measures)))
 	p.indexes = make([]int, 0, n)
@@ -169,10 +234,21 @@ func (g Report[T, R]) plan(d DB) (groupPlan, error) {
 		if !f.IsExported() || f.Tag.Get("db") == "-" {
 			continue
 		}
-		addr := dest.Field(i).Addr().Interface()
+		var addr any
+		if dest.IsValid() {
+			addr = dest.Field(i).Addr().Interface()
+			p.fields = append(p.fields, addr)
+		}
 		var expr string
 		for j, m := range g.measures {
-			if m.field != addr {
+			if m.inferred != nil {
+				if !m.matches(f.Name) {
+					continue
+				}
+				if !m.accepts(f.Type) {
+					return p, fmt.Errorf("invalid %s result %s, expected %s", m.function, f.Name, m.inferred)
+				}
+			} else if m.field != addr {
 				continue
 			}
 			if expr != "" || used[j] {
@@ -202,17 +278,27 @@ func (g Report[T, R]) plan(d DB) (groupPlan, error) {
 			}
 			p.keys = append(p.keys, expr)
 		}
-		p.fields = append(p.fields, addr)
 		p.expressions = append(p.expressions, expr)
 		p.indexes = append(p.indexes, i)
 	}
 	if g.keys != nil && len(g.keys) != len(p.keys) {
 		return p, errors.New("group keys must match report fields")
 	}
-	if slices.Contains(used, false) {
-		return p, errors.New("measure must name an exported result field")
+	for i, ok := range used {
+		if !ok {
+			m := g.measures[i]
+			return p, fmt.Errorf("no matching exported result field for %s(%s)", m.function, m.column)
+		}
 	}
 	return p, nil
+}
+
+// position binds count filters to COUNT(*) independently of other selected measures.
+func (p groupPlan) position(field any) int {
+	if field == nil {
+		return slices.Index(p.expressions, "COUNT(*)")
+	}
+	return slices.Index(p.fields, field)
 }
 
 // statement repeats aggregate expressions in HAVING because PostgreSQL cannot use a select alias there.
@@ -238,7 +324,7 @@ func (g Report[T, R]) statement(ctx context.Context, d DB, p groupPlan) (string,
 		return "", nil, errors.New("query exceeds dialect parameter budget")
 	}
 	for i, h := range g.having {
-		pos := slices.Index(p.fields, h.field)
+		pos := p.position(h.field)
 		if pos < 0 || slices.Contains(p.keys, p.expressions[pos]) {
 			return "", nil, errors.New("expected a measure from this report")
 		}
@@ -252,7 +338,7 @@ func (g Report[T, R]) statement(ctx context.Context, d DB, p groupPlan) (string,
 		d.writeParam(&b, len(args))
 	}
 	for i, o := range g.order {
-		pos := slices.Index(p.fields, o.field)
+		pos := p.position(o.field)
 		if pos < 0 {
 			return "", nil, errors.New("expected an ordering field from this report")
 		}
@@ -264,6 +350,12 @@ func (g Report[T, R]) statement(ctx context.Context, d DB, p groupPlan) (string,
 		b.WriteString(strconv.Itoa(pos + 1))
 		if o.desc {
 			b.WriteString(" DESC")
+		}
+		if o.field == nil && i == len(g.order)-1 {
+			for _, key := range p.keys {
+				b.WriteByte(',')
+				b.WriteString(key)
+			}
 		}
 	}
 	q.writePage(&b, d)

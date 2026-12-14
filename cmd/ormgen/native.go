@@ -72,18 +72,20 @@ func renderNative(pkg string, models []model) ([]byte, error) {
 		}
 		fmt.Fprintf(&b, "// %sQuery builds queries for %s.\ntype %sQuery struct{orm.Bound[%s,%s,%sQuery]}\n", n, m.SQL, n, n, m.Key, n)
 		emitNativeModel(&b, m)
-		fmt.Fprintf(&b, "// Query binds %s to the supplied pool or transaction.\n", n)
-		fmt.Fprintf(&b, "func(%s)Query(db orm.DB)%sQuery{return orm.Bind(db,&ormMapping%s,", n, n, n)
+		fmt.Fprintf(&b, "\n// ormQuery%s shares the model binding across sessions.\n", n)
+		fmt.Fprintf(&b, "var ormQuery%s = ormMapping%s.PrepareQuery[%s,%sQuery](", n, n, m.Key, n)
 		if len(m.KeyParts) == 0 {
-			b.WriteString("nil,")
+			b.WriteString("nil")
 		} else {
-			fmt.Fprintf(&b, "\nfunc(k %s)[]any{\nreturn []any{", m.Key)
+			fmt.Fprintf(&b, "func(k %s)[]any{\nreturn []any{", m.Key)
 			for _, part := range m.KeyParts {
 				fmt.Fprintf(&b, "k.%s,", part.Name)
 			}
-			b.WriteString("}\n},")
+			b.WriteString("}\n}")
 		}
-		fmt.Fprintf(&b, "\nfunc(q orm.Bound[%s,%s,%sQuery])%sQuery{\nreturn %sQuery{q}\n},\n)}\n", n, m.Key, n, n, n)
+		b.WriteString(")\n")
+		fmt.Fprintf(&b, "\n// Query binds %s to the supplied pool or transaction.\n", n)
+		fmt.Fprintf(&b, "func(%s)Query(db orm.DB)%sQuery{return ormQuery%s(db)}\n", n, n, n)
 		for _, u := range m.Updates {
 			fmt.Fprintf(&b, "// Assignments includes explicit zero values when updating %s.\n", n)
 			fmt.Fprintf(&b, "func(v %s)Assignments(_ *%s)", u.Name, n)

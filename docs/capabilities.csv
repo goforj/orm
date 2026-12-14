@@ -30,8 +30,9 @@ Retrieval,native,Remove duplicate values,distinct,ColumnReads,Distinct,ColumnRea
 Selection,native,Project a subset into a report,project,CookbookReads,Select Scan,,ProjectionScan
 Selection,native,Discard partial reports on conversion or callback failure,,ScanAtomic,,,
 Selection,native,Reject invalid aliases and mismatched report types,,ScanErrors,,,
-Selection,native,Alias a computed field and bind a fallback,alias,ComputedFields,MapColumns,,
-Selection,native,Project a computed field under its original mapped name,,ReportBinding,,,
+Selection,native,Alias a computed field and bind a fallback,,ComputedFields,MapColumns,,
+Selection,native,Project a computed field under its original mapped name,transformed,InferredReads,,,ComputedReport
+Selection,native,Reject duplicate or incompatible inferred output fields,,ReadBindingErrors,,,
 Selection,native,Read a computed scalar directly or as a subquery,,ExpressionReads,,,
 Selection,native,Read the first typed report row and preserve a zero limit,,ScanAtomic,,,
 Selection,partial,Use an explicit result instead of a dynamic exclusion list,,Reports,Omit,,
@@ -47,26 +48,35 @@ Aggregation,native,Read a nullable minimum or maximum,scalar,ComputedFields,,Col
 Aggregation,native,Return a single pointer for nullable extrema on empty and mixed inputs,,ExpressionReads,,,
 Aggregation,native,Reject incompatible inferred aggregate destinations,,ReportBinding,,,
 Aggregation,native,Bind named nullable measures for empty and all-null groups,,GroupedReport,,,
-Aggregation,native,Count distinct non-null owners,nullagg,QuerySemantics,Distinct Count,QuerySemantics,
+Aggregation,native,Count distinct non-null owners,nullagg,ColumnAggregates,Distinct Count,ColumnReads,
+Aggregation,native,Count non-null values independently of row count,,ColumnAggregates,,ColumnReads,
+Aggregation,native,Sum a numeric column without a report struct,numeric,ColumnAggregates,,ColumnReads,
+Aggregation,native,Average a numeric column without truncating fractions,,ColumnAggregates,,ColumnReads,
 Aggregation,native,Rank groups and filter by count,rank,QueryShapes,Group Having Count,QueryShapes,GroupedReport
 Aggregation,native,Group by more than one field,multiple,GroupedReport,,,
 Aggregation,native,Count duplicate keyless rows,duplicates,AppendReports,,,
-Aggregation,native,Filter and sort grouped measures by typed report fields,summary,GroupedReport,,QueryShapes,GroupedReport
+Aggregation,native,Rank counts with a maximum using inferred fields,summary,InferredReport,,QueryShapes,ReportBinding
+Aggregation,native,Use a typed expression in scalar grouped and related aggregates,,InferredExpressions,,,
+Aggregation,native,Reject missing and ambiguous inferred measures,,InferredErrors,,,
+Aggregation,native,Filter and sort grouped measures by typed report fields,,GroupedReport,,QueryShapes,GroupedReport
 Aggregation,native,Compute a sum and a fractional average,averages,GroupedReport,,,
 Aggregation,native,Infer the count field from a filtered path,countpath,ScanReport,,,
 Aggregation,native,Count two subsets of one path under separate aliases,parent,CookbookReads,,,FailureReport
 Aggregation,native,Test related existence without loading children,presence,ScanReport,,,
 Aggregation,native,Select a nullable maximum from a filtered path,relatedagg,ScanReport,,,
+Aggregation,native,Read two maxima from different columns on one relationship,,InferredReads,,,
 Aggregation,native,Compute a nullable sum from a filtered path,,ScanReport,,,
 Aggregation,native,Compute a nullable average from a filtered path,,ScanReport,,,
 Aggregation,native,Select a nullable minimum from a filtered path,,ScanReport,,,
 Aggregation,native,Exclude hidden rows from grouped results,,GroupedVisibility,,,
 Subqueries,native,Select by a filtered column and keep eager loads,membership,QueryShapes,Where,QueryShapes,TypedWorkloads
+Subqueries,native,Compare nullable and required subquery columns,,InferredReads,,,
 Subqueries,native,Filter by the absence of a relationship,missing,RelationshipFilters,,,
 Subqueries,native,Filter by the number of related rows,has,RelationshipFilters,,,
 Subqueries,native,Require a matching grandchild,hasnested,ChildPredicates,,,
 Subqueries,sql,Count groups from a derived table,derived,,,,
 Subqueries,missing,Compose arbitrary correlated scalar subqueries,,,,,
+Joins,native,Return matching model pairs on typed keys,joinmodels,InferredReads,,JoinVisibility,
 Joins,native,Pair matching reports on typed keys,inner,JoinVisibility,Joins InnerJoins,JoinVisibility,
 Joins,native,Preserve unmatched and nullable right rows,left,LeftJoinAs,Joins,JoinVisibility,
 Joins,native,Scope both inputs and exclude deleted rows,,LeftJoinScopes,,,

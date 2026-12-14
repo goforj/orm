@@ -42,14 +42,17 @@ func newPath[P, C any](target *Model[C], remote string) Path[P, C] {
 
 // scoped isolates edits from the generated path and from other callers using it.
 func (p Path[P, C]) scoped() Path[P, C] {
-	var data pathData[P, C]
-	var state pathState[P, C]
-	if p.pathState != nil {
-		state = *p.pathState
-		data = *p.pathData
+	// Keep the two copies together. Simple limits and nested loads still share the original data.
+	var scope struct {
+		state pathState[P, C]
+		data  pathData[P, C]
 	}
-	state.pathData = &data
-	return Path[P, C]{&state}
+	if p.pathState != nil {
+		scope.state = *p.pathState
+		scope.data = *p.pathData
+	}
+	scope.state.pathData = &scope.data
+	return Path[P, C]{&scope.state}
 }
 
 // Named records the relationship field once so reports can infer destination names.
@@ -68,6 +71,15 @@ func (p Path[P, C]) With(children ...Load[C]) Path[P, C] {
 		p = p.scoped()
 		p.child.err = err
 		return p
+	}
+	if len(p.children) == 0 && len(children) == 1 {
+		// The common single branch needs one owned slot, even when the caller reuses its slice.
+		branch := struct {
+			state pathState[P, C]
+			child [1]Load[C]
+		}{state: *p.pathState, child: [1]Load[C]{children[0]}}
+		branch.state.children = branch.child[:]
+		return Path[P, C]{&branch.state}
 	}
 	state := *p.pathState
 	state.children = append(slices.Clip(p.children), children...)

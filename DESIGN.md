@@ -12,11 +12,14 @@ Put each operation where a caller would look for it in autocomplete.
 | --- | --- | --- |
 | Exclude names | `active.Filter(m.Name.NotLike("internal-%"))` | Only text fields offer pattern matching. |
 | Read a subset | `active.Report[Card]().All(ctx)` | The result type determines the projection. |
+| Transform a field | `active.Report[Label]().Field(m.Name.Trim()).All(ctx)` | The expression keeps the mapped field name. |
+| Join complete models | `active.Join(ctx, m.ID, failed, c.MonitorID)` | The two queries supply the result types. |
 | Count matching children | `active.Report[Overview]().WithCount(down).All(ctx)` | The path identifies both the relationship and the default result field. |
 | Name a count | `active.Report(&h).WithCount(down, &h.Failures).All(ctx)` | The field address names a specific result on this report. |
+| Count distinct owners | `m.OwnerID.From(active).CountDistinct(ctx)` | Counting in SQL avoids a report struct and skips NULL. |
 | Read a column | `c.Status.From(checks).Distinct(ctx)` | The field supplies its result type and mapped name. |
 | Match related rows | `active.WhereHas(down).With(down).All(ctx)` | The same path can qualify parents and filter children. |
-| Match unrelated rows | `m.ID.InQuery(c.MonitorID.From(failed))` | The compiler checks the model and projected type. |
+| Match unrelated rows | `m.ID.InQuery(failed, c.MonitorID)` | The compiler checks the model and projected type. |
 | Set zero values | `q.Select(m.Enabled, m.OwnerID).Update(ctx, row)` | The caller chooses exactly which fields to write. |
 | Resolve a conflict | `q.OnConflict(m.Name).Replace(m.Enabled).Upsert(ctx, rows)` | One session owns the key, change, and write. |
 
@@ -25,6 +28,14 @@ Use ordinary Go result structs. Let the ORM own SQL compilation, hydration, and 
 Use a generic method when the query owns the operation and the result or child type varies. For example, `page.Report(&r)` infers a result from one binding variable and `page.Report[Card]()` needs no variable. Keep count, sort and alias operations on the report. Preserve released package functions for existing callers. Review any new package function against a concrete call site.
 
 Use explicit SQL when the caller needs a database-specific expression. Bind values, identify who enforces tenant visibility, and preserve transaction ownership. Never report a raw query as support for the corresponding typed operation.
+
+## Review query methods
+
+The [method reference](docs/query-methods.md) lists every exported method on the generated monitor query, including promoted generic methods. `TestQuerySurface` compares the list with the compiled method set. Check whether an existing method on a column, report, path, or conflict target already owns the operation before adding another method to each model.
+
+Use explicit field addresses when two filtered paths have the same inferred name. Inferring aliases from predicate values would make field selection depend on runtime data. Keep `Select(...).Update(ctx, model)` for fixed replacements and column assignments for arithmetic. The existing `Update` signature also accepts application-defined change structs.
+
+Generated constructors prepare a model binding once per package. They take the caller's session on each query. A constructor must never retain a session, shard, or transaction. Regenerate with the matching runtime and generator. Earlier generated calls to `orm.Bind` remain valid.
 
 ## Recording coverage
 

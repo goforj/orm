@@ -218,7 +218,7 @@ func TestReportBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	var maxID struct{ Last int64 }
-	if got, err := q.Report(&maxID).Max(m.ID, &maxID.Last).First(ctx); err != nil || got.Last != 1 {
+	if got, err := q.Report(&maxID).MaxAs(m.ID, &maxID.Last).First(ctx); err != nil || got.Last != 1 {
 		t.Fatal(got, err)
 	}
 	if _, err := q.Report[bad]().Count(new(int64)).All(ctx); err == nil {

@@ -50,14 +50,11 @@ var ormMappingAccount = orm.Model[Account]{
 	},
 }
 
+// ormQueryAccount shares the model binding across sessions.
+var ormQueryAccount = ormMappingAccount.PrepareQuery[int64, AccountQuery](nil)
+
 // Query binds Account to the supplied pool or transaction.
-func (Account) Query(db orm.DB) AccountQuery {
-	return orm.Bind(db, &ormMappingAccount, nil,
-		func(q orm.Bound[Account, int64, AccountQuery]) AccountQuery {
-			return AccountQuery{q}
-		},
-	)
-}
+func (Account) Query(db orm.DB) AccountQuery { return ormQueryAccount(db) }
 
 // Assignments includes explicit zero values when updating Account.
 func (v AccountNameUpdate) Assignments(_ *Account) ([]string, []any) {
@@ -142,17 +139,13 @@ var ormMappingMembership = orm.Model[Membership]{
 	},
 }
 
+// ormQueryMembership shares the model binding across sessions.
+var ormQueryMembership = ormMappingMembership.PrepareQuery[MembershipKey, MembershipQuery](func(k MembershipKey) []any {
+	return []any{k.AccountID, k.TagID}
+})
+
 // Query binds Membership to the supplied pool or transaction.
-func (Membership) Query(db orm.DB) MembershipQuery {
-	return orm.Bind(db, &ormMappingMembership,
-		func(k MembershipKey) []any {
-			return []any{k.AccountID, k.TagID}
-		},
-		func(q orm.Bound[Membership, MembershipKey, MembershipQuery]) MembershipQuery {
-			return MembershipQuery{q}
-		},
-	)
-}
+func (Membership) Query(db orm.DB) MembershipQuery { return ormQueryMembership(db) }
 
 // ProfileQuery builds queries for profiles.
 type ProfileQuery struct {
@@ -194,14 +187,11 @@ var ormMappingProfile = orm.Model[Profile]{
 	},
 }
 
+// ormQueryProfile shares the model binding across sessions.
+var ormQueryProfile = ormMappingProfile.PrepareQuery[int64, ProfileQuery](nil)
+
 // Query binds Profile to the supplied pool or transaction.
-func (Profile) Query(db orm.DB) ProfileQuery {
-	return orm.Bind(db, &ormMappingProfile, nil,
-		func(q orm.Bound[Profile, int64, ProfileQuery]) ProfileQuery {
-			return ProfileQuery{q}
-		},
-	)
-}
+func (Profile) Query(db orm.DB) ProfileQuery { return ormQueryProfile(db) }
 
 var ormPathProfile_Account = orm.Related(
 	&ormMappingAccount, ormMappingAccount.Columns[0],
@@ -262,11 +252,8 @@ var ormMappingTag = orm.Model[Tag]{
 	},
 }
 
+// ormQueryTag shares the model binding across sessions.
+var ormQueryTag = ormMappingTag.PrepareQuery[string, TagQuery](nil)
+
 // Query binds Tag to the supplied pool or transaction.
-func (Tag) Query(db orm.DB) TagQuery {
-	return orm.Bind(db, &ormMappingTag, nil,
-		func(q orm.Bound[Tag, string, TagQuery]) TagQuery {
-			return TagQuery{q}
-		},
-	)
-}
+func (Tag) Query(db orm.DB) TagQuery { return ormQueryTag(db) }

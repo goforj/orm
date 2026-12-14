@@ -162,22 +162,23 @@ func TestTypedMembership(t *testing.T) {
 	q := m.Query(d)
 	var missing *Query[int]
 	for i, c := range []Condition[int]{
-		id.InQuery(nil),
-		id.InQuery(id.From(missing)),
-		id.InQuery(BindColumn[int, int](&other, 0).From(q)),
-		id.InQuery(id.From(m.Query(DB{cfg: &Config{Dialect: Postgres}}))),
-		id.InQuery(id.From(q.Limit(1))),
-		id.InQuery(Column[int, int]{}.From(q)),
+		id.InQuery(nil, id),
+		id.InQuery(missing, id),
+		id.InQuery(q, (*Column[int, int])(nil)),
+		id.InQuery(q, BindColumn[int, int](&other, 0)),
+		id.InQuery(m.Query(DB{cfg: &Config{Dialect: Postgres}}), id),
+		id.InQuery(q.Limit(1), id),
+		id.InQuery(q, Column[int, int]{}),
 	} {
 		if _, err := q.Filter(id.Gt(0), c).Delete(ctx); err == nil {
 			t.Fatalf("case %d allowed a write", i)
 		}
 	}
-	if query := q.Filter(name.InQuery(name.From(q))); query.err != nil {
+	if query := q.Filter(name.InQuery(q, name)); query.err != nil {
 		t.Fatal(query.err)
 	}
 	base := q.Filter(id.Gte(1), id.Lte(10))
-	branch := base.Filter(name.Trim().Like("A%"), id.InQuery(id.From(q.Filter(name.Eq("x")))))
+	branch := base.Filter(name.Trim().Like("A%"), id.InQuery(q.Filter(name.Eq("x")), id))
 	text, args, err := branch.selectSQL(ctx, d, "*", false)
 	if err != nil || !strings.Contains(text, `TRIM("name") LIKE $3 AND "id" IN (SELECT "id" FROM "items" WHERE "name" = $4)`) || !reflect.DeepEqual(args, []any{1, 10, "A%", "x"}) {
 		t.Fatal(text, args, err)
@@ -201,6 +202,19 @@ func TestInvalidColumnQuery(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := values.Distinct(ctx); err != errColumn {
+		t.Fatal(err)
+	}
+	if _, err := values.Count(ctx); err != errColumn {
+		t.Fatal(err)
+	}
+	if _, err := values.CountDistinct(ctx); err != errColumn {
+		t.Fatal(err)
+	}
+	var numbers NumericQuery[int, int, int]
+	if _, err := numbers.Sum(ctx); err != errColumn {
+		t.Fatal(err)
+	}
+	if _, err := numbers.Avg(ctx); err != errColumn {
 		t.Fatal(err)
 	}
 	if _, err := values.Min(ctx); err != errColumn {

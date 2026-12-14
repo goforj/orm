@@ -40,14 +40,11 @@ var ormMappingCheck = orm.Model[Check]{
 	},
 }
 
+// ormQueryCheck shares the model binding across sessions.
+var ormQueryCheck = ormMappingCheck.PrepareQuery[int64, CheckQuery](nil)
+
 // Query binds Check to the supplied pool or transaction.
-func (Check) Query(db orm.DB) CheckQuery {
-	return orm.Bind(db, &ormMappingCheck, nil,
-		func(q orm.Bound[Check, int64, CheckQuery]) CheckQuery {
-			return CheckQuery{q}
-		},
-	)
-}
+func (Check) Query(db orm.DB) CheckQuery { return ormQueryCheck(db) }
 
 var ormPathCheck_Monitor = orm.Related(
 	&ormMappingMonitor, ormMappingMonitor.Columns[0],
@@ -133,14 +130,11 @@ var ormMappingMonitor = orm.Model[Monitor]{
 	},
 }
 
+// ormQueryMonitor shares the model binding across sessions.
+var ormQueryMonitor = ormMappingMonitor.PrepareQuery[int64, MonitorQuery](nil)
+
 // Query binds Monitor to the supplied pool or transaction.
-func (Monitor) Query(db orm.DB) MonitorQuery {
-	return orm.Bind(db, &ormMappingMonitor, nil,
-		func(q orm.Bound[Monitor, int64, MonitorQuery]) MonitorQuery {
-			return MonitorQuery{q}
-		},
-	)
-}
+func (Monitor) Query(db orm.DB) MonitorQuery { return ormQueryMonitor(db) }
 
 // Assignments includes explicit zero values when updating Monitor.
 func (v MonitorEditUpdate) Assignments(_ *Monitor) (cols []string, values []any) {
@@ -223,14 +217,11 @@ var ormMappingNote = orm.Model[Note]{
 	},
 }
 
+// ormQueryNote shares the model binding across sessions.
+var ormQueryNote = ormMappingNote.PrepareQuery[int64, NoteQuery](nil)
+
 // Query binds Note to the supplied pool or transaction.
-func (Note) Query(db orm.DB) NoteQuery {
-	return orm.Bind(db, &ormMappingNote, nil,
-		func(q orm.Bound[Note, int64, NoteQuery]) NoteQuery {
-			return NoteQuery{q}
-		},
-	)
-}
+func (Note) Query(db orm.DB) NoteQuery { return ormQueryNote(db) }
 
 var ormPathNote_Check = orm.Related(
 	&ormMappingCheck, ormMappingCheck.Columns[0],

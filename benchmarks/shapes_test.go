@@ -34,10 +34,23 @@ func TestQueryShapes(t *testing.T) {
 			}
 			var r result
 			failed := checks.Filter(c.Status.Eq("down"))
-			got, err := failed.Report(&r).GroupBy(c.MonitorID).Count(&r.Total).HavingAtLeast(&r.Total, 2).
+			got, err := failed.Report(&r).GroupBy(c.MonitorID).Count(&r.Total).HavingAtLeast(2).
 				OrderByDesc(&r.Total).OrderBy(&r.MonitorID).Limit(3).All(ctx)
 			if err != nil || !slices.Equal(got, want) || !slices.Equal(got, []result{{33, 4}, {2, 3}, {3, 3}}) {
 				t.Fatal(got, want, err)
+			}
+
+			type summary struct{ MonitorID, Count, MaxID int64 }
+			var expected []summary
+			if err := tx.Table("checks").Select("monitor_id, COUNT(*) AS count, MAX(id) AS max_id").
+				Where("status = ?", "down").Group("monitor_id").Having("COUNT(*) >= ?", 2).
+				Order("COUNT(*) DESC, monitor_id").Limit(3).Find(&expected).Error; err != nil {
+				t.Fatal(err)
+			}
+			summaries, err := failed.Report[summary]().GroupBy(c.MonitorID).Count().Max(c.ID).
+				HavingAtLeast(2).OrderByCountDesc().Limit(3).All(ctx)
+			if err != nil || len(summaries) != len(want) || !slices.Equal(summaries, expected) {
+				t.Fatal(summaries, expected, err)
 			}
 
 			ranked, err := failed.GroupBy(c.MonitorID).HavingAtLeast(2).OrderByCountDesc().Limit(3).Count(ctx)
@@ -58,7 +71,7 @@ func TestQueryShapes(t *testing.T) {
 				Where("id IN (?)", sub).Order("id DESC").Offset(1).Limit(2).Pluck("id", &ids).Error; err != nil {
 				t.Fatal(err)
 			}
-			selected := monitors.Filter(m.Enabled.Eq(true), m.Name.Like("se%"), m.ID.InQuery(c.MonitorID.From(failed))).
+			selected := monitors.Filter(m.Enabled.Eq(true), m.Name.Like("se%"), m.ID.InQuery(failed, c.MonitorID)).
 				WhereAny(monitors.Filter(m.ID.Between(2, 3)), monitors.WhereID(33)).
 				Sort(m.ID.Desc()).Offset(1).Limit(2)
 			rows, err := selected.WithChecks().All(ctx)
@@ -152,7 +165,7 @@ func BenchmarkTypedWorkloads(b *testing.B) {
 							m, c := dashboard.Monitor{}.Columns(), dashboard.Check{}.Columns()
 							child := dashboard.Check{}.Query(db).Filter(c.Status.Eq("ok"))
 							rows, err := dashboard.Monitor{}.Query(db).
-								Filter(m.Enabled.Eq(true), m.ID.InQuery(c.MonitorID.From(child))).
+								Filter(m.Enabled.Eq(true), m.ID.InQuery(child, c.MonitorID)).
 								Sort(m.ID.Desc()).Limit(32).WithChecks().All(ctx)
 							if err != nil || len(rows) != 32 || rows[0].ID != seedRows || len(rows[31].Checks) != checksPerMonitor {
 								b.Fatal(len(rows), err)
@@ -318,6 +331,15 @@ func TestJoinVisibility(t *testing.T) {
 				if kind == "LEFT" {
 					rows, err = left.LeftJoinAs[parent, match](ctx, m.ID, right, c.MonitorID)
 				} else {
+					full, joinErr := left.Join(ctx, m.ID, right, c.MonitorID)
+					if joinErr != nil || len(full) != len(want) {
+						t.Fatal(full, want, joinErr)
+					}
+					for i, pair := range full {
+						if pair.Left.ID != want[i] || pair.Right.MonitorID != pair.Left.ID || pair.Right.Status != "down" {
+							t.Fatal(pair, want)
+						}
+					}
 					rows, err = left.InnerJoinAs[parent, match](ctx, m.ID, right, c.MonitorID)
 				}
 				if err != nil {
@@ -405,6 +427,28 @@ func TestColumnReads(t *testing.T) {
 			name, err := m.Name.From(q.WhereID(2)).First(ctx)
 			if err != nil || name != one.Name {
 				t.Fatal(name, err)
+			}
+			var stats struct {
+				Total     int64
+				Mean      float64
+				Names     int64
+				Different int64
+			}
+			if err := base.Select("SUM(id) AS total, AVG(id) AS mean, COUNT(name) AS names, COUNT(DISTINCT name) AS different").Scan(&stats).Error; err != nil {
+				t.Fatal(err)
+			}
+			ids := m.ID.From(q)
+			if sum, err := ids.Sum(ctx); err != nil || sum == nil || *sum != stats.Total || *sum != 10 {
+				t.Fatal(sum, stats, err)
+			}
+			if avg, err := ids.Avg(ctx); err != nil || avg == nil || *avg != stats.Mean || *avg != 2.5 {
+				t.Fatal(avg, stats, err)
+			}
+			if n, err := m.Name.From(q).Count(ctx); err != nil || n != stats.Names || n != 4 {
+				t.Fatal(n, stats, err)
+			}
+			if n, err := m.Name.From(q).CountDistinct(ctx); err != nil || n != stats.Different || n != 2 {
+				t.Fatal(n, stats, err)
 			}
 			var maxID int64
 			if err := base.Select("MAX(id)").Scan(&maxID).Error; err != nil {

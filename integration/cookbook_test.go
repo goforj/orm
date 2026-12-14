@@ -234,10 +234,22 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	}
 
 	// readme:begin membership
-	affected, err := active.Filter(m.ID.InQuery(c.MonitorID.From(failed))).All(ctx)
+	affected, err := active.Filter(m.ID.InQuery(failed, c.MonitorID)).All(ctx)
 	// readme:end membership
 	if err != nil || len(affected) != 1 || affected[0].ID != 1 {
 		t.Fatalf("membership failed, error %v", err)
+	}
+
+	// readme:begin joinmodels
+	joined, err := active.Join(ctx, m.ID, failed, c.MonitorID)
+	// readme:end joinmodels
+	if err != nil || len(joined) != 2 {
+		t.Fatal(joined, err)
+	}
+	for _, pair := range joined {
+		if pair.Left.Name != "Checkout" || pair.Left.ID != pair.Right.MonitorID || pair.Right.Status != "down" {
+			t.Fatal(pair)
+		}
 	}
 
 	// readme:begin inner
@@ -280,19 +292,18 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 		t.Fatalf("project failed, error %v", err)
 	}
 
-	// readme:begin alias
+	// readme:begin transformed
 	type Label struct {
-		Title string
-		Owner int64
+		Name    string
+		OwnerID int64
 	}
-	var label Label
-	labels, err := active.Sort(m.ID.Asc()).Report(&label).
-		Field(m.Name.Upper(), &label.Title).
-		OrDefault(m.OwnerID, 0, &label.Owner).
+	labels, err := active.Sort(m.ID.Asc()).Report[Label]().
+		Field(m.Name.Upper()).
+		OrDefault(m.OwnerID, 0).
 		All(ctx)
-	// readme:end alias
-	if err != nil || len(labels) != 2 || labels[0].Title != "CHECKOUT" || labels[1].Owner != 0 {
-		t.Fatalf("alias failed, error %v", err)
+	// readme:end transformed
+	if err != nil || !slices.Equal(labels, []Label{{"CHECKOUT", 9}, {"SEARCH", 0}}) {
+		t.Fatal(labels, err)
 	}
 
 	// readme:begin value
@@ -324,11 +335,9 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	}
 
 	// readme:begin nullagg
-	type Distinct struct{ Owners int64 }
-	var result Distinct
-	distinct, err := active.Report(&result).CountDistinct(m.OwnerID, &result.Owners).All(ctx)
+	distinct, err := m.OwnerID.From(active).CountDistinct(ctx)
 	// readme:end nullagg
-	if err != nil || len(distinct) != 1 || distinct[0].Owners != 1 {
+	if err != nil || distinct != 1 {
 		t.Fatal(distinct, err)
 	}
 
@@ -389,32 +398,32 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	}
 
 	// readme:begin summary
-	type Summary struct {
-		MonitorID                      int64
-		Total, States, FirstID, LastID int64
+	type FailureSummary struct {
+		MonitorID int64
+		Count     int64
+		MaxID     int64
 	}
-	var r Summary
-	report, err := checks.Report(&r).GroupBy(c.MonitorID).
-		Count(&r.Total).
-		CountDistinct(c.Status, &r.States).
-		Min(c.ID, &r.FirstID).
-		Max(c.ID, &r.LastID).
-		HavingAtLeast(&r.Total, 2).
-		OrderByDesc(&r.Total).OrderBy(&r.MonitorID).
+	summaries, err := failed.Report[FailureSummary]().
+		GroupBy(c.MonitorID).
+		Count().
+		Max(c.ID).
+		HavingAtLeast(2).
+		OrderByCountDesc().
+		Limit(32).
 		All(ctx)
 	// readme:end summary
-	if err != nil || len(report) != 1 || report[0] != (Summary{1, 3, 2, 1, 3}) {
+	if err != nil || len(summaries) != 1 || summaries[0] != (FailureSummary{1, 2, 3}) {
 		t.Fatalf("summary failed, error %v", err)
 	}
 
 	// readme:begin relatedagg
 	type Latest struct {
-		ID        int64
-		ChecksMax *int64
+		ID          int64
+		ChecksMaxID *int64
 	}
 	lastFailures, err := active.Sort(m.ID.Asc()).Report[Latest]().WithMax(down, c.ID).All(ctx)
 	// readme:end relatedagg
-	if err != nil || len(lastFailures) != 2 || lastFailures[0].ChecksMax == nil || *lastFailures[0].ChecksMax != 3 || lastFailures[1].ChecksMax != nil {
+	if err != nil || len(lastFailures) != 2 || lastFailures[0].ChecksMaxID == nil || *lastFailures[0].ChecksMaxID != 3 || lastFailures[1].ChecksMaxID != nil {
 		t.Fatalf("relatedagg failed, error %v", err)
 	}
 }
@@ -586,19 +595,25 @@ func TestCookbookCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// readme:begin numeric
+	versions := a.Version.From(accounts)
+	total, err := versions.Sum(ctx)
+	// readme:end numeric
+	if err != nil || total == nil || *total != 3 {
+		t.Fatal(total, err)
+	}
 	// readme:begin averages
 	type Versions struct {
-		TenantID int64
-		Total    int64
-		Version  float64
+		TenantID   int64
+		SumVersion int64
+		AvgVersion float64
 	}
-	var versions Versions
-	stats, err := accounts.Report(&versions).GroupBy(a.TenantID).
-		Sum(a.Version, &versions.Total).
-		Avg(a.Version, &versions.Version).
+	stats, err := accounts.Report[Versions]().GroupBy(a.TenantID).
+		Sum(a.Version).
+		Avg(a.Version).
 		All(ctx)
 	// readme:end averages
-	if err != nil || len(stats) != 1 || stats[0].Total != 3 || stats[0].Version != 3 {
+	if err != nil || len(stats) != 1 || stats[0].SumVersion != 3 || stats[0].AvgVersion != 3 {
 		t.Fatalf("averages failed, error %v", err)
 	}
 

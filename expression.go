@@ -31,6 +31,15 @@ func scalarColumn(expr string, depth int) (string, bool) {
 	return scalarColumn(inner[:len(inner)-1], depth+1)
 }
 
+// scalarName keeps the original column name when a report transforms its value.
+func scalarName(expr string) string {
+	if first, _, ok := coalesceColumns(expr); ok {
+		return first
+	}
+	name, _ := scalarColumn(expr, 0)
+	return name
+}
+
 // mappedScalar ensures function arguments cannot escape the model mapping.
 func mappedScalar(expr string, columns []string) bool {
 	if a, b, ok := coalesceColumns(expr); ok {

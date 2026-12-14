@@ -79,7 +79,7 @@ func TestTypedGraphBudget(t *testing.T) {
 			t.Fatal(query, args, err)
 		}
 	})
-	// The race detector adds three allocations to the 24 in an ordinary build.
+	// Leave room for race instrumentation and compiler differences.
 	if n > 27 {
 		t.Fatalf("typed relationship query used %.0f allocations, budget 27", n)
 	}

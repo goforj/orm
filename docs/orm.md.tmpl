@@ -48,6 +48,8 @@ go -C integration run ./examples/quickstart
 
 ## Query index
 
+Use the [query method reference](docs/query-methods.md) to look up a method by name or find the typed alternative to a call that takes mapped names.
+
 | Task | Start here |
 | --- | --- |
 | Find records | [Lookups](#find-one-or-many), [filters](#combine-predicates), [pagination and streaming](#page-and-stream) |
@@ -310,13 +312,19 @@ Prefer `WhereHas` for a declared relationship. For independent queries on the sa
 {{membership}}
 ```
 
-Return a pair for each matching check. An inner join can repeat a monitor. Use a relationship load if you want a slice on each monitor.
+Use `Join` for complete models. Each failing check produces a pair with a monitor in `Left` and a check in `Right`. A monitor with two failures appears twice. Use `WithChecks` to get one monitor with a slice of checks.
+
+```go
+{{joinmodels}}
+```
+
+When you only need the monitor name and check status, use `InnerJoinAs` to select those fields. The join keys can stay out of both results.
 
 ```go
 {{inner}}
 ```
 
-Both join keys must belong to their source models and share a Go value type. For complete models, the existing `Join` function accepts mapped column names.
+Both join keys must belong to their source models and share an underlying value type. A null key never matches another row.
 
 Keep unmatched parents with a left join. A nil child ID distinguishes an absent row from a nullable value on an existing row.
 
@@ -334,11 +342,13 @@ Choose the result type with `Report[Card]()`. The exported fields determine whic
 
 For one card, call `active.Report[Card]().First(ctx)`. An empty result returns `sql.ErrNoRows` from `First` and an empty slice from `All`. A scan or callback error discards partial results. Use `active.All(ctx)` for full models and eager loads.
 
-Rename a result, transform a column, and supply a fallback for SQL NULL. Use addresses from one result variable.
+Uppercase each name and substitute zero for a missing owner. Each expression keeps its source field name.
 
 ```go
-{{alias}}
+{{transformed}}
 ```
+
+The result contains `CHECKOUT` with owner 9 and `SEARCH` with owner 0. The stored values stay unchanged. To rename a field, pass its address as shown in the [projection guide](GUIDE.md#filter-and-sort-with-go-fields).
 
 Read a single value from one matching row.
 
@@ -360,17 +370,19 @@ Get the distinct statuses for this set of checks.
 
 ### Aggregate and rank
 
-Use `Min` or `Max` for the lowest or highest value. A nil result means no non-null values contributed.
+For a single aggregate, choose the column and pass the filtered query to `From`. Use `Min` or `Max` for the lowest or highest value. A nil result means no non-null values contributed.
 
 ```go
 {{scalar}}
 ```
 
-Count distinct owners without transferring their IDs. With no grouping fields, the projection returns one aggregate row. SQL excludes NULL owners from this count.
+Count distinct owners without transferring their IDs. `active.Count(ctx)` counts monitors, `m.OwnerID.From(active).Count(ctx)` counts assigned monitors, and `CountDistinct` counts different owners. Both column counts skip NULL.
 
 ```go
 {{nullagg}}
 ```
+
+Use `Sum` or `Avg` on a numeric column. For example, `c.ID.From(failed).Avg(ctx)` returns a `*float64`. For several aggregates in one statement, use a [grouped report](#defaults-and-concurrent-edits).
 
 Count failed checks without loading any checks. The `down` filter changes which checks count. The relationship name supplies the field name, so `Checks` maps to `ChecksCount`. Search stays in the result with a count of zero.
 
@@ -378,7 +390,7 @@ Count failed checks without loading any checks. The `down` filter changes which 
 {{countpath}}
 ```
 
-To count two subsets of the same relationship, give each count its own field. `Report(&h)` infers the row type from `h`. The field addresses select the aliases. `All` returns a `[]Health` and leaves `h` untouched.
+Both `down` and `up` would fill `ChecksCount`. To count both in one query, bind each path to a different field. The addresses identify the fields. `All` returns a `[]Health` and leaves `h` untouched.
 
 ```go
 {{parent}}
@@ -406,15 +418,17 @@ Group by several columns. Here the database returns three combinations across th
 {{multiple}}
 ```
 
-Use a report for several measures or a different sort. `GroupBy` checks that the keys match the fields left after assigning measures. Omit it to infer the keys from those fields.
+Add the highest failing check ID to each count. The result type names the grouping key and the two measures.
 
 ```go
 {{summary}}
 ```
 
-Use the same result variable throughout. The [aggregate tests](integration/group_test.go) also exercise sums, averages, nullable results, empty inputs, and grouped pagination.
+`Count()` fills `Count`. For other measures, combine the operation and the mapped column name. For example, `Max(c.ID)` fills `MaxID`. The ORM checks names and measure types before running the query. A missing or ambiguous field returns an error. Ties sort by the grouping keys in report order.
 
-Get the largest matching check ID for each monitor. A monitor without failures has a nil `ChecksMax`. The same pattern works for `WithMin`, `WithSum` and `WithAvg`. Use a pointer to the child field type for sums and extrema, and `*float64` for averages. Sums and averages accept only numeric columns.
+For [custom field names](GUIDE.md#combine-several-measures), bind aliases explicitly. The [report tests](integration/inferred_test.go) exercise both forms against the same data.
+
+Get the largest matching check ID for each monitor. The relationship, operation and column give the result its name, `ChecksMaxID`. A monitor without failures has a nil `ChecksMaxID`. The same pattern works for `WithMin`, `WithSum` and `WithAvg`. Use a pointer to the child field type for sums and extrema, and `*float64` for averages. Sums and averages accept only numeric columns.
 
 ```go
 {{relatedagg}}
@@ -471,6 +485,8 @@ Use a complete record for lifecycle callbacks. `Save` inserts when a generated I
 ```go
 {{save}}
 ```
+
+For different values per key, use `UpdateEach`. For the same change across many keys, use `WhereIDs` and one `Update`. For a replacement and an increment in the same statement, [combine typed assignments](#defaults-and-concurrent-edits).
 
 Filtered updates require a predicate. They return the driver's affected count. MySQL can report zero when a write leaves the value unchanged.
 
@@ -530,7 +546,13 @@ Require a known revision. A stale revision returns `orm.ErrConflict`. A successf
 {{cas}}
 ```
 
-For each tenant, put the sum in `Total` and the average in `Version`. Use a pointer or `sql.Null[T]` for a grouped measure that can return SQL NULL. The [catalog](integration/catalog) session exposes only the authorized tenant.
+For a single total, use the numeric column directly. `Sum` returns a pointer to the column's value type. `versions.Avg(ctx)` returns a `*float64`. Both return nil if every value is NULL or no row matches.
+
+```go
+{{numeric}}
+```
+
+For several aggregates in one statement, put the sum in `SumVersion` and the average in `AvgVersion`. Use a pointer or `sql.Null[T]` for a grouped measure that can return SQL NULL. The [catalog](integration/catalog) session exposes only the authorized tenant.
 
 ```go
 {{averages}}

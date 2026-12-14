@@ -35,13 +35,13 @@ func TestGroupedReport(t *testing.T) {
 			var r report
 			c := dashboard.Monitor{}.Columns()
 			base := q.Report(&r).GroupBy(c.LastStatus, c.Enabled).Count(&r.Total)
-			groups := base.Sum(c.ID, &r.Sum).
-				Min(c.ID, &r.First).
-				Max(c.ID, &r.Last).
+			groups := base.SumAs(c.ID, &r.Sum).
+				MinAs(c.ID, &r.First).
+				MaxAs(c.ID, &r.Last).
 				CountDistinct(c.Name, &r.Distinct).
-				Avg(c.ID, &r.Mean).
+				AvgAs(c.ID, &r.Mean).
 				OrderByDesc(&r.Total).OrderBy(&r.LastStatus)
-			filtered := groups.HavingAtLeast(&r.Total, 2).Having(&r.Sum, orm.LT, 9)
+			filtered := groups.HavingAtLeast(2).Having(&r.Sum, orm.LT, 9)
 			got, err := filtered.All(ctx)
 			want := []report{{2, "down", true, 8, 3, 5, 2, 4, nil}, {2, "up", true, 3, 1, 2, 2, 1.5, nil}}
 			if err != nil || !reflect.DeepEqual(got, want) || len(events) != 1 || events[0].Rows != 2 || events[0].Operation != "aggregate" {
@@ -82,7 +82,7 @@ func TestGroupedReport(t *testing.T) {
 				Last  *int64
 			}
 			var result scalar
-			totals, err := q.Filter(c.ID.Lt(0)).Report(&result).Count(&result.Total).Max(c.ID, &result.Last).All(ctx)
+			totals, err := q.Filter(c.ID.Lt(0)).Report(&result).Count(&result.Total).MaxAs(c.ID, &result.Last).All(ctx)
 			if err != nil || !reflect.DeepEqual(totals, []scalar{{0, nil}}) {
 				t.Fatal(totals, err)
 			}
@@ -92,8 +92,8 @@ func TestGroupedReport(t *testing.T) {
 				Scanned          sql.Null[int64]
 			}
 			var n nullable
-			values, err := q.Report(&n).Max(c.OwnerID, &n.Last).Min(c.OwnerID, &n.First).
-				Sum(c.OwnerID, &n.Sum).Avg(c.OwnerID, &n.Mean).Max(c.OwnerID, &n.Scanned).First(ctx)
+			values, err := q.Report(&n).MaxAs(c.OwnerID, &n.Last).MinAs(c.OwnerID, &n.First).
+				SumAs(c.OwnerID, &n.Sum).AvgAs(c.OwnerID, &n.Mean).MaxAs(c.OwnerID, &n.Scanned).First(ctx)
 			if err != nil || values != (nullable{}) {
 				t.Fatal(values, err)
 			}
@@ -125,12 +125,12 @@ func TestGroupedVisibility(t *testing.T) {
 			t.Fatal(got, err)
 		}
 	}
-	report := q.Filter(c.Version.Gt(0)).Report(&r).Max(c.Version, &r.Version).HavingAtLeast(&r.Version, 1)
+	report := q.Filter(c.Version.Gt(0)).Report(&r).MaxAs(c.Version, &r.Version).Having(&r.Version, orm.GE, 1)
 	got, err := report.All(ctx)
 	if err != nil || !reflect.DeepEqual(got, []latest{{1, 2}}) {
 		t.Fatal(got, err)
 	}
-	if _, err := (catalog.Account{}).Query(db.Shard("missing")).Report(&r).Max(c.Version, &r.Version).All(ctx); !errors.Is(err, orm.ErrScope) {
+	if _, err := (catalog.Account{}).Query(db.Shard("missing")).Report(&r).MaxAs(c.Version, &r.Version).All(ctx); !errors.Is(err, orm.ErrScope) {
 		t.Fatal(err)
 	}
 	cancelled, cancel := context.WithCancel(ctx)
@@ -156,7 +156,7 @@ func TestGroupedErrors(t *testing.T) {
 	group := q.Report(&r).Count(total)
 	for i, g := range []orm.Report[catalog.Account, row]{
 		{}, q.Report(&r), q.Report(&r).Count(total).Count(total), q.Report(&r).Count(&other.Total), q.Report((*row)(nil)).Count(total),
-		q.Report(&r).Sum(orm.Column[catalog.Account, int64]{}, &r.Total), group.Max((*orm.TextColumn[catalog.Account, string])(nil), &r.Name), group.CountDistinct(nil, &r.Total), group.Max(nilColumn, &r.Total), group.Max(catalog.Account{}.Columns().ID, &r.Total),
+		q.Report(&r).SumAs(orm.Column[catalog.Account, int64]{}, &r.Total), group.MaxAs((*orm.TextColumn[catalog.Account, string])(nil), &r.Name), group.CountDistinct(nil, &r.Total), group.MaxAs(nilColumn, &r.Total), group.MaxAs(catalog.Account{}.Columns().ID, &r.Total),
 		q.WithTags().Report(&r).Count(total), q.OrderBy("id").Report(&r).Count(total), q.Offset(1).Report(&r).Count(total), q.Limit(1).Report(&r).Count(total), q.ForUpdate().Report(&r).Count(total),
 		q.Where("missing = ?", 1).Report(&r).Count(total), group.Having(total, 0, 1), group.Limit(-1), group.Offset(-1),
 		group.Having(&r.Name, orm.EQ, "bad"), group.Having((*int64)(nil), orm.EQ, 1), group.Having(&other.Total, orm.GT, 1),
@@ -184,7 +184,7 @@ func TestGroupedErrors(t *testing.T) {
 		t.Fatal("partial results after scan error", bad, err)
 	}
 	many := make([]int, 999)
-	if _, err := q.WhereIn("id", many).Report(&r).Count(total).HavingAtLeast(&r.Total, 1).All(ctx); err == nil {
+	if _, err := q.WhereIn("id", many).Report(&r).Count(total).HavingAtLeast(1).All(ctx); err == nil {
 		t.Fatal("ignored aggregate parameter budget")
 	}
 	if rows, err := group.Having(&r.Total, orm.LE, 1).Having(&r.Total, orm.NE, 2).All(ctx); err != nil || len(rows) != 1 {

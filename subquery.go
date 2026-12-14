@@ -205,7 +205,14 @@ type Joined[L, R any] struct {
 
 // Join returns all pairs from two filtered models, applying policy within each derived table.
 func Join[L, R any](ctx context.Context, left querySource[L], local string, right querySource[R], foreign string) ([]Joined[L, R], error) {
-	l, r := left.queryHandle(), right.queryHandle()
+	return joinModels(ctx, left.queryHandle(), local, right.queryHandle(), foreign)
+}
+
+// joinModels binds complete pairs directly with the generated scanners.
+func joinModels[L, R any](ctx context.Context, l Query[L], local string, r Query[R], foreign string) ([]Joined[L, R], error) {
+	if l.model == nil || r.model == nil || local == "" || foreign == "" {
+		return nil, errColumn
+	}
 	if l.err != nil {
 		return nil, l.err
 	}
