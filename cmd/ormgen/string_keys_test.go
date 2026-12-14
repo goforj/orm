@@ -259,7 +259,7 @@ func TestLifecycleColumn(t *testing.T) {
 			t.Fatal(err)
 		}
 		m := model{Name: "Item", SQL: "items", Fields: []field{{Name: "Retired", SQL: "retired", Kind: "scalar", Mapper: "SoftDeleteField"}}}
-		err := mapColumnBehavior(testCatalogDB(db), &m)
+		err := mapColumnBehavior(testCatalogDB(db), &m, nil)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Fatal(tc, err)
 		}

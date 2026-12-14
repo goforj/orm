@@ -2,11 +2,12 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"strings"
 )
 
 // mapColumnBehavior derives write permissions from the live schema each time sync runs.
-func mapColumnBehavior(db *catalog, m *model) error {
+func mapColumnBehavior(db *catalog, m *model, warnings io.Writer) error {
 	rows, err := db.columns(m.SQL)
 	if err != nil {
 		return err
@@ -51,6 +52,14 @@ func mapColumnBehavior(db *catalog, m *model) error {
 			// A literal default does not turn a caller-assigned integer into an identity.
 			m.AssignedID = col.assigned && !col.computed
 			continue
+		}
+		if m.Native && col.nullable && warnings != nil {
+			// A named application type may implement sql.Scanner. Only diagnose known destinations.
+			switch f.Type {
+			case "bool", "string", "time.Time", "float32", "float64", "byte", "rune",
+				"int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr":
+				fmt.Fprintf(warnings, "%s.%s: %s.%s allows NULL, which cannot scan into %s. Use *%s or a sql.Scanner that handles NULL.\n", m.Name, f.Name, m.SQL, f.SQL, f.Type, f.Type)
+			}
 		}
 		switch {
 		case col.computed:

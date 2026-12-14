@@ -138,15 +138,15 @@ func validateQueryModels(models []model) error {
 		for _, link := range m.QueryLinks {
 			if link.Pivot != "" && !link.ReadOnlyPivot {
 				name := "Edit" + link.Field()
-				if _, exists := m.fieldNamed(name); exists || m.Methods[name] {
+				if _, exists := m.fieldNamed(name); exists || m.reserved[name] {
 					return fmt.Errorf("%s.%s conflicts with a generated pivot method", m.Name, name)
 				}
 			}
-			if _, exists := m.fieldNamed("With" + link.Field()); exists || m.Methods["With"+link.Field()] {
+			if _, exists := m.fieldNamed("With" + link.Field()); exists || m.reserved["With"+link.Field()] {
 				return fmt.Errorf("%s.With%s conflicts with a generated eager-load method", m.Name, link.Field())
 			}
 		}
-		if _, field := m.fieldNamed("Query"); field || m.Methods["Query"] {
+		if _, field := m.fieldNamed("Query"); field || m.reserved["Query"] {
 			return fmt.Errorf("%s.Query already exists", m.Name)
 		}
 	}

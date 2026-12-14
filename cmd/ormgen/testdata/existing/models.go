@@ -52,11 +52,12 @@ func (m Owner) Relationships(r orm.Relations) {
 //
 //orm:columns
 type Record struct {
-	Id      int64          `db:"record_key" json:"id"`
-	OwnerId sql.NullInt64  `db:"owner_ref" json:"owner_id"`
-	Label   sql.NullString `db:"record_label" json:"label"`
-	Code    Code           `db:"code" json:"code"`
-	Creator *Owner         `db:"-" json:"owner"`
+	Id        int64          `db:"record_key" json:"id"`
+	OwnerId   sql.NullInt64  `db:"owner_ref" json:"owner_id"`
+	Label     sql.NullString `db:"record_label" json:"label"`
+	Code      Code           `db:"code" json:"code"`
+	OwnerName string         `db:"owner_name" json:"owner_name,omitempty"` //orm:column -
+	Creator   *Owner         `db:"-" json:"owner"`
 }
 
 // TableName preserves the application's existing table name.

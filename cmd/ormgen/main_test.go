@@ -93,7 +93,7 @@ func TestModelQueryConflicts(t *testing.T) {
 		{model{HasTableMethods: true}, "store-based hooks"},
 		{model{Fields: []field{{Name: "Checks", Kind: "many"}}}, "HasMany declaration"},
 		{model{HasRelationships: true}, "store-based hooks"},
-		{model{Methods: map[string]bool{"Query": true}}, "Query already exists"},
+		{model{reserved: map[string]bool{"Query": true}}, "Query already exists"},
 		{model{Fields: []field{{Name: "Query"}}}, "Query already exists"},
 		{model{Fields: []field{{Name: "WithChecks"}}, QueryLinks: []queryLink{{Collection: "Checks"}}}, "WithChecks conflicts"},
 	} {

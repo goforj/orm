@@ -40,7 +40,7 @@ func renderNative(pkg string, models []model) ([]byte, error) {
 	}
 	for _, m := range models {
 		n := m.Name
-		if m.TypedColumns && m.Methods["Columns"] {
+		if m.TypedColumns && m.reserved["Columns"] {
 			return nil, fmt.Errorf("%s.Columns conflicts with //orm:columns", n)
 		}
 		if !m.Keyless && len(m.KeyParts) == 0 && !m.AssignedID && !m.stringKey(m.Key) && m.keyBase(m.Key) != "int64" && m.keyBase(m.Key) != "" {

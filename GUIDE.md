@@ -53,9 +53,17 @@ Plain `sync` remembers an existing generated backend. If your build discards gen
 
 Outside a transaction, reuse the pool returned by `gormDB.DB()`. Inside a GORM transaction, [borrow the active transaction](SESSIONS.md#migrate-one-gorm-operation) with `gormbridge.Borrow(tx)`. Opening a new session on the pool would run queries outside the transaction.
 
-If you already have a model, keep its Go field names and JSON tags. Use `db` for a different column name or an imported scanner type. Mark application-only fields with `db:"-"`. Sync rejects this tag on `orm.DeletedAt` to preserve soft deletion. For example, the [existing model fixture](cmd/ormgen/testdata/existing/models.go) maps `Id` to `owner_key` and keeps a `[]*Record` collection. The [round-trip test](cmd/ormgen/testdata/existing/models_test.go) inserts and reloads records through the generated queries.
+Keep existing Go field names and JSON tags. Sync reads the column name before the first comma in a `db` tag. The database schema determines the primary key and how the database assigns it. Native generated integer IDs require an underlying `int64`. Caller-assigned keys also support narrower signed integers.
 
-Sync takes the primary key and its generation strategy from the schema. If your models already use `db` tags for another library, review `ormgen sync -native -diff` before regenerating. The first tag component now controls the scalar column mapping. Tag options cannot establish a key. Native generated integer IDs require an underlying `int64`. Caller-assigned keys also support narrower signed integers.
+Use `db:"-"` for an application-only field. If another SQL reader needs a tag for a joined result, keep that tag and add `//orm:column -`. For example, the [existing model fixture](cmd/ormgen/testdata/existing/models.go) keeps the owner name out of the record table.
+
+```go
+OwnerName string `db:"owner_name" json:"owner_name,omitempty"` //orm:column -
+```
+
+Sync leaves `OwnerName` out of base-table reads, writes and column selectors. Your join reader can still populate it. Sync rejects either form of exclusion on `orm.DeletedAt` to preserve soft deletion.
+
+Run `ormgen sync -native -diff` before regenerating. If a nullable column maps to a plain value such as `string`, sync warns that reading NULL can fail. Use a pointer to distinguish a missing value from an empty one, or use a type that implements `sql.Scanner` and `driver.Valuer`. Add a `db` tag for imported scanner types. The [round-trip test](cmd/ormgen/testdata/existing/models_test.go) reads and writes both nullable values and a custom scanner. Test how your own scanners handle NULL, since sync cannot infer that behavior.
 
 For a many-to-many relationship, use matching underlying key types on the pivot and both endpoints if you need generated membership edits. Sync can read a narrower signed pivot key into a wider owner key. It omits the edit method when writing back could truncate the key. For a direct child, `InsertRelated` returns `orm.ErrScope` if the supplied owner ID cannot fit the foreign key.
 

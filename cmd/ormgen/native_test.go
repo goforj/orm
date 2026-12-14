@@ -222,7 +222,7 @@ func TestSQLiteRowID(t *testing.T) {
 			t.Fatal(err)
 		}
 		m := model{Name: "Item", SQL: tc.table, KeySQL: "id", Fields: []field{{Name: "ID", Kind: "scalar", SQL: "id"}}}
-		if err := mapColumnBehavior(cat, &m); err != nil || m.AssignedID != tc.assigned {
+		if err := mapColumnBehavior(cat, &m, nil); err != nil || m.AssignedID != tc.assigned {
 			t.Errorf("%s assigned=%v: %v", tc.table, m.AssignedID, err)
 		}
 	}

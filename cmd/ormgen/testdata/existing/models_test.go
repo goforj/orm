@@ -29,7 +29,7 @@ func TestExistingRoundTrip(t *testing.T) {
 	if err := owner.Query(db).Insert(ctx, &owner); err != nil || owner.Id == 0 {
 		t.Fatal(owner, err)
 	}
-	row := Record{OwnerId: sql.NullInt64{Int64: owner.Id, Valid: true}, Code: "custom"}
+	row := Record{OwnerId: sql.NullInt64{Int64: owner.Id, Valid: true}, Code: "custom", OwnerName: "joined"}
 	if err := row.Query(db).Insert(ctx, &row); err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func TestExistingRoundTrip(t *testing.T) {
 	if n, err := row.Query(db).Filter(cols.Code.Trim().Like(Code("cust%"))).Update(ctx, cols.Label.Set(sql.NullString{String: "typed", Valid: true})); err != nil || n != 1 {
 		t.Fatal(n, err)
 	}
-	if got, err := row.Query(db).ByID(ctx, row.Id); err != nil || got.Label.String != "typed" {
+	if got, err := row.Query(db).ByID(ctx, row.Id); err != nil || got.Label.String != "typed" || got.OwnerName != "" {
 		t.Fatal(got, err)
 	}
 	if _, err := row.Query(db).Filter(cols.Id.Eq(row.Id)).Update(ctx, cols.Label.Set(sql.NullString{})); err != nil {

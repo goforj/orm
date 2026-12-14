@@ -54,7 +54,7 @@ type model struct {
 	Inferred               []string
 	ExplicitKeys           map[string]string
 	StoreKeyPositions      map[string]token.Position
-	Methods                map[string]bool
+	reserved               map[string]bool // Methods and ignored fields still occupy Go names.
 	Name, SQL, Key, KeySQL string
 	KeyField               string
 	Fields                 []field
@@ -132,11 +132,12 @@ var identifier = regexp.MustCompile("^[A-Za-z_][A-Za-z_0-9]*$")
 var wordBoundary = regexp.MustCompile("([a-z0-9])([A-Z])")
 
 // parseOptions rejects ambiguous or malformed overrides.
-func parseOptions(options optionList) (map[string]string, error) {
+func parseOptions(options optionList, allowIgnore bool) (map[string]string, error) {
 	result := map[string]string{}
 	for _, o := range options {
 		k, v, ok := strings.Cut(o, "=")
-		if !ok || k == "" || !identifier.MatchString(v) || result[k] != "" {
+		valid := identifier.MatchString(v) || (allowIgnore && v == "-")
+		if !ok || k == "" || !valid || result[k] != "" {
 			return nil, fmt.Errorf("invalid or duplicate mapping %q", o)
 		}
 		result[k] = v
@@ -173,11 +174,11 @@ func modelDirective(group *ast.GenDecl, spec *ast.TypeSpec, directive string) bo
 
 // inspectCatalog resolves composite identity fields against mapped Go names after applying overrides.
 func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides optionList, primary map[string][]string) ([]model, error) {
-	tables, err := parseOptions(names)
+	tables, err := parseOptions(names, false)
 	if err != nil {
 		return nil, err
 	}
-	cols, err := parseOptions(overrides)
+	cols, err := parseOptions(overrides, true)
 	if err != nil {
 		return nil, err
 	}
@@ -225,10 +226,13 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 	var out []model
 	for _, mapping := range names {
 		name, _, _ := strings.Cut(mapping, "=")
-		m := model{TypedColumns: typedColumns[name] || cleanup[name], keyBases: bases, Name: name, SQL: tables[name], HasRelationships: declares[name], HasTableMethods: len(methods[name+"Table"]) > 0, Methods: methods[name]}
+		m := model{TypedColumns: typedColumns[name] || cleanup[name], keyBases: bases, Name: name, SQL: tables[name], HasRelationships: declares[name], HasTableMethods: len(methods[name+"Table"]) > 0, reserved: methods[name]}
 		st := structs[name]
 		if st == nil {
 			return nil, fmt.Errorf("no struct %s", name)
+		}
+		if m.reserved == nil {
+			m.reserved = make(map[string]bool)
 		}
 		for _, f := range st.Fields.List {
 			if len(f.Names) == 0 {
@@ -254,6 +258,7 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 			}
 			taggedColumn, _, _ := strings.Cut(tag, ",")
 			if !ast.IsExported(n) {
+				m.reserved[n] = true
 				continue
 			}
 			col := field{Name: n, SQL: strings.ToLower(wordBoundary.ReplaceAllString(n, "${1}_${2}")), Kind: "scalar"}
@@ -261,7 +266,12 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 				col.SQL = taggedColumn
 			}
 			if v, ok := cols[name+"."+n]; ok {
-				col.SQL = v
+				if v == "-" {
+					// A joined projection can still need its db tag for a separate SQL reader.
+					taggedColumn = "-"
+				} else {
+					col.SQL = v
+				}
 				delete(cols, name+"."+n)
 			}
 			if typ := timestampField(fset, file, f.Type); typ != "" {
@@ -302,10 +312,7 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 						}
 					}
 				}
-				if col.Type == "" {
-					if taggedColumn == "-" {
-						continue
-					}
+				if col.Type == "" && taggedColumn != "-" {
 					if taggedColumn == "" {
 						return nil, fmt.Errorf("unsupported %s.%s: custom scalar types require a db tag", name, n)
 					}
@@ -317,6 +324,7 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 			}
 
 			if col.Kind == "scalar" && taggedColumn == "-" {
+				m.reserved[n] = true
 				continue
 			}
 			if !identifier.MatchString(col.SQL) {

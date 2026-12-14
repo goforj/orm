@@ -435,8 +435,8 @@ func mapExternalKey(db *catalog, child *model, column string) error {
 
 // ownedField checks for ambiguity before accepting a schema-derived field.
 func ownedField(m *model, f field) error {
-	if m.Methods[f.Name] {
-		return fmt.Errorf("inferred field %s.%s conflicts with a method, declare a different relationship name", m.Name, f.Name)
+	if m.reserved[f.Name] {
+		return fmt.Errorf("inferred field %s.%s conflicts with a method or ignored field, declare a different relationship name", m.Name, f.Name)
 	}
 	for _, ex := range m.Fields {
 		if ex.Name == f.Name {

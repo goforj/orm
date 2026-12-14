@@ -599,7 +599,7 @@ func planPackage(db *catalog, dir string, p *packageSource, known map[string]str
 		return nil, err
 	}
 	for i := range models {
-		if err := mapColumnBehavior(db, &models[i]); err != nil {
+		if err := mapColumnBehavior(db, &models[i], options.warnings); err != nil {
 			return nil, err
 		}
 	}

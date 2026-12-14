@@ -91,7 +91,7 @@ func TestJoinDiagnostics(t *testing.T) {
 // TestPivotMethodCollision preserves an application's existing field or method during sync.
 func TestPivotMethodCollision(t *testing.T) {
 	for _, m := range []model{
-		{Name: "User", Methods: map[string]bool{"EditPeers": true}},
+		{Name: "User", reserved: map[string]bool{"EditPeers": true}},
 		{Name: "User", Fields: []field{{Name: "EditPeers", Kind: "scalar"}}},
 	} {
 		m.QueryLinks = []queryLink{{Collection: "Peers", Pivot: "Edge"}}

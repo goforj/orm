@@ -179,8 +179,8 @@ func (m *model) addNavigation(name, target, kind string) error {
 	if !m.GenerateRelations {
 		return nil
 	}
-	if m.Methods[name] {
-		return fmt.Errorf("relationship field %s.%s conflicts with a method", m.Name, name)
+	if m.reserved[name] {
+		return fmt.Errorf("relationship field %s.%s conflicts with a method or ignored field", m.Name, name)
 	}
 	if !ast.IsExported(name) {
 		return fmt.Errorf("%s.%s needs an exported relationship name", m.Name, name)
