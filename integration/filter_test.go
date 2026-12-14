@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 
 	"goforj.dev/orm"
@@ -222,8 +223,13 @@ func TestEmptyMembershipPolicy(t *testing.T) {
 		return nil, nil
 	}})
 	q := dashboard.Monitor{}.Query(db)
-	path := dashboard.Monitor{}.WithChecks().Filter(dashboard.Check{}.Columns().ID.In())
+	m := dashboard.Monitor{}.Columns()
+	c := dashboard.Check{}.Columns()
+	empty := m.ID.InQuery(dashboard.Check{}.Query(db).Filter(c.ID.In()), c.MonitorID)
+	path := dashboard.Monitor{}.WithChecks().Filter(c.ID.In())
 	for _, query := range []dashboard.MonitorQuery{
+		q.Filter(m.ID.Eq(1).Or(empty).Or(m.ID.Eq(2))),
+		q.Filter(m.ID.Eq(1).And(empty.And(m.ID.Eq(2)))),
 		q.WhereMissing(path),
 		q.WhereNot(q.WhereHas(path)),
 		q.WhereNot(q.WhereIDs(nil).WhereHas(path)),
@@ -235,5 +241,77 @@ func TestEmptyMembershipPolicy(t *testing.T) {
 		if _, err := query.WhereID(1).Delete(t.Context()); !errors.Is(err, orm.ErrScope) {
 			t.Fatal("keyed delete bypassed the child policy", err)
 		}
+	}
+}
+
+// TestWideConditions exercises several hundred matched pairs without nesting SQL once per pair.
+func TestWideConditions(t *testing.T) {
+	for _, dialect := range []orm.Dialect{orm.SQLite, orm.Postgres, orm.MySQL} {
+		t.Run(string(dialect), func(t *testing.T) {
+			ctx := t.Context()
+			pool := poolFor(t, dialect)
+			if _, err := pool.Exec("INSERT INTO monitors VALUES(1,'a',true,'up',1),(2,'b',false,'down',2),(3,'c',true,'up',2),(300,'z',true,'up',300)"); err != nil {
+				t.Fatal(err)
+			}
+			q := dashboard.Monitor{}.Query(orm.Open(pool, orm.Config{Dialect: dialect}))
+			m := dashboard.Monitor{}.Columns()
+			pairs := monitorPairs(300)
+			allowed := m.ID.Ne(2)
+			for id := int64(301); id < 600; id++ {
+				allowed = m.ID.Ne(id).And(allowed)
+			}
+			filtered := q.Filter(pairs, allowed)
+			stmt, count, err := filtered.Inspect(ctx)
+			if err != nil || count != 900 || strings.Contains(stmt, "((((") {
+				t.Fatalf("expected flat groups with 900 parameters, got %d: %v", count, err)
+			}
+			rows, err := filtered.Sort(m.ID.Asc()).All(ctx)
+			if err != nil || len(rows) != 2 || rows[0].ID != 1 || rows[1].ID != 300 {
+				t.Fatal(rows, err)
+			}
+			other := dashboard.Check{}.Query(orm.Open(pool, orm.Config{Dialect: dialect}))
+			foreign := m.ID.InQuery(other, dashboard.Check{}.Columns().MonitorID)
+			for _, bad := range []orm.Condition[dashboard.Monitor]{
+				pairs.Or(m.ID.NotIn()), allowed.And(m.ID.NotIn().And(m.ID.NotIn())),
+				pairs.Or(m.ID.Eq(1).Or(foreign)), allowed.And(foreign.And(m.ID.Ne(1))),
+			} {
+				if n, err := q.Filter(bad).Delete(ctx); err == nil || n != 0 {
+					t.Fatal(n, err)
+				}
+			}
+			if n, err := q.Count(ctx); err != nil || n != 4 {
+				t.Fatal(n, err)
+			}
+		})
+	}
+}
+
+// monitorPairs models correlated membership on two columns outside a composite primary key.
+func monitorPairs(n int64) orm.Condition[dashboard.Monitor] {
+	m := dashboard.Monitor{}.Columns()
+	owner := m.OwnerID.Value()
+	match := m.ID.Eq(1).And(owner.Eq(1))
+	for i := int64(2); i <= n; i++ {
+		match = match.Or(m.ID.Eq(i).And(owner.Eq(i)))
+	}
+	return match
+}
+
+// BenchmarkConditionPairs includes construction and compilation without driver latency.
+func BenchmarkConditionPairs(b *testing.B) {
+	q := dashboard.Monitor{}.Query(orm.Open(poolFor(b, orm.SQLite), orm.Config{Dialect: orm.SQLite}))
+	for _, tc := range []struct {
+		name string
+		n    int64
+	}{{"two", 2}, {"page", 300}} {
+		b.Run(tc.name, func(b *testing.B) {
+			ctx := b.Context()
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, args, err := q.Filter(monitorPairs(tc.n)).Inspect(ctx); err != nil || int64(args) != tc.n*2 {
+					b.Fatal(args, err)
+				}
+			}
+		})
 	}
 }

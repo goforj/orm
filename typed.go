@@ -351,22 +351,64 @@ func (p conditionPair[T]) conditionSession() DB {
 	return DB{}
 }
 
-// compileCondition uses the same predicate groups and empty-set checks as WhereAny.
+// compileCondition flattens runs of the same operator so large filters do not exhaust a SQL parser's stack.
 func (p conditionPair[T]) compileCondition(db DB, _ []string, _, _ string) (predicate, error) {
 	q := p.left.model.Query(db)
+	var groups [][]predicate
 	if p.and {
-		both := q.Filter(p.left, p.right)
-		if both.err != nil {
-			return predicate{}, both.err
-		}
-		if len(both.filters) == 0 {
-			return predicate{}, errors.New("empty conjunction cannot restrict a query")
-		}
-		return groupPredicate([][]predicate{both.filters}, false), nil
+		groups = [][]predicate{nil}
+	} else {
+		groups = make([][]predicate, 0, 2)
 	}
-	or := filterBranches(q, false, []querySource[T]{q.Filter(p.left), q.Filter(p.right)})
-	if or.err != nil {
-		return predicate{}, or.err
+	groups, err := p.appendGroups(q, groups)
+	if err != nil {
+		return predicate{}, err
 	}
-	return or.filters[0], nil
+	if len(groups) == 0 {
+		return predicate{op: "empty"}, nil
+	}
+	return groupPredicate(groups, false), nil
+}
+
+// appendGroups keeps mixed operators nested and validates even branches that cannot match.
+func (p conditionPair[T]) appendGroups(q Query[T], groups [][]predicate) ([][]predicate, error) {
+	start := 0
+	if p.and {
+		start = len(groups[0])
+	}
+	// Keep the two comparisons of a typical correlated pair in one filter allocation.
+	if p.and && start == 0 && p.left.source == nil && p.right.source == nil {
+		part := q.Filter(p.left, p.right)
+		if part.err != nil {
+			return nil, part.err
+		}
+		groups[0] = part.filters
+	} else {
+		for _, c := range [...]Condition[T]{p.left, p.right} {
+			if pair, ok := c.source.(conditionPair[T]); ok && pair.and == p.and {
+				var err error
+				groups, err = pair.appendGroups(q, groups)
+				if err != nil {
+					return nil, err
+				}
+				continue
+			}
+			part := q.Filter(c)
+			if part.err != nil {
+				return nil, part.err
+			}
+			switch {
+			case p.and:
+				groups[0] = append(groups[0], part.filters...)
+			case len(part.filters) == 0:
+				return nil, errors.New("expected filtered branches from the same unpaged root")
+			case !literalEmpty(part.filters):
+				groups = append(groups, part.filters)
+			}
+		}
+	}
+	if p.and && len(groups[0]) == start {
+		return nil, errors.New("empty conjunction cannot restrict a query")
+	}
+	return groups, nil
 }
