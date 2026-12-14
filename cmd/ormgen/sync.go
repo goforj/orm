@@ -278,6 +278,7 @@ type packageSource struct {
 	sites              map[string]modelSite
 	declarations       []modelDeclaration
 	inlineFiles        map[string]bool
+	testFiles          []string
 	input              map[string][]byte
 }
 
@@ -341,9 +342,14 @@ var fieldBlock = regexp.MustCompile(`(?ms)^[\t ]*//orm:begin relationships[\t ]*
 // readPackage discovers model mappings and removes only previously generated fields from the analysis AST.
 func readPackage(dir string) (*packageSource, error) {
 	fset := token.NewFileSet()
+	var testFiles []string
 	packages, err := parser.ParseDir(fset, dir, func(info fs.FileInfo) bool {
 		n := info.Name()
-		if n == "store_gen.go" || n == "queries_gen.go" || strings.HasSuffix(n, "_test.go") {
+		if strings.HasSuffix(n, "_test.go") {
+			testFiles = append(testFiles, filepath.Join(dir, n))
+			return false
+		}
+		if n == "store_gen.go" || n == "queries_gen.go" {
 			return false
 		}
 		ok, _ := build.Default.MatchFile(dir, n)
@@ -362,7 +368,7 @@ func readPackage(dir string) (*packageSource, error) {
 	for _, p := range packages {
 		pkg = p
 	}
-	p := &packageSource{fset: fset, name: pkg.Name, sites: map[string]modelSite{}, input: map[string][]byte{}, inlineFiles: map[string]bool{}}
+	p := &packageSource{fset: fset, name: pkg.Name, testFiles: testFiles, sites: map[string]modelSite{}, input: map[string][]byte{}, inlineFiles: map[string]bool{}}
 	var previousImport string
 	for path, f := range pkg.Files {
 		decls, err := modelDeclarations(fset, f)
@@ -625,8 +631,8 @@ func planPackage(db *catalog, dir string, p *packageSource, known map[string]str
 				}
 			}
 		}
-		if native {
-			assignSelectors(p.file, models, occupied, options.warnings)
+		if native && slices.ContainsFunc(models, func(m model) bool { return m.TypedColumns }) {
+			assignSelectors(p.selectorScope(), models, occupied, options.warnings)
 		}
 		method := "ORMColumns"
 		if native {
@@ -878,6 +884,21 @@ func replaceFile(c change) error {
 		return closeErr
 	}
 	return os.Rename(f.Name(), c.path)
+}
+
+// selectorScope reserves same-package test names without discovering test models.
+// Include tagged tests so generated names stay stable across test configurations.
+func (p *packageSource) selectorScope() *ast.File {
+	scope := *p.file
+	for _, path := range p.testFiles {
+		file, err := parser.ParseFile(p.fset, path, nil, parser.SkipObjectResolution)
+		if err != nil || file.Name.Name != p.name {
+			continue
+		}
+		scope.Decls = append(scope.Decls, file.Decls...)
+		scope.Imports = append(scope.Imports, file.Imports...)
+	}
+	return &scope
 }
 
 // assignSelectors leaves application names and existing Columns methods intact on upgrades.
