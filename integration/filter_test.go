@@ -223,9 +223,17 @@ func TestEmptyMembershipPolicy(t *testing.T) {
 	}})
 	q := dashboard.Monitor{}.Query(db)
 	path := dashboard.Monitor{}.WithChecks().Filter(dashboard.Check{}.Columns().ID.In())
-	for _, query := range []dashboard.MonitorQuery{q.WhereMissing(path), q.WhereNot(q.WhereHas(path))} {
+	for _, query := range []dashboard.MonitorQuery{
+		q.WhereMissing(path),
+		q.WhereNot(q.WhereHas(path)),
+		q.WhereNot(q.WhereIDs(nil).WhereHas(path)),
+		q.WhereAny(q.WhereHas(path).WhereIDs(nil), q.WhereID(1)),
+	} {
 		if _, err := query.Count(t.Context()); !errors.Is(err, orm.ErrScope) {
 			t.Fatal(err)
+		}
+		if _, err := query.WhereID(1).Delete(t.Context()); !errors.Is(err, orm.ErrScope) {
+			t.Fatal("keyed delete bypassed the child policy", err)
 		}
 	}
 }

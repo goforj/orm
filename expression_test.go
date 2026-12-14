@@ -60,6 +60,9 @@ func TestExpressionSets(t *testing.T) {
 		{name.Trim().Between("a", "z"), `TRIM("name") BETWEEN $1 AND $2`, 2},
 		{name.Upper().IsNull(), `UPPER("name") IS NULL`, 0},
 		{name.Upper().IsNotNull(), `UPPER("name") IS NOT NULL`, 0},
+		{name.In(), "1=0", 0},
+		{name.NotIn(), "", 0},
+		{name.NotIn("a", "b"), `"name" NOT IN ($1,$2)`, 2},
 		{name.In("foo"), `"name" IN ($1)`, 1},
 		{name.Ne("a"), `"name" <> $1`, 1},
 		{name.Gte("a"), `"name" >= $1`, 1},
@@ -219,5 +222,26 @@ func TestInvalidColumnQuery(t *testing.T) {
 	}
 	if _, err := values.Min(ctx); err != errColumn {
 		t.Fatal(err)
+	}
+}
+
+// TestTypedSetOwnership reuses a condition after the caller repopulates its input slices.
+func TestTypedSetOwnership(t *testing.T) {
+	m := Model[int]{Name: "records", Columns: []string{"id", "name", "payload"}}
+	db := DB{cfg: &Config{Dialect: Postgres}}
+	ids := []int64{7, 9}
+	names := []string{"api", "worker"}
+	buffers := [][]byte{[]byte("old")}
+	keep := BindColumn[int, int64](&m, 0).In(ids...)
+	skip := BindTextColumn[int, string](&m, 1).Trim().NotIn(names...)
+	match := BindColumn[int, []byte](&m, 2).In(buffers...)
+	ids[0], names[0], buffers[0][0] = 42, "changed", 'x'
+	want := []any{int64(7), int64(9), "api", "worker", []byte("old")}
+	for range 2 {
+		q := m.Query(db).Filter(keep, skip, match)
+		_, args, err := q.selectSQL(t.Context(), db, "*", false)
+		if err != nil || !reflect.DeepEqual(args, want) {
+			t.Fatal(args, err)
+		}
 	}
 }

@@ -42,10 +42,19 @@ func (c Column[T, V]) IsNotNull() Condition[T] { return c.compare("IS NOT NULL")
 func (c Column[T, V]) Between(a, b V) Condition[T] { return c.compare("BETWEEN ? AND ?", a, b) }
 
 // In matches any supplied value. An empty list matches no rows.
-func (c Column[T, V]) In(values ...V) Condition[T] { return c.compare("IN ?", values) }
+func (c Column[T, V]) In(values ...V) Condition[T] { return c.set("IN ?", values) }
 
 // NotIn excludes supplied values. An empty list cannot authorize a write.
-func (c Column[T, V]) NotIn(values ...V) Condition[T] { return c.compare("NOT IN ?", values) }
+func (c Column[T, V]) NotIn(values ...V) Condition[T] { return c.set("NOT IN ?", values) }
+
+// set captures the list when the condition is built, before the caller can reuse its slice.
+func (c Column[T, V]) set(op string, values []V) Condition[T] {
+	args := make([]any, len(values))
+	for i, value := range values {
+		args[i] = value
+	}
+	return c.compare(op, args...)
+}
 
 // compare keeps the common comparison path independent of expression parsing.
 func (c Column[T, V]) compare(op string, args ...any) Condition[T] {
@@ -153,8 +162,8 @@ func (q Query[T]) Filter(conditions ...Condition[T]) Query[T] {
 			q = q.whereColumn(c.left, c.op, c.right)
 		} else if !validIdentifier(c.left) || strings.Contains(c.op, "(") {
 			q = q.expressionWhere(c)
-		} else if c.op == "IN ?" || c.op == "NOT IN ?" {
-			q = q.set(c.left, c.args[0], c.op == "NOT IN ?")
+		} else if len(c.args) == 0 && (c.op == "IN ?" || c.op == "NOT IN ?") {
+			q = q.ownedSet(c.left, nil, c.op == "NOT IN ?")
 		} else {
 			q.filters = append(q.filters, predicate{column: c.left, op: c.op, args: c.args})
 		}

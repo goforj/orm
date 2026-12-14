@@ -4,7 +4,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behaviors | Native | Partial | Explicit SQL | Missing | Excluded |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 180 | 161 | 6 | 6 | 3 | 4 |
+| 181 | 162 | 6 | 6 | 3 | 4 |
 
 26 rows link to direct comparisons and 36 to benchmarks. Links identify source code. They do not certify a passing run or support on every database. Empty cells indicate no separate evidence of that kind. Each example runs inside a cookbook test.
 
@@ -33,11 +33,12 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Exclude text patterns before loading a graph | native | [public](../integration/cookbook_test.go#L214) | [TypedGraphBudget](../benchmarks/columns_test.go#L74) | | [TypedGraph](../benchmarks/columns_test.go#L89) |
 | Compare columns and normalize text | native | [expressions](../integration/cookbook_test.go#L108) | [MappedExpressions](../integration/expression_test.go#L12) | | |
 | Bind values separately from mapped expressions | native | | [ScalarExpressions](../expression_test.go#L10) | | |
+| Preserve typed inclusion and exclusion lists when callers reuse slices | native | | [TypedSetOwnership](../expression_test.go#L229) | | |
 | Keep empty exclusion lists from authorizing writes | native | | [EmptyExclusion](../integration/filter_test.go#L15) | | |
 | Reject bulk writes through negated empty membership queries | native | | [EmptyMembershipGuard](../integration/filter_test.go#L167) | | |
 | Check child visibility even on statically empty membership queries | native | | [EmptyMembershipPolicy](../integration/filter_test.go#L217) | | |
 | Filter by pairs of keys | native | | [KeyPairs](../integration/filter_test.go#L44) | | [NativeKeyLists](../integration/filter_test.go#L71) |
-| Reject a foreign model or session in a subquery | native | | [TypedMembership](../expression_test.go#L155) | | |
+| Reject a foreign model or session in a subquery | native | | [TypedMembership](../expression_test.go#L158) | | |
 
 ## Retrieval
 

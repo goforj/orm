@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"iter"
-	"reflect"
 	"slices"
 	"strings"
 )
@@ -92,23 +91,17 @@ func (q Query[T]) expressionWhere(c Condition[T]) Query[T] {
 	list := op == "IN ?" || op == "NOT IN ?"
 	var rhs string
 	if list {
-		values := reflect.ValueOf(args[0])
-		if values.Len() == 0 {
+		if len(args) == 0 {
 			if op == "NOT IN ?" {
 				return q
 			}
 			return q.add(predicate{op: "empty"})
-		}
-		args = make([]any, values.Len())
-		for i := range args {
-			args[i] = values.Index(i).Interface()
 		}
 	} else if len(args) == 1 {
 		// Split before the operand so compound operators such as NOT LIKE stay intact.
 		pos := strings.LastIndexByte(op, ' ')
 		op, rhs = op[:pos], op[pos+1:]
 	}
-	args = cloneArgs(args)
 	return q.add(predicate{compile: func(_ context.Context, d DB, b *strings.Builder, preceding []any) ([]any, error) {
 		if len(preceding)+len(args) > d.budget() {
 			return nil, errors.New("query exceeds dialect parameter budget")

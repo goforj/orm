@@ -15,6 +15,7 @@ Predicates,native,Negate a group without escaping its scope,,WhereNot,Not,,
 Predicates,native,Exclude text patterns before loading a graph,public,TypedGraphBudget,Where Preload,,TypedGraph
 Predicates,native,Compare columns and normalize text,expressions,MappedExpressions,,,
 Predicates,native,Bind values separately from mapped expressions,,ScalarExpressions,,,
+Predicates,native,Preserve typed inclusion and exclusion lists when callers reuse slices,,TypedSetOwnership,,,
 Predicates,native,Keep empty exclusion lists from authorizing writes,,EmptyExclusion,,,
 Predicates,native,Reject bulk writes through negated empty membership queries,,EmptyMembershipGuard,,,
 Predicates,native,Check child visibility even on statically empty membership queries,,EmptyMembershipPolicy,,,

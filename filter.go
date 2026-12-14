@@ -359,14 +359,16 @@ func (b Bound[T, K, Q]) WhereNot(branch querySource[T]) Q {
 	return b.next(b.Query.branches(true, []querySource[T]{branch}))
 }
 
-// impossible drops only literal empty sets. Compiled subqueries must still check child policies.
-func impossible(filters []predicate) bool {
-	for _, p := range filters {
-		if p.op == "empty" && p.compile == nil {
-			return true
+// literalEmpty can discard a branch only if no sibling needs to compile a child policy.
+func literalEmpty(filters []predicate) bool {
+	empty := false
+	for i := range filters {
+		if filters[i].compile != nil {
+			return false
 		}
+		empty = empty || filters[i].op == "empty"
 	}
-	return false
+	return empty
 }
 
 // branches validates every branch before deciding whether the group can restrict a write.
@@ -390,7 +392,7 @@ func (q Query[T]) branches(negate bool, branches []querySource[T]) Query[T] {
 			q.err = errors.New("expected filtered branches from the same unpaged root")
 			return q
 		}
-		if !impossible(part.filters) {
+		if !literalEmpty(part.filters) {
 			groups = append(groups, part.filters)
 		}
 	}
@@ -418,7 +420,7 @@ func (q Query[T]) whereDisjunction(expr string, args []any) Query[T] {
 			q.err = item.err
 			return q
 		}
-		if !impossible(item.filters) {
+		if !literalEmpty(item.filters) {
 			groups = append(groups, item.filters)
 		}
 		args = args[n:]
