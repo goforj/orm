@@ -3,6 +3,7 @@ package benchmarks
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"runtime"
 	"testing"
 
@@ -164,5 +165,35 @@ func TestNullableFilterAllocations(t *testing.T) {
 	runtime.KeepAlive(list)
 	if n > 2 {
 		t.Fatalf("nullable equality and membership used %.0f allocations, want at most 2", n)
+	}
+}
+
+// BenchmarkDynamicFilters builds the same immutable query in a loop or one call.
+func BenchmarkDynamicFilters(b *testing.B) {
+	db := orm.Open(new(sql.DB), orm.Config{Dialect: orm.SQLite})
+	base := db.Query[dashboard.Monitor]()
+	for _, n := range []int{2, 8, 32, 128} {
+		conditions := make([]orm.Condition[dashboard.Monitor], n)
+		for i := range conditions {
+			conditions[i] = dashboard.Monitors.ID.Gt(int64(i))
+		}
+		for _, mode := range []string{"chain", "together"} {
+			b.Run(fmt.Sprintf("%s/%d", mode, n), func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					q := base
+					if mode == "chain" {
+						for _, c := range conditions {
+							q = q.Filter(c)
+						}
+					} else {
+						q = q.Filter(conditions...)
+					}
+					if _, size, err := q.Inspect(b.Context()); err != nil || size != n {
+						b.Fatal(size, err)
+					}
+				}
+			})
+		}
 	}
 }

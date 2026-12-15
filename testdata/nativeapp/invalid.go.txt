@@ -22,7 +22,9 @@ func invalidQueries(ctx context.Context, db orm.DB) {
 	c := dashboard.Check{}.Columns()
 	q := dashboard.Monitor{}.Query(db)
 	q.Filter(m.Enabled.Eq(true).Or(c.Status.Eq("down")))                                                    // reject
-	audit.Items.Required.SetNull()                                                                          // reject
+	audit.Stocks.Quantity.Add(1) // reject
+ audit.Stock{}.Columns().Quantity.Add(1) // reject
+ audit.Items.Required.SetNull()                                                                          // reject
 	audit.Item{}.Columns().Required.Set(nil)                                                                // reject
 	audit.Items.Label.SetNull()                                                                             // reject
 	audit.Item{}.Columns().Label.SetNull()                                                                  // reject

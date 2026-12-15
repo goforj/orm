@@ -61,9 +61,9 @@ func (b Bound[T, K, Q]) byKey(id K) Query[T] {
 			return q
 		}
 		if len(q.model.Keys) == 0 {
-			return addFilter(q, predicate{column: keys[0], op: "= ?", args: cloneArgs([]any{id})})
+			return addFilter(q, predicate{column: keys[0], op: "= ?", args: cloneArgs([]any{scannedArgument(id)})})
 		}
-		return q.Where(keys[0]+" = ?", id)
+		return q.Where(keys[0]+" = ?", scannedArgument(id))
 	}
 	values := b.parts(id)
 	if len(keys) != len(values) {
@@ -71,7 +71,7 @@ func (b Bound[T, K, Q]) byKey(id K) Query[T] {
 		return q
 	}
 	for i, k := range keys {
-		q = q.Where(k+" = ?", values[i])
+		q = q.Where(k+" = ?", scannedArgument(values[i]))
 	}
 	return q
 }

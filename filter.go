@@ -77,9 +77,52 @@ func ownBuffer(v any) any {
 	return v
 }
 
-// addFilter makes branches independent even when the old slice had spare capacity.
+// filterBlock shares immutable prefixes across branches of a long query.
+type filterBlock struct {
+	previous *filterBlock
+	terms    []predicate
+	total    int
+	// first shares an allocation with the prefix when appending one condition.
+	first [1]predicate
+}
+
+// reserveFilters bounds copying on incremental queries. The caller must add
+// at least one term so an empty tail always means an unfiltered query.
+func reserveFilters[T any](q *Query[T], n int) {
+	if len(q.filters) >= 4 || q.prefix != nil && len(q.filters) > 0 {
+		total := len(q.filters)
+		if q.prefix != nil {
+			total += q.prefix.total
+		}
+		q.prefix = &filterBlock{previous: q.prefix, terms: q.filters, total: total}
+		q.filters = nil
+		if n == 1 {
+			q.filters = q.prefix.first[:0]
+			return
+		}
+	}
+	tail := make([]predicate, len(q.filters), len(q.filters)+n)
+	copy(tail, q.filters)
+	q.filters = tail
+}
+
+// predicates flattens shared blocks once in binding order at the SQL boundary.
+func predicates[T any](q Query[T]) []predicate {
+	if q.prefix == nil {
+		return q.filters
+	}
+	result := make([]predicate, q.prefix.total+len(q.filters))
+	copy(result[q.prefix.total:], q.filters)
+	for block := q.prefix; block != nil; block = block.previous {
+		copy(result[block.total-len(block.terms):], block.terms)
+	}
+	return result
+}
+
+// addFilter keeps sibling queries independent even when a parent has spare capacity.
 func addFilter[T any](q Query[T], p predicate) Query[T] {
-	q.filters = append(slices.Clip(q.filters), p)
+	reserveFilters(&q, 1)
+	q.filters = append(q.filters, p)
 	return q
 }
 
@@ -141,7 +184,7 @@ func (b Bound[T, K, Q]) WhereIDs(ids []K) Q {
 	if len(keys) == 1 {
 		args := make([]any, len(ids))
 		for i, id := range ids {
-			args[i] = id
+			args[i] = scannedArgument(id)
 		}
 		return b.next(ownedSet(b.Query, keys[0], args, false))
 	}
@@ -162,7 +205,9 @@ func (b Bound[T, K, Q]) WhereIDs(ids []K) Q {
 			b.err = errors.New("incomplete key")
 			return b.next(b.Query)
 		}
-		values = append(values, parts...)
+		for _, part := range parts {
+			values = append(values, scannedArgument(part))
+		}
 	}
 	return b.next(addFilter(b.Query, keyTuples(keys, ownBuffers(values))))
 }
@@ -406,8 +451,8 @@ func filterBranches[T any](q Query[T], negate bool, branches []querySource[T]) Q
 			q.err = errors.New("expected filtered branches from the same unpaged root")
 			return q
 		}
-		if !literalEmpty(part.filters) {
-			groups = append(groups, part.filters)
+		if terms := predicates(part); !literalEmpty(terms) {
+			groups = append(groups, terms)
 		}
 	}
 	if len(groups) == 0 {
@@ -434,8 +479,8 @@ func whereDisjunction[T any](q Query[T], expr string, args []any) Query[T] {
 			q.err = item.err
 			return q
 		}
-		if !literalEmpty(item.filters) {
-			groups = append(groups, item.filters)
+		if terms := predicates(item); !literalEmpty(terms) {
+			groups = append(groups, terms)
 		}
 		args = args[n:]
 	}

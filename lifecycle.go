@@ -3,7 +3,6 @@ package orm
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"errors"
 	"reflect"
 	"slices"
@@ -209,6 +208,9 @@ func writeRecord[T any](ctx context.Context, q Query[T], row *T, op string) erro
 		fields := q.model.insertColumns()
 		args := make([]any, len(fields))
 		q.model.Values(&pending, args)
+		for i, value := range args {
+			args[i] = scannedArgument(value)
+		}
 		if err := validateValues(scoped, args); err != nil {
 			return err
 		}
@@ -255,7 +257,7 @@ func (m *Model[T]) identity(row *T) ([]any, error) {
 		if idx < 0 {
 			return nil, errors.New("unmapped key")
 		}
-		v, err := driver.DefaultParameterConverter.ConvertValue(dest[idx])
+		v, err := boundFieldValue(dest[idx])
 		if err != nil || nullValue(v) {
 			return nil, errors.New("invalid key")
 		}

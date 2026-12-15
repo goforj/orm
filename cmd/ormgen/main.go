@@ -35,7 +35,8 @@ type field struct {
 	PointerElements       bool
 	NotNull               bool
 	PointerEncoder        bool
-	Imports               map[string]string
+	ValueEncoder          bool
+	Imports               map[string]scalarPackage
 }
 
 // model describes a generated table and its key type.
@@ -292,19 +293,22 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 	declares := map[string]bool{}
 	methods := map[string]map[string]bool{}
 	pointerEncoders := map[string]bool{}
+	valueEncoders := map[string]bool{}
 	for _, d := range file.Decls {
 		fn, ok := d.(*ast.FuncDecl)
 		if !ok || fn.Recv == nil {
 			continue
 		}
 		rt := ast.Unparen(fn.Recv.List[0].Type)
+		encoders := valueEncoders
 		if ptr, ok := rt.(*ast.StarExpr); ok {
 			rt = ast.Unparen(ptr.X)
-			if driverValueMethod(fset, file, fn, aliases) {
-				base, _, _ := scalarBase(rt, aliases)
-				if id, ok := base.(*ast.Ident); ok {
-					pointerEncoders[id.Name] = true
-				}
+			encoders = pointerEncoders
+		}
+		if driverValueMethod(fset, file, fn, aliases) {
+			base, _, _ := scalarBase(rt, aliases)
+			if id, ok := base.(*ast.Ident); ok {
+				encoders[id.Name] = true
 			}
 		}
 		if name, ok := rt.(*ast.Ident); ok {
@@ -389,16 +393,17 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 					col.Mapper = "SoftDeleteField"
 				}
 			} else {
+				base, _, _ := scalarBase(f.Type, aliases)
+				if id, ok := base.(*ast.Ident); ok {
+					col.ValueEncoder = valueEncoders[id.Name]
+					col.PointerEncoder = pointerEncoders[id.Name]
+				}
 				switch t := f.Type.(type) {
 				case *ast.Ident:
 					col.Type = t.Name
 				case *ast.StarExpr:
 					if el, ok := t.X.(*ast.Ident); ok {
 						col.Type = "*" + el.Name
-						base, _, _ := scalarBase(el, aliases)
-						if id, ok := base.(*ast.Ident); ok {
-							col.PointerEncoder = pointerEncoders[id.Name]
-						}
 						if tables[el.Name] != "" {
 							col.Kind, col.Type = "one", el.Name
 						}

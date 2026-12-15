@@ -427,7 +427,7 @@ func findWinner[T any](ctx context.Context, q Query[T], table, suffix string, ar
 func lockedLookup[T any](ctx context.Context, q Query[T], table, fields string) (string, []any, error) {
 	var b strings.Builder
 	b.WriteString("SELECT " + fields + " FROM " + table)
-	args, err := writeWhere(ctx, q.db, &b, q.filters, nil)
+	args, err := writeWhere(ctx, q.db, &b, predicates(q), nil)
 	if err != nil {
 		return "", nil, err
 	}

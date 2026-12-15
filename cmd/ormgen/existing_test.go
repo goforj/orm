@@ -145,7 +145,7 @@ func TestExistingImportNames(t *testing.T) {
 		}
 	}
 	// Only the compatibility templates always import GORM.
-	models := []model{{TypedColumns: true, Fields: []field{{Imports: map[string]string{"gorm": gormImport}}}}}
+	models := []model{{TypedColumns: true, Fields: []field{{Imports: map[string]scalarPackage{"gorm": {path: gormImport}}}}}}
 	for _, native := range []bool{true, false} {
 		want := ""
 		if native {
@@ -157,9 +157,9 @@ func TestExistingImportNames(t *testing.T) {
 		}
 	}
 	for _, fields := range [][]field{
-		{{Imports: map[string]string{"value": "example.com/one"}}, {Imports: map[string]string{"value": "example.com/two"}}},
-		{{Imports: map[string]string{"orm": "example.com/other"}}},
-		{{Imports: map[string]string{"orm": ormImport}}},
+		{{Imports: map[string]scalarPackage{"value": {path: "example.com/one"}}}, {Imports: map[string]scalarPackage{"value": {path: "example.com/two"}}}},
+		{{Imports: map[string]scalarPackage{"orm": {path: "example.com/other"}}}},
+		{{Imports: map[string]scalarPackage{"orm": {path: ormImport}}}},
 	} {
 		if _, err := scalarImports([]model{{Fields: fields}}, false); err == nil {
 			t.Fatal("accepted ambiguous scalar imports")
@@ -190,7 +190,7 @@ func TestExistingReferenceConversions(t *testing.T) {
 		{"uint64", "", true, false},
 	} {
 		name, _, _ := strings.Cut(tc.typ, ".")
-		f := field{Name: "OwnerId", Type: tc.typ, Imports: map[string]string{name: tc.path}}
+		f := field{Name: "OwnerId", Type: tc.typ, Imports: map[string]scalarPackage{name: {path: tc.path}}}
 		if got := compatibleReference(&model{}, f, &model{Key: "int64"}, tc.required); got != tc.valid {
 			t.Fatal(tc, got)
 		}
@@ -204,7 +204,7 @@ func TestGoForjNullableReferences(t *testing.T) {
 		{"Int64", "Int64", "int64"},
 		{"String", "String", "string"},
 	} {
-		f := field{Name: "OwnerID", Type: "null." + tc.typ, Imports: map[string]string{"null": "github.com/goforj/null/v6"}}
+		f := field{Name: "OwnerID", Type: "null." + tc.typ, Imports: map[string]scalarPackage{"null": {path: "github.com/goforj/null/v6"}}}
 		if !compatibleReference(&model{}, f, &model{Key: tc.key}, false) {
 			t.Fatal("rejected nullable reference", tc.typ)
 		}
@@ -492,4 +492,53 @@ func TestScaffoldDiscovery(t *testing.T) {
 	if got, err := os.ReadFile(generated); err != nil || bytes.Contains(got, []byte("DeviceQuery")) {
 		t.Fatal("stale device", err)
 	}
+}
+
+// TestExplicitScalarAlias compiles a package whose declared name differs from its path basename.
+func TestExplicitScalarAlias(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "types"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "types", "name.go"), []byte("package domain\n// Name identifies a row.\ntype Name string\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	src := `package rows
+import (
+	"database/sql"
+	types "example.com/app/types"
+	time "time"
+)
+// Item uses both generated and imported time references.
+//orm:columns
+type Item struct {
+	ID int64
+	Name types.Name ` + "`db:\"name\"`" + `
+	Created time.Time
+	Updated sql.Null[time.Time] ` + "`db:\"updated\"`" + `
+}
+// TableName maps the fixture to the test schema.
+func (Item) TableName() string { return "items" }
+`
+	if err := os.WriteFile(filepath.Join(dir, "item.go"), []byte(src), 0600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := gorm.Open(sqlite.Open(":memory:"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := db.Exec("CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT NOT NULL, created DATETIME NOT NULL, updated DATETIME)").Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range []bool{false, true} {
+		if err := runSync(testCatalogDB(db), dir, false, syncOutput{native: true, check: check}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runGeneratedApp(t, dir, "sqlite")
 }

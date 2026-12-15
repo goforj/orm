@@ -1,0 +1,251 @@
+package integration_test
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"goforj.dev/orm"
+	"goforj.dev/orm/dashboard"
+)
+
+// recordCode stores a prefix that its scanner removes during hydration.
+type recordCode string
+
+// Value restores the storage prefix even if a decoded key already begins with it.
+func (c *recordCode) Value() (driver.Value, error) { return "stored-" + string(*c), nil }
+
+// Scan accepts the text representations returned by the supported drivers.
+func (c *recordCode) Scan(src any) error {
+	var text string
+	switch v := src.(type) {
+	case string:
+		text = v
+	case []byte:
+		text = string(v)
+	}
+	raw, ok := strings.CutPrefix(text, "stored-")
+	if !ok {
+		return fmt.Errorf("missing prefix for %q", text)
+	}
+	*c = recordCode(raw)
+	return nil
+}
+
+// TestRecordRoundTrip checks that decoded values cannot redirect writes or repeat batches.
+func TestRecordRoundTrip(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		pool := poolFor(t, dialect)
+		if _, err := pool.Exec("CREATE TEMPORARY TABLE coded_records(id VARCHAR(60) PRIMARY KEY, label VARCHAR(60) NOT NULL, title VARCHAR(60) NOT NULL)"); err != nil {
+			t.Fatal(err)
+		}
+		type record struct {
+			ID, Label recordCode
+			Title     string
+		}
+		model := orm.Model[record]{Name: "coded_records", Columns: []string{"id", "label", "title"}, InsertColumns: []string{"id", "label", "title"},
+			Bind:   func(r *record, d []any) { d[0], d[1], d[2] = &r.ID, &r.Label, &r.Title },
+			Values: func(r *record, d []any) { d[0], d[1], d[2] = r.ID, r.Label, r.Title }}
+		q := model.Query(orm.Open(pool, orm.Config{Dialect: dialect}))
+		if err := q.InsertMany(ctx, []record{{"stored-a", "stored-a", "first"}, {"stored-stored-a", "stored-b", "second"}}); err != nil {
+			t.Fatal(err)
+		}
+		var seen []recordCode
+		err := q.OrderBy("label").Batches(ctx, 1, func(batch []record) error {
+			seen = append(seen, batch[0].Label)
+			if len(seen) > 2 {
+				return errors.New("cursor repeated a row")
+			}
+			return nil
+		})
+		if err != nil || !slices.Equal(seen, []recordCode{"a", "b"}) {
+			t.Fatal(seen, err)
+		}
+		row, err := q.Where("title = ?", "second").First(ctx)
+		if err != nil || row.ID != "stored-a" {
+			t.Fatal(row, err)
+		}
+		row.Title = "changed"
+		if err := q.Save(ctx, &row); err != nil {
+			t.Fatal(err)
+		}
+		var label, title string
+		if err := pool.QueryRow("SELECT label,title FROM coded_records WHERE id='stored-stored-a'").Scan(&label, &title); err != nil || label != "stored-b" || title != "changed" {
+			t.Fatal(label, title, err)
+		}
+		if err := q.DeleteRecord(ctx, &row); err != nil {
+			t.Fatal(err)
+		}
+		var count int
+		if err := pool.QueryRow("SELECT COUNT(*) FROM coded_records").Scan(&count); err != nil || count != 1 {
+			t.Fatal(count, err)
+		}
+		if err := pool.QueryRow("SELECT label,title FROM coded_records WHERE id='stored-a'").Scan(&label, &title); err != nil || label != "stored-a" || title != "first" {
+			t.Fatal(label, title, err)
+		}
+	})
+}
+
+// TestDefaultOnlyInsert verifies readback and omission without overwriting explicit zeroes.
+func TestDefaultOnlyInsert(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		pool := poolFor(t, dialect)
+		if _, err := pool.Exec("CREATE TEMPORARY TABLE preferences(id " + generatedKey(dialect) + ", priority INTEGER NOT NULL DEFAULT 7)"); err != nil {
+			t.Fatal(err)
+		}
+		type setting struct{ ID, Priority int64 }
+		m := orm.Model[setting]{Name: "preferences", Columns: []string{"id", "priority"}, Defaults: []string{"priority"},
+			ID: func(r *setting) *int64 { return &r.ID }, Bind: func(r *setting, d []any) { d[0], d[1] = &r.ID, &r.Priority }, Values: func(r *setting, d []any) { d[0] = r.Priority }}
+		db := orm.Open(pool, orm.Config{Dialect: dialect})
+		q := m.Query(db)
+		defaults := q.Defaults(orm.BindNumberColumn[setting, int64](&m, 1))
+		got, err := defaults.InsertReturning(ctx, setting{})
+		if err != nil || got.ID == 0 || got.Priority != 7 {
+			t.Fatal(got, err)
+		}
+		var second setting
+		if err := defaults.Insert(ctx, &second); err != nil || second.ID == 0 || got.ID == second.ID {
+			t.Fatal(second, err)
+		}
+		if got, err := q.InsertReturning(ctx, setting{}); err != nil || got.Priority != 0 {
+			t.Fatal(got, err)
+		}
+		m.InsertColumns = []string{}
+		m.Values = func(*setting, []any) {}
+		rows := make([]setting, 2)
+		if err := q.InsertMany(ctx, rows); err != nil || rows[0].ID == 0 || rows[1].ID == rows[0].ID {
+			t.Fatal(rows, err)
+		}
+		if err := q.InsertManyWithoutIDs(ctx, make([]setting, 2)); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := q.Where("priority = ?", 7).Count(ctx); err != nil || n != 6 {
+			t.Fatal(n, err)
+		}
+	})
+}
+
+// TestHookedContinuation keeps presentation changes out of subsequent pages.
+func TestHookedContinuation(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		pool := poolFor(t, dialect)
+		if _, err := pool.Exec("INSERT INTO monitors(name,enabled,last_status) VALUES('a',true,'a'),('b',true,'b'),('c',true,'c')"); err != nil {
+			t.Fatal(err)
+		}
+		m := orm.Model[cursorRecord]{Name: "monitors", Columns: []string{"id", "last_status"}, Bind: func(r *cursorRecord, d []any) { d[0], d[1] = &r.ID, &r.Status }}
+		q := m.Query(orm.Open(pool, orm.Config{Dialect: dialect})).OrderBy("last_status").Limit(1)
+		var last *cursorRecord
+		for id := int64(1); id <= 3; id++ {
+			rows, more, err := q.PageAfter(ctx, last)
+			if err != nil || len(rows) != 1 || rows[0].ID != id || rows[0].Status != "z" || more != (id < 3) {
+				t.Fatal(rows, more, err)
+			}
+			last = &rows[0]
+			if id < 3 {
+				next, err := q.AllAfter(ctx, *last)
+				if err != nil || len(next) != 1 || next[0].ID != id+1 {
+					t.Fatal(next, err)
+				}
+			}
+		}
+		if _, _, err := q.Where("id < ?", 3).PageAfter(ctx, last); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatal(err)
+		}
+	})
+}
+
+// TestDynamicFilterBranches checks that long immutable chains keep their original restrictions.
+func TestDynamicFilterBranches(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		pool := poolFor(t, dialect)
+		db := orm.Open(pool, orm.Config{Dialect: dialect})
+		q := db.Query[dashboard.Monitor]()
+		if err := q.InsertMany(ctx, []dashboard.Monitor{{Name: "first"}, {Name: "second"}}); err != nil {
+			t.Fatal(err)
+		}
+		m := dashboard.Monitors
+		base := q.Filter(m.Name.Eq("first"))
+		for i := 1; i < 32; i++ {
+			base = base.Filter(m.ID.Gt(-int64(i)))
+		}
+		base = base.Filter(m.ID.NotIn())
+		a, b := base.Where("id > ?", 0), base.Filter(m.Name.Eq("second"))
+		if n, err := b.Count(ctx); err != nil || n != 0 {
+			t.Fatal(n, err)
+		}
+		if n, err := q.WhereAny(a, b).Update(ctx, m.Enabled.Set(true)); err != nil || n != 1 {
+			t.Fatal(n, err)
+		}
+		if n, err := base.Count(ctx); err != nil || n != 1 {
+			t.Fatal(n, err)
+		}
+		if n, err := a.Filter(m.ID.In()).Delete(ctx); err != nil || n != 0 {
+			t.Fatal(n, err)
+		}
+		if n, err := q.Count(ctx); err != nil || n != 2 {
+			t.Fatal(n, err)
+		}
+	})
+}
+
+// rewrittenKey simulates a hook that invalidates a public continuation.
+type rewrittenKey struct{ ID int64 }
+
+// AfterFind replaces the key before the caller receives the page.
+func (r *rewrittenKey) AfterFind(context.Context, orm.DB) error { r.ID++; return nil }
+
+// TestCursorIdentityChange rejects a page whose next request would start from another record.
+func TestCursorIdentityChange(t *testing.T) {
+	pool := poolFor(t, orm.SQLite)
+	if _, err := pool.Exec("INSERT INTO monitors(name,enabled) VALUES('a',true),('b',true)"); err != nil {
+		t.Fatal(err)
+	}
+	m := orm.Model[rewrittenKey]{Name: "monitors", Columns: []string{"id"}, Bind: func(row *rewrittenKey, d []any) { d[0] = &row.ID }}
+	q := m.Query(orm.Open(pool, orm.Config{Dialect: orm.SQLite})).Limit(1)
+	if rows, more, err := q.PageAfter(t.Context(), nil); err == nil || more || rows != nil {
+		t.Fatal(rows, more, err)
+	}
+}
+
+// scaledQuantity changes units so a raw increment would misrepresent the model.
+type scaledQuantity int64
+
+// Value stores quantities in tenths.
+func (v *scaledQuantity) Value() (driver.Value, error) { return int64(*v) * 10, nil }
+
+// TestLegacyEncodedIncrement protects existing generated number selectors until regeneration.
+func TestLegacyEncodedIncrement(t *testing.T) {
+	pool := poolFor(t, orm.SQLite)
+	if _, err := pool.Exec("INSERT INTO monitors(name,enabled,owner_id) VALUES('a',true,30)"); err != nil {
+		t.Fatal(err)
+	}
+	type item struct {
+		ID     int64
+		Amount *scaledQuantity
+	}
+	m := orm.Model[item]{Name: "monitors", Columns: []string{"id", "owner_id"}, Bind: func(r *item, d []any) { d[0], d[1] = &r.ID, &r.Amount }}
+	q := m.Query(orm.Open(pool, orm.Config{Dialect: orm.SQLite})).Where("id = ?", 1)
+	amount := orm.BindNullableNumberColumn[item, scaledQuantity](&m, 1)
+	if n, err := q.Update(t.Context(), amount.Add(1)); err == nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	var raw int64
+	if err := pool.QueryRow("SELECT owner_id FROM monitors").Scan(&raw); err != nil || raw != 30 {
+		t.Fatal(raw, err)
+	}
+	if n, err := q.Update(t.Context(), amount.Set(4)); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	if err := pool.QueryRow("SELECT owner_id FROM monitors").Scan(&raw); err != nil || raw != 40 {
+		t.Fatal(raw, err)
+	}
+}

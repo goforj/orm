@@ -65,9 +65,18 @@ func (c Column[T, V]) compare(op string, values ...V) Condition[T] {
 // Leave conversion to database/sql so errors surface when the statement runs.
 func (c Column[T, V]) argument(value V) any {
 	if c.pointer {
-		if _, ok := any((*V)(nil)).(driver.Valuer); ok {
-			return typedArgument(new(value))
-		}
+		return pointerArgument(value)
+	}
+	if _, ok := any((*V)(nil)).(fieldCodec); ok && c.model != nil && len(c.model.Columns) > 0 && slices.Contains(c.model.keys(), c.name) {
+		return typedArgument(scannedArgument(value))
+	}
+	return typedArgument(value)
+}
+
+// pointerArgument preserves the model field's encoder for predicates, assignments and report defaults.
+func pointerArgument[V any](value V) any {
+	if _, ok := any((*V)(nil)).(driver.Valuer); ok {
+		return typedArgument(new(value))
 	}
 	return typedArgument(value)
 }
@@ -184,8 +193,10 @@ func (a Column[T, V]) Compare(op Operator, other comparableColumn[T, V]) Conditi
 
 // Filter requires all supplied conditions and keeps earlier filters and visibility rules.
 func (q Query[T]) Filter(conditions ...Condition[T]) Query[T] {
-	// A single allocation holds ordinary comparisons without sharing writable space with the parent.
-	q.filters = slices.Grow(slices.Clip(q.filters), len(conditions))
+	if len(conditions) == 0 {
+		return q
+	}
+	reserveFilters(&q, len(conditions))
 	for _, c := range conditions {
 		if c.model == nil || q.model != c.model {
 			q.err = errColumn
@@ -207,6 +218,10 @@ func (q Query[T]) Filter(conditions ...Condition[T]) Query[T] {
 		} else {
 			q.filters = append(q.filters, predicate{column: c.left, op: c.op, args: c.args})
 		}
+	}
+	// Empty exclusions can leave an otherwise full prefix without a tail.
+	if len(q.filters) == 0 && q.prefix != nil {
+		q.filters, q.prefix = q.prefix.terms, q.prefix.previous
 	}
 	return q
 }
@@ -398,8 +413,8 @@ func (p conditionPair[T]) branches(q Query[T], groups [][]predicate) ([][]predic
 		if len(part.filters) == 0 {
 			return nil, errors.New("expected filtered branches from the same unpaged root")
 		}
-		if !literalEmpty(part.filters) {
-			groups = append(groups, part.filters)
+		if terms := predicates(part); !literalEmpty(terms) {
+			groups = append(groups, terms)
 		}
 	}
 	return groups, nil
@@ -413,7 +428,7 @@ func (p conditionPair[T]) terms(q Query[T], dst []predicate) ([]predicate, error
 		if part.err != nil {
 			return nil, part.err
 		}
-		dst = part.filters
+		dst = predicates(part)
 	} else {
 		for _, c := range [...]Condition[T]{p.left, p.right} {
 			if child, ok := c.source.(conditionPair[T]); ok && child.and {
@@ -428,7 +443,7 @@ func (p conditionPair[T]) terms(q Query[T], dst []predicate) ([]predicate, error
 			if part.err != nil {
 				return nil, part.err
 			}
-			dst = append(dst, part.filters...)
+			dst = append(dst, predicates(part)...)
 		}
 	}
 	if len(dst) == start {

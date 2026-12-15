@@ -251,7 +251,7 @@ type Item struct { ID int64; Count *Alias }
 			t.Fatal(err)
 		}
 		count, ok := models[0].fieldNamed("Count")
-		if !ok || count.PointerEncoder != tc.want {
+		if !ok || count.PointerEncoder != tc.want || count.ValueEncoder != strings.HasPrefix(tc.method, "func (Code)") {
 			t.Errorf("%s: pointer encoder=%v, want %v", tc.method, count.PointerEncoder, tc.want)
 		}
 	}

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -247,6 +249,15 @@ func TestEncodedColumns(t *testing.T) {
 	if n, err := q.Filter(c.Literal.Eq(row.Literal)).Update(ctx, f.Literal.Set("stored-plain")); err != nil || n != 1 {
 		t.Fatal(n, err)
 	}
+	type result struct{ Code audit.Code }
+	base := q.WhereID(row.ID).Report[result]()
+	defaults := []orm.Report[audit.Item, result]{
+		base.OrDefault(f.Code, "east"),
+		base.OrDefault(c.Code, "east"),
+	}
+	if _, err := base.OrDefault(f.Code, "invalid").First(ctx); err == nil || !strings.Contains(err.Error(), "invalid code") {
+		t.Fatal("expected the fallback encoder error", err)
+	}
 	for _, change := range []orm.Assignment[audit.Item]{f.Code.Set("west"), c.Code.Set("west")} {
 		if err := q.UpdateOne(ctx, row.ID, change.And(f.Label.Set("sent"), c.Required.Set("west"), f.Attempts.Add(1))); err != nil {
 			t.Fatal(err)
@@ -266,8 +277,18 @@ func TestEncodedColumns(t *testing.T) {
 				t.Fatal(got, err)
 			}
 		}
+		for _, report := range defaults {
+			if got, err := report.First(ctx); err != nil || got.Code != "west" {
+				t.Fatal(got, err)
+			}
+		}
 		if err := q.UpdateOne(ctx, row.ID, f.Code.SetNull()); err != nil {
 			t.Fatal(err)
+		}
+		for _, report := range defaults {
+			if got, err := report.First(ctx); err != nil || got.Code != "east" {
+				t.Fatal(got, err)
+			}
 		}
 		if got, err := c.Code.From(q).First(ctx); err != nil || got != nil {
 			t.Fatal(got, err)
@@ -278,5 +299,149 @@ func TestEncodedColumns(t *testing.T) {
 	}
 	if label, err := f.Label.From(q).First(ctx); err != nil || label != "sent" {
 		t.Fatal(label, err)
+	}
+}
+
+// TestAssignedValueKey checks the persisted identities independently of the ORM scanner.
+func TestAssignedValueKey(t *testing.T) {
+	ctx, pool, db := appDB(t)
+	q := db.Query[audit.Widget]()
+	for _, row := range []audit.Widget{{ID: "a", Name: "first"}, {ID: "b", Name: "middle"}, {ID: "stored-a", Name: "other"}} {
+		if err := q.Insert(ctx, &row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row, err := q.ByID(ctx, "a")
+	if err != nil || row.Name != "first" {
+		t.Fatal(row, err)
+	}
+	next, err := q.Sort(audit.Widgets.ID.Asc()).AllAfter(ctx, row)
+	if err != nil || len(next) != 2 || next[0].ID != "b" || next[1].ID != "stored-a" {
+		t.Fatal(next, err)
+	}
+	check := func(want string) {
+		t.Helper()
+		var got string
+		if err := pool.QueryRowContext(ctx, "SELECT group_concat(id || '=' || name, ',') FROM (SELECT id,name FROM widgets ORDER BY id)").Scan(&got); err != nil || got != want {
+			t.Fatal(got, err)
+		}
+	}
+	checkScopedWidget(t, pool, row)
+	row.Name = "changed"
+	if err := q.Save(ctx, &row); err != nil {
+		t.Fatal(err)
+	}
+	check("a=changed,b=middle,stored-a=other")
+	if err := q.DeleteRecord(ctx, &row); err != nil {
+		t.Fatal(err)
+	}
+	check("b=middle,stored-a=other")
+}
+
+// TestEncodedPages exercises NULL and non-NULL continuation values in one traversal.
+func TestEncodedPages(t *testing.T) {
+	ctx, pool, base := appDB(t)
+	tx, err := pool.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO items(code,label,attempts,literal,required) VALUES
+ (NULL,'pages',0,'stored-a','stored-a'),('stored-b','pages',0,'stored-b','stored-b'),('stored-c','pages',0,'stored-c','stored-c')`); err != nil {
+		t.Fatal(err)
+	}
+	q := base.BindTx(tx).Query[audit.Item]().Filter(audit.Items.Label.Eq("pages"))
+	sorted := q.Sort(audit.Items.Code.Asc().NullsFirst())
+	var last *audit.Item
+	for i, want := range []audit.Code{"a", "b", "c"} {
+		rows, more, err := sorted.Limit(1).PageAfter(ctx, last)
+		if err != nil || len(rows) != 1 || rows[0].Literal != want || more != (i < 2) {
+			t.Fatal(rows, more, err)
+		}
+		last = &rows[0]
+	}
+	var got []audit.Code
+	if err := sorted.Batches(ctx, 1, func(page []audit.Item) error {
+		got = append(got, page[0].Literal)
+		return nil
+	}); err != nil || !slices.Equal(got, []audit.Code{"a", "b", "c"}) {
+		t.Fatal(got, err)
+	}
+	var result struct{ Top audit.Code }
+	report := q.Report(&result)
+	maximum := report.MaxAs(audit.Items.Code, &result.Top)
+	for _, r := range []orm.Report[audit.Item, struct{ Top audit.Code }]{
+		maximum.Having(&result.Top, orm.EQ, "c"),
+		report.Having(&result.Top, orm.EQ, "c").MaxAs(audit.Item{}.Columns().Required, &result.Top),
+		report.MaxAs(audit.Items.Literal, &result.Top).Having(&result.Top, orm.EQ, "stored-c"),
+	} {
+		if rows, err := r.All(ctx); err != nil || len(rows) != 1 || rows[0].Top != "c" {
+			t.Fatal(rows, err)
+		}
+	}
+	if _, err := maximum.Having(&result.Top, orm.EQ, "invalid").All(ctx); err == nil || !strings.Contains(err.Error(), "invalid code") {
+		t.Fatal(err)
+	}
+}
+
+// checkScopedWidget verifies supplied rows by the declared key even when the projection reorders columns.
+func checkScopedWidget(t *testing.T, pool *sql.DB, row audit.Widget) {
+	t.Helper()
+	model := orm.Model[audit.Widget]{
+		Name: "widgets", Columns: []string{"name", "id"}, Keys: []string{"id"},
+		Bind: func(w *audit.Widget, d []any) { d[0], d[1] = &w.Name, &w.ID },
+	}
+	db := orm.Open(pool, orm.Config{Dialect: orm.SQLite, Policy: func(context.Context, orm.Route) ([]orm.Constraint, error) {
+		return []orm.Constraint{{Column: "name", Value: "first"}}, nil
+	}})
+	key := func(w *audit.Widget) *audit.WidgetKey { return &w.ID }
+	path := orm.Related(&model, "id", key, key, func(w *audit.Widget, rows []audit.Widget) {})
+	q := model.Query(db).With(path)
+	if err := q.Load(t.Context(), []audit.Widget{row}); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Load(t.Context(), []audit.Widget{{ID: "stored-a", Name: "a"}}); err != orm.ErrScope {
+		t.Fatal(err)
+	}
+	model.Keys = []string{"unknown"}
+	if err := q.Load(t.Context(), []audit.Widget{row}); err != orm.ErrScope {
+		t.Fatal(err)
+	}
+}
+
+// TestEncodedRecord checks storage directly so a matching scanner cannot hide a redirected write.
+func TestEncodedRecord(t *testing.T) {
+	ctx, pool, db := appDB(t)
+	q := db.Query[audit.Stock]()
+	stock := []audit.Stock{{ID: "stored-a", Quantity: new(audit.Units(1))}, {ID: "stored-stored-a", Quantity: new(audit.Units(3))}}
+	if err := q.InsertMany(ctx, stock); err != nil || stock[0].ID != "a" || stock[1].ID != "stored-a" {
+		t.Fatal(stock, err)
+	}
+	row, err := q.Filter(audit.Stocks.Quantity.Eq(3)).First(ctx)
+	if err != nil || row.ID != "stored-a" {
+		t.Fatal(row, err)
+	}
+	if found, err := q.ByID(ctx, row.ID); err != nil || found.Quantity == nil || *found.Quantity != 3 {
+		t.Fatal(found, err)
+	}
+	if found, err := q.WhereIDs([]audit.Code{row.ID}).Filter(audit.Stocks.ID.Eq(row.ID)).First(ctx); err != nil || found.ID != row.ID {
+		t.Fatal(found, err)
+	}
+	if _, err := q.Filter(audit.Stocks.Quantity.Eq(3)).Add(ctx, "quantity", 1); err == nil {
+		t.Fatal("accepted arithmetic on encoded units")
+	}
+	*row.Quantity = 4
+	if err := q.Save(ctx, &row); err != nil {
+		t.Fatal(err)
+	}
+	var raw int64
+	if err := pool.QueryRowContext(ctx, "SELECT quantity FROM stock WHERE id='stored-stored-a'").Scan(&raw); err != nil || raw != 40 {
+		t.Fatal(raw, err)
+	}
+	if err := q.DeleteRecord(ctx, &row); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRowContext(ctx, "SELECT quantity FROM stock WHERE id='stored-a'").Scan(&raw); err != nil || raw != 10 {
+		t.Fatal(raw, err)
 	}
 }

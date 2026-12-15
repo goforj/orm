@@ -101,6 +101,10 @@ When decoding a partial JSON update into a fresh struct, both an omitted field a
 
 Use `SetNull()` on a pointer field whose column accepts NULL. For both required and nullable columns, pass the value directly to `Set` and `Eq`. A required pointer to a named string or number keeps its text or arithmetic methods. When the generator finds a pointer encoder or cannot determine the underlying type, it keeps typed assignments and comparisons without assuming the stored value supports text or arithmetic operations. For binary columns, use `Set(nil)` for SQL NULL and `Set([]byte{})` for an empty value.
 
+For a custom numeric type that changes units in `Value`, use `Set` with the new logical value. SQL addition works in stored units. When you regenerate, numeric fields with detected custom encoders lose numeric selector methods such as `Add`. The updated runtime also rejects increments from older generated selectors. To avoid overwriting a concurrent change, include the previous value in the update filter and check the affected row count.
+
+For a value field of type `T` where only `*T` implements both `sql.Scanner` and `driver.Valuer`, direct inserts take the stored representation. For example, if `Scan` removes a prefix, insert `stored-a`. For an assigned key, `Insert` publishes the decoded key `a` after success. Use that key with `ByID` and `WhereID`. A record loaded from the database carries decoded values. `Save`, `DeleteRecord` and cursor comparisons restore the storage representation. For new models, define `Value` on `T` and `Scan` on `*T` to use logical values on both insert and read.
+
 When you migrate a custom `driver.Valuer`, check how it treats a nil receiver. Model writes and updates bind nil pointers as SQL NULL without calling `Value`. If you need to store a sentinel, pass a present value that encodes it.
 
 Run `ormgen sync -native -diff` before regenerating. If a nullable column maps to a plain value such as `string`, sync warns that reading NULL can fail. Use a pointer to distinguish a missing value from an empty one, or use a type that implements `sql.Scanner` and `driver.Valuer`. Add a `db` tag for imported scanner types. The [round-trip test](cmd/ormgen/testdata/existing/models_test.go) reads and writes both nullable values and a custom scanner. Test how your own scanners handle NULL, since sync cannot infer that behavior.
@@ -497,6 +501,8 @@ Monitors without an owner come last. Monitors with the same owner appear in desc
 
 The query reads one extra row to detect another page. Only the visible rows load relationships and run model hooks. Use `page.AllAfter(ctx, last)` when you only need the rows. It respects the same limit. Keep the filters, ordering and database consistent between calls. The cursor predicate uses extra bind parameters for sort values. [Pagination tests](integration/cursor_test.go) cover nullable sort values, compound keys and changes between batches.
 
+If a model implements `AfterFind` and you sort by a non-key column, `PageAfter` and `AllAfter` look up the previous row by key to recover the stored sort values. This adds one scoped read per continuation. If the row disappears or leaves the scope, the lookup returns `sql.ErrNoRows`. Keep the primary key unchanged in the hook. Use `Batches` when you need to delete rows as you process them.
+
 ## Write records
 
 Choose defaulted columns for an insert and use a field assignment for a single change.
@@ -508,7 +514,7 @@ err := monitors.Defaults(cols.Enabled, cols.LastStatus).Insert(ctx, &m)
 err = monitors.UpdateOne(ctx, m.ID, cols.LastStatus.Set(""))
 ```
 
-`Insert` includes explicit zero values. Only named defaulted columns may be omitted. Reload to see database defaults. `Save` inserts when the generated ID is unset and otherwise replaces mutable fields on an existing row. A missing row returns `sql.ErrNoRows`.
+`Insert` includes explicit zero values. Only named defaulted columns may be omitted. On a table with a generated key, you can omit every writable column with a default. Reload to see database defaults. `Save` inserts when the generated ID is unset and otherwise replaces mutable fields on an existing row. A missing row returns `sql.ErrNoRows`.
 
 Use `InsertReturning` to read the stored row on the writer before commit. The insert and reload share one physical table and one create event. The reload applies read policy and runs `AfterFind`.
 

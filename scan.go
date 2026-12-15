@@ -106,7 +106,7 @@ func (g Report[T, R]) OrDefault[V any](source valueColumn[T, *V], fallback V, fi
 		return g
 	}
 	c := source.scalar()
-	return g.projectField(c.model, "COALESCE("+c.name+",?)", c.name, field, fallback)
+	return g.projectField(c.model, "COALESCE("+c.name+",?)", c.name, field, pointerArgument(fallback))
 }
 
 // projectField checks the result type before the driver can coerce a computed value.

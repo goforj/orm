@@ -139,7 +139,7 @@ func correlated[T any](ctx context.Context, d DB, q Query[T], expr, remote, cond
 	b.WriteString(condition)
 	if len(q.filters) > 0 {
 		b.WriteString(" AND ")
-		args, err = writeFilters(ctx, d, &b, q.filters, args)
+		args, err = writeFilters(ctx, d, &b, predicates(q), args)
 	}
 	return b.String(), args, err
 }

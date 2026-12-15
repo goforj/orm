@@ -140,7 +140,7 @@ func TestExpressionOrdering(t *testing.T) {
 		root := m.Query(d).OrderBy("id")
 		id := BindColumn[int, int](&m, 0)
 		ordered := m.Query(d).Sort(name.Asc().NullsLast(), id.Desc().NullsFirst())
-		if page := cursorPage(ordered, nil); page.err != nil || page.order != ordered.order {
+		if page := cursorPage(t.Context(), ordered, nil); page.err != nil || page.order != ordered.order {
 			t.Fatal("changed explicit cursor order", page.order, page.err)
 		}
 		for _, order := range []Ordering[int]{name.Trim().Asc(), name.Lower().Desc().NullsFirst(), name.Upper().Asc().NullsLast()} {
@@ -150,7 +150,7 @@ func TestExpressionOrdering(t *testing.T) {
 			if q.err != nil || strings.HasSuffix(b.String(), ",") || root.order != "id" {
 				t.Fatal(q.err, b.String(), root.order)
 			}
-			if cursorPage(q, nil).err == nil {
+			if cursorPage(t.Context(), q, nil).err == nil {
 				t.Fatal("initial cursor accepted", order)
 			}
 			if err := q.Batches(t.Context(), 2, func([]int) error { return nil }); err == nil {

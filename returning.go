@@ -104,7 +104,7 @@ func InsertRelated[P, C any, K comparable](ctx context.Context, source ownerSour
 		return zero, errors.New("expected a direct child relationship")
 	}
 	required := []Constraint{{Column: path.remote, Value: id}}
-	for _, f := range path.child.filters {
+	for _, f := range predicates(path.child) {
 		if f.op != "= ?" || len(f.args) != 1 {
 			return zero, errors.New("related create requires equality conditions")
 		}

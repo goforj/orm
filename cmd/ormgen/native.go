@@ -110,17 +110,30 @@ func (m *model) columnBinding(f field) (string, string) {
 	elem, pointer := strings.CutPrefix(f.Type, "*")
 	// Named types can encode through a pointer receiver. Keep that type intact
 	// when a required column cannot use a nullable selector.
-	if pointer && f.NotNull && (f.PointerEncoder || !plainScalar(m.keyBase(elem))) {
+	encoded := f.PointerEncoder || f.ValueEncoder
+	if pointer && f.NotNull && (encoded || !plainScalar(m.keyBase(elem))) {
 		return "PointerColumn", elem
 	}
 	nullable := pointer && !f.NotNull
 	switch m.keyBase(elem) {
 	case "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr", "byte", "rune":
+		if encoded {
+			if nullable {
+				return "NullableColumn", elem
+			}
+			return "Column", elem
+		}
 		if nullable {
 			return "NullableNumberColumn", elem
 		}
 		return "NumberColumn", elem
 	case "float32", "float64":
+		if encoded {
+			if nullable {
+				return "NullableColumn", elem
+			}
+			return "Column", elem
+		}
 		if nullable {
 			return "NullableFloatColumn", elem
 		}

@@ -3,6 +3,7 @@ package orm
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"reflect"
@@ -29,6 +30,7 @@ type measure struct {
 	field            any
 	inferred         reflect.Type
 	nullType         reflect.Type
+	argument         func(any) any
 }
 
 // Count includes every visible row and defaults to the Count field.
@@ -61,55 +63,77 @@ type aggregateTarget[V any] interface{ *V | **V | *sql.Null[V] }
 
 // Sum adds non-null values into the matching field, such as SumAmount.
 func (g Report[T, R]) Sum[V number](c comparableColumn[T, V]) Report[T, R] {
-	return g.inferMeasure[V]("SUM", c)
+	return g.aggregate[V]("SUM", c, nil)
 }
 
 // SumAs totals non-null numeric values in each group.
 func (g Report[T, R]) SumAs[V number, F aggregateTarget[V]](c comparableColumn[T, V], field F) Report[T, R] {
-	return g.aggregate("SUM", c, field)
+	return g.aggregate[V]("SUM", c, field)
 }
 
 // Avg averages non-null values into a floating point field, such as AvgDuration.
 func (g Report[T, R]) Avg[V number](c comparableColumn[T, V]) Report[T, R] {
-	return g.inferMeasure[float64]("AVG", c)
+	return g.aggregate[float64]("AVG", c, nil)
 }
 
 // AvgAs preserves fractional results even for integer columns.
 func (g Report[T, R]) AvgAs[V number, F aggregateTarget[float64]](c comparableColumn[T, V], field F) Report[T, R] {
-	return g.aggregate("AVG", c, field)
+	return g.aggregate[float64]("AVG", c, field)
 }
 
 // Min selects the smallest non-null value into the matching field, such as MinID.
 func (g Report[T, R]) Min[V any](c comparableColumn[T, V]) Report[T, R] {
-	return g.inferMeasure[V]("MIN", c)
+	return g.aggregate[V]("MIN", c, nil)
 }
 
 // MinAs selects the smallest non-null value in each group.
 func (g Report[T, R]) MinAs[V any, F aggregateTarget[V]](c comparableColumn[T, V], field F) Report[T, R] {
-	return g.aggregate("MIN", c, field)
+	return g.aggregate[V]("MIN", c, field)
 }
 
 // Max selects the largest non-null value into the matching field, such as MaxID.
 func (g Report[T, R]) Max[V any](c comparableColumn[T, V]) Report[T, R] {
-	return g.inferMeasure[V]("MAX", c)
+	return g.aggregate[V]("MAX", c, nil)
 }
 
 // MaxAs selects the largest non-null value in each group.
 func (g Report[T, R]) MaxAs[V any, F aggregateTarget[V]](c comparableColumn[T, V], field F) Report[T, R] {
-	return g.aggregate("MAX", c, field)
+	return g.aggregate[V]("MAX", c, field)
 }
 
-// inferMeasure retains the value type so the driver cannot silently convert a mismatched field.
-func (g Report[T, R]) inferMeasure[V any](fn string, c column[T]) Report[T, R] {
-	return g.appendMeasure(measure{
-		function: fn, column: columnName(g.source.model, c),
-		inferred: reflect.TypeFor[V](), nullType: reflect.TypeFor[sql.Null[V]](),
-	})
+// aggregate retains the source representation even when the result omits the pointer.
+func (g Report[T, R]) aggregate[V any](fn string, c column[T], field any) Report[T, R] {
+	m := measure{function: fn, column: columnName(g.source.model, c), field: field}
+	if field == nil {
+		m.inferred = reflect.TypeFor[V]()
+		m.nullType = reflect.TypeFor[sql.Null[V]]()
+	}
+	if _, encoded := any((*V)(nil)).(driver.Valuer); encoded {
+		_, pointer := c.(valueColumn[T, *V])
+		m.argument = Column[T, V]{pointer: pointer}.havingArgument
+	}
+	return g.appendMeasure(m)
 }
 
-// aggregate resolves the source binding before the group planner matches the destination by address.
-func (g Report[T, R]) aggregate(fn string, c column[T], field any) Report[T, R] {
-	return g.appendMeasure(measure{function: fn, column: columnName(g.source.model, c), field: field})
+// havingArgument uses the source column's encoder regardless of the result's nullability.
+func (c Column[T, V]) havingArgument(value any) any {
+	switch v := value.(type) {
+	case V:
+		return c.argument(v)
+	case sql.Null[V]:
+		if !v.Valid {
+			return nil
+		}
+		return c.argument(v.V)
+	case *V:
+		if v == nil {
+			return nil
+		}
+		if !c.pointer {
+			return c.argument(*v)
+		}
+	}
+	return value
 }
 
 // appendMeasure keeps derived reports independent of their parent.
@@ -197,6 +221,7 @@ type groupPlan struct {
 	fields            []any
 	expressions, keys []string
 	indexes           []int
+	arguments         map[int]func(any) any
 }
 
 // matches resolves a conventional output by name alone, independent of struct and call order.
@@ -260,6 +285,12 @@ func (g Report[T, R]) plan(d DB) (groupPlan, error) {
 			if err != nil {
 				return p, err
 			}
+			if m.argument != nil && len(g.having) > 0 {
+				if p.arguments == nil {
+					p.arguments = make(map[int]func(any) any)
+				}
+				p.arguments[len(p.expressions)] = m.argument
+			}
 			used[j] = true
 		}
 		if expr == "" {
@@ -314,7 +345,7 @@ func (g Report[T, R]) statement(ctx context.Context, d DB, p groupPlan) (string,
 	}
 	var b strings.Builder
 	b.WriteString("SELECT " + strings.Join(p.expressions, ",") + " FROM " + table)
-	args, err := writeWhere(ctx, q.db, &b, q.filters, nil)
+	args, err := writeWhere(ctx, q.db, &b, predicates(q), nil)
 	if err != nil {
 		return "", nil, err
 	}
@@ -335,7 +366,11 @@ func (g Report[T, R]) statement(ctx context.Context, d DB, p groupPlan) (string,
 			b.WriteString(" AND ")
 		}
 		b.WriteString(p.expressions[pos] + " " + h.op + " ")
-		args = append(args, h.value)
+		value := h.value
+		if bind := p.arguments[pos]; bind != nil {
+			value = bind(value)
+		}
+		args = append(args, value)
 		d.writeParam(&b, len(args))
 	}
 	for i, o := range g.order {

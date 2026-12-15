@@ -137,13 +137,17 @@ func authorizePage[T any](ctx context.Context, q Query[T], d DB, rows []T) error
 		return ErrScope
 	}
 	col := q.model.keys()[0]
+	keyIndex := slices.Index(q.model.Columns, col)
+	if keyIndex < 0 {
+		return ErrScope
+	}
 	dest := make([]any, len(q.model.Columns))
 	for group := range slices.Chunk(rows, 500) {
 		ids := make([]any, 0, len(group))
 		seen := make(map[any]bool, len(group))
 		for i := range group {
 			q.model.Bind(&group[i], dest)
-			key, err := driver.DefaultParameterConverter.ConvertValue(dest[0])
+			key, err := boundFieldValue(dest[keyIndex])
 			if err != nil || nullValue(key) || !reflect.TypeOf(key).Comparable() {
 				return ErrScope
 			}

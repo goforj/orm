@@ -106,7 +106,7 @@ func (p Path[P, C]) filter(q Query[P], minimum int) Query[P] {
 		q.err = errors.Join(other.err, absent.err)
 		return q
 	}
-	return addFilter(q, disjunction([][]predicate{other.filters, absent.filters}))
+	return addFilter(q, disjunction([][]predicate{predicates(other), predicates(absent)}))
 }
 
 // ownerColumn follows a local foreign key for inverses and the owner identity otherwise.
@@ -188,7 +188,7 @@ func membershipPredicate[C any](columns []string, local string, c Query[C], colu
 		b.WriteString(" IN (SELECT ")
 		d.writeScalar(b, column)
 		b.WriteString(" FROM " + table)
-		args, err = writeWhere(ctx, inner.db, b, inner.filters, args)
+		args, err = writeWhere(ctx, inner.db, b, predicates(inner), args)
 		if err != nil {
 			return nil, err
 		}
@@ -211,7 +211,7 @@ func membershipPredicate[C any](columns []string, local string, c Query[C], colu
 		return args, nil
 	}}
 	// Preserve the subquery for policy checks, even when its ID list is explicitly empty.
-	if filterScope(c.filters) == "empty" {
+	if filterScope(predicates(c)) == "empty" {
 		test.op = "empty"
 		if minimum == 0 {
 			test.op = "all"
@@ -378,7 +378,7 @@ func derived[T any](ctx context.Context, d DB, b *strings.Builder, q Query[T], s
 		return nil, err
 	}
 	b.WriteString(" FROM " + table)
-	return writeWhere(ctx, q.db, b, q.filters, args)
+	return writeWhere(ctx, q.db, b, predicates(q), args)
 }
 
 // RelatedAggregate groups a filtered child query by its foreign key, restricting it to visible parents.

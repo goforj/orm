@@ -123,7 +123,7 @@ func (p Path[P, C]) mergeLoad(other Load[P]) (Load[P], error) {
 		return nil, nil
 	}
 	if p.limit != next.limit || p.child.order != next.child.order || p.child.appendOnly != next.child.appendOnly ||
-		p.pathData != next.pathData && !sameLoadFilters(p.child.filters, next.child.filters) {
+		p.pathData != next.pathData && !sameLoadFilters(predicates(p.child), predicates(next.child)) {
 		return nil, fmt.Errorf("conflicting loads for %s: set filters, order and limit on one path", p.name)
 	}
 	p = p.With(next.children...)
@@ -285,7 +285,7 @@ func Related[P, C any, K comparable](target *Model[C], column string, local func
 			ids := make([]any, 0, len(group))
 			for i := range group {
 				if id := local(&group[i]); id != nil {
-					ids = append(ids, *id)
+					ids = append(ids, scannedArgument(*id))
 				}
 			}
 			var rows []C
@@ -397,7 +397,7 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 			return nil
 		}
 		if len(parents) == 1 && direct {
-			linked := join.Query(d).Where(left+" = ?", parent(&parents[0]))
+			linked := join.Query(d).Where(left+" = ?", scannedArgument(parent(&parents[0])))
 			if limit > 0 {
 				q = stableOrder(q).Limit(limit)
 			}
@@ -414,7 +414,7 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 		for group := range slices.Chunk(parents, 500) {
 			ids := make([]any, len(group))
 			for i := range group {
-				ids[i] = parent(&group[i])
+				ids[i] = scannedArgument(parent(&group[i]))
 			}
 			linked := ownedSet(join.Query(d), left, ids, false)
 			owners := make(map[B][]A)

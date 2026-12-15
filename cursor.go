@@ -2,7 +2,6 @@ package orm
 
 import (
 	"context"
-	"database/sql/driver"
 	"errors"
 	"math"
 	"slices"
@@ -21,22 +20,35 @@ func (q Query[T]) PageAfter(ctx context.Context, last *T) ([]T, bool, error) {
 	if q.limit <= 0 || q.limit == math.MaxInt {
 		return nil, false, errors.New("PageAfter requires a positive limit with room for one more row")
 	}
-	q = cursorPage(q, last)
+	q = cursorPage(ctx, q, last)
 	page := readWindow[T]{detectMore: true}
+	var identity []any
+	if _, hooked := any((*T)(nil)).(AfterFinder); hooked {
+		page.advance = func(row *T) error {
+			var err error
+			identity, err = q.model.identity(row)
+			return err
+		}
+	}
 	rows, err := read(ctx, q.Limit(q.limit+1), q.model.Columns, q.model.Bind, q.loads, nil, &page)
 	if err != nil {
 		return nil, false, err
+	}
+	if identity != nil {
+		if err := q.model.checkIdentity(&rows[len(rows)-1], identity); err != nil {
+			return nil, false, err
+		}
 	}
 	return rows, page.more, nil
 }
 
 // AllAfter reads records following last, preserving filters, ordering, limits and eager loads.
 func (q Query[T]) AllAfter(ctx context.Context, last T) ([]T, error) {
-	return cursorPage(q, &last).All(ctx)
+	return cursorPage(ctx, q, &last).All(ctx)
 }
 
 // cursorPage keeps the initial page and all continuations on a stable ordering.
-func cursorPage[T any](q Query[T], last *T) Query[T] {
+func cursorPage[T any](ctx context.Context, q Query[T], last *T) Query[T] {
 	if q.offset != 0 {
 		q.err = errors.New("cursor cannot be combined with an offset")
 		return q
@@ -45,7 +57,56 @@ func cursorPage[T any](q Query[T], last *T) Query[T] {
 	if last == nil || q.err != nil {
 		return q
 	}
+	if _, hooked := any(last).(AfterFinder); hooked {
+		for term := range orderTerms(q.order) {
+			col, _, _ := strings.Cut(term, " ")
+			if !slices.Contains(q.model.keys(), col) {
+				return resumeStored(ctx, q, last)
+			}
+		}
+	}
 	return afterRow(q, last)
+}
+
+// resumeStored recovers the original sort fields when AfterFind can change
+// the public row. A projection keeps the lookup scoped without running the hook twice.
+func resumeStored[T any](ctx context.Context, q Query[T], last *T) Query[T] {
+	keys, err := q.model.identity(last)
+	if err != nil {
+		q.err = err
+		return q
+	}
+	q.db, err = q.db.pin(ctx, q.model.Name, q.lock)
+	if err != nil {
+		q.err = err
+		return q
+	}
+	anchor := q.Limit(1)
+	anchor.loads = nil
+	anchor.order = ""
+	anchor.lock = false
+	anchor.wait = 0
+	for i, col := range q.model.keys() {
+		anchor = anchor.Where(col+" = ?", keys[i])
+	}
+	var row T
+	fields := make([]any, len(q.model.Columns))
+	q.model.Bind(&row, fields)
+	var cols []string
+	for term := range orderTerms(q.order) {
+		col, _, _ := strings.Cut(term, " ")
+		cols = append(cols, col)
+	}
+	_, err = firstRow(Project(ctx, anchor, cols, func(_ *struct{}, d []any) {
+		for i, col := range cols {
+			d[i] = fields[slices.Index(q.model.Columns, col)]
+		}
+	}))
+	if err != nil {
+		q.err = err
+		return q
+	}
+	return afterRow(q, &row)
 }
 
 // Batches releases each page's connection before calling visit. It applies Offset once,
@@ -120,7 +181,7 @@ func afterRow[T any](q Query[T], last *T) Query[T] {
 			q.err = errors.New("unknown cursor column")
 			return q
 		}
-		value, err := driver.DefaultParameterConverter.ConvertValue(dest[idx])
+		value, err := boundFieldValue(dest[idx])
 		if err != nil {
 			q.err = err
 			return q

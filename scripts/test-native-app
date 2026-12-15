@@ -35,6 +35,8 @@ for dir in "$root/integration/catalog" "$root/dashboard"; do
 done
 "$tmp/ormgen" make:model -dir internal/audit -table events
 sqlite3 "$ORM_DATABASE" 'CREATE TABLE items(id INTEGER PRIMARY KEY, code TEXT, label TEXT NOT NULL, literal TEXT NOT NULL, required TEXT NOT NULL, attempts INTEGER NOT NULL);'
+sqlite3 "$ORM_DATABASE" 'CREATE TABLE widgets(id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL);'
+sqlite3 "$ORM_DATABASE" 'CREATE TABLE stock(id TEXT PRIMARY KEY NOT NULL, quantity INTEGER);'
 cp "$root/testdata/nativeapp/item.go" internal/audit/
 printf '\n// Custom keeps the app-owned method through sync.\nfunc (Event) Custom() bool { return true }\n' >>internal/audit/event.go
 "$tmp/ormgen" sync -diff >"$tmp/preview"

@@ -2,6 +2,7 @@ package orm
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"reflect"
 	"strings"
@@ -190,5 +191,45 @@ func TestNullableAssignment(t *testing.T) {
 	}
 	if c.SetNull().value != nil {
 		t.Fatal("expected a SQL NULL argument")
+	}
+}
+
+// TestBoundFieldValue distinguishes scanner addresses from stored pointers.
+func TestBoundFieldValue(t *testing.T) {
+	label := storedLabel("west")
+	ptr := &label
+	var absent *storedLabel
+	for _, tc := range []struct{ dest, want any }{
+		{&label, "west"}, {&ptr, "stored-west"}, {&absent, nil},
+	} {
+		if got, err := boundFieldValue(tc.dest); err != nil || got != tc.want {
+			t.Fatal(got, err)
+		}
+	}
+	for _, dest := range []any{nil, (*string)(nil), "west"} {
+		if _, err := boundFieldValue(dest); err == nil {
+			t.Fatalf("accepted invalid scan destination %T", dest)
+		}
+	}
+}
+
+// TestHavingArgument keeps the aggregate's encoding across nullable report shapes.
+func TestHavingArgument(t *testing.T) {
+	column := Column[int, storedLabel]{pointer: true}
+	label := storedLabel("west")
+	for _, v := range []any{label, &label, sql.Null[storedLabel]{V: label, Valid: true}} {
+		got, err := driver.DefaultParameterConverter.ConvertValue(column.havingArgument(v))
+		if err != nil || got != "stored-west" {
+			t.Fatal(got, err)
+		}
+	}
+	for _, v := range []any{(*storedLabel)(nil), sql.Null[storedLabel]{}} {
+		if got := column.havingArgument(v); got != nil {
+			t.Fatal(got)
+		}
+	}
+	column.pointer = false
+	if got := column.havingArgument(&label); got != label {
+		t.Fatal(got)
 	}
 }

@@ -11,6 +11,9 @@ type Code string
 
 // Value makes an unencoded write distinguishable from a valid one.
 func (c *Code) Value() (driver.Value, error) {
+	if *c == "invalid" {
+		return nil, fmt.Errorf("invalid code")
+	}
 	return "stored-" + string(*c), nil
 }
 
@@ -50,3 +53,47 @@ type Item struct {
 
 // TableName maps the existing model without scaffolding it again.
 func (Item) TableName() string { return "items" }
+
+// WidgetKey has a distinct representation only when stored as a pointer.
+type WidgetKey string
+
+// Value makes accidental encoding of a value key select a different record.
+func (k *WidgetKey) Value() (driver.Value, error) { return "stored-" + string(*k), nil }
+
+// Widget uses an application-assigned value key.
+//
+//orm:columns
+type Widget struct {
+	ID   WidgetKey
+	Name string
+}
+
+// TableName binds the assigned-key fixture.
+func (Widget) TableName() string { return "widgets" }
+
+// Units stores logical quantities in tenths.
+type Units int64
+
+// Value changes units, so adding raw SQL deltas would corrupt a quantity.
+func (u *Units) Value() (driver.Value, error) { return int64(*u) * 10, nil }
+
+// Scan restores the application's units.
+func (u *Units) Scan(v any) error {
+	raw, ok := v.(int64)
+	if !ok || raw%10 != 0 {
+		return fmt.Errorf("invalid stored quantity %v", v)
+	}
+	*u = Units(raw / 10)
+	return nil
+}
+
+// Stock combines a decoded value key with a nullable encoded quantity.
+//
+//orm:columns
+type Stock struct {
+	ID       Code
+	Quantity *Units
+}
+
+// TableName identifies the generated stock fixture.
+func (Stock) TableName() string { return "stock" }

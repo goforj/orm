@@ -291,3 +291,18 @@ func TestRequiredPointerColumns(t *testing.T) {
 		}
 	}
 }
+
+// TestEncodedNumberColumns keeps arithmetic off fields whose stored units can differ.
+func TestEncodedNumberColumns(t *testing.T) {
+	m := model{keyBases: map[string]string{"Units": "int64", "Rate": "float32"}}
+	for _, typ := range []string{"Units", "Rate"} {
+		for _, f := range []field{{Type: "*" + typ, PointerEncoder: true}, {Type: "*" + typ, ValueEncoder: true}} {
+			if kind, value := m.columnBinding(f); kind != "NullableColumn" || value != typ {
+				t.Fatal(kind, value)
+			}
+		}
+		if kind, value := m.columnBinding(field{Type: typ, ValueEncoder: true}); kind != "Column" || value != typ {
+			t.Fatal(kind, value)
+		}
+	}
+}

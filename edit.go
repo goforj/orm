@@ -2,6 +2,7 @@ package orm
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
 	"maps"
 	"reflect"
@@ -98,6 +99,9 @@ func (m *Model[T]) numeric(column string) bool {
 	m.Bind(new(T), dest)
 	t := reflect.TypeOf(dest[slices.Index(m.Columns, column)])
 	for t.Kind() == reflect.Pointer {
+		if t.Implements(reflect.TypeFor[driver.Valuer]()) {
+			return false
+		}
 		t = t.Elem()
 	}
 	return t.Kind() >= reflect.Int && t.Kind() <= reflect.Float64

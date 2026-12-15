@@ -24,6 +24,7 @@ type Model[T any] struct {
 type Query[T any] struct {
 	db          DB
 	model       *Model[T]
+	prefix      *filterBlock
 	filters     []predicate
 	loads       []Load[T]
 	order       string
@@ -188,7 +189,7 @@ func selectFields[T any](ctx context.Context, q Query[T], d DB, projection strin
 	}
 	b.WriteString(" FROM ")
 	b.WriteString(table)
-	args, err = writeWhere(ctx, q.db, &b, q.filters, args)
+	args, err = writeWhere(ctx, q.db, &b, predicates(q), args)
 	if err != nil {
 		return "", nil, err
 	}
@@ -300,7 +301,7 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		if page != nil && page.advance != nil && len(result) > 0 && len(result) == q.limit {
+		if page != nil && page.advance != nil && len(result) > 0 && (page.more || len(result) == q.limit) {
 			if err := page.advance(&result[len(result)-1]); err != nil {
 				return err
 			}

@@ -17,7 +17,7 @@ func insertGenerated[T any](ctx context.Context, q Query[T], d DB, table string,
 		return false, errors.New("unsupported row width")
 	}
 	if width == 0 {
-		return false, errors.New("no writable columns")
+		return false, nil
 	}
 	key, err := d.quote(q.model.Columns[0])
 	if err != nil {

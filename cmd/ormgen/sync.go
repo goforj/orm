@@ -278,7 +278,7 @@ type packageSource struct {
 	sites              map[string]modelSite
 	declarations       []modelDeclaration
 	inlineFiles        map[string]bool
-	testFiles          []string
+	extraFiles         []*ast.File
 	input              map[string][]byte
 }
 
@@ -316,15 +316,30 @@ func tableMethod(fn *ast.FuncDecl) (string, string) {
 	return name.Name, table
 }
 
-// checkTableBinding prevents cleanup from pruning a model whose TableName stopped being literal.
-func checkTableBinding(dir, name string) error {
+// checkTableBindings prevents cleanup when discovery can no longer see a previously bound model.
+func checkTableBindings(dir, pkg, reason string, names ...string) error {
+	if len(names) == 0 {
+		return nil
+	}
 	for _, file := range []string{"queries_gen.go", "store_gen.go"} {
 		data, err := os.ReadFile(filepath.Join(dir, file))
 		if err != nil && !os.IsNotExist(err) {
 			return err
 		}
-		if bytes.HasPrefix(data, []byte(syncHeader)) && (bytes.Contains(data, []byte("func ("+name+") Query(")) || bytes.Contains(data, []byte("type "+name+"Table struct"))) {
-			return fmt.Errorf("%s.TableName must return a string literal to keep its generated bindings", name)
+		if !bytes.HasPrefix(data, []byte(syncHeader)) {
+			continue
+		}
+		header, err := parser.ParseFile(token.NewFileSet(), file, data, parser.PackageClauseOnly)
+		if err != nil {
+			return err
+		}
+		if header.Name.Name != pkg {
+			continue
+		}
+		for _, name := range names {
+			if bytes.Contains(data, []byte("func ("+name+") Query(")) || bytes.Contains(data, []byte("type "+name+"Table struct")) {
+				return fmt.Errorf("%s%s", name, reason)
+			}
 		}
 	}
 	return nil
@@ -342,22 +357,106 @@ var fieldBlock = regexp.MustCompile(`(?ms)^[\t ]*//orm:begin relationships[\t ]*
 // readPackage discovers model mappings and removes only previously generated fields from the analysis AST.
 func readPackage(dir string) (*packageSource, error) {
 	fset := token.NewFileSet()
-	var testFiles []string
+	var excluded []string
+	var matchErr error
 	packages, err := parser.ParseDir(fset, dir, func(info fs.FileInfo) bool {
 		n := info.Name()
-		if strings.HasSuffix(n, "_test.go") {
-			testFiles = append(testFiles, filepath.Join(dir, n))
+		if n == "store_gen.go" || n == "queries_gen.go" || strings.HasPrefix(n, "_") || strings.HasPrefix(n, ".") || matchErr != nil {
 			return false
 		}
-		if n == "store_gen.go" || n == "queries_gen.go" {
-			return false
+		if !strings.HasSuffix(n, "_test.go") {
+			var active bool
+			active, matchErr = build.Default.MatchFile(dir, n)
+			if active || matchErr != nil {
+				return active
+			}
 		}
-		ok, _ := build.Default.MatchFile(dir, n)
-		return ok
+		excluded = append(excluded, filepath.Join(dir, n))
+		return false
 	}, parser.ParseComments)
+	if matchErr != nil {
+		return nil, matchErr
+	}
 	if err != nil {
 		return nil, err
 	}
+	p, err := activePackage(dir, fset, packages)
+	if err != nil {
+		return nil, err
+	}
+	inactive := make(map[string][]*ast.File)
+	for _, path := range excluded {
+		test := strings.HasSuffix(path, "_test.go")
+		if test && p == nil {
+			continue
+		}
+		file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			if test {
+				continue
+			}
+			return nil, err
+		}
+		if p != nil && file.Name.Name == p.name {
+			p.extraFiles = append(p.extraFiles, file)
+		}
+		if !test {
+			pkg := file.Name.Name
+			inactive[pkg] = append(inactive[pkg], file)
+		}
+	}
+	for pkg, files := range inactive {
+		names := inactiveModels(files, packages[pkg])
+		if p != nil && p.name == pkg {
+			names = slices.DeleteFunc(names, func(name string) bool {
+				_, active := p.sites[name]
+				return active
+			})
+		}
+		if err := checkTableBindings(dir, pkg, " is excluded by build constraints. Sync with the model active to preserve its bindings", names...); err != nil {
+			return nil, err
+		}
+	}
+	return p, nil
+}
+
+// inactiveModels requires a TableName method in the same package. A standalone
+// type in a build tool can share a name with a model removed from the app.
+func inactiveModels(files []*ast.File, active *ast.Package) []string {
+	var names []string
+	types := make(map[string]bool)
+	for _, file := range files {
+		for _, decl := range file.Decls {
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				if name, _ := tableMethod(d); name != "" {
+					names = append(names, name)
+				}
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					if t, ok := spec.(*ast.TypeSpec); ok {
+						types[t.Name.Name] = true
+					}
+				}
+			}
+		}
+	}
+	if active != nil && len(types) != 0 {
+		for _, source := range active.Files {
+			for _, decl := range source.Decls {
+				if fn, ok := decl.(*ast.FuncDecl); ok {
+					if name, _ := tableMethod(fn); types[name] {
+						names = append(names, name)
+					}
+				}
+			}
+		}
+	}
+	return names
+}
+
+// activePackage discovers only declarations compiled together in the current build.
+func activePackage(dir string, fset *token.FileSet, packages map[string]*ast.Package) (*packageSource, error) {
 	if len(packages) == 0 {
 		return nil, nil
 	}
@@ -368,7 +467,7 @@ func readPackage(dir string) (*packageSource, error) {
 	for _, p := range packages {
 		pkg = p
 	}
-	p := &packageSource{fset: fset, name: pkg.Name, testFiles: testFiles, sites: map[string]modelSite{}, input: map[string][]byte{}, inlineFiles: map[string]bool{}}
+	p := &packageSource{fset: fset, name: pkg.Name, sites: map[string]modelSite{}, input: map[string][]byte{}, inlineFiles: map[string]bool{}}
 	var previousImport string
 	for path, f := range pkg.Files {
 		decls, err := modelDeclarations(fset, f)
@@ -435,7 +534,7 @@ func readPackage(dir string) (*packageSource, error) {
 		if fn, ok := d.(*ast.FuncDecl); ok {
 			if n, t := tableMethod(fn); n != "" {
 				if t == "" {
-					if err := checkTableBinding(dir, n); err != nil {
+					if err := checkTableBindings(dir, pkg.Name, ".TableName must return a string literal to keep its generated bindings", n); err != nil {
 						return nil, err
 					}
 					continue
@@ -476,6 +575,7 @@ func readPackage(dir string) (*packageSource, error) {
 			path := loc.Name()
 			raw, ok := p.input[path]
 			if !ok {
+				var err error
 				raw, err = os.ReadFile(path)
 				if err != nil {
 					return nil, err
@@ -885,15 +985,10 @@ func replaceFile(c change) error {
 	return os.Rename(f.Name(), c.path)
 }
 
-// selectorScope reserves same-package test names without discovering test models.
-// Include tagged tests so generated names stay stable across test configurations.
+// selectorScope reserves names across builds without adopting inactive or test models.
 func (p *packageSource) selectorScope() *ast.File {
 	scope := *p.file
-	for _, path := range p.testFiles {
-		file, err := parser.ParseFile(p.fset, path, nil, parser.SkipObjectResolution)
-		if err != nil || file.Name.Name != p.name {
-			continue
-		}
+	for _, file := range p.extraFiles {
 		scope.Decls = append(scope.Decls, file.Decls...)
 		scope.Imports = append(scope.Imports, file.Imports...)
 	}

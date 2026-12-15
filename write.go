@@ -111,7 +111,7 @@ func modifyRowsChecked[T any](ctx context.Context, q Query[T], op string, cols [
 	if err := checkWrite(q, true); err != nil {
 		return 0, err
 	}
-	if filterScope(q.filters) == "all" {
+	if filterScope(predicates(q)) == "all" {
 		return 0, errors.New("write requires a restrictive predicate")
 	}
 	q.deletedOnly = op == "restore"
@@ -176,7 +176,20 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 	}
 	hooks := createHooks(&rows[0])
 	if q.model.ID == nil && !hooks && !reload {
-		return insertBatch(ctx, q, rows)
+		if q.appendOnly || !q.model.scansAssignedKey() {
+			return insertBatch(ctx, q, rows)
+		}
+		decoded := slices.Clone(rows)
+		for i := range decoded {
+			if err := q.model.decodeAssignedKey(&decoded[i]); err != nil {
+				return err
+			}
+		}
+		if err := insertBatch(ctx, q, rows); err != nil {
+			return err
+		}
+		copy(rows, decoded)
+		return nil
 	}
 	pending := slices.Clone(rows)
 	for i := range pending {
@@ -219,7 +232,7 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 		if err != nil {
 			return err
 		}
-		if len(pending) > 1 && !hooks && d.mysqlBatches() {
+		if len(pending) > 1 && !hooks && d.mysqlBatches() && len(q.model.insertColumns()) != 0 {
 			if err := mysqlKeys(ctx, q, d, query, pending); err != nil {
 				return err
 			}
@@ -271,6 +284,11 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 				return err
 			}
 			if hooks {
+				if id == nil && !q.appendOnly {
+					if err := q.model.decodeAssignedKey(row); err != nil {
+						return err
+					}
+				}
 				var key int64
 				var assigned []any
 				if id != nil {
@@ -324,7 +342,13 @@ func insertResult(result sql.Result, id *int64) error {
 func insertInto[T any](model *Model[T], d DB, name string, n int, suffix string) (string, error) {
 	cols := model.insertColumns()
 	if len(cols) == 0 {
-		return "", errors.New("no writable columns")
+		if n != 1 || model.ID == nil {
+			return "", errors.New("default insert requires one generated-key row")
+		}
+		if d.cfg.Dialect == MySQL {
+			return "INSERT INTO " + name + " () VALUES ()" + suffix, nil
+		}
+		return "INSERT INTO " + name + " DEFAULT VALUES" + suffix, nil
 	}
 	var b strings.Builder
 	width := 2
@@ -370,7 +394,7 @@ func insertBatch[T any](ctx context.Context, q Query[T], rows []T) error {
 		return errors.New("row hooks require InsertMany")
 	}
 	width := len(q.model.insertColumns())
-	if width < 1 || width > 900 {
+	if width == 0 && q.model.ID == nil || width > 900 {
 		return errors.New("unsupported row width")
 	}
 	for i := range rows {
@@ -378,7 +402,10 @@ func insertBatch[T any](ctx context.Context, q Query[T], rows []T) error {
 			return errors.New("batch requires unset keys")
 		}
 	}
-	size := min(128, 900/width, len(rows))
+	size := 1
+	if width > 0 {
+		size = min(128, 900/width, len(rows))
+	}
 	// A plain InnoDB insert fails as one statement. PostgreSQL needs a savepoint
 	// after a statement error and SQLite triggers can silently skip a row.
 	// DB.run still encloses any before or after hooks in a transaction.
@@ -443,6 +470,7 @@ func execBatch(ctx context.Context, d DB, query string, args []any, size int) er
 // changeTable writes to the physical table selected before any row lock or record callback.
 func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op string, cols []string, values []any) error {
 	d := q.db
+	filters := predicates(q)
 	var bound []any
 	var b strings.Builder
 	if op == "delete" && len(cols) == 0 {
@@ -487,7 +515,7 @@ func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op stri
 			if typed || add || null {
 				// Change implementations may lend the same arguments to several writes.
 				if bound == nil {
-					bound = make([]any, len(values), len(values)+filterArgCount(q.filters))
+					bound = make([]any, len(values), len(values)+filterArgCount(filters))
 					copy(bound, values)
 				}
 				bound[i] = value
@@ -498,7 +526,7 @@ func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op stri
 	if bound == nil {
 		bound = slices.Clip(values)
 	}
-	args, err := writeWhere(ctx, d, &b, q.filters, bound)
+	args, err := writeWhere(ctx, d, &b, filters, bound)
 	if err != nil {
 		return err
 	}

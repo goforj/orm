@@ -11,9 +11,15 @@ import (
 	"strings"
 )
 
+// scalarPackage keeps explicit qualifiers even when the package name differs from the path basename.
+type scalarPackage struct {
+	path     string
+	explicit bool
+}
+
 // scalarExpression preserves application scanner types without loading unfinished generated packages.
-func scalarExpression(fset *token.FileSet, file *ast.File, expr ast.Expr) (string, map[string]string, error) {
-	imports := map[string]string{}
+func scalarExpression(fset *token.FileSet, file *ast.File, expr ast.Expr) (string, map[string]scalarPackage, error) {
+	imports := map[string]scalarPackage{}
 	var invalid error
 	ast.Inspect(expr, func(node ast.Node) bool {
 		switch node := node.(type) {
@@ -33,7 +39,7 @@ func scalarExpression(fset *token.FileSet, file *ast.File, expr ast.Expr) (strin
 				}
 				path, _ := strconv.Unquote(spec.Path.Value)
 				if importName(spec, path) == id.Name {
-					imports[id.Name] = path
+					imports[id.Name] = scalarPackage{path, spec.Name != nil}
 					found = true
 					break
 				}
@@ -68,15 +74,17 @@ func scalarImports(models []model, native bool) ([]string, error) {
 	if native {
 		runtimePath = ormImport
 	}
-	paths := map[string]string{}
+	paths := map[string]scalarPackage{}
 	for _, m := range models {
 		for _, f := range m.Fields {
 			if native && !m.TypedColumns && !(len(m.KeyParts) == 0 && f.Name == m.KeyName()) && !containsKeyPart(m, f.Name) {
 				continue
 			}
-			for name, path := range f.Imports {
-				if previous, ok := paths[name]; ok && previous != path {
-					return nil, fmt.Errorf("generated type import %s is ambiguous between %s and %s; use distinct import names", name, previous, path)
+			for name, pkg := range f.Imports {
+				path := pkg.path
+				previous := paths[name]
+				if previous.path != "" && previous.path != path {
+					return nil, fmt.Errorf("generated type import %s is ambiguous between %s and %s; use distinct import names", name, previous.path, path)
 				}
 				if (name == "orm" && path != runtimePath) || (name == "gorm" && path != gormImport) || (name == "context" && path != "context") || (name == "time" && path != "time") {
 					return nil, fmt.Errorf("generated type import %s conflicts with a runtime import; use a distinct import name", name)
@@ -84,17 +92,19 @@ func scalarImports(models []model, native bool) ([]string, error) {
 				if name == "orm" || !native && (name == "gorm" || name == "context") {
 					continue
 				}
-				paths[name] = path
+				pkg.explicit = pkg.explicit || previous.explicit
+				paths[name] = pkg
 			}
 		}
 	}
 	var out []string
-	for name, path := range paths {
-		if importName(&ast.ImportSpec{}, path) == name {
-			out = append(out, strconv.Quote(path))
-		} else {
-			out = append(out, name+" "+strconv.Quote(path))
+	for name, pkg := range paths {
+		spec := strconv.Quote(pkg.path)
+		// A timestamp binding can already import "time". Use the same spelling for generic scanners.
+		if pkg.explicit && name != "time" {
+			spec = name + " " + spec
 		}
+		out = append(out, spec)
 	}
 	sort.Strings(out)
 	return out, nil
@@ -119,7 +129,7 @@ func nullableValue(f field) (string, string) {
 	if !ok {
 		return "", ""
 	}
-	switch f.Imports[name] {
+	switch f.Imports[name].path {
 	case "database/sql":
 		switch typ {
 		case "NullInt64":
