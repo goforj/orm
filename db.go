@@ -16,11 +16,11 @@ import (
 type Dialect string
 
 const (
-	// SQLite uses RETURNING unless the mapped key is a verified rowid alias.
+	// SQLite reads generated keys with RETURNING.
 	SQLite Dialect = "sqlite"
 	// Postgres uses numbered parameters.
 	Postgres Dialect = "postgres"
-	// MySQL uses LastInsertId on individual inserts.
+	// MySQL reads generated keys from insert results or a verified batch lookup.
 	MySQL Dialect = "mysql"
 )
 

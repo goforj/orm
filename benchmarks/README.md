@@ -140,7 +140,7 @@ go -C benchmarks test -run '^TestInsertWithoutIDs$' -bench '^BenchmarkDatabase$/
 
 Compare clients within the same case. `native` uses GoForj ORM, `gorm` uses GORM directly, and `sql` uses `database/sql`. The separate `goforj` label in the full suite identifies the GoForj GORM adapter.
 
-- `insert32_bulk` reads back generated IDs. SQLite runs one insert per row for GoForj's `InsertMany` so each input gets its own key. GORM and SQL use one multi-row insert and rely on the fixture's key order.
+- `insert32_bulk` reads back generated IDs. All three clients use one multi-row insert on SQLite for these 32 identical rows. For different values, see the [key matching rules](../GUIDE.md#write-records) and [SQLite statement counts](../integration/sqlite_keys_test.go).
 - `insert32_without_ids` stores the same values in one multi-row insert. GoForj uses `InsertManyWithoutIDs`. GORM uses a struct without an ID field to skip key retrieval. SQL executes the insert without `RETURNING`.
 
 The GoForj timings include a savepoint for both cases. The separate `insert32_loop` benchmark measures 32 calls to the single-row API.
@@ -271,7 +271,7 @@ Single-row PostgreSQL selects took about 91 µs through either ORM. GoForj alloc
 
 ## InsertMany
 
-PostgreSQL 16 executes a single data statement per chunk of up to 128 inputs. Each writable CTE returns the database-generated key for a known input position. SQLite and MySQL issue one insert per row in the batch transaction to associate each input with its actual key. The MySQL contract also runs with an auto-increment step of three. Transaction control adds to the data statement counts.
+These historical measurements predate multi-row key readback. At that revision, PostgreSQL used one command per chunk of up to 128 rows. SQLite and MySQL issued one insert per row. See [Compare batch inserts](#compare-batch-inserts) to measure the current implementation.
 
 The table shows medians for 32 inserts from five samples of 160 operations with one scheduler processor. SQLite uses an in-memory database. PostgreSQL runs in a local Docker container. [Raw samples](testdata/insert-many-m4-max.txt)
 
@@ -305,7 +305,7 @@ To repeat the checkpoint, use the PostgreSQL benchmark command above with `-coun
 
 ### MySQL 8.4.13
 
-The same eight operations run against connection-local InnoDB tables. For the SQL bulk insert, the driver supplies the first generated ID and the benchmark reads the actual keys back from its private table in a second statement. GoForj obtains each row’s assigned key with an individual insert. Native GORM uses its batch create behavior with the server’s default auto-increment step. [Five-sample raw output](testdata/mysql-parity-m4-max.txt)
+The same eight operations run against connection-local InnoDB tables. For the SQL bulk insert, the driver supplies the first generated ID and the benchmark reads the actual keys back from its private table in a second statement. At this checkpoint, GoForj used an individual insert for each ID. Native GORM uses its batch create behavior with the server’s default auto-increment step. [Five-sample raw output](testdata/mysql-parity-m4-max.txt)
 
 | Operation | SQL µs | GORM µs | GoForj µs | SQL allocs | GORM allocs | GoForj allocs |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |

@@ -193,16 +193,19 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 			q.rules = append(q.rules, r)
 			q = q.Where(r.Column+" = ?", r.Value)
 		}
-		if d.cfg.Dialect == Postgres && len(pending) > 1 && !hooks {
-			if err := postgresKeys(ctx, q, d, pending); err != nil {
-				return err
-			}
-			e.Rows = int64(len(pending))
-			return nil
-		}
 		name, err := d.table(q.model.Name)
 		if err != nil {
 			return err
+		}
+		if len(pending) > 1 && !hooks && !d.mysqlBatches() {
+			done, err := insertGenerated(ctx, q, d, name, pending)
+			if err != nil {
+				return err
+			}
+			if done {
+				e.Rows = int64(len(pending))
+				return nil
+			}
 		}
 		var returning string
 		if q.model.ID != nil && d.cfg.Dialect != MySQL {
@@ -261,19 +264,8 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 				if err != nil {
 					return err
 				}
-				if err := d.insertResult(ctx, result, id); err != nil {
+				if err := insertResult(result, id); err != nil {
 					return err
-				}
-			} else if i == 0 && d.cfg.Dialect == SQLite && len(pending) >= 8 && !hooks {
-				// A mismatch rules out a rowid alias. A match still needs schema
-				// verification while the first write holds the transaction.
-				var last int64
-				if err := d.scanRow(ctx, query+", last_insert_rowid()", args, id, &last); err != nil {
-					return err
-				}
-				if last == *id && d.rowIDAlias(ctx, name, q.model.Columns[0]) {
-					query = strings.TrimSuffix(query, returning)
-					returning = ""
 				}
 			} else if err := d.scanRow(ctx, query, args, id); err != nil {
 				return err
@@ -314,25 +306,16 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 }
 
 // insertResult checks for an ignored insert before trusting the connection's last key.
-func (d DB) insertResult(ctx context.Context, result sql.Result, id *int64) error {
+func insertResult(result sql.Result, id *int64) error {
 	n, err := result.RowsAffected()
-	if err != nil && d.cfg.Dialect == SQLite && id != nil {
-		var changes int64
-		err = d.scanRow(ctx, "SELECT changes()", nil, &changes)
-		n = changes
-	}
 	if err != nil {
 		return err
 	}
 	if n != 1 {
 		return errors.New("missing generated row")
 	}
-	if id == nil {
-		return nil
-	}
-	*id, err = result.LastInsertId()
-	if err != nil && d.cfg.Dialect == SQLite {
-		return d.scanRow(ctx, "SELECT last_insert_rowid()", nil, id)
+	if id != nil {
+		*id, err = result.LastInsertId()
 	}
 	return err
 }
@@ -551,15 +534,4 @@ func omitDefaults[T any](q Query[T], omit []string) Query[T] {
 	}
 	q.model = &m
 	return q
-}
-
-// rowIDAlias requires an INTEGER primary key without a separate primary index.
-// A descending primary key or a WITHOUT ROWID table has its own index.
-// When schema inspection is unavailable, keep using RETURNING for every row.
-func (d DB) rowIDAlias(ctx context.Context, quoted, key string) bool {
-	const check = `SELECT NOT EXISTS (SELECT 1 FROM pragma_index_list(?1) WHERE origin='pk')
- FROM pragma_table_info(?1) WHERE name=?2 AND type='INTEGER' AND pk=1`
-	table := strings.Trim(quoted, `"`)
-	var alias bool
-	return d.scanRow(ctx, check, []any{table, key}, &alias) == nil && alias
 }

@@ -497,3 +497,33 @@ func eachDatabase(t *testing.T, run func(*testing.T, orm.Dialect)) {
 		t.Run(string(dialect), func(t *testing.T) { run(t, dialect) })
 	}
 }
+
+// TestPostgresStatementTriggers preserves one audit event per command for both SQL forms.
+func TestPostgresStatementTriggers(t *testing.T) {
+	pool := poolFor(t, orm.Postgres)
+	for _, stmt := range []string{
+		"CREATE TEMP TABLE audit (n integer)",
+		"CREATE FUNCTION pg_temp.audit_insert() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO audit VALUES(1); RETURN NULL; END $$",
+		"CREATE TRIGGER audited AFTER INSERT ON checks FOR EACH STATEMENT EXECUTE FUNCTION pg_temp.audit_insert()",
+	} {
+		if _, err := pool.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q := orm.Open(pool, orm.Config{Dialect: orm.Postgres}).Query[dashboard.Check]()
+	for batch := 1; batch <= 2; batch++ {
+		rows := make([]dashboard.Check, 32)
+		if batch == 2 {
+			for i := range rows {
+				rows[i].MonitorID = int64(i)
+			}
+		}
+		if err := q.InsertMany(t.Context(), rows); err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if err := pool.QueryRow("SELECT count(*) FROM audit").Scan(&n); err != nil || n != batch {
+			t.Fatal(n, err)
+		}
+	}
+}

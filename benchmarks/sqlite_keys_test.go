@@ -8,7 +8,7 @@ import (
 	"goforj.dev/sqlite/gorm"
 )
 
-// BenchmarkSQLiteBatchKeys tracks the cost of returning exact IDs on both sides of the schema check.
+// BenchmarkSQLiteBatchKeys tracks the cost of returning exact IDs for identical rows across batch sizes.
 func BenchmarkSQLiteBatchKeys(b *testing.B) {
 	for _, size := range []int{4, 7, 8, 16, 31, 32, 128} {
 		b.Run(fmt.Sprintf("rows=%d", size), func(b *testing.B) {

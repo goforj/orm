@@ -595,9 +595,13 @@ err = accounts.Upsert(ctx, incoming, orm.Conflict{
 })
 ```
 
-Use `InsertMany` when you need the generated IDs. It fills each input's key after the operation succeeds, even when a trigger creates gaps. PostgreSQL returns the input position with each key. MySQL reads each insert result. Caller-assigned string keys must be nonempty. Compound IDs use a generated key struct.
+Use `InsertMany` when later writes need the generated IDs. The ORM fills the slice only after the operation succeeds. If an insert fails or a trigger skips a row, the whole batch rolls back. Caller-assigned string keys must be nonempty. Compound IDs use a generated key struct.
 
-SQLite starts with `RETURNING`. For batches of eight or more rows without record hooks, the ORM checks whether the first key matches SQLite's rowid. If the schema confirms that the key aliases the rowid, the ORM reads each subsequent ID from its insert result. Otherwise it keeps using `RETURNING`. The [SQLite tests](integration/sqlite_keys_test.go) cover trigger gaps, ignored inserts, and alternate key definitions.
+The ORM splits the input at 128 rows or the parameter budget, whichever comes first. Record hooks still run per row. For generated integer keys, the database determines how the ORM matches each ID to its input.
+
+- SQLite uses one multi-row `INSERT ... RETURNING` for identical bindings or rows with a distinct integer or text field that the column preserves. The ORM matches that field even if the driver [returns rows in reverse order](integration/sqlite_keys_test.go). Ambiguous values use individual inserts.
+- PostgreSQL uses one command per chunk. Identical bindings share a multi-row insert. For different inputs, each insert has its own result slot in a writable CTE. A [trigger can rewrite keys](integration/db_test.go) without changing which input receives each ID.
+- MySQL and MariaDB can read back a batch by a unique column or from a connection-local temporary table. See [MySQL batches with generated IDs](#mysql-batches-with-generated-ids) for the requirements.
 
 If you only need to store the rows, `InsertManyWithoutIDs` groups them into multi-row statements and leaves their IDs unset. It rejects models with create hooks. [Compare both paths](benchmarks/README.md#compare-batch-inserts) on the same data.
 
@@ -655,7 +659,11 @@ These are separate operations. Clearing the visible links makes a later lookup o
 
 ### MySQL batches with generated IDs
 
-By default, MySQL executes a prepared insert for each row in a batch. If you need every ID and network latency dominates, give `InsertMany` a dedicated writer pool. This example uses `github.com/go-sql-driver/mysql` v1.10.2. Open the pool once at startup and close it when the writer stops.
+For 12 or more rows without a write policy or record hooks, the default writer checks the InnoDB table and its auto-increment key. On a temporary table, it reads the new IDs starting at the first inserted key. On a permanent table, it matches the stored IDs by a unique UTF-8 `VARCHAR` column. The input values must be distinct and fit the column. The writer must be able to verify that there are no insert triggers. These metadata checks and the readback add round trips.
+
+When those checks fail, the ORM uses a prepared insert per row. Keep your existing database permissions. The [MySQL tests](integration/mysql_test.go) check statement counts, non-unit increments, truncation and trigger-assigned IDs.
+
+If you need every ID and network latency dominates, you can give `InsertMany` a dedicated writer pool. This example uses `github.com/go-sql-driver/mysql` v1.10.2. Open the pool once at startup and close it when the writer stops.
 
 ```go
 cfg, err := mysql.ParseDSN(dsn)

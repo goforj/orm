@@ -1077,7 +1077,7 @@ The [isolated benchmarks](benchmarks/isolated/RESULTS.md) use a fixed in-memory 
 | Read 1,000 rows | 89.79 µs | 407.14 µs | 92.24 µs | 6,040 / 28 |
 | Register a nested preload | N/A | 186 ns | 136 ns | 6 / 3 |
 
-The [database benchmarks](RESULTS.md) include execution on SQLite, PostgreSQL, and MySQL. In that run, GoForj had lower median latency than GORM in 25 of 30 cases. GORM was faster for 32-row bulk inserts on all three engines. GoForj retrieves each generated key.
+The [database benchmarks](RESULTS.md) include execution on SQLite, PostgreSQL, and MySQL. In that run, GoForj had lower median latency than GORM in 25 of 30 cases. That run predates multi-row key readback. [Compare batch inserts](benchmarks/README.md#compare-batch-inserts) with and without generated IDs.
 
 Run `make bench` in the checkout for a local browser report. The [benchmark guide](benchmarks/README.md) covers repeat runs and comparisons between revisions.
 

@@ -205,3 +205,107 @@ func TestMySQLBatchBoundary(t *testing.T) {
 		t.Fatal(n, err)
 	}
 }
+
+// TestMySQLGeneratedBatch counts server inserts on an ordinary table and then
+// installs a trigger that rewrites IDs and requires individual results.
+func TestMySQLGeneratedBatch(t *testing.T) {
+	_, table := mysqlWriter(t, false, false)
+	pool, err := sql.Open("mysql", os.Getenv("ORM_MYSQL_DSN"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	pool.SetMaxOpenConns(1)
+	if _, err := pool.Exec("SET SESSION auto_increment_increment=7"); err != nil {
+		t.Fatal(err)
+	}
+	q := orm.Open(pool, mysqlConfig(table)).Query[dashboard.Monitor]()
+	count := func(pool *sql.DB) int {
+		t.Helper()
+		var name string
+		var n int
+		if err := pool.QueryRow("SHOW SESSION STATUS LIKE 'Com_insert'").Scan(&name, &n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if dsn := os.Getenv("ORM_MYSQL_LIMITED_DSN"); dsn != "" {
+		limited, err := sql.Open("mysql", dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer limited.Close()
+		limited.SetMaxOpenConns(1)
+		batch := make([]dashboard.Monitor, 32)
+		for i := range batch {
+			batch[i].Name = fmt.Sprintf("limited-%02d", i)
+		}
+		writer := orm.Open(limited, mysqlConfig(table)).Query[dashboard.Monitor]()
+		before := count(limited)
+		if err := writer.InsertMany(t.Context(), batch); err != nil {
+			t.Fatal(err)
+		}
+		if n := count(limited) - before; n != 1 {
+			t.Fatal("limited writer inserts", n)
+		}
+		for _, row := range batch {
+			if got, err := writer.ByID(t.Context(), row.ID); err != nil || got.Name != row.Name {
+				t.Fatal(row, got, err)
+			}
+		}
+	}
+	for _, size := range []int{32, 129, 257} {
+		rows := make([]dashboard.Monitor, size)
+		for i := range rows {
+			rows[i].Name = fmt.Sprintf("%03d-%03d '?🐬", size, size-i)
+		}
+		before := count(pool)
+		if err := q.InsertMany(t.Context(), rows); err != nil {
+			t.Fatal(err)
+		}
+		if n := count(pool) - before; n != (size+127)/128 {
+			t.Fatal(size, n)
+		}
+		for i, row := range rows {
+			if i > 0 && row.ID-rows[i-1].ID != 7 {
+				t.Fatal(i, row)
+			}
+			got, err := q.ByID(t.Context(), row.ID)
+			if err != nil || got.Name != row.Name {
+				t.Fatal(i, got, err)
+			}
+		}
+	}
+	// Non-strict sessions may truncate a long value even when the write succeeds.
+	if _, err := pool.Exec("SET SESSION sql_mode=''"); err != nil {
+		t.Fatal(err)
+	}
+	long := make([]dashboard.Monitor, 32)
+	for i := range long {
+		long[i].Name = fmt.Sprintf("%03d", i) + strings.Repeat("x", 120)
+	}
+	if err := q.InsertMany(t.Context(), long); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range long {
+		got, err := q.ByID(t.Context(), row.ID)
+		if err != nil || got.Name != row.Name[:120] {
+			t.Fatal(row, got, err)
+		}
+	}
+	if _, err := pool.Exec("CREATE TRIGGER " + table + "_force BEFORE INSERT ON " + table + " FOR EACH ROW SET NEW.id=IF(NEW.name='forced',90001,NEW.id)"); err != nil {
+		t.Fatal(err)
+	}
+	rows := make([]dashboard.Monitor, 32)
+	for i := range rows {
+		rows[i].Name = fmt.Sprint(i)
+	}
+	rows[15].Name = "forced"
+	before := count(pool)
+	if err := q.InsertMany(t.Context(), rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows[15].ID != 90001 || count(pool)-before != len(rows) {
+		t.Fatal(rows[15], count(pool)-before)
+	}
+}

@@ -213,7 +213,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Choose database defaults by typed selector | native | [defaults](../integration/cookbook_test.go#L620) | [TypedWriteOptions](../integration/updates_test.go#L234) | | |
 | Read back trigger effects inside the writer transaction | native | | [StoredKeys](../integration/returning_test.go#L196) | | |
 | Roll back a later chunk without publishing earlier IDs | native | | [BatchGeneratedIDs](../integration/batch_table_test.go#L47) | | |
-| Abort a batch on a failing trigger | native | | [SQLiteBatchTrigger](../integration/sqlite_keys_test.go#L51) | | |
+| Abort a batch on a failing trigger | native | | [SQLiteBatchTrigger](../integration/sqlite_keys_test.go#L54) | | |
 
 ## Updates
 
