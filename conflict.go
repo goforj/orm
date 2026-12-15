@@ -329,7 +329,7 @@ func bindConflict[T any](q Query[T], row *T, args []any, columns []string, looku
 	if q.model.ID != nil && *q.model.ID(row) != 0 {
 		return q, errors.New("conflict operation requires unset generated keys")
 	}
-	q.model.Values(row, args)
+	q.model.logicalValues(row, args)
 	if err := validateValues(q, args); err != nil {
 		return q, err
 	}

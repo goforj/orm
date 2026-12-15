@@ -79,6 +79,32 @@ func TestRecordRoundTrip(t *testing.T) {
 		if err := pool.QueryRow("SELECT label,title FROM coded_records WHERE id='stored-stored-a'").Scan(&label, &title); err != nil || label != "stored-b" || title != "changed" {
 			t.Fatal(label, title, err)
 		}
+		id := orm.BindColumn[record, recordCode](&model, 0)
+		labelCol := orm.BindColumn[record, recordCode](&model, 1)
+		titleCol := orm.BindColumn[record, string](&model, 2)
+		target := q.OnConflict(id)
+		if got, err := target.FindOrCreate(ctx, row); err != nil || got != row {
+			t.Fatal(got, err)
+		}
+		first, err := q.Filter(id.Eq("a")).First(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := target.InsertOrIgnore(ctx, []record{first}); err != nil {
+			t.Fatal(err)
+		}
+		replace := target.Replace(labelCol, titleCol)
+		row.Title, row.Label = "upserted", "stored-b"
+		if err := replace.Upsert(ctx, []record{row}); err != nil {
+			t.Fatal(err)
+		}
+		if err := pool.QueryRow("SELECT label,title FROM coded_records WHERE id='stored-stored-a'").Scan(&label, &title); err != nil || label != "stored-stored-b" || title != "upserted" {
+			t.Fatal(label, title, err)
+		}
+		row.Title = "returned"
+		if got, err := replace.UpsertReturning(ctx, row); err != nil || got != row {
+			t.Fatal(got, err)
+		}
 		if err := q.DeleteRecord(ctx, &row); err != nil {
 			t.Fatal(err)
 		}
@@ -248,4 +274,51 @@ func TestLegacyEncodedIncrement(t *testing.T) {
 	if err := pool.QueryRow("SELECT owner_id FROM monitors").Scan(&raw); err != nil || raw != 40 {
 		t.Fatal(raw, err)
 	}
+}
+
+// TestGeneratedCodecBatch verifies that decoded values and generated IDs are published together.
+func TestGeneratedCodecBatch(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		pool := poolFor(t, dialect)
+		if _, err := pool.Exec("CREATE TEMPORARY TABLE coded_items(id " + generatedKey(dialect) + ", label VARCHAR(60) NOT NULL DEFAULT 'stored-default')"); err != nil {
+			t.Fatal(err)
+		}
+		type item struct {
+			ID    int64
+			Label recordCode
+		}
+		m := orm.Model[item]{Name: "coded_items", Columns: []string{"id", "label"}, Defaults: []string{"label"},
+			ID:     func(r *item) *int64 { return &r.ID },
+			Bind:   func(r *item, d []any) { d[0], d[1] = &r.ID, &r.Label },
+			Values: func(r *item, d []any) { d[0] = r.Label }}
+		q := m.Query(orm.Open(pool, orm.Config{Dialect: dialect}))
+		rows := []item{{Label: "stored-a"}, {Label: "bad"}}
+		if err := q.InsertMany(ctx, rows); err == nil || rows[0] != (item{Label: "stored-a"}) || rows[1] != (item{Label: "bad"}) {
+			t.Fatal(rows, err)
+		}
+		if n, err := q.Count(ctx); err != nil || n != 0 {
+			t.Fatal(n, err)
+		}
+		rows[1].Label = "stored-stored-a"
+		if err := q.InsertMany(ctx, rows); err != nil || rows[0].ID == rows[1].ID {
+			t.Fatal(rows, err)
+		}
+		for i, want := range []recordCode{"a", "stored-a"} {
+			if rows[i].ID == 0 || rows[i].Label != want {
+				t.Fatal(rows)
+			}
+			got, err := q.ByID(ctx, rows[i].ID)
+			if err != nil || got != rows[i] {
+				t.Fatal(got, err)
+			}
+		}
+		var omitted item
+		if err := q.InsertWithDefaults(ctx, &omitted, "label"); err != nil || omitted.Label != "" {
+			t.Fatal(omitted, err)
+		}
+		if got, err := q.ByID(ctx, omitted.ID); err != nil || got.Label != "default" {
+			t.Fatal(got, err)
+		}
+	})
 }

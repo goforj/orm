@@ -207,10 +207,7 @@ func writeRecord[T any](ctx context.Context, q Query[T], row *T, op string) erro
 		}
 		fields := q.model.insertColumns()
 		args := make([]any, len(fields))
-		q.model.Values(&pending, args)
-		for i, value := range args {
-			args[i] = scannedArgument(value)
-		}
+		q.model.logicalValues(&pending, args)
 		if err := validateValues(scoped, args); err != nil {
 			return err
 		}

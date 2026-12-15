@@ -103,7 +103,11 @@ Use `SetNull()` on a pointer field whose column accepts NULL. For both required 
 
 For a custom numeric type that changes units in `Value`, use `Set` with the new logical value. SQL addition works in stored units. When you regenerate, numeric fields with detected custom encoders lose numeric selector methods such as `Add`. The updated runtime also rejects increments from older generated selectors. To avoid overwriting a concurrent change, include the previous value in the update filter and check the affected row count.
 
-For a value field of type `T` where only `*T` implements both `sql.Scanner` and `driver.Valuer`, direct inserts take the stored representation. For example, if `Scan` removes a prefix, insert `stored-a`. For an assigned key, `Insert` publishes the decoded key `a` after success. Use that key with `ByID` and `WhereID`. A record loaded from the database carries decoded values. `Save`, `DeleteRecord` and cursor comparisons restore the storage representation. For new models, define `Value` on `T` and `Scan` on `*T` to use logical values on both insert and read.
+For new custom types, define `Value` on `T` and `Scan` on `*T` so you can use logical values everywhere.
+
+If only `*T` implements both `sql.Scanner` and `driver.Valuer` and the model field is a value of type `T`, direct inserts take the stored representation. For example, if `Scan` removes a prefix, insert `stored-a`. After success, `Insert` and `InsertMany` publish `a` for that field, just as a read would. Omitted defaults still require a read.
+
+Use the decoded value `a` in typed filters, assignments, `Having`, key lookups and conflict operations such as `Upsert` and `FindOrCreate`. If you previously added the prefix yourself in those calls, remove it. You can reuse a loaded record in `Save` or a selected update without encoding its fields first. Conflict operations still require an unset generated ID.
 
 When you migrate a custom `driver.Valuer`, check how it treats a nil receiver. Model writes and updates bind nil pointers as SQL NULL without calling `Value`. If you need to store a sentinel, pass a present value that encodes it.
 

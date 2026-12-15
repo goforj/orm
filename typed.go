@@ -67,7 +67,7 @@ func (c Column[T, V]) argument(value V) any {
 	if c.pointer {
 		return pointerArgument(value)
 	}
-	if _, ok := any((*V)(nil)).(fieldCodec); ok && c.model != nil && len(c.model.Columns) > 0 && slices.Contains(c.model.keys(), c.name) {
+	if _, ok := any((*V)(nil)).(fieldCodec); ok {
 		return typedArgument(scannedArgument(value))
 	}
 	return typedArgument(value)

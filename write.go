@@ -175,16 +175,20 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 		return err
 	}
 	hooks := createHooks(&rows[0])
-	if q.model.ID == nil && !hooks && !reload {
-		if q.appendOnly || !q.model.scansAssignedKey() {
-			return insertBatch(ctx, q, rows)
-		}
-		decoded := slices.Clone(rows)
+	var decode func(*T) error
+	if !reload || hooks {
+		decode = q.model.insertDecoder()
+	}
+	var decoded []T
+	if !hooks && decode != nil {
+		decoded = slices.Clone(rows)
 		for i := range decoded {
-			if err := q.model.decodeAssignedKey(&decoded[i]); err != nil {
+			if err := decode(&decoded[i]); err != nil {
 				return err
 			}
 		}
+	}
+	if q.model.ID == nil && !hooks && !reload {
 		if err := insertBatch(ctx, q, rows); err != nil {
 			return err
 		}
@@ -284,8 +288,8 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 				return err
 			}
 			if hooks {
-				if id == nil && !q.appendOnly {
-					if err := q.model.decodeAssignedKey(row); err != nil {
+				if decode != nil {
+					if err := decode(row); err != nil {
 						return err
 					}
 				}
@@ -317,10 +321,17 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 		}
 		return nil
 	})
-	if err == nil {
-		copy(rows, pending)
+	if err != nil {
+		return err
 	}
-	return err
+	if decoded != nil {
+		for i := range pending {
+			*q.model.ID(&decoded[i]) = *q.model.ID(&pending[i])
+		}
+		pending = decoded
+	}
+	copy(rows, pending)
+	return nil
 }
 
 // insertResult checks for an ignored insert before trusting the connection's last key.
@@ -508,17 +519,14 @@ func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op stri
 				b.WriteString(id + "+")
 				value = step.delta
 			}
-			null := nilWriteValue(value)
-			if null {
-				value = nil
-			}
-			if typed || add || null {
+			arg := scannedArgument(value)
+			if typed || add || reflect.TypeOf(arg) != reflect.TypeOf(value) {
 				// Change implementations may lend the same arguments to several writes.
 				if bound == nil {
 					bound = make([]any, len(values), len(values)+filterArgCount(filters))
 					copy(bound, values)
 				}
-				bound[i] = value
+				bound[i] = arg
 			}
 			b.WriteString(d.param(i + 1))
 		}

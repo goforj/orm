@@ -37,9 +37,9 @@ func TestAssignedCodecErrors(t *testing.T) {
 			t.Fatal(rows, err)
 		}
 	}
-	m.Keys = []string{"missing"}
-	if err := m.decodeAssignedKey(new(roundTripKey)); err == nil {
-		t.Fatal("missing key accepted")
+	m.InsertColumns = []string{}
+	if m.insertDecoder() != nil {
+		t.Fatal("omitted field selected for decoding")
 	}
 }
 
@@ -80,5 +80,28 @@ func TestFilterPrefixOwnership(t *testing.T) {
 				t.Fatal(terms[128].args)
 			}
 		})
+	}
+}
+
+// binaryCode reuses its destination when decoding a prefixed binary column.
+type binaryCode []byte
+
+// Scan strips the marker into any available buffer.
+func (c *binaryCode) Scan(src any) error {
+	*c = append((*c)[:0], src.([]byte)[1:]...)
+	return nil
+}
+
+// Value restores the marker for comparisons.
+func (c *binaryCode) Value() (driver.Value, error) {
+	return append([]byte{':'}, *c...), nil
+}
+
+// TestInsertBufferOwnership keeps failed batch decoding out of the original input.
+func TestInsertBufferOwnership(t *testing.T) {
+	m := Model[binaryCode]{Columns: []string{"id"}, InsertColumns: []string{"id"}, Bind: func(r *binaryCode, d []any) { d[0] = r }}
+	rows := []binaryCode{binaryCode(":first"), binaryCode("!bad")}
+	if err := m.Query(DB{}).InsertMany(t.Context(), rows); err == nil || string(rows[0]) != ":first" || string(rows[1]) != "!bad" {
+		t.Fatal(rows, err)
 	}
 }

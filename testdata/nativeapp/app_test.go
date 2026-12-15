@@ -242,11 +242,20 @@ func TestEncodedColumns(t *testing.T) {
 	}
 	f := audit.Items
 	c := row.Columns()
-	// Literal is a value field. Only the pointer field should use (*Code).Value.
+	if row.Literal != "direct" {
+		t.Fatal(row.Literal)
+	}
+	if err := q.Save(ctx, &row); err != nil {
+		t.Fatal(err)
+	}
+	row, err := q.ByID(ctx, row.ID)
+	if err != nil || row.Literal != "direct" {
+		t.Fatal(row, err)
+	}
 	if n, err := q.Filter(f.Literal.Eq(row.Literal)).Select(c.Literal).Update(ctx, row); err != nil || n != 1 {
 		t.Fatal(n, err)
 	}
-	if n, err := q.Filter(c.Literal.Eq(row.Literal)).Update(ctx, f.Literal.Set("stored-plain")); err != nil || n != 1 {
+	if n, err := q.Filter(c.Literal.Eq(row.Literal)).Update(ctx, f.Literal.Set("plain")); err != nil || n != 1 {
 		t.Fatal(n, err)
 	}
 	type result struct{ Code audit.Code }
@@ -373,7 +382,7 @@ func TestEncodedPages(t *testing.T) {
 	for _, r := range []orm.Report[audit.Item, struct{ Top audit.Code }]{
 		maximum.Having(&result.Top, orm.EQ, "c"),
 		report.Having(&result.Top, orm.EQ, "c").MaxAs(audit.Item{}.Columns().Required, &result.Top),
-		report.MaxAs(audit.Items.Literal, &result.Top).Having(&result.Top, orm.EQ, "stored-c"),
+		report.MaxAs(audit.Items.Literal, &result.Top).Having(&result.Top, orm.EQ, "c"),
 	} {
 		if rows, err := r.All(ctx); err != nil || len(rows) != 1 || rows[0].Top != "c" {
 			t.Fatal(rows, err)
