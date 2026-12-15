@@ -672,7 +672,11 @@ For 12 or more rows, the default writer can batch inserts on InnoDB with an auto
 
 The writer also inserts rows individually for smaller batches, insert triggers, create hooks, and write policies. A failed metadata query stops the write and returns the error.
 
-On permanent tables that qualify for batching, MariaDB 10.5 and later returns the IDs with the insert. MySQL reads the stored keys starting at the first generated ID. If a concurrent commit adds extra keys to that read, the writer rolls the chunk back to a savepoint and inserts the rows individually. The rollback can leave gaps in the ID sequence. Custom encoders run only once.
+On MariaDB 10.5 and later, `InsertMany` uses `INSERT ... RETURNING` for eligible permanent tables. GoForj sorts the returned IDs before assigning them to inputs in order. In the example above, sorting would give the first row the eighth row's ID, `90001`. That's why the writer still checks for insert triggers even with `RETURNING`.
+
+On MySQL and earlier MariaDB versions, the writer uses `LastInsertId()` to find the first generated ID, then reads the stored keys with `SELECT`. Both databases use this approach for temporary tables.
+
+If a concurrent commit adds extra keys to the read on a permanent table, the writer rolls the chunk back to a savepoint and inserts the rows individually. The rollback can leave gaps in the ID sequence. Custom encoders run only once.
 
 Keep strict SQL mode enabled on writer connections. Without it, `Upsert` and writes using `MySQLBatchConflicts()` can silently store zero for a `NULL` in a required integer column. On MariaDB, `EMPTY_STRING_IS_NULL` also turns empty strings into `NULL`.
 
