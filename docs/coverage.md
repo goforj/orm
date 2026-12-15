@@ -14,10 +14,10 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | --- | --- | --- | --- | --- | --- |
 | Start a typed model query | native | [models](../integration/cookbook_test.go#L40) | [ColumnOptIn](../cmd/ormgen/existing_test.go#L387) | | |
 | Use stateless selectors with a session or transaction | native | | [SelectorSession](../integration/selectors_test.go#L13) | | [FilterSyntax](../benchmarks/columns_test.go#L51) |
-| Resolve a table through the session | native | | [Routes](../integration/db_test.go#L48) | | |
+| Resolve a table through the session | native | | [Routes](../integration/db_test.go#L61) | | |
 | Generate integer identities from schema metadata | native | | [NativeKeys](../cmd/ormgen/catalog_app_test.go#L239) | | |
-| Retain caller assigned keys | native | | [AssignedKeys](../integration/catalog_test.go#L276) | | |
-| Look up a compound primary key | native | [composite](../integration/cookbook_test.go#L683) | [ScalarBinding](../integration/catalog_test.go#L292) | | |
+| Retain caller assigned keys | native | | [AssignedKeys](../integration/catalog_test.go#L277) | | |
+| Look up a compound primary key | native | [composite](../integration/cookbook_test.go#L683) | [ScalarBinding](../integration/catalog_test.go#L293) | | |
 | Map existing fields and local scalar types | native | | [ExistingModels](../cmd/ormgen/existing_test.go#L18) | | |
 | Preserve a named string key through generation | native | | [StringKeys](../cmd/ormgen/string_keys_test.go#L19) | | |
 | Append records without inventing an identity | native | [appendonly](../integration/cookbook_test.go#L851) | [AppendOnly](../integration/append_test.go#L44) | | |
@@ -32,7 +32,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Match correlated pairs without crossing keys | native | [paired](../integration/cookbook_test.go#L104) | [WideConditions](../integration/filter_test.go#L252) | | |
 | Compose grouped predicates without a query per branch | native | | [ConditionGroups](../integration/query_dx_test.go#L150) | | |
 | Transform nullable text without losing NULL | native | | [ColumnErgonomics](../integration/query_dx_test.go#L91) | | |
-| Reuse a scoped query without changing its parent | native | [scope](../integration/cookbook_test.go#L48) | [ScopeIsolation](../integration/db_test.go#L326) | | |
+| Reuse a scoped query without changing its parent | native | [scope](../integration/cookbook_test.go#L48) | [ScopeIsolation](../integration/db_test.go#L347) | | |
 | Combine AND and OR with ranges and patterns | native | [predicates](../integration/cookbook_test.go#L94) | [QueryShapes](../benchmarks/shapes_test.go#L15) | [QueryShapes](../benchmarks/shapes_test.go#L15) | [FilterSyntax](../benchmarks/columns_test.go#L51) |
 | Negate a group without escaping its scope | native | | [WhereNot](../integration/filter_test.go#L139) | | |
 | Exclude text patterns before loading a graph | native | [public](../integration/cookbook_test.go#L234) | [TypedGraphBudget](../benchmarks/columns_test.go#L102) | | [TypedGraph](../benchmarks/columns_test.go#L117) |
@@ -66,7 +66,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
 | Project a subset into a report | native | [project](../integration/cookbook_test.go#L304) | [CookbookReads](../integration/cookbook_test.go#L15) | | [ProjectionScan](../benchmarks/report_test.go#L152) |
-| Ignore presentation fields in typed reports and joins | native | | [ScanIgnoredFields](../integration/scan_test.go#L286) | | |
+| Ignore presentation fields in typed reports and joins | native | | [ScanIgnoredFields](../integration/scan_test.go#L300) | | |
 | Discard partial reports on conversion or callback failure | native | | [ScanAtomic](../integration/scan_test.go#L165) | | |
 | Reject invalid aliases and mismatched report types | native | | [ScanErrors](../integration/scan_test.go#L120) | | |
 | Alias a computed field and bind a fallback | native | | [ComputedFields](../integration/expression_test.go#L69) | | |
@@ -185,22 +185,22 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | --- | --- | --- | --- | --- | --- |
 | Merge repeated loads and reject competing scopes | native | | [RepeatedLoads](../integration/query_dx_test.go#L13) | | |
 | Load nested and sibling relationships | native | [graph](../integration/cookbook_test.go#L194) | [GraphPages](../benchmarks/graph_test.go#L144) | | [Read](../benchmarks/isolated/reads_test.go#L234) |
-| Limit filtered children per parent | native | [preload](../integration/cookbook_test.go#L211) | [ChildOrder](../integration/read_test.go#L192) | | [LimitedTags](../integration/catalog_test.go#L241) |
+| Limit filtered children per parent | native | [preload](../integration/cookbook_test.go#L211) | [ChildOrder](../integration/read_test.go#L192) | | [LimitedTags](../integration/catalog_test.go#L240) |
 | Load relationships on existing owners | native | | [LoadMemberships](../benchmarks/membership_test.go#L288) | | [Memberships](../benchmarks/membership_test.go#L258) |
-| Bound statements across owner batches | native | | [BatchedPaths](../integration/catalog_test.go#L181) | | [MembershipScopes](../benchmarks/membership_test.go#L450) |
+| Bound statements across owner batches | native | | [BatchedPaths](../integration/catalog_test.go#L178) | | [MembershipScopes](../benchmarks/membership_test.go#L450) |
 | Reject replacement of a retained relationship pointer | native | | [ReplacedPath](../integration/scope_input_test.go#L293) | | |
 | Keep reusable graph branches independent | native | | [PathBranches](../integration/scope_input_test.go#L153) | | |
-| Combine visibility and paging with constrained eager loads | native | | [ScopedGraphMatrix](../integration/composition_test.go#L203) | | |
+| Combine visibility and paging with constrained eager loads | native | | [ScopedGraphMatrix](../integration/composition_test.go#L205) | | |
 
 ## Relationship writes
 
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
 | Create a child through its parent | native | [child](../integration/cookbook_test.go#L493) | [RelatedCreate](../integration/returning_test.go#L93) | | |
-| Create a single related profile | native | [profile](../integration/cookbook_test.go#L691) | [OwnerWritePolicy](../integration/returning_test.go#L217) | | |
-| Attach pivot keys | native | [attach](../integration/cookbook_test.go#L670) | [Visibility](../integration/catalog_test.go#L79) | | |
-| Replace the visible link set | native | [pivot](../integration/cookbook_test.go#L707) | [SingleOwnerTags](../integration/catalog_test.go#L319) | | |
-| Detach and clear links | native | [detach](../integration/cookbook_test.go#L715) | [Visibility](../integration/catalog_test.go#L79) | | |
+| Create a single related profile | native | [profile](../integration/cookbook_test.go#L691) | [OwnerWritePolicy](../integration/returning_test.go#L223) | | |
+| Attach pivot keys | native | [attach](../integration/cookbook_test.go#L670) | [Visibility](../integration/catalog_test.go#L76) | | |
+| Replace the visible link set | native | [pivot](../integration/cookbook_test.go#L707) | [SingleOwnerTags](../integration/catalog_test.go#L320) | | |
+| Detach and clear links | native | [detach](../integration/cookbook_test.go#L715) | [Visibility](../integration/catalog_test.go#L76) | | |
 | Set a foreign key through an explicit model update | partial | | [UpdatesExplicitValues](../integration/updates_test.go#L15) | | |
 | Require explicit graph writes to avoid implicit cascades | excluded | | | | |
 
@@ -211,7 +211,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Insert rows and publish generated IDs | native | [many](../integration/cookbook_test.go#L482) | [WriteParity](../benchmarks/shapes_test.go#L466) | [WriteParity](../benchmarks/shapes_test.go#L466) | [Database](../benchmarks/crud_test.go#L61) |
 | Skip ID readback for ingestion | native | [noids](../integration/cookbook_test.go#L501) | [AtomicIngestion](../benchmarks/ingestion_test.go#L204) | | [AtomicIngestion](../benchmarks/ingestion_test.go#L233) |
 | Choose database defaults by typed selector | native | [defaults](../integration/cookbook_test.go#L620) | [TypedWriteOptions](../integration/updates_test.go#L234) | | |
-| Read back trigger effects inside the writer transaction | native | | [StoredKeys](../integration/returning_test.go#L190) | | |
+| Read back trigger effects inside the writer transaction | native | | [StoredKeys](../integration/returning_test.go#L196) | | |
 | Roll back a later chunk without publishing earlier IDs | native | | [BatchGeneratedIDs](../integration/batch_table_test.go#L47) | | |
 | Abort a batch on a failing trigger | native | | [SQLiteBatchTrigger](../integration/sqlite_keys_test.go#L51) | | |
 
@@ -261,7 +261,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
-| Roll back a nested callback with a savepoint | native | [savepoint](../integration/cookbook_test.go#L761) | [NativeContracts](../integration/db_test.go#L145) | | |
+| Roll back a nested callback with a savepoint | native | [savepoint](../integration/cookbook_test.go#L761) | [NativeContracts](../integration/db_test.go#L166) | | |
 | Bind a caller-owned transaction | native | [bind](../integration/cookbook_test.go#L783) | [SharedTransaction](../integration/sqlc_test.go#L13) | | |
 | Keep a prepared session inside its lifetime | native | [prepared](../integration/cookbook_test.go#L749) | [PreparedLifetime](../integration/session_test.go#L17) | | |
 | Cancel a wait for a prepared statement | native | | [PrepareFailure](../integration/session_test.go#L289) | | |
@@ -280,7 +280,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
 | Run typed callbacks in order and roll back vetoes | native | | [TypedHooks](../integration/edit_test.go#L187) | | |
-| Prevent readback callbacks from publishing rejected rows | native | | [ReturningHooks](../integration/returning_test.go#L242) | | |
+| Prevent readback callbacks from publishing rejected rows | native | | [ReturningHooks](../integration/returning_test.go#L248) | | |
 | Round-trip a custom stored representation through generated bindings | native | | [StringKeys](../cmd/ormgen/string_keys_test.go#L19) | | |
 | Bind policy-sensitive values once | native | | [CheckedBinding](../integration/edit_test.go#L303) | | |
 | Leave key management and compression formats to application codecs | excluded | | | | |
@@ -293,13 +293,13 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Protect tenant boundaries during bulk updates | native | | [UpdatesVisibility](../integration/updates_test.go#L123) | | |
 | Reject malformed relationship filters before writes | native | | [InvalidRelationshipFilters](../integration/relationship_filter_test.go#L67) | | |
 | Reject missing and mutable binary scope inputs | native | | [BinaryScope](../integration/scope_input_test.go#L20) | | |
-| Reject a disallowed route without fallback | native | | [RejectedRoute](../integration/db_test.go#L407) | | |
+| Reject a disallowed route without fallback | native | | [RejectedRoute](../integration/db_test.go#L428) | | |
 
 ## Infrastructure
 
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
-| Route reads to replicas and pin writer reads | native | [route](../integration/cookbook_test.go#L879) | [Routes](../integration/db_test.go#L48) | | |
+| Route reads to replicas and pin writer reads | native | [route](../integration/cookbook_test.go#L879) | [Routes](../integration/db_test.go#L61) | | |
 | Pin a graph to one resolved reader | native | | [RoutedComposition](../integration/composition_test.go#L149) | | |
 | Resolve a shard and physical table | native | | [LeftJoinScopes](../integration/left_join_test.go#L104) | | |
 | Handle stale and unavailable PostgreSQL replicas | native | | [ReplicaEndpoints](../integration/session_test.go#L99) | | |

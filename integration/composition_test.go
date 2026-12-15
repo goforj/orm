@@ -147,56 +147,58 @@ func TestDeletedReads(t *testing.T) {
 
 // TestRoutedComposition keeps the graph and its observers on one resolved reader.
 func TestRoutedComposition(t *testing.T) {
-	ctx := t.Context()
-	east := poolFor(t, orm.SQLite)
-	west := poolFor(t, orm.SQLite)
-	for shard, p := range map[string]*sql.DB{"east": east, "west": west} {
-		for _, stmt := range []string{
-			"CREATE TABLE " + shard + "_monitors AS SELECT * FROM monitors",
-			"CREATE TABLE " + shard + "_checks AS SELECT * FROM checks",
-			"INSERT INTO " + shard + "_monitors VALUES(1,'" + shard + "',true,'up',NULL)",
-			"INSERT INTO " + shard + "_checks VALUES(1,1,'" + shard + "')",
-		} {
-			if _, err := p.Exec(stmt); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	type spanKey struct{}
-	var routes, events []string
-	config := orm.Config{Dialect: orm.SQLite, Resolve: func(_ context.Context, r orm.Route) (*sql.DB, error) {
-		if r.Write || r.Table != "monitors" {
-			return nil, orm.ErrScope
-		}
-		routes = append(routes, r.Shard)
-		if r.Shard == "east" {
-			return east, nil
-		}
-		return west, nil
-	}, Table: func(shard, name string) (string, error) { return shard + "_" + name, nil },
-		Observers: []orm.Observer{func(ctx context.Context, e orm.Event) (context.Context, func(orm.Event, time.Duration, bool)) {
-			if e.Table == "checks" && ctx.Value(spanKey{}) != "monitors" {
-				t.Fatal("child span lost its parent")
-			}
-			return context.WithValue(ctx, spanKey{}, e.Table), func(end orm.Event, _ time.Duration, ok bool) {
-				if !ok || end.Rows != 1 {
-					t.Fatal(end, ok)
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		east := poolFor(t, dialect)
+		west := poolFor(t, dialect)
+		for shard, p := range map[string]*sql.DB{"east": east, "west": west} {
+			for _, stmt := range []string{
+				"CREATE TEMPORARY TABLE " + shard + "_monitors AS SELECT * FROM monitors",
+				"CREATE TEMPORARY TABLE " + shard + "_checks AS SELECT * FROM checks",
+				"INSERT INTO " + shard + "_monitors VALUES(1,'" + shard + "',true,'up',NULL)",
+				"INSERT INTO " + shard + "_checks VALUES(1,1,'" + shard + "')",
+			} {
+				if _, err := p.Exec(stmt); err != nil {
+					t.Fatal(err)
 				}
-				events = append(events, end.Shard+"/"+end.Table)
 			}
-		}}}
-	db := orm.Open(nil, config)
-	m := dashboard.Monitor{}
-	for _, shard := range []string{"west", "east"} {
-		path := m.WithChecks().Where("status = ?", shard)
-		got, err := m.Query(db.Shard(shard)).WhereHas(path).With(path).First(ctx)
-		if err != nil || got.Name != shard || len(got.Checks) != 1 || got.Checks[0].Status != shard {
-			t.Fatal(got, err)
 		}
-	}
-	if !slices.Equal(routes, []string{"west", "east"}) || !slices.Equal(events, []string{"west/checks", "west/monitors", "east/checks", "east/monitors"}) {
-		t.Fatal(routes, events)
-	}
+		type spanKey struct{}
+		var routes, events []string
+		config := orm.Config{Dialect: dialect, Resolve: func(_ context.Context, r orm.Route) (*sql.DB, error) {
+			if r.Write || r.Table != "monitors" {
+				return nil, orm.ErrScope
+			}
+			routes = append(routes, r.Shard)
+			if r.Shard == "east" {
+				return east, nil
+			}
+			return west, nil
+		}, Table: func(shard, name string) (string, error) { return shard + "_" + name, nil },
+			Observers: []orm.Observer{func(ctx context.Context, e orm.Event) (context.Context, func(orm.Event, time.Duration, bool)) {
+				if e.Table == "checks" && ctx.Value(spanKey{}) != "monitors" {
+					t.Fatal("child span lost its parent")
+				}
+				return context.WithValue(ctx, spanKey{}, e.Table), func(end orm.Event, _ time.Duration, ok bool) {
+					if !ok || end.Rows != 1 {
+						t.Fatal(end, ok)
+					}
+					events = append(events, end.Shard+"/"+end.Table)
+				}
+			}}}
+		db := orm.Open(nil, config)
+		m := dashboard.Monitor{}
+		for _, shard := range []string{"west", "east"} {
+			path := m.WithChecks().Where("status = ?", shard)
+			got, err := m.Query(db.Shard(shard)).WhereHas(path).With(path).First(ctx)
+			if err != nil || got.Name != shard || len(got.Checks) != 1 || got.Checks[0].Status != shard {
+				t.Fatal(got, err)
+			}
+		}
+		if !slices.Equal(routes, []string{"west", "east"}) || !slices.Equal(events, []string{"west/checks", "west/monitors", "east/checks", "east/monitors"}) {
+			t.Fatal(routes, events)
+		}
+	})
 }
 
 // TestScopedGraphMatrix checks that neither parent nor child paging consumes a hidden row.

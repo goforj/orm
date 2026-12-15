@@ -246,40 +246,54 @@ func TestReportBinding(t *testing.T) {
 
 // TestDistinctGroups keeps explicit grouping separate from ordinary projection and count filters.
 func TestDistinctGroups(t *testing.T) {
-	ctx := t.Context()
-	pool := poolFor(t, orm.SQLite)
-	if _, err := pool.Exec("INSERT INTO monitors VALUES (1,'a',true,'ok',8),(2,'b',true,'ok',8),(3,'c',true,'ok',NULL),(4,'d',false,'ok',7)"); err != nil {
-		t.Fatal(err)
-	}
-	m := dashboard.Monitor{}.Columns()
-	q := dashboard.Monitor{}.Query(orm.Open(pool, orm.Config{Dialect: orm.SQLite})).Filter(m.Enabled.Eq(true))
-	type owner struct{ OwnerID *int64 }
-	var key owner
-	rows := q.Report(&key)
-	distinct := rows.GroupBy(m.OwnerID)
-	stmt, args, err := distinct.Inspect(ctx)
-	if err != nil || args != 1 || strings.Contains(stmt, "COUNT(") || !strings.Contains(stmt, `GROUP BY "owner_id"`) {
-		t.Fatal(stmt, args, err)
-	}
-	first, err := distinct.OrderByDesc(&key.OwnerID).First(ctx)
-	if err != nil || first.OwnerID == nil || *first.OwnerID != 8 {
-		t.Fatal(first, err)
-	}
-	if all, err := distinct.All(ctx); err != nil || len(all) != 2 {
-		t.Fatal(all, err)
-	}
-	if all, err := rows.All(ctx); err != nil || len(all) != 3 {
-		t.Fatal(all, err)
-	}
-	for _, invalid := range []orm.Report[dashboard.Monitor, owner]{
-		rows.GroupBy(nil), rows.GroupBy(m.Name), rows.GroupBy(m.OwnerID, m.ID),
-		rows.OrderBy(&key.OwnerID), rows.HavingAtLeast(2), distinct.HavingAtLeast(2),
-		distinct.OrderByCountDesc(), distinct.Having(&key.OwnerID, orm.EQ, new(int64)),
-	} {
-		if _, _, err := invalid.Inspect(ctx); err == nil {
-			t.Fatal("accepted invalid grouped query")
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		pool := poolFor(t, dialect)
+		if _, err := pool.Exec("INSERT INTO monitors VALUES (1,'a',true,'ok',8),(2,'b',true,'ok',8),(3,'c',true,'ok',NULL),(4,'d',false,'ok',7)"); err != nil {
+			t.Fatal(err)
 		}
-	}
+		m := dashboard.Monitor{}.Columns()
+		q := dashboard.Monitor{}.Query(orm.Open(pool, orm.Config{Dialect: dialect})).Filter(m.Enabled.Eq(true))
+		type owner struct{ OwnerID *int64 }
+		var key owner
+		rows := q.Report(&key)
+		distinct := rows.GroupBy(m.OwnerID)
+		stmt, args, err := distinct.Inspect(ctx)
+		group := `GROUP BY "owner_id"`
+		if dialect == orm.MySQL {
+			group = "GROUP BY `owner_id`"
+		}
+		if err != nil || args != 1 || strings.Contains(stmt, "COUNT(") || !strings.Contains(stmt, group) {
+			t.Fatal(stmt, args, err)
+		}
+		first, err := distinct.OrderByDesc(&key.OwnerID).First(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// PostgreSQL sorts NULL first for DESC. The other engines put it last.
+		if dialect == orm.Postgres {
+			if first.OwnerID != nil {
+				t.Fatal(first)
+			}
+		} else if first.OwnerID == nil || *first.OwnerID != 8 {
+			t.Fatal(first, err)
+		}
+		if all, err := distinct.All(ctx); err != nil || len(all) != 2 {
+			t.Fatal(all, err)
+		}
+		if all, err := rows.All(ctx); err != nil || len(all) != 3 {
+			t.Fatal(all, err)
+		}
+		for _, invalid := range []orm.Report[dashboard.Monitor, owner]{
+			rows.GroupBy(nil), rows.GroupBy(m.Name), rows.GroupBy(m.OwnerID, m.ID),
+			rows.OrderBy(&key.OwnerID), rows.HavingAtLeast(2), distinct.HavingAtLeast(2),
+			distinct.OrderByCountDesc(), distinct.Having(&key.OwnerID, orm.EQ, new(int64)),
+		} {
+			if _, _, err := invalid.Inspect(ctx); err == nil {
+				t.Fatal("accepted invalid grouped query")
+			}
+		}
+	})
 }
 
 // TestScanIgnoredFields keeps presentation state out of projections even when its name matches a column.
