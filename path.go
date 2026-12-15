@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 )
 
 // Load allows paths with different child types on a single parent query.
@@ -95,6 +96,26 @@ next:
 	return loads, nil
 }
 
+// sameLoadFilters compares independently built scopes only when two loads share a destination.
+// A compiled predicate contains a closure, so compare its SQL and bindings using logical
+// table names and numbered parameters. Planning must never invoke routing or policy callbacks.
+func sameLoadFilters(a, b []predicate) bool {
+	if reflect.DeepEqual(a, b) {
+		return true
+	}
+	if len(a) != len(b) {
+		return false
+	}
+	d := DB{cfg: &Config{Dialect: Postgres}}
+	var left, right strings.Builder
+	x, err := writeFilters(context.Background(), d, &left, a, nil)
+	if err != nil {
+		return false
+	}
+	y, err := writeFilters(context.Background(), d, &right, b, nil)
+	return err == nil && left.String() == right.String() && reflect.DeepEqual(x, y)
+}
+
 // mergeLoad identifies a destination by its original binding. Different fields can target the same table.
 func (p Path[P, C]) mergeLoad(other Load[P]) (Load[P], error) {
 	next, ok := other.(Path[P, C])
@@ -102,7 +123,7 @@ func (p Path[P, C]) mergeLoad(other Load[P]) (Load[P], error) {
 		return nil, nil
 	}
 	if p.limit != next.limit || p.child.order != next.child.order || p.child.appendOnly != next.child.appendOnly ||
-		p.pathData != next.pathData && !reflect.DeepEqual(p.child.filters, next.child.filters) {
+		p.pathData != next.pathData && !sameLoadFilters(p.child.filters, next.child.filters) {
 		return nil, fmt.Errorf("conflicting loads for %s: set filters, order and limit on one path", p.name)
 	}
 	p = p.With(next.children...)

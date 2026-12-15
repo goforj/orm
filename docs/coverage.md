@@ -28,10 +28,10 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
-| Compare nullable IDs without allocating pointers | native | [ownerids](../integration/cookbook_test.go#L113) | [ColumnErgonomics](../integration/query_dx_test.go#L76) | | |
+| Compare nullable IDs without allocating pointers | native | [ownerids](../integration/cookbook_test.go#L113) | [ColumnErgonomics](../integration/query_dx_test.go#L91) | | |
 | Match correlated pairs without crossing keys | native | [paired](../integration/cookbook_test.go#L104) | [WideConditions](../integration/filter_test.go#L248) | | |
-| Compose grouped predicates without a query per branch | native | | [ConditionGroups](../integration/query_dx_test.go#L130) | | |
-| Transform nullable text without losing NULL | native | | [ColumnErgonomics](../integration/query_dx_test.go#L76) | | |
+| Compose grouped predicates without a query per branch | native | | [ConditionGroups](../integration/query_dx_test.go#L150) | | |
+| Transform nullable text without losing NULL | native | | [ColumnErgonomics](../integration/query_dx_test.go#L91) | | |
 | Reuse a scoped query without changing its parent | native | [scope](../integration/cookbook_test.go#L48) | [ScopeIsolation](../integration/db_test.go#L326) | | |
 | Combine AND and OR with ranges and patterns | native | [predicates](../integration/cookbook_test.go#L94) | [QueryShapes](../benchmarks/shapes_test.go#L15) | [QueryShapes](../benchmarks/shapes_test.go#L15) | [FilterSyntax](../benchmarks/columns_test.go#L51) |
 | Negate a group without escaping its scope | native | | [WhereNot](../integration/filter_test.go#L139) | | |
@@ -219,8 +219,8 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
-| Apply fractional increments to floating point columns | native | | [ColumnErgonomics](../integration/query_dx_test.go#L76) | | |
-| Identify invalid query scopes without exposing values | native | | [ScopeDiagnostics](../integration/query_dx_test.go#L226) | | |
+| Apply fractional increments to floating point columns | native | | [ColumnErgonomics](../integration/query_dx_test.go#L91) | | |
+| Identify invalid query scopes without exposing values | native | | [ScopeDiagnostics](../integration/query_dx_test.go#L246) | | |
 | Write only selected fields including zero and NULL | native | [selected](../integration/cookbook_test.go#L511) | [UpdatesExplicitValues](../integration/updates_test.go#L15) | [QuerySemantics](../benchmarks/shapes_test.go#L229) | [SelectedUpdate](../benchmarks/shapes_test.go#L190) |
 | Change one row by identity | native | [one](../integration/cookbook_test.go#L525) | [WriteParity](../benchmarks/shapes_test.go#L466) | [WriteParity](../benchmarks/shapes_test.go#L466) | |
 | Apply different changes to a batch | native | [eachupdate](../integration/cookbook_test.go#L532) | [ReusableChanges](../integration/updates_test.go#L185) | | [UpdateEach](../benchmarks/update_each_test.go#L17) |
@@ -307,7 +307,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
-| Inspect reports and grouped counts before execution | native | [inspectgroups](../integration/cookbook_test.go#L146) | [ReportInspect](../integration/query_dx_test.go#L174) | | |
+| Inspect reports and grouped counts before execution | native | [inspectgroups](../integration/cookbook_test.go#L146) | [ReportInspect](../integration/query_dx_test.go#L194) | | |
 | Inspect a query without execution | native | [inspect](../integration/cookbook_test.go#L139) | [TypedFilter](../benchmarks/columns_test.go#L29) | | [FilterSyntax](../benchmarks/columns_test.go#L51) |
 | Isolate observer failures | native | | [ObserverPanic](../observe_test.go#L10) | | |
 | Export traces through the optional adapter | native | | [Observe](../plugins/otel/trace_test.go#L39) | | |

@@ -52,8 +52,23 @@ func TestRepeatedLoads(t *testing.T) {
 			if err != nil || calls != 4 || len(row.Checks) != 1 || len(row.Checks[0].Notes) != 1 || len(row.Notes) != 1 {
 				t.Fatal(row, calls, err)
 			}
+			for _, condition := range []orm.Condition[dashboard.Check]{
+				c.Status.Lower().Eq("down"),
+				c.Status.Eq("down").Or(c.Status.Eq("failed")),
+			} {
+				calls = 0
+				left := m.WithChecks().Filter(condition)
+				right := m.WithChecks(notes).Filter(condition)
+				row, err := q.With(left, right).ByID(t.Context(), 1)
+				if err != nil || calls != 3 || len(row.Checks) != 1 || len(row.Checks[0].Notes) != 1 {
+					t.Fatal(row, calls, err)
+				}
+			}
 			calls = 0
 			for _, bad := range []dashboard.MonitorQuery{
+				q.With(m.WithChecks().Filter(c.Status.Lower().Eq("down")), m.WithChecks().Filter(c.Status.Lower().Eq("up"))),
+				q.With(m.WithChecks().Filter(c.Status.Lower().Eq("down")), m.WithChecks().Filter(c.Status.Upper().Eq("down"))),
+				q.With(m.WithChecks().Filter(c.ID.Eq(1).Or(c.ID.Eq(2))), m.WithChecks().Filter(c.ID.Eq(1).Or(c.ID.Eq(3)))),
 				plain.With(down), q.With(down).WithChecks(), q.With(down, m.WithChecks().Filter(c.Status.Eq("up"))),
 				plain.With(m.WithChecks().Sort(c.ID.Desc())), plain.With(m.WithChecks().Limit(1)),
 				nested.WithChecks(notes.Limit(1)), q.WithChecks(notes, notes.Limit(1)),
@@ -99,6 +114,11 @@ func TestColumnErgonomics(t *testing.T) {
 			}
 			q := model.Query(orm.Open(pool, orm.Config{Dialect: d}))
 			normalized := label.Trim().Lower()
+			type result struct{ Label string }
+			report, err := q.Sort(id.Asc()).Report[result]().OrDefault(normalized, "Unknown").All(ctx)
+			if err != nil || len(report) != 3 || report[0].Label != "west" || report[1].Label != "Unknown" || report[2].Label != "east" {
+				t.Fatal(report, err)
+			}
 			names, err := normalized.From(q.Sort(id.Asc())).All(ctx)
 			if err != nil || len(names) != 3 || names[0] == nil || *names[0] != "west" || names[1] != nil {
 				t.Fatal(names, err)
@@ -281,6 +301,33 @@ func TestConditionPaths(t *testing.T) {
 		if _, _, err := foreign.With(path).Inspect(t.Context()); err == nil {
 			t.Fatal("accepted a child query from a different session")
 		}
+	}
+}
+
+// TestLoadFilterPlanning keeps policy and physical routing out of duplicate path comparisons.
+func TestLoadFilterPlanning(t *testing.T) {
+	pool := poolFor(t, orm.SQLite)
+	calls := 0
+	db := orm.Open(pool, orm.Config{
+		Dialect: orm.SQLite,
+		Table: func(_, table string) (string, error) {
+			calls++
+			return table, nil
+		},
+		Policy: func(context.Context, orm.Route) ([]orm.Constraint, error) {
+			calls++
+			return nil, nil
+		},
+	})
+	q := db.Query[dashboard.Monitor]()
+	condition := dashboard.Checks.MonitorID.InQuery(q, dashboard.Monitors.ID)
+	m := dashboard.Monitor{}
+	query := q.With(m.WithChecks().Filter(condition), m.WithChecks().Filter(condition))
+	if calls != 0 {
+		t.Fatal("planning a duplicate path ran callbacks", calls)
+	}
+	if _, _, err := query.Inspect(t.Context()); err != nil || calls != 2 {
+		t.Fatal("expected only the root policy and table resolution", err, calls)
 	}
 }
 

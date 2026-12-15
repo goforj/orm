@@ -264,7 +264,7 @@ func orderTerms(text string) iter.Seq[string] {
 }
 
 // selectAs projects a mapped expression into a new field of a ProjectWith report.
-// COALESCE(column,?) accepts a single bound fallback value. Other expressions take no values.
+// COALESCE accepts one bound fallback for a validated scalar expression.
 func (source *Model[T]) selectAs(expression, field string, values ...any) Calculation[T] {
 	args := cloneArgs(values)
 	return Calculation[T]{field: field, allowMapped: true, compile: func(_ context.Context, d DB, m *Model[T], preceding []any) (string, []any, error) {
@@ -277,13 +277,15 @@ func (source *Model[T]) selectAs(expression, field string, values ...any) Calcul
 			return b.String(), preceding, nil
 		}
 		col, placeholder, ok := coalesceColumns(expression)
-		if !ok || placeholder != "?" || len(args) != 1 || !slices.Contains(m.Columns, col) || len(preceding) >= d.budget() {
+		if !ok || placeholder != "?" || len(args) != 1 || !mappedScalar(col, m.Columns) || len(preceding) >= d.budget() {
 			return "", nil, fmt.Errorf("unsupported projection %q", expression)
 		}
-		quoted, err := d.quote(col)
-		if err != nil {
-			return "", nil, err
-		}
-		return "COALESCE(" + quoted + "," + d.param(len(preceding)+1) + ")", append(preceding, args[0]), nil
+		var b strings.Builder
+		b.WriteString("COALESCE(")
+		d.writeScalar(&b, col)
+		b.WriteByte(',')
+		d.writeParam(&b, len(preceding)+1)
+		b.WriteByte(')')
+		return b.String(), append(preceding, args[0]), nil
 	}}
 }
