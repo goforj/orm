@@ -307,10 +307,10 @@ secondary := c.MonitorID.Eq(2).And(c.Status.Eq("up"))
 selectedChecks, err := checks.Filter(primary.Or(secondary)).Sort(c.ID.Asc()).All(ctx)
 ```
 
-Compare a nullable ID with ordinary numbers through `Value()`. Use `IsNull()` or `IsNotNull()` to test for missing values. SQL comparisons with a nil argument match neither case.
+Compare a nullable ID with ordinary numbers. Use `IsNull()` for monitors without an owner and `IsNotNull()` for monitors with one.
 
 ```go
-assigned, err := active.Filter(m.OwnerID.Value().In(9, 12)).All(ctx)
+assigned, err := active.Filter(m.OwnerID.In(9, 12)).All(ctx)
 ```
 
 Nullable strings support `Like`, `NotLike`, `Matches`, `Trim`, `Upper`, and `Lower`. The result of a text transformation stays nullable.

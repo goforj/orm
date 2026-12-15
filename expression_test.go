@@ -260,12 +260,17 @@ func TestTypedArgumentOwnership(t *testing.T) {
 	m := Model[int]{Columns: []string{"value"}}
 	binary := BindColumn[int, payload](&m, 0)
 	nullable := BindNullableColumn[int, payload](&m, 0)
+	pointer := BindColumn[int, *payload](&m, 0)
 	data := payload("abc")
 	write := binary.Set(data)
-	keep := nullable.In(&data, nil)
+	keep := pointer.In(&data, nil)
+	match := nullable.In(data, nil)
 	data[0] = 'z'
 	if !reflect.DeepEqual(write.value, payload("abc")) || !reflect.DeepEqual(keep.args, []any{new(payload("abc")), (*payload)(nil)}) {
 		t.Fatal(write.value, keep.args)
+	}
+	if !reflect.DeepEqual(match.args, []any{payload("abc"), payload(nil)}) {
+		t.Fatal(match.args)
 	}
 	var empty payload
 	if got := typedArgument(&empty).(*payload); got == &empty || *got != nil {

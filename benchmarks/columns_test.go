@@ -150,3 +150,19 @@ func TestNullableAssignmentAllocations(t *testing.T) {
 		t.Fatalf("small integer and NULL assignments used %.0f allocations", n)
 	}
 }
+
+// TestNullableFilterAllocations allows one retained argument slice per condition.
+// Small scalar values should not need individual pointer allocations.
+func TestNullableFilterAllocations(t *testing.T) {
+	field := dashboard.Monitors.OwnerID
+	var one, list orm.Condition[dashboard.Monitor]
+	n := testing.AllocsPerRun(100, func() {
+		one = field.Eq(42)
+		list = field.In(7, 9, 42)
+	})
+	runtime.KeepAlive(one)
+	runtime.KeepAlive(list)
+	if n > 2 {
+		t.Fatalf("nullable equality and membership used %.0f allocations, want at most 2", n)
+	}
+}

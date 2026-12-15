@@ -4,7 +4,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behaviors | Native | Partial | Explicit SQL | Missing | Excluded |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 208 | 189 | 6 | 6 | 3 | 4 |
+| 209 | 190 | 6 | 6 | 3 | 4 |
 
 26 rows link to direct comparisons and 37 to benchmarks. Links identify source code. They do not certify a passing run or support on every database. Empty cells indicate no separate evidence of that kind. Each example runs inside a cookbook test.
 
@@ -225,6 +225,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Change one row by identity | native | [one](../integration/cookbook_test.go#L525) | [WriteParity](../benchmarks/shapes_test.go#L466) | [WriteParity](../benchmarks/shapes_test.go#L466) | |
 | Set a nullable field to SQL NULL or a scalar value | native | [unassign](../integration/cookbook_test.go#L536) | [UpdatesExplicitValues](../integration/updates_test.go#L15) | | |
 | Apply different changes to a batch | native | [eachupdate](../integration/cookbook_test.go#L547) | [ReusableChanges](../integration/updates_test.go#L196) | | [UpdateEach](../benchmarks/update_each_test.go#L17) |
+| Preserve SQL NULL for absent pointers with custom encoders | native | | [NullableModelWrites](../integration/null_write_test.go#L35) | | |
 | Retain the original owner in nullable filters and assignments | native | | [ReusableNullableValues](../integration/updates_test.go#L259) | | |
 | Combine a replacement with an atomic increment | native | [increment](../integration/cookbook_test.go#L627) | [UpdatesExplicitValues](../integration/updates_test.go#L15) | | [TypedWorkloads](../benchmarks/shapes_test.go#L131) |
 | Save a complete record without an implicit insert | native | [save](../integration/cookbook_test.go#L557) | [TypedHooks](../integration/edit_test.go#L181) | | |

@@ -99,6 +99,10 @@ When moving a model from GORM to native queries, replace `gorm.DeletedAt` with `
 
 When decoding a partial JSON update into a fresh struct, both an omitted field and an explicit `null` leave the pointer nil. Track which fields were supplied and [select only those columns](#write-records) when you update the row.
 
+Use `SetNull()` on a pointer field whose column accepts NULL. For both required and nullable columns, pass the value directly to `Set` and `Eq`. A required pointer to a named string or number keeps its text or arithmetic methods. When the generator finds a pointer encoder or cannot determine the underlying type, it keeps typed assignments and comparisons without assuming the stored value supports text or arithmetic operations. For binary columns, use `Set(nil)` for SQL NULL and `Set([]byte{})` for an empty value.
+
+When you migrate a custom `driver.Valuer`, check how it treats a nil receiver. Model writes and updates bind nil pointers as SQL NULL without calling `Value`. If you need to store a sentinel, pass a present value that encodes it.
+
 Run `ormgen sync -native -diff` before regenerating. If a nullable column maps to a plain value such as `string`, sync warns that reading NULL can fail. Use a pointer to distinguish a missing value from an empty one, or use a type that implements `sql.Scanner` and `driver.Valuer`. Add a `db` tag for imported scanner types. The [round-trip test](cmd/ormgen/testdata/existing/models_test.go) reads and writes both nullable values and a custom scanner. Test how your own scanners handle NULL, since sync cannot infer that behavior.
 
 For a many-to-many relationship, use matching underlying key types on the pivot and both endpoints if you need generated membership edits. Sync can read a narrower signed pivot key into a wider owner key. It omits the edit method when writing back could truncate the key. For a direct child, `InsertRelated` returns `orm.ErrScope` if the supplied owner ID cannot fit the foreign key.
@@ -256,9 +260,9 @@ rows, err := public.WhereAny(recent, unassigned).
 	Sort(m.ID.Desc()).Limit(32).All(ctx)
 ```
 
-For a nullable ID, `m.OwnerID.Value().Eq(7)` and `m.OwnerID.Value().In(7, 9)` take numbers directly. Use the original column for nullable reads. Use `IsNull()` and `IsNotNull()` for SQL NULL checks.
+For a nullable ID, `m.OwnerID.Eq(7)` and `m.OwnerID.In(7, 9)` take numbers directly. Reads still return pointers so you can distinguish NULL from zero. Use `IsNull()` and `IsNotNull()` for SQL NULL checks.
 
-Typed filters and `Set` capture nullable numbers, booleans, strings, timestamps and byte slices when you build the condition or assignment. You can reuse a variable after calling `m.OwnerID.Eq(&owner)` or `m.OwnerID.Set(owner)`. Keep custom values that hold pointers or implement their own database conversions stable until execution.
+Typed filters and `Set` capture nullable numbers, booleans, strings, timestamps and byte slices when you build the condition or assignment. You can reuse a variable after calling `m.OwnerID.Eq(owner)` or `m.OwnerID.Set(owner)`. Keep custom values that hold pointers or implement their own database conversions stable until execution.
 
 Pass relationship paths by value, as in `monitors.With(down)`. If you pass `&down` and replace the path, the ORM rejects the changed path when it tries to load it.
 
@@ -543,7 +547,7 @@ The database writes `false` and SQL `NULL` in one statement. Names and statuses 
 
 For an operation you reuse across queries, you can still define a change struct beside the model and run `ormgen sync -native`. See [MonitorStatusUpdate](dashboard/monitor.go).
 
-For a pointer field, pass the underlying value to `Set`. Use `SetNull()` to write SQL NULL. If you already have a pointer that may be nil, pass it through the selected model field as shown above.
+For a pointer field, pass the underlying value to `Set`. When the column accepts NULL, use `SetNull()` to write SQL NULL. If you already have a pointer that may be nil, pass it through the selected model field as shown above.
 
 ```go
 err := monitors.UpdateOne(ctx, id, m.OwnerID.Set(42))

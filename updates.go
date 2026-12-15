@@ -2,7 +2,6 @@ package orm
 
 import (
 	"context"
-	"database/sql/driver"
 	"fmt"
 	"slices"
 )
@@ -14,18 +13,9 @@ type Assignment[T any] struct {
 	value any
 }
 
-// Set writes an explicit value, including false, zero or nil.
-func (c Column[T, V]) Set(value V) Assignment[T] {
-	return Assignment[T]{c.model, c.name, typedArgument(value)}
-}
-
-// Set writes a present value, including an empty string, false or zero.
-func (c NullableColumn[T, V]) Set(value V) Assignment[T] {
-	// A pointer receiver may encode a different database value than the underlying scalar.
-	if _, ok := any((*V)(nil)).(driver.Valuer); ok {
-		return c.Column.Set(new(value))
-	}
-	return c.Value().Set(value)
+// Set writes an explicit value, including false, zero or an empty string.
+func (c boundColumn[T, V, S]) Set(value V) Assignment[T] {
+	return Assignment[T]{c.model, c.name, c.argument(value)}
 }
 
 // SetNull writes SQL NULL without invoking a custom value encoder.

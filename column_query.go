@@ -8,22 +8,26 @@ type ColumnQuery[T, V, A any] struct {
 	name   string
 }
 
-// From preserves nulls in individual rows while returning a single pointer for extrema.
-func (c NullableColumn[T, V]) From(source querySource[T]) ColumnQuery[T, *V, V] {
-	v := c.Column.From(source)
-	return ColumnQuery[T, *V, V]{source: v.source, name: v.name}
-}
-
 // From binds a mapped column to a query for direct reads.
 func (c Column[T, V]) From(source querySource[T]) ColumnQuery[T, V, V] {
+	return c.from(source)
+}
+
+// From preserves nulls in individual rows while returning a single pointer for extrema.
+func (c PointerColumn[T, V]) From(source querySource[T]) ColumnQuery[T, *V, V] {
+	return c.from(source)
+}
+
+// from validates the source before exposing a column read.
+func (c boundColumn[T, V, S]) from(source querySource[T]) ColumnQuery[T, S, V] {
 	if c.model == nil || missingInput(source) {
-		return ColumnQuery[T, V, V]{}
+		return ColumnQuery[T, S, V]{}
 	}
 	q := source.queryHandle()
 	if q.model != c.model {
-		return ColumnQuery[T, V, V]{}
+		return ColumnQuery[T, S, V]{}
 	}
-	return ColumnQuery[T, V, V]{source: q, name: c.name}
+	return ColumnQuery[T, S, V]{source: q, name: c.name}
 }
 
 // NumericQuery exposes arithmetic only when the selected column has a numeric Go type.
@@ -135,7 +139,7 @@ func (v Query[T]) compileCondition(db DB, columns []string, local, foreign strin
 }
 
 // InQuery compares against one column of a filtered query in the same statement.
-func (c Column[T, V]) InQuery[R any, C comparableColumn[R, V]](source querySource[R], other C) Condition[T] {
+func (c boundColumn[T, V, S]) InQuery[R any, C comparableColumn[R, V]](source querySource[R], other C) Condition[T] {
 	if missingInput(source) || missingInput(other) {
 		return Condition[T]{}
 	}
@@ -145,9 +149,4 @@ func (c Column[T, V]) InQuery[R any, C comparableColumn[R, V]](source querySourc
 		return Condition[T]{}
 	}
 	return Condition[T]{model: c.model, left: c.name, right: name, source: q}
-}
-
-// InQuery compares the underlying values, leaving SQL NULL unmatched.
-func (c NullableColumn[T, V]) InQuery[R any, C comparableColumn[R, V]](source querySource[R], other C) Condition[T] {
-	return Column[T, V]{c.model, c.name}.InQuery(source, other)
 }

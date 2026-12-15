@@ -3,7 +3,11 @@ package orm
 import "errors"
 
 // Column identifies a scalar field by its owning model and Go value type.
-type Column[T, V any] struct {
+type Column[T, V any] struct{ boundColumn[T, V, V] }
+
+// boundColumn separates the predicate operand V from the model's stored type S.
+// Both selectors share the same operations without a runtime flag on every column.
+type boundColumn[T, V, S any] struct {
 	model *Model[T]
 	name  string
 }
@@ -14,7 +18,7 @@ func BindColumn[T, V any](model *Model[T], position int) Column[T, V] {
 	if model == nil || position < 0 || position >= len(model.Columns) {
 		return Column[T, V]{}
 	}
-	return Column[T, V]{model, model.Columns[position]}
+	return Column[T, V]{boundColumn[T, V, V]{model, model.Columns[position]}}
 }
 
 // TextColumn adds text predicates only to mapped string fields.
@@ -25,19 +29,30 @@ func BindTextColumn[T any, V ~string](model *Model[T], position int) TextColumn[
 	return TextColumn[T, V]{BindColumn[T, V](model, position)}
 }
 
-// NullableColumn binds a pointer field while keeping fallbacks typed to its element.
-type NullableColumn[T, V any] struct{ Column[T, *V] }
+// PointerColumn keeps a custom field's pointer encoder without offering NULL writes.
+type PointerColumn[T, V any] struct{ boundColumn[T, V, *V] }
+
+// BindPointerColumn connects a required pointer field to its stored representation.
+func BindPointerColumn[T, V any](model *Model[T], position int) PointerColumn[T, V] {
+	c := BindColumn[T, V](model, position)
+	return PointerColumn[T, V]{boundColumn[T, V, *V]{c.model, c.name}}
+}
+
+// NullableColumn accepts scalar arguments and preserves SQL NULL in pointer results.
+type NullableColumn[T, V any] struct{ PointerColumn[T, V] }
 
 // BindNullableColumn gives a generated pointer selector its non-null fallback type.
 func BindNullableColumn[T, V any](model *Model[T], position int) NullableColumn[T, V] {
-	return NullableColumn[T, V]{BindColumn[T, *V](model, position)}
+	return NullableColumn[T, V]{BindPointerColumn[T, V](model, position)}
 }
 
 // valueColumn preserves both model and value type across specialized selectors.
 type valueColumn[T, V any] interface{ scalar() Column[T, V] }
 
 // scalar exposes the common binding for operations shared by all column kinds.
-func (c Column[T, V]) scalar() Column[T, V] { return c }
+func (c boundColumn[T, V, S]) scalar() Column[T, S] {
+	return Column[T, S]{boundColumn[T, S, S]{c.model, c.name}}
+}
 
 // column keeps heterogeneous fields on the same model when their values are not needed.
 type column[T any] interface {
@@ -45,7 +60,7 @@ type column[T any] interface {
 }
 
 // mapping identifies the exact binding, including caller-supplied column overrides.
-func (c Column[T, V]) mapping() (*Model[T], string) { return c.model, c.name }
+func (c boundColumn[T, V, S]) mapping() (*Model[T], string) { return c.model, c.name }
 
 // columnName refuses selectors from another mapping of the same Go type.
 func columnName[T any](m *Model[T], c column[T]) string {
@@ -111,12 +126,6 @@ type NullableNumberColumn[T any, V number] struct{ NullableColumn[T, V] }
 // BindNullableNumberColumn retains the non-null type for sums and extrema.
 func BindNullableNumberColumn[T any, V number](model *Model[T], position int) NullableNumberColumn[T, V] {
 	return NullableNumberColumn[T, V]{BindNullableColumn[T, V](model, position)}
-}
-
-// Value compares present values without requiring a pointer. Use IsNull to match missing values.
-// For reads that can return NULL, use From on the original nullable column.
-func (c NullableColumn[T, V]) Value() Column[T, V] {
-	return Column[T, V]{c.model, c.name}
 }
 
 // NullableTextColumn keeps SQL NULL intact through text transformations.

@@ -228,3 +228,55 @@ func TestMonitorHistory(t *testing.T) {
 		}
 	}
 }
+
+// TestEncodedColumns checks the bytes written by both selector forms and the values read back.
+func TestEncodedColumns(t *testing.T) {
+	ctx, pool, db := appDB(t)
+	q := db.Query[audit.Item]()
+	label := audit.Label("pending")
+	row := audit.Item{Label: &label, Attempts: new(audit.Count(0)), Literal: "stored-direct", Required: new(audit.Code("west"))}
+	if err := q.Insert(ctx, &row); err != nil {
+		t.Fatal(err)
+	}
+	f := audit.Items
+	c := row.Columns()
+	// Literal is a value field. Only the pointer field should use (*Code).Value.
+	if n, err := q.Filter(f.Literal.Eq(row.Literal)).Select(c.Literal).Update(ctx, row); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	if n, err := q.Filter(c.Literal.Eq(row.Literal)).Update(ctx, f.Literal.Set("stored-plain")); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	for _, change := range []orm.Assignment[audit.Item]{f.Code.Set("west"), c.Code.Set("west")} {
+		if err := q.UpdateOne(ctx, row.ID, change.And(f.Label.Set("sent"), c.Required.Set("west"), f.Attempts.Add(1))); err != nil {
+			t.Fatal(err)
+		}
+		var stored string
+		if err := pool.QueryRowContext(ctx, "SELECT code FROM items WHERE id = ?", row.ID).Scan(&stored); err != nil || stored != "stored-west" {
+			t.Fatal(stored, err)
+		}
+		for _, match := range []orm.Condition[audit.Item]{
+			f.Label.Like("se%"), c.Label.Trim().Matches("sent"),
+			f.Code.Compare(orm.EQ, c.Required), f.Required.InQuery(q, c.Code),
+			c.Required.Eq("west"), f.Code.Eq("west"), c.Code.In("east", "west"), f.Code.Between("v", "x"),
+			c.Code.Like("we%"), f.Code.Trim().Matches("west"),
+		} {
+			got, err := q.Filter(match).First(ctx)
+			if err != nil || got.ID != row.ID || got.Literal != "plain" || got.Code == nil || *got.Code != "west" {
+				t.Fatal(got, err)
+			}
+		}
+		if err := q.UpdateOne(ctx, row.ID, f.Code.SetNull()); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := c.Code.From(q).First(ctx); err != nil || got != nil {
+			t.Fatal(got, err)
+		}
+	}
+	if total, err := c.Attempts.From(q).Sum(ctx); err != nil || total == nil || *total != 2 {
+		t.Fatal(total, err)
+	}
+	if label, err := f.Label.From(q).First(ctx); err != nil || label != "sent" {
+		t.Fatal(label, err)
+	}
+}

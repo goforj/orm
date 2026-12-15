@@ -3,6 +3,7 @@ package app_test
 import (
 	"context"
 
+	"example.com/app/internal/audit"
 	"example.com/app/internal/monitoring/dashboard"
 	"goforj.dev/orm"
 )
@@ -21,7 +22,13 @@ func invalidQueries(ctx context.Context, db orm.DB) {
 	c := dashboard.Check{}.Columns()
 	q := dashboard.Monitor{}.Query(db)
 	q.Filter(m.Enabled.Eq(true).Or(c.Status.Eq("down")))                                                    // reject
-	m.OwnerID.Value().In("bad")                                                                             // reject
+	audit.Items.Required.SetNull()                                                                          // reject
+	audit.Item{}.Columns().Required.Set(nil)                                                                // reject
+	audit.Items.Label.SetNull()                                                                             // reject
+	audit.Item{}.Columns().Label.SetNull()                                                                  // reject
+	m.OwnerID.Eq(new(int64))                                                                                // reject
+	dashboard.Monitors.OwnerID.Eq(nil)                                                                      // reject
+	m.OwnerID.In("bad")                                                                                     // reject
 	m.OwnerID.Set(nil)                                                                                      // reject
 	m.OwnerID.Set(new(int64))                                                                               // reject
 	m.Name.SetNull()                                                                                        // reject

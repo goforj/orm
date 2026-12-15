@@ -142,6 +142,7 @@ Updates,native,Write only selected fields including zero and NULL,selected,Updat
 Updates,native,Change one row by identity,one,WriteParity,Update UpdateColumn,WriteParity,
 Updates,native,Set a nullable field to SQL NULL or a scalar value,unassign,UpdatesExplicitValues,,,
 Updates,native,Apply different changes to a batch,eachupdate,ReusableChanges,,,UpdateEach
+Updates,native,Preserve SQL NULL for absent pointers with custom encoders,,NullableModelWrites,,,
 Updates,native,Retain the original owner in nullable filters and assignments,,ReusableNullableValues,,,
 Updates,native,Combine a replacement with an atomic increment,increment,UpdatesExplicitValues,,,TypedWorkloads
 Updates,native,Save a complete record without an implicit insert,save,TypedHooks,Save,,

@@ -217,3 +217,42 @@ func TestKeyDeclarations(t *testing.T) {
 		}
 	}
 }
+
+// TestPointerEncoderDiscovery keeps ordinary Value methods out of database conversion.
+func TestPointerEncoderDiscovery(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		want   bool
+	}{
+		{"func (*Code) Value() (d.Value, error)", true},
+		{"func (*Alias) Value() (Stored, Err)", true},
+		{"func (*Code) Value() (int64, bool)", false},
+		{"func (*Code) Value() (d.Value, bool)", false},
+		{"func (*Code) Value() (*d.Value, error)", false},
+		{"func (*Code) Value() (d.Value, *Err)", false},
+		{"func (*Code) Value(x int) (d.Value, error)", false},
+		{"func (Code) Value() (d.Value, error)", false},
+	} {
+		src := `package domain
+import d "database/sql/driver"
+type Code int64
+type Alias = Code
+type Stored = d.Value
+type Err = error
+type Item struct { ID int64; Count *Alias }
+` + tc.method
+		fs := token.NewFileSet()
+		file, err := parser.ParseFile(fs, "item.go", src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		models, err := inspectCatalog(fs, file, optionList{"Item=items"}, nil, nil, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		count, ok := models[0].fieldNamed("Count")
+		if !ok || count.PointerEncoder != tc.want {
+			t.Errorf("%s: pointer encoder=%v, want %v", tc.method, count.PointerEncoder, tc.want)
+		}
+	}
+}

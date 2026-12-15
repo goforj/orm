@@ -33,6 +33,8 @@ type field struct {
 	Name, Type, SQL, Kind string
 	Mapper                string
 	PointerElements       bool
+	NotNull               bool
+	PointerEncoder        bool
 	Imports               map[string]string
 }
 
@@ -79,9 +81,9 @@ func (p bindingPackage) UsesTime() bool {
 	return false
 }
 
-// timestampBase follows aliases without loading the package while its bindings are incomplete.
+// scalarBase follows aliases without loading the package while its bindings are incomplete.
 // A type argument belongs to the caller's scope, even if it shares a name with a parameter.
-func timestampBase(expr ast.Expr, aliases map[string]*ast.TypeSpec) (ast.Expr, int, bool) {
+func scalarBase(expr ast.Expr, aliases map[string]*ast.TypeSpec) (ast.Expr, int, bool) {
 	type scope struct {
 		params map[string]ast.Expr
 		depth  int
@@ -138,21 +140,18 @@ func timestampBase(expr ast.Expr, aliases map[string]*ast.TypeSpec) (ast.Expr, i
 	return expr, pointers, aliased
 }
 
-// timestampField checks the marker's declaring import and preserves ordinary time aliases.
-func timestampField(fset *token.FileSet, file *ast.File, expr ast.Expr, aliases map[string]*ast.TypeSpec, native bool) string {
-	expr, pointers, aliased := timestampBase(expr, aliases)
-	var qualifier, name string
-	switch t := expr.(type) {
-	case *ast.SelectorExpr:
-		id, ok := t.X.(*ast.Ident)
+// scalarImport checks a type in its own source file, including renamed and dot imports.
+func scalarImport(fset *token.FileSet, file *ast.File, expr ast.Expr, name string, paths ...string) string {
+	qualifier := "."
+	if sel, ok := expr.(*ast.SelectorExpr); ok {
+		id, ok := sel.X.(*ast.Ident)
 		if !ok {
 			return ""
 		}
-		qualifier, name = id.Name, t.Sel.Name
-	case *ast.Ident:
-		qualifier, name = ".", t.Name
+		qualifier, expr = id.Name, sel.Sel
 	}
-	if name != "Time" && name != "DeletedAt" {
+	id, ok := expr.(*ast.Ident)
+	if !ok || id.Name != name {
 		return ""
 	}
 	for _, item := range file.Imports {
@@ -160,21 +159,42 @@ func timestampField(fset *token.FileSet, file *ast.File, expr ast.Expr, aliases 
 			continue
 		}
 		path, _ := strconv.Unquote(item.Path.Value)
-		if qualifier != importName(item, path) {
-			continue
+		if slices.Contains(paths, path) && qualifier == importName(item, path) {
+			return path
 		}
-		if path == "time" && name == "Time" && !aliased && pointers <= 1 {
-			return strings.Repeat("*", pointers) + "time.Time"
+	}
+	return ""
+}
+
+// driverValueMethod distinguishes a pointer encoder from application methods such as Value() (int, bool).
+func driverValueMethod(fset *token.FileSet, file *ast.File, fn *ast.FuncDecl, aliases map[string]*ast.TypeSpec) bool {
+	if fn.Name.Name != "Value" || fn.Type.Params.NumFields() != 0 || fn.Type.Results.NumFields() != 2 || len(fn.Type.Results.List) != 2 {
+		return false
+	}
+	value, ptrs, _ := scalarBase(fn.Type.Results.List[0].Type, aliases)
+	if ptrs != 0 || scalarImport(fset, file, value, "Value", "database/sql/driver") == "" {
+		return false
+	}
+	result, ptrs, _ := scalarBase(fn.Type.Results.List[1].Type, aliases)
+	id, ok := result.(*ast.Ident)
+	return ptrs == 0 && ok && id.Name == "error"
+}
+
+// timestampField checks the marker's declaring import and preserves ordinary time aliases.
+func timestampField(fset *token.FileSet, file *ast.File, expr ast.Expr, aliases map[string]*ast.TypeSpec, native bool) string {
+	expr, pointers, aliased := scalarBase(expr, aliases)
+	if !aliased && pointers <= 1 && scalarImport(fset, file, expr, "Time", "time") != "" {
+		return strings.Repeat("*", pointers) + "time.Time"
+	}
+	path := scalarImport(fset, file, expr, "DeletedAt", gormImport, compatImport, ormImport)
+	if native && path == gormImport {
+		return "gorm.DeletedAt"
+	}
+	if path == compatImport || path == ormImport {
+		if pointers != 0 {
+			return "*orm.DeletedAt"
 		}
-		if native && path == gormImport && name == "DeletedAt" {
-			return "gorm.DeletedAt"
-		}
-		if (path == compatImport || path == ormImport) && name == "DeletedAt" {
-			if pointers != 0 {
-				return "*orm.DeletedAt"
-			}
-			return "orm.DeletedAt"
-		}
+		return "orm.DeletedAt"
 	}
 	return ""
 }
@@ -246,27 +266,6 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 	if err != nil {
 		return nil, err
 	}
-	declares := map[string]bool{}
-	methods := map[string]map[string]bool{}
-	for _, d := range file.Decls {
-		fn, ok := d.(*ast.FuncDecl)
-		if !ok || fn.Recv == nil {
-			continue
-		}
-		rt := fn.Recv.List[0].Type
-		if ptr, ok := rt.(*ast.StarExpr); ok {
-			rt = ptr.X
-		}
-		if name, ok := rt.(*ast.Ident); ok {
-			if methods[name.Name] == nil {
-				methods[name.Name] = map[string]bool{}
-			}
-			methods[name.Name][fn.Name.Name] = true
-			if relationshipMethod(fn) {
-				declares[name.Name] = true
-			}
-		}
-	}
 	appendOnly := map[string]bool{}
 	cleanup := map[string]bool{}
 	typedColumns := map[string]bool{}
@@ -287,6 +286,34 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 				appendOnly[spec.Name.Name] = modelDirective(group, spec, "//orm:append-only")
 				typedColumns[spec.Name.Name] = modelDirective(group, spec, "//orm:columns")
 				cleanup[spec.Name.Name] = modelDirective(group, spec, "//orm:keyless")
+			}
+		}
+	}
+	declares := map[string]bool{}
+	methods := map[string]map[string]bool{}
+	pointerEncoders := map[string]bool{}
+	for _, d := range file.Decls {
+		fn, ok := d.(*ast.FuncDecl)
+		if !ok || fn.Recv == nil {
+			continue
+		}
+		rt := ast.Unparen(fn.Recv.List[0].Type)
+		if ptr, ok := rt.(*ast.StarExpr); ok {
+			rt = ast.Unparen(ptr.X)
+			if driverValueMethod(fset, file, fn, aliases) {
+				base, _, _ := scalarBase(rt, aliases)
+				if id, ok := base.(*ast.Ident); ok {
+					pointerEncoders[id.Name] = true
+				}
+			}
+		}
+		if name, ok := rt.(*ast.Ident); ok {
+			if methods[name.Name] == nil {
+				methods[name.Name] = map[string]bool{}
+			}
+			methods[name.Name][fn.Name.Name] = true
+			if relationshipMethod(fn) {
+				declares[name.Name] = true
 			}
 		}
 	}
@@ -368,6 +395,10 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 				case *ast.StarExpr:
 					if el, ok := t.X.(*ast.Ident); ok {
 						col.Type = "*" + el.Name
+						base, _, _ := scalarBase(el, aliases)
+						if id, ok := base.(*ast.Ident); ok {
+							col.PointerEncoder = pointerEncoders[id.Name]
+						}
 						if tables[el.Name] != "" {
 							col.Kind, col.Type = "one", el.Name
 						}

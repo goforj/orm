@@ -105,9 +105,15 @@ func renderNative(pkg string, models []model) ([]byte, error) {
 	return format.Source(b.Bytes())
 }
 
-// columnBinding chooses method sets from Go declarations without adding per-field methods.
+// columnBinding reserves nullable operations for pointer fields that can store SQL NULL.
 func (m *model) columnBinding(f field) (string, string) {
-	elem, nullable := strings.CutPrefix(f.Type, "*")
+	elem, pointer := strings.CutPrefix(f.Type, "*")
+	// Named types can encode through a pointer receiver. Keep that type intact
+	// when a required column cannot use a nullable selector.
+	if pointer && f.NotNull && (f.PointerEncoder || !plainScalar(m.keyBase(elem))) {
+		return "PointerColumn", elem
+	}
+	nullable := pointer && !f.NotNull
 	switch m.keyBase(elem) {
 	case "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr", "byte", "rune":
 		if nullable {
@@ -128,7 +134,7 @@ func (m *model) columnBinding(f field) (string, string) {
 	if nullable {
 		return "NullableColumn", elem
 	}
-	return "Column", f.Type
+	return "Column", elem
 }
 
 // emitNativeModel keeps scanner and write bindings in the same order as the SQL columns.

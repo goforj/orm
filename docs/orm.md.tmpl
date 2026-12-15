@@ -230,7 +230,7 @@ Match each monitor with a specific status. Two independent `In` filters would al
 {{paired}}
 ```
 
-Compare a nullable ID with ordinary numbers through `Value()`. Use `IsNull()` or `IsNotNull()` to test for missing values. SQL comparisons with a nil argument match neither case.
+Compare a nullable ID with ordinary numbers. Use `IsNull()` for monitors without an owner and `IsNotNull()` for monitors with one.
 
 ```go
 {{ownerids}}

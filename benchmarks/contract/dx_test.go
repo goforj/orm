@@ -21,7 +21,7 @@ import (
 func TestPackageFunctions(t *testing.T) {
 	classes := []string{
 		// Session construction and generated bindings.
-		"Open Bind AppendOnly Keyless BindColumn BindTextColumn BindNullableColumn BindNumberColumn BindNullableNumberColumn BindNullableTextColumn BindFloatColumn BindNullableFloatColumn Chain Logging Replicas MySQLBatchConnector",
+		"Open Bind AppendOnly Keyless BindColumn BindTextColumn BindPointerColumn BindNullableColumn BindNumberColumn BindNullableNumberColumn BindNullableTextColumn BindFloatColumn BindNullableFloatColumn Chain Logging Replicas MySQLBatchConnector",
 		// Changes accepts a runtime slice of heterogeneous assignments.
 		"Changes",
 		// Released functions retained for existing callers and generated models.
@@ -281,7 +281,7 @@ func TestSelectorMethods(t *testing.T) {
 			methods[name][fn.Name.Name] = signature.String()
 		}
 	}
-	for _, prefix := range []string{"", "Text", "Nullable", "NullableText", "Number", "NullableNumber", "Float", "NullableFloat"} {
+	for _, prefix := range []string{"", "bound", "Pointer", "Text", "Nullable", "NullableText", "Number", "NullableNumber", "Float", "NullableFloat"} {
 		columns, selectors := methods[prefix+"Column"], methods[prefix+"Field"]
 		if len(columns) == 0 || !maps.Equal(columns, selectors) {
 			t.Errorf("%sField methods %v differ from %sColumn methods %v", prefix, selectors, prefix, columns)

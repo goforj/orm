@@ -111,7 +111,7 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	}
 
 	// readme:begin ownerids
-	assigned, err := active.Filter(m.OwnerID.Value().In(9, 12)).All(ctx)
+	assigned, err := active.Filter(m.OwnerID.In(9, 12)).All(ctx)
 	// readme:end ownerids
 	if err != nil || len(assigned) != 1 || assigned[0].ID != 1 {
 		t.Fatal(assigned, err)

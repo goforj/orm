@@ -267,8 +267,8 @@ func TestReusableNullableValues(t *testing.T) {
 			q := dashboard.Monitor{}.Query(orm.Open(pool, orm.Config{Dialect: dialect}))
 			m := dashboard.Monitor{}.Columns()
 			owner := int64(7)
-			one := m.OwnerID.Eq(&owner)
-			owners := m.OwnerID.In(&owner)
+			one := m.OwnerID.Eq(owner)
+			owners := m.OwnerID.In(owner)
 			owner = 8
 			change := m.OwnerID.Set(owner)
 			owner = 9

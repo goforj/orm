@@ -64,6 +64,11 @@ func secureQuery[T any](ctx context.Context, q Query[T], d DB, write bool) (Quer
 
 // validateValues compares the actual bound arguments after before-create hooks.
 func validateValues[T any](q Query[T], values []any) error {
+	for i, value := range values {
+		if nilWriteValue(value) {
+			values[i] = nil
+		}
+	}
 	if !q.appendOnly && q.model.ID == nil && len(q.model.keys()) == 1 {
 		i := slices.Index(q.model.insertColumns(), q.model.keys()[0])
 		if i < 0 {

@@ -3,6 +3,7 @@ package orm
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"reflect"
@@ -13,6 +14,15 @@ import (
 
 // Change is implemented by generated update structs, including explicit zero values.
 type Change[T any] interface{ Assignments(*T) ([]string, []any) }
+
+// nilWriteValue keeps absent model fields from invoking pointer-only encoders.
+func nilWriteValue(value any) bool {
+	if _, ok := value.(driver.Valuer); !ok {
+		return false
+	}
+	v := reflect.ValueOf(value)
+	return v.Kind() == reflect.Pointer && v.IsNil()
+}
 
 // BeforeCreator can normalize a record or reject an insert before binding.
 type BeforeCreator interface {
@@ -473,7 +483,11 @@ func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op stri
 				b.WriteString(id + "+")
 				value = step.delta
 			}
-			if typed || add {
+			null := nilWriteValue(value)
+			if null {
+				value = nil
+			}
+			if typed || add || null {
 				// Change implementations may lend the same arguments to several writes.
 				if bound == nil {
 					bound = make([]any, len(values), len(values)+filterArgCount(q.filters))

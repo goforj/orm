@@ -123,7 +123,7 @@ func TestColumnErgonomics(t *testing.T) {
 			if err != nil || len(names) != 3 || names[0] == nil || *names[0] != "west" || names[1] != nil {
 				t.Fatal(names, err)
 			}
-			for _, match := range []orm.Condition[reading]{normalized.Matches(" WEST "), normalized.Like("w%"), label.Upper().NotLike("E%"), normalized.Value().Eq("west")} {
+			for _, match := range []orm.Condition[reading]{normalized.Matches(" WEST "), normalized.Like("w%"), label.Upper().NotLike("E%"), normalized.Eq("west")} {
 				row, err := q.Filter(match).First(ctx)
 				if err != nil || row.ID != 1 {
 					t.Fatal(row, err)
@@ -139,7 +139,7 @@ func TestColumnErgonomics(t *testing.T) {
 			if err != nil || len(rows) != 3 || rows[0].Value != 1.25 || rows[0].Optional != nil || rows[1].Value != 2.75 || rows[1].Optional == nil || *rows[1].Optional != 4.5 || rows[2].Value != 8 {
 				t.Fatal(rows, err)
 			}
-			if n, err := q.Filter(optional.Value().In(4.5, 5.5)).Count(ctx); err != nil || n != 1 {
+			if n, err := q.Filter(optional.In(4.5, 5.5)).Count(ctx); err != nil || n != 1 {
 				t.Fatal(n, err)
 			}
 		})
@@ -168,7 +168,7 @@ func TestConditionGroups(t *testing.T) {
 	checks := dashboard.Check{}.Query(db)
 	in := m.ID.InQuery(checks, c.MonitorID)
 	for _, choice := range []orm.Condition[dashboard.Monitor]{
-		m.OwnerID.Value().Eq(1).Or(m.OwnerID.IsNull()), m.ID.In().Or(in), in.Or(m.ID.Eq(2)), m.ID.Eq(2).Or(m.ID.Eq(1)).And(m.Name.Eq("a")),
+		m.OwnerID.Eq(1).Or(m.OwnerID.IsNull()), m.ID.In().Or(in), in.Or(m.ID.Eq(2)), m.ID.Eq(2).Or(m.ID.Eq(1)).And(m.Name.Eq("a")),
 	} {
 		if rows, err := q.Filter(choice).All(ctx); err != nil || len(rows) != 1 || rows[0].ID != 1 {
 			t.Fatal(rows, err)

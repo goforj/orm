@@ -269,3 +269,25 @@ func TestColumnBinding(t *testing.T) {
 		}
 	}
 }
+
+// TestRequiredPointerColumns checks the selector against the schema while preserving the model.
+func TestRequiredPointerColumns(t *testing.T) {
+	m := model{keyBases: map[string]string{"Code": "string", "Label": "string", "Count": "int64", "Rate": "float32"}}
+	for _, tc := range []struct{ typ, kind, value string }{
+		{"*string", "TextColumn", "string"},
+		{"*int64", "NumberColumn", "int64"},
+		{"*float64", "FloatColumn", "float64"},
+		{"*bool", "Column", "bool"},
+		{"*time.Time", "Column", "time.Time"},
+		{"*Label", "TextColumn", "Label"},
+		{"*Count", "NumberColumn", "Count"},
+		{"*Rate", "FloatColumn", "Rate"},
+		{"*Code", "PointerColumn", "Code"},
+		{"*custom.ID", "PointerColumn", "custom.ID"},
+	} {
+		kind, value := m.columnBinding(field{Type: tc.typ, NotNull: true, PointerEncoder: tc.typ == "*Code"})
+		if kind != tc.kind || value != tc.value {
+			t.Errorf("%s bound as %s[%s], want %s[%s]", tc.typ, kind, value, tc.kind, tc.value)
+		}
+	}
+}

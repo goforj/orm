@@ -1,6 +1,7 @@
 package orm
 
 import (
+	"database/sql/driver"
 	"errors"
 	"reflect"
 	"slices"
@@ -17,53 +18,59 @@ type Condition[T any] struct {
 }
 
 // Eq compares this expression with a bound value of the field's Go type.
-func (c Column[T, V]) Eq(value V) Condition[T] { return c.compare("= ?", value) }
+func (c boundColumn[T, V, S]) Eq(value V) Condition[T] { return c.compare("= ?", value) }
 
 // Ne excludes the supplied value.
-func (c Column[T, V]) Ne(value V) Condition[T] { return c.compare("<> ?", value) }
+func (c boundColumn[T, V, S]) Ne(value V) Condition[T] { return c.compare("<> ?", value) }
 
 // Gt accepts values greater than the bound argument.
-func (c Column[T, V]) Gt(value V) Condition[T] { return c.compare("> ?", value) }
+func (c boundColumn[T, V, S]) Gt(value V) Condition[T] { return c.compare("> ?", value) }
 
 // Gte accepts values at or above the bound argument.
-func (c Column[T, V]) Gte(value V) Condition[T] { return c.compare(">= ?", value) }
+func (c boundColumn[T, V, S]) Gte(value V) Condition[T] { return c.compare(">= ?", value) }
 
 // Lt accepts values less than the bound argument.
-func (c Column[T, V]) Lt(value V) Condition[T] { return c.compare("< ?", value) }
+func (c boundColumn[T, V, S]) Lt(value V) Condition[T] { return c.compare("< ?", value) }
 
 // Lte accepts values at or below the bound argument.
-func (c Column[T, V]) Lte(value V) Condition[T] { return c.compare("<= ?", value) }
+func (c boundColumn[T, V, S]) Lte(value V) Condition[T] { return c.compare("<= ?", value) }
 
 // IsNull checks for SQL NULL without binding a nil equality operand.
-func (c Column[T, V]) IsNull() Condition[T] { return c.compare("IS NULL") }
+func (c boundColumn[T, V, S]) IsNull() Condition[T] { return c.compare("IS NULL") }
 
 // IsNotNull selects non-null values.
-func (c Column[T, V]) IsNotNull() Condition[T] { return c.compare("IS NOT NULL") }
+func (c boundColumn[T, V, S]) IsNotNull() Condition[T] { return c.compare("IS NOT NULL") }
 
 // Between includes both endpoints.
-func (c Column[T, V]) Between(a, b V) Condition[T] { return c.compare("BETWEEN ? AND ?", a, b) }
+func (c boundColumn[T, V, S]) Between(a, b V) Condition[T] { return c.compare("BETWEEN ? AND ?", a, b) }
 
 // In matches any supplied value. An empty list matches no rows.
-func (c Column[T, V]) In(values ...V) Condition[T] { return c.set("IN ?", values) }
+func (c boundColumn[T, V, S]) In(values ...V) Condition[T] { return c.compare("IN ?", values...) }
 
 // NotIn excludes supplied values. An empty list cannot authorize a write.
-func (c Column[T, V]) NotIn(values ...V) Condition[T] { return c.set("NOT IN ?", values) }
-
-// set captures the list when the condition is built, before the caller can reuse its slice.
-func (c Column[T, V]) set(op string, values []V) Condition[T] {
-	args := make([]any, len(values))
-	for i, value := range values {
-		args[i] = value
-	}
-	return c.compare(op, args...)
+func (c boundColumn[T, V, S]) NotIn(values ...V) Condition[T] {
+	return c.compare("NOT IN ?", values...)
 }
 
-// compare keeps the common comparison path independent of expression parsing.
-func (c Column[T, V]) compare(op string, args ...any) Condition[T] {
-	for i, arg := range args {
-		args[i] = typedArgument(arg)
+// compare snapshots the operands before the caller can reuse an IN list.
+func (c boundColumn[T, V, S]) compare(op string, values ...V) Condition[T] {
+	args := make([]any, len(values))
+	for i, value := range values {
+		args[i] = c.argument(value)
 	}
 	return Condition[T]{model: c.model, left: c.name, op: op, args: args}
+}
+
+// argument retains pointer-only encoders when callers supply ordinary values.
+// Leave conversion to database/sql so errors surface when the statement runs.
+func (c boundColumn[T, V, S]) argument(value V) any {
+	var stored S
+	if _, ok := any(stored).(*V); ok {
+		if _, ok := any(stored).(driver.Valuer); ok {
+			return typedArgument(new(value))
+		}
+	}
+	return typedArgument(value)
 }
 
 // typedArgument freezes nullable scalar inputs without evaluating application valuers.
@@ -115,6 +122,11 @@ func (c TextColumn[T, V]) Trim() TextColumn[T, V] { c.name = "TRIM(" + c.name + 
 
 // Matches normalizes both operands with the same text functions before comparing.
 func (c TextColumn[T, V]) Matches(value V) Condition[T] {
+	return c.matches(value)
+}
+
+// matches applies the same text expression without losing the field's encoder.
+func (c boundColumn[T, V, S]) matches(value V) Condition[T] {
 	leaf, ok := scalarColumn(c.name, 0)
 	if !ok {
 		return Condition[T]{}
@@ -132,7 +144,8 @@ func (c NullableColumn[T, V]) Coalesce(other valueColumn[T, V]) Column[T, V] {
 	if c.model != fallback.model {
 		return Column[T, V]{}
 	}
-	return Column[T, V]{c.model, "COALESCE(" + c.name + "," + fallback.name + ")"}
+	fallback.name = "COALESCE(" + c.name + "," + fallback.name + ")"
+	return fallback
 }
 
 // Operator restricts column comparisons to supported SQL operators.
@@ -159,15 +172,10 @@ type comparableColumn[T, V any] interface {
 	Compare(Operator, comparableColumn[T, V]) Condition[T]
 }
 
-// Compare compares the underlying values using SQL null semantics.
-func (c NullableColumn[T, V]) Compare(op Operator, other comparableColumn[T, V]) Condition[T] {
-	return Column[T, V]{model: c.model, name: c.name}.Compare(op, other)
-}
-
 var comparisonOps = [...]string{"", "=", "<>", "<", "<=", ">", ">="}
 
 // Compare compares columns of the same model and underlying value type.
-func (a Column[T, V]) Compare(op Operator, other comparableColumn[T, V]) Condition[T] {
+func (a boundColumn[T, V, S]) Compare(op Operator, other comparableColumn[T, V]) Condition[T] {
 	right := columnName(a.model, other)
 	if op == 0 || int(op) >= len(comparisonOps) || right == "" {
 		return Condition[T]{}
@@ -233,10 +241,10 @@ type Ordering[T any] struct {
 }
 
 // Asc sorts a column from lowest to highest.
-func (c Column[T, V]) Asc() Ordering[T] { return Ordering[T]{model: c.model, expr: c.name} }
+func (c boundColumn[T, V, S]) Asc() Ordering[T] { return Ordering[T]{model: c.model, expr: c.name} }
 
 // Desc sorts a column from highest to lowest.
-func (c Column[T, V]) Desc() Ordering[T] {
+func (c boundColumn[T, V, S]) Desc() Ordering[T] {
 	return Ordering[T]{model: c.model, expr: c.name, desc: true}
 }
 
@@ -319,7 +327,7 @@ func (c NullableTextColumn[T, V]) Upper() NullableTextColumn[T, V] {
 
 // Matches applies the same transformations to the bound text and the nullable expression.
 func (c NullableTextColumn[T, V]) Matches(value V) Condition[T] {
-	return TextColumn[T, V]{c.Value()}.Matches(value)
+	return c.matches(value)
 }
 
 // Or groups two alternatives so later filters apply to both branches.

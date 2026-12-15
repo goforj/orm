@@ -290,7 +290,7 @@ func TestWideConditions(t *testing.T) {
 			if _, err := pool.Exec("INSERT INTO monitors VALUES(4,'d',true,'up',1),(5,'e',true,'up',NULL),(6,'f',true,'down',1)"); err != nil {
 				t.Fatal(err)
 			}
-			owner := m.OwnerID.Value()
+			owner := m.OwnerID
 			up := m.LastStatus.Eq("up").And(owner.Eq(1))
 			match := up.Or(m.LastStatus.Eq("down").And(owner.Eq(2))).Or(up)
 			if n, err := q.Filter(m.ID.Gt(0), match, m.Enabled.Eq(true)).Update(ctx, m.Enabled.Set(false)); err != nil || n != 2 {
@@ -311,7 +311,7 @@ func TestWideConditions(t *testing.T) {
 // monitorPairs models correlated membership on two columns outside a composite primary key.
 func monitorPairs(n int64) orm.Condition[dashboard.Monitor] {
 	m := dashboard.Monitor{}.Columns()
-	owner := m.OwnerID.Value()
+	owner := m.OwnerID
 	match := m.ID.Eq(1).And(owner.Eq(1))
 	for i := int64(2); i <= n; i++ {
 		match = match.Or(m.ID.Eq(i).And(owner.Eq(i)))
