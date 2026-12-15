@@ -252,3 +252,24 @@ func TestNullableArguments(t *testing.T) {
 		t.Fatal(args)
 	}
 }
+
+// TestHookFieldOwnership covers optional bindings and SQL wrappers without
+// treating an unrelated pointer on the record as a mapped scalar.
+func TestHookFieldOwnership(t *testing.T) {
+	type record struct {
+		Data     sql.Null[[]byte]
+		Optional *int64
+		State    *int64
+	}
+	row := record{Data: sql.Null[[]byte]{V: []byte("a"), Valid: true}, State: new(int64(1))}
+	pending := row
+	m := Model[record]{Columns: []string{"data", "optional", "custom"}}
+	dest := make([]any, len(m.Columns))
+	isolateHookFields(&m, &pending, dest)
+	m.Bind = func(r *record, d []any) { d[0], d[1], d[2] = &r.Data, &r.Optional, nil }
+	isolateHookFields(&m, &pending, dest)
+	pending.Data.V[0] = 'b'
+	if string(row.Data.V) != "a" || !pending.Data.Valid || pending.Optional != nil || pending.State != row.State {
+		t.Fatal(row, pending)
+	}
+}

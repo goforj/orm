@@ -395,3 +395,93 @@ func TestWriteRouting(t *testing.T) {
 		}
 	})
 }
+
+// pendingRecord uses reference-backed fields that survive a shallow struct copy.
+type pendingRecord struct {
+	ID       *int64
+	Payload  []byte
+	Redirect bool
+	Veto     bool
+}
+
+// BeforeSave changes mapped values in place so retries expose any shared storage.
+func (r *pendingRecord) BeforeSave(context.Context, orm.DB) error {
+	if r.Redirect {
+		*r.ID = 2
+	}
+	r.Payload[0]++
+	return nil
+}
+
+// AfterSave can reject a batch after earlier rows have already been written.
+func (r *pendingRecord) AfterSave(context.Context, orm.DB) error {
+	if r.Veto {
+		return orm.ErrScope
+	}
+	return nil
+}
+
+// BeforeDelete simulates a hook accidentally targeting a different record.
+func (r *pendingRecord) BeforeDelete(context.Context, orm.DB) error {
+	*r.ID = 2
+	return nil
+}
+
+// TestHookRetry checks the original fields and the physical rows after a rejected write.
+func TestHookRetry(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		pool := poolFor(t, dialect)
+		blob := "BLOB"
+		if dialect == orm.Postgres {
+			blob = "BYTEA"
+		}
+		if _, err := pool.Exec("CREATE TEMPORARY TABLE hook_retry(id BIGINT PRIMARY KEY,payload " + blob + ")"); err != nil {
+			t.Fatal(err)
+		}
+		cols := []string{"id", "payload"}
+		m := orm.Model[pendingRecord]{Name: "hook_retry", Columns: cols, InsertColumns: cols,
+			Bind:   func(r *pendingRecord, d []any) { d[0], d[1] = &r.ID, &r.Payload },
+			Values: func(r *pendingRecord, d []any) { d[0], d[1] = r.ID, r.Payload }}
+		q := m.Query(orm.Open(pool, orm.Config{Dialect: dialect}))
+		rows := []pendingRecord{{ID: new(int64(1)), Payload: []byte("a")}, {ID: new(int64(2)), Payload: []byte("x"), Veto: true}}
+		if err := q.InsertMany(ctx, rows); !errors.Is(err, orm.ErrScope) {
+			t.Fatal(err)
+		}
+		if string(rows[0].Payload) != "a" || string(rows[1].Payload) != "x" {
+			t.Errorf("veto changed inputs: %v", rows)
+		}
+		rows[1].Veto = false
+		if err := q.InsertMany(ctx, rows); err != nil {
+			t.Fatal(err)
+		}
+		row := &rows[0]
+		row.Redirect = true
+		if err := q.Save(ctx, row); err == nil || *row.ID != 1 || string(row.Payload) != "b" {
+			t.Errorf("failed save left key %d, payload %s, error %v", *row.ID, row.Payload, err)
+		}
+		row.Redirect = false
+		if err := q.Save(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+		if err := q.DeleteRecord(ctx, row); err == nil || *row.ID != 1 {
+			t.Errorf("failed delete left key %d, error %v", *row.ID, err)
+		}
+		stored, err := pool.Query("SELECT payload FROM hook_retry ORDER BY id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stored.Close()
+		var got []string
+		for stored.Next() {
+			var data []byte
+			if err := stored.Scan(&data); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, string(data))
+		}
+		if err := stored.Err(); err != nil || !reflect.DeepEqual(got, []string{"c", "y"}) {
+			t.Fatal(got, err)
+		}
+	})
+}

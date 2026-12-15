@@ -196,6 +196,12 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 		return nil
 	}
 	pending := slices.Clone(rows)
+	if hooks {
+		dest := make([]any, len(q.model.Columns))
+		for i := range pending {
+			isolateHookFields(q.model, &pending[i], dest)
+		}
+	}
 	for i := range pending {
 		if q.model.ID != nil && *q.model.ID(&pending[i]) != 0 {
 			return errors.New("expected unset key")

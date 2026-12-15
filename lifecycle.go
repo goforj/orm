@@ -109,6 +109,41 @@ func createHooks(row any) bool {
 	return a || b || c || d
 }
 
+// recordHooks limits field copies to callbacks that can edit the pending record.
+func recordHooks(row any, op string) bool {
+	if op == "delete" {
+		_, before := row.(BeforeDeleter)
+		_, after := row.(AfterDeleter)
+		return before || after
+	}
+	_, a := row.(BeforeSaver)
+	_, b := row.(AfterSaver)
+	_, c := row.(BeforeUpdater)
+	_, d := row.(AfterUpdater)
+	return a || b || c || d
+}
+
+// isolateHookFields gives pending writes their own mapped buffers and scalar
+// pointers. A rejected hook must not change the key or input of a later retry.
+func isolateHookFields[T any](m *Model[T], row *T, dest []any) {
+	if m.Bind == nil {
+		// Write-only mappings do not expose addressable scan destinations.
+		return
+	}
+	m.Bind(row, dest)
+	for _, slot := range dest {
+		v := reflect.ValueOf(slot)
+		if v.Kind() != reflect.Pointer || v.IsNil() {
+			continue
+		}
+		field := v.Elem()
+		kind := field.Kind()
+		if kind == reflect.Pointer || kind == reflect.Slice || kind == reflect.Struct && sqlNullable(field.Type()) {
+			field.Set(reflect.ValueOf(typedArgument(field.Interface())))
+		}
+	}
+}
+
 // beforeWrite permits normalization before binding the row.
 func beforeWrite(ctx context.Context, d DB, row any, op string) error {
 	if op == "delete" {
@@ -197,6 +232,9 @@ func writeRecord[T any](ctx context.Context, q Query[T], row *T, op string) erro
 		}
 		if err := lockRow(ctx, scoped, table); err != nil {
 			return err
+		}
+		if recordHooks(&pending, op) {
+			isolateHookFields(q.model, &pending, make([]any, len(q.model.Columns)))
 		}
 		hook := d.callback(*e)
 		if err := beforeWrite(ctx, hook, &pending, op); err != nil {
