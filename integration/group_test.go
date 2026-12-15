@@ -242,3 +242,24 @@ func TestGroupedBindings(t *testing.T) {
 		t.Fatal("invalid group identifier")
 	}
 }
+
+// TestCapturedHaving reuses the binary comparison buffer before executing a report.
+func TestCapturedHaving(t *testing.T) {
+	pool := poolFor(t, orm.SQLite)
+	if _, err := pool.Exec("CREATE TABLE report_bytes(payload BLOB)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec("INSERT INTO report_bytes VALUES(X'61')"); err != nil {
+		t.Fatal(err)
+	}
+	m := orm.Model[[]byte]{Name: "report_bytes", Columns: []string{"payload"}}
+	q := m.Query(orm.Open(pool, orm.Config{Dialect: orm.SQLite}))
+	col := orm.BindColumn[[]byte, []byte](&m, 0)
+	var r struct{ Minimum sql.Null[[]byte] }
+	buf := []byte("a")
+	report := q.Report(&r).MinAs(col, &r.Minimum).Having(&r.Minimum, orm.EQ, sql.Null[[]byte]{V: buf, Valid: true})
+	buf[0] = 'b'
+	if rows, err := report.All(t.Context()); err != nil || len(rows) != 1 || !rows[0].Minimum.Valid || string(rows[0].Minimum.V) != "a" {
+		t.Fatal(rows, err)
+	}
+}

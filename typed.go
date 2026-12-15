@@ -91,6 +91,11 @@ func typedArgument(value any) any {
 	if v.Kind() == reflect.Slice {
 		return ownBuffer(value)
 	}
+	// Standard SQL nullable values can wrap named byte slices. Preserve the
+	// wrapper so a report can still select the source column's encoder.
+	if v.Kind() == reflect.Struct && sqlNullable(v.Type()) {
+		return cloneNullable(v).Interface()
+	}
 	if v.Kind() != reflect.Pointer || v.IsNil() {
 		return value
 	}
@@ -98,6 +103,8 @@ func typedArgument(value any) any {
 	kind := elem.Kind()
 	switch {
 	case kind >= reflect.Bool && kind <= reflect.Float64, kind == reflect.String, elem.Type() == reflect.TypeFor[time.Time]():
+	case kind == reflect.Struct && sqlNullable(elem.Type()):
+		elem = cloneNullable(elem)
 	case kind == reflect.Slice && elem.Type().Elem().Kind() == reflect.Uint8:
 		elem = reflect.ValueOf(ownBuffer(elem.Interface()))
 	default:
@@ -107,6 +114,25 @@ func typedArgument(value any) any {
 	ptr := reflect.New(elem.Type())
 	ptr.Elem().Set(elem)
 	return ptr.Convert(v.Type()).Interface()
+}
+
+// sqlNullable confines structural copying to the standard library's Null types.
+// Application valuers may contain synchronization state and must stay opaque.
+func sqlNullable(t reflect.Type) bool {
+	return t.PkgPath() == "database/sql" && strings.HasPrefix(t.Name(), "Null") && t.NumField() == 2 && t.Field(1).Name == "Valid"
+}
+
+// cloneNullable keeps the validity flag and snapshots mutable payloads without
+// invoking Value, which could fail or encode the comparison prematurely.
+func cloneNullable(v reflect.Value) reflect.Value {
+	field := v.Field(0)
+	if field.Kind() != reflect.Slice && field.Kind() != reflect.Pointer {
+		return v
+	}
+	out := reflect.New(v.Type()).Elem()
+	out.Set(v)
+	out.Field(0).Set(reflect.ValueOf(typedArgument(field.Interface())))
+	return out
 }
 
 // Like matches a text pattern using the database's wildcard and collation rules.

@@ -190,7 +190,7 @@ func afterRow[T any](q Query[T], last *T) Query[T] {
 			prefix = append(prefix, predicate{column: col, op: "IS NULL"})
 			continue
 		}
-		args := ownBuffers([]any{value})
+		args := captureArgs([]any{value})
 		op := "> ?"
 		if desc {
 			op = "< ?"

@@ -349,3 +349,31 @@ func TestInspectInvalidModel(t *testing.T) {
 		t.Fatal(inspectErr, countErr)
 	}
 }
+
+// TestCapturedFilters checks which record is updated after a caller reuses an ID variable.
+func TestCapturedFilters(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		pool := poolFor(t, dialect)
+		if _, err := pool.Exec("INSERT INTO monitors(id,name,enabled,last_status) VALUES(1,'first',true,'up'),(2,'neighbor',true,'up')"); err != nil {
+			t.Fatal(err)
+		}
+		q := dashboard.Monitor{}.Query(orm.Open(pool, orm.Config{Dialect: dialect}))
+		id := int64(1)
+		direct := q.Where("id = ?", &id)
+		set := q.WhereIn("id", []*int64{&id})
+		choice := q.Where("id = ? OR id = ?", &id, 3)
+		id = 2
+		for _, selected := range []dashboard.MonitorQuery{set, choice, direct} {
+			if r, err := selected.First(t.Context()); err != nil || r.ID != 1 {
+				t.Errorf("selected %d, error %v", r.ID, err)
+			}
+		}
+		if n, err := direct.Update(t.Context(), dashboard.Monitor{}.Columns().LastStatus.Set("down")); err != nil || n != 1 {
+			t.Fatal(n, err)
+		}
+		var first, neighbor string
+		if err := pool.QueryRow("SELECT MAX(CASE WHEN id=1 THEN last_status END),MAX(CASE WHEN id=2 THEN last_status END) FROM monitors").Scan(&first, &neighbor); err != nil || first != "down" || neighbor != "up" {
+			t.Fatalf("first %q, neighbor %q, error %v", first, neighbor, err)
+		}
+	})
+}

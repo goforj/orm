@@ -50,15 +50,15 @@ func (q Query[T]) Where(expr string, args ...any) Query[T] {
 	return addFilter(q, predicate{column: col, op: op, args: cloneArgs(args)})
 }
 
-// cloneArgs owns byte buffers that callers may reuse before query execution.
+// cloneArgs keeps caller-owned argument lists independent from the query.
 func cloneArgs(args []any) []any {
-	return ownBuffers(slices.Clone(args))
+	return captureArgs(slices.Clone(args))
 }
 
-// ownBuffers snapshots binary values in an already private argument list.
-func ownBuffers(out []any) []any {
+// captureArgs gives string predicates the same scalar and buffer ownership as typed filters.
+func captureArgs(out []any) []any {
 	for i, v := range out {
-		out[i] = ownBuffer(v)
+		out[i] = typedArgument(v)
 	}
 	return out
 }
@@ -156,7 +156,7 @@ func ownedSet[T any](q Query[T], column string, args []any, exclude bool) Query[
 	if exclude {
 		op = "NOT IN ?"
 	}
-	return addFilter(q, predicate{column: column, op: op, args: ownBuffers(args)})
+	return addFilter(q, predicate{column: column, op: op, args: captureArgs(args)})
 }
 
 // WhereIn accepts typed slices without forcing callers to box each element.
@@ -209,7 +209,7 @@ func (b Bound[T, K, Q]) WhereIDs(ids []K) Q {
 			values = append(values, scannedArgument(part))
 		}
 	}
-	return b.next(addFilter(b.Query, keyTuples(keys, ownBuffers(values))))
+	return b.next(addFilter(b.Query, keyTuples(keys, captureArgs(values))))
 }
 
 // keyTuples avoids rebuilding a query per identity and keeps SQL expression depth constant.

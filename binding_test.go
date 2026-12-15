@@ -233,3 +233,22 @@ func TestHavingArgument(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// TestNullableArguments preserves named codecs and the validity state of retained SQL inputs.
+func TestNullableArguments(t *testing.T) {
+	data := binaryCode("old")
+	nullable := sql.Null[binaryCode]{V: data, Valid: true}
+	id := int64(7)
+	optional := sql.Null[*int64]{V: &id, Valid: true}
+	name := sql.NullString{String: "first", Valid: true}
+	var absent *sql.NullString
+	args := cloneArgs([]any{nullable, &nullable, optional, &name, absent, sql.Null[[]byte]{}})
+	data[0] = 'x'
+	id = 8
+	nullable.Valid = false
+	name.String = "second"
+	want := sql.Null[binaryCode]{V: binaryCode("old"), Valid: true}
+	if !reflect.DeepEqual(args, []any{want, &want, sql.Null[*int64]{V: new(int64(7)), Valid: true}, &sql.NullString{String: "first", Valid: true}, absent, sql.Null[[]byte]{}}) {
+		t.Fatal(args)
+	}
+}
