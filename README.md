@@ -661,7 +661,7 @@ err = checks.InsertManyWithoutIDs(ctx, []dashboard.Check{
 })
 ```
 
-The ORM splits large writes at driver parameter limits. Generated key readback and hooks can require extra statements. See [batch behavior](integration/conflict_batch_test.go).
+The ORM splits large writes at driver parameter limits. Hooks can require extra statements. On MySQL and MariaDB, `InsertMany` writes one row at a time when it cannot verify which generated ID belongs to each row. See [when the writer can batch inserts](GUIDE.md#mysql-batches-with-generated-ids) and the [batch tests](integration/conflict_batch_test.go).
 
 ### Update selected fields
 

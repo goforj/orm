@@ -659,15 +659,26 @@ These are separate operations. Clearing the visible links makes a later lookup o
 
 ### MySQL batches with generated IDs
 
-For 12 or more rows, the default writer can batch inserts on InnoDB. The table needs an auto-increment primary key. The session needs strict SQL mode. Rows can repeat the same values.
+Use `InsertMany` when you need the generated ID for each input. If you only need to store the rows, `InsertManyWithoutIDs` can batch them without checking trigger visibility.
 
-Keep your existing permissions. For generated IDs, the writer checks for a direct schema grant for `SELECT` before inspecting the table. A connection-local temporary table can batch without a `TRIGGER` grant. For a permanent table, the writer also checks for a direct `TRIGGER` grant so it can detect triggers that change IDs.
+MySQL reports the first generated ID for a multi-row insert. Suppose the first row gets ID `100000` and a trigger assigns `90001` to the eighth row. Counting up from the first ID would give that row `100007`. GoForj checks for triggers before it batches the write.
 
-If the writer cannot verify the required grants, it inserts rows individually. The same applies to record hooks, write policies, and insert triggers. A failed metadata query stops the write and returns the error. If you only need to store the rows, `InsertManyWithoutIDs` can batch without checking trigger visibility.
+For 12 or more rows, the default writer can batch inserts on InnoDB with an auto-increment primary key and strict SQL mode. Rows can repeat the same values. Keep your existing permissions. The writer checks for direct grants on the database.
 
-On shared tables, MariaDB 10.5 and later returns the generated IDs with the insert. MySQL reads the actual keys starting at the first ID the server assigned. If a concurrent commit adds extra keys to that read, the ORM rolls the chunk back to a savepoint before it inserts the rows individually. The rollback can leave gaps in the ID sequence. Custom encoders run only once.
+| Table | Grants the writer checks | If a grant is missing |
+| --- | --- | --- |
+| Connection-local temporary table | `SELECT` | One insert per row |
+| Permanent table | `SELECT` and `TRIGGER` | One insert per row, even if the table has no triggers |
 
-With strict mode disabled, a multi-row insert can turn a rejected `NULL` into zero. The default writer uses individual inserts for generated IDs in these sessions. For `InsertManyWithoutIDs`, assigned keys, and append-only models, it checks the session mode when a value can bind as `NULL`. If a row fails, the batch rolls back.
+The writer also inserts rows individually for smaller batches, insert triggers, create hooks, and write policies. A failed metadata query stops the write and returns the error.
+
+On permanent tables that qualify for batching, MariaDB 10.5 and later returns the IDs with the insert. MySQL reads the stored keys starting at the first generated ID. If a concurrent commit adds extra keys to that read, the writer rolls the chunk back to a savepoint and inserts the rows individually. The rollback can leave gaps in the ID sequence. Custom encoders run only once.
+
+Keep strict SQL mode enabled on writer connections. Without it, `Upsert` and writes using `MySQLBatchConflicts()` can silently store zero for a `NULL` in a required integer column. On MariaDB, `EMPTY_STRING_IS_NULL` also turns empty strings into `NULL`.
+
+In non-strict sessions, the default writer uses individual inserts for generated IDs. For `InsertManyWithoutIDs`, assigned keys, and append-only models, it checks the session mode when a value can bind as `NULL`.
+
+If InnoDB reports a deadlock, stop using the transaction and return the error. The server rolls back the entire transaction, including work before a savepoint. [Retry the full transaction](SESSIONS.md#own-the-transaction-in-goforj) only if its side effects are safe to repeat.
 
 The [MySQL tests](integration/mysql_test.go) check stored values, statement counts, concurrent commits, deadlocks, and rollback. [Measure batches on a shared table](benchmarks/README.md#measure-inserts-on-a-shared-table) to include the cost of metadata checks and key readback.
 
