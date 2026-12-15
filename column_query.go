@@ -10,24 +10,20 @@ type ColumnQuery[T, V, A any] struct {
 
 // From binds a mapped column to a query for direct reads.
 func (c Column[T, V]) From(source querySource[T]) ColumnQuery[T, V, V] {
-	return c.from(source)
+	if c.model == nil || missingInput(source) {
+		return ColumnQuery[T, V, V]{}
+	}
+	q := source.queryHandle()
+	if q.model != c.model {
+		return ColumnQuery[T, V, V]{}
+	}
+	return ColumnQuery[T, V, V]{source: q, name: c.name}
 }
 
 // From preserves nulls in individual rows while returning a single pointer for extrema.
 func (c PointerColumn[T, V]) From(source querySource[T]) ColumnQuery[T, *V, V] {
-	return c.from(source)
-}
-
-// from validates the source before exposing a column read.
-func (c boundColumn[T, V, S]) from(source querySource[T]) ColumnQuery[T, S, V] {
-	if c.model == nil || missingInput(source) {
-		return ColumnQuery[T, S, V]{}
-	}
-	q := source.queryHandle()
-	if q.model != c.model {
-		return ColumnQuery[T, S, V]{}
-	}
-	return ColumnQuery[T, S, V]{source: q, name: c.name}
+	v := c.Column.From(source)
+	return ColumnQuery[T, *V, V]{source: v.source, name: v.name}
 }
 
 // NumericQuery exposes arithmetic only when the selected column has a numeric Go type.
@@ -139,7 +135,7 @@ func (v Query[T]) compileCondition(db DB, columns []string, local, foreign strin
 }
 
 // InQuery compares against one column of a filtered query in the same statement.
-func (c boundColumn[T, V, S]) InQuery[R any, C comparableColumn[R, V]](source querySource[R], other C) Condition[T] {
+func (c Column[T, V]) InQuery[R any, C comparableColumn[R, V]](source querySource[R], other C) Condition[T] {
 	if missingInput(source) || missingInput(other) {
 		return Condition[T]{}
 	}

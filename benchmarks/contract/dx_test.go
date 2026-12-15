@@ -281,7 +281,7 @@ func TestSelectorMethods(t *testing.T) {
 			methods[name][fn.Name.Name] = signature.String()
 		}
 	}
-	for _, prefix := range []string{"", "bound", "Pointer", "Text", "Nullable", "NullableText", "Number", "NullableNumber", "Float", "NullableFloat"} {
+	for _, prefix := range []string{"", "Pointer", "Text", "Nullable", "NullableText", "Number", "NullableNumber", "Float", "NullableFloat"} {
 		columns, selectors := methods[prefix+"Column"], methods[prefix+"Field"]
 		if len(columns) == 0 || !maps.Equal(columns, selectors) {
 			t.Errorf("%sField methods %v differ from %sColumn methods %v", prefix, selectors, prefix, columns)

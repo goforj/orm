@@ -3,13 +3,10 @@ package orm
 import "errors"
 
 // Column identifies a scalar field by its owning model and Go value type.
-type Column[T, V any] struct{ boundColumn[T, V, V] }
-
-// boundColumn separates the predicate operand V from the model's stored type S.
-// Both selectors share the same operations without a runtime flag on every column.
-type boundColumn[T, V, S any] struct {
-	model *Model[T]
-	name  string
+type Column[T, V any] struct {
+	model   *Model[T]
+	name    string
+	pointer bool
 }
 
 // BindColumn connects a generated selector to the same ordinal used by the row scanner.
@@ -18,7 +15,7 @@ func BindColumn[T, V any](model *Model[T], position int) Column[T, V] {
 	if model == nil || position < 0 || position >= len(model.Columns) {
 		return Column[T, V]{}
 	}
-	return Column[T, V]{boundColumn[T, V, V]{model, model.Columns[position]}}
+	return Column[T, V]{model: model, name: model.Columns[position]}
 }
 
 // TextColumn adds text predicates only to mapped string fields.
@@ -30,12 +27,13 @@ func BindTextColumn[T any, V ~string](model *Model[T], position int) TextColumn[
 }
 
 // PointerColumn keeps a custom field's pointer encoder without offering NULL writes.
-type PointerColumn[T, V any] struct{ boundColumn[T, V, *V] }
+type PointerColumn[T, V any] struct{ Column[T, V] }
 
 // BindPointerColumn connects a required pointer field to its stored representation.
 func BindPointerColumn[T, V any](model *Model[T], position int) PointerColumn[T, V] {
 	c := BindColumn[T, V](model, position)
-	return PointerColumn[T, V]{boundColumn[T, V, *V]{c.model, c.name}}
+	c.pointer = true
+	return PointerColumn[T, V]{c}
 }
 
 // NullableColumn accepts scalar arguments and preserves SQL NULL in pointer results.
@@ -50,8 +48,11 @@ func BindNullableColumn[T, V any](model *Model[T], position int) NullableColumn[
 type valueColumn[T, V any] interface{ scalar() Column[T, V] }
 
 // scalar exposes the common binding for operations shared by all column kinds.
-func (c boundColumn[T, V, S]) scalar() Column[T, S] {
-	return Column[T, S]{boundColumn[T, S, S]{c.model, c.name}}
+func (c Column[T, V]) scalar() Column[T, V] { return c }
+
+// scalar preserves pointer destinations for reports on custom and nullable fields.
+func (c PointerColumn[T, V]) scalar() Column[T, *V] {
+	return Column[T, *V]{model: c.model, name: c.name}
 }
 
 // column keeps heterogeneous fields on the same model when their values are not needed.
@@ -60,7 +61,7 @@ type column[T any] interface {
 }
 
 // mapping identifies the exact binding, including caller-supplied column overrides.
-func (c boundColumn[T, V, S]) mapping() (*Model[T], string) { return c.model, c.name }
+func (c Column[T, V]) mapping() (*Model[T], string) { return c.model, c.name }
 
 // columnName refuses selectors from another mapping of the same Go type.
 func columnName[T any](m *Model[T], c column[T]) string {

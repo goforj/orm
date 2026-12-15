@@ -14,7 +14,7 @@ type Assignment[T any] struct {
 }
 
 // Set writes an explicit value, including false, zero or an empty string.
-func (c boundColumn[T, V, S]) Set(value V) Assignment[T] {
+func (c Column[T, V]) Set(value V) Assignment[T] {
 	return Assignment[T]{c.model, c.name, c.argument(value)}
 }
 
