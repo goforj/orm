@@ -304,7 +304,7 @@ func Related[P, C any, K comparable](target *Model[C], column string, local func
 					q.perParent = limit
 				}
 				var err error
-				rows, err = ownedSet(q, column, ids, false).All(ctx)
+				rows, err = readModels(ctx, ownedSet(q, column, ids, false), nil, column)
 				if err != nil {
 					return err
 				}
@@ -442,7 +442,7 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 			if direct && limit > 0 {
 				rows, err = limitedTargets(ctx, linked, targets, owners, limit, readOwner, readTarget, key)
 			} else {
-				links, linkErr := linked.All(ctx)
+				links, linkErr := readModels(ctx, linked, nil, left, joinRight)
 				if linkErr != nil {
 					return linkErr
 				}
@@ -458,7 +458,7 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 					owners[k] = append(owners[k], owner)
 				}
 				if len(links) > 0 && limit != 0 {
-					rows, err = targets.All(ctx)
+					rows, err = readModels(ctx, targets, nil, right)
 				}
 			}
 			if err != nil {

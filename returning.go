@@ -42,7 +42,7 @@ func freezeKeys[T any](q Query[T], args []any) error {
 }
 
 // reloadInserted uses the actual bound key instead of re-evaluating application valuers.
-func reloadInserted[T any](ctx context.Context, q Query[T], table string, row *T, args []any, e *Event) error {
+func reloadInserted[T any](ctx context.Context, q Query[T], table string, row *T, args []any, e *Event, required []Constraint) error {
 	for _, key := range q.model.keys() {
 		var value any
 		if q.model.ID != nil {
@@ -56,11 +56,16 @@ func reloadInserted[T any](ctx context.Context, q Query[T], table string, row *T
 		}
 		q = q.Where(key+" = ?", value)
 	}
+	// InsertRelated puts the owner first. Other path predicates can describe
+	// presentation fields that AfterFind is free to format.
+	if len(required) > 0 {
+		return reloadStored(ctx, q, table, row, e, required[0].Column)
+	}
 	return reloadStored(ctx, q, table, row, e)
 }
 
 // reloadStored checks read visibility before exposing database defaults or running AfterFind.
-func reloadStored[T any](ctx context.Context, q Query[T], table string, row *T, e *Event) error {
+func reloadStored[T any](ctx context.Context, q Query[T], table string, row *T, e *Event, links ...string) error {
 	var stored T
 	lookup, err := storedRow(ctx, q, table, &stored)
 	if err != nil {
@@ -72,7 +77,7 @@ func reloadStored[T any](ctx context.Context, q Query[T], table string, row *T, 
 		}
 		return err
 	}
-	if err := afterFindRow(ctx, q.db, e, q.model, &stored); err != nil {
+	if err := afterFindRow(ctx, q.db, e, hookIdentity(q, links), &stored); err != nil {
 		return err
 	}
 	*row = stored

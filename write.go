@@ -321,7 +321,7 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 			}
 			e.Rows++
 			if reload {
-				return reloadInserted(ctx, q, name, row, args, e)
+				return reloadInserted(ctx, q, name, row, args, e, required)
 			}
 		}
 		return nil

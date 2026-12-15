@@ -358,6 +358,14 @@ func (c *codedChild) AfterCreate(context.Context, orm.DB) error {
 	return nil
 }
 
+// AfterFind redirects only the unlabelled readback to another existing owner.
+func (c *codedChild) AfterFind(context.Context, orm.DB) error {
+	if c.Label == nil {
+		c.Owner = "a"
+	}
+	return nil
+}
+
 // TestEncodedRelatedWrite verifies both hook phases and a rollback against independent SQL.
 func TestEncodedRelatedWrite(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
@@ -382,6 +390,9 @@ func TestEncodedRelatedWrite(t *testing.T) {
 			if _, err := orm.InsertRelated(ctx, q, "stored-a", path, bad); !errors.Is(err, orm.ErrScope) {
 				t.Fatal(err)
 			}
+		}
+		if got, err := orm.InsertRelated(ctx, q, "stored-a", path, codedChild{}); err == nil || !strings.Contains(err.Error(), "hook changed record identity") || got != (codedChild{}) {
+			t.Errorf("redirected readback returned %+v, error %v", got, err)
 		}
 		label := orm.BindNullableColumn[codedChild, recordCode](&children, 2)
 		path = path.Filter(label.Eq("initial"))
@@ -551,4 +562,45 @@ func TestReadCompoundIdentity(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "hook changed record identity") || rows != nil {
 		t.Fatalf("published %+v, error %v", rows, err)
 	}
+}
+
+// redirectedCheck changes its owner without changing its primary key.
+type redirectedCheck struct {
+	ID, MonitorID int64
+}
+
+// AfterFind simulates an accidental reassignment during presentation.
+func (r *redirectedCheck) AfterFind(context.Context, orm.DB) error {
+	r.MonitorID++
+	return nil
+}
+
+// TestLoadIdentity keeps hooks from attaching a stored child to a neighboring parent.
+func TestLoadIdentity(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		pool := poolFor(t, dialect)
+		if _, err := pool.Exec("INSERT INTO monitors(id,name,enabled) VALUES(1,'first',true),(2,'neighbor',true)"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec("INSERT INTO checks(id,monitor_id,status) VALUES(1,1,'up')"); err != nil {
+			t.Fatal(err)
+		}
+		type owner struct {
+			ID      int64
+			Checks  []redirectedCheck
+			Targets []int64
+		}
+		m := orm.Model[owner]{Name: "monitors", Columns: []string{"id"}, Bind: func(r *owner, d []any) { d[0] = &r.ID }}
+		c := orm.Model[redirectedCheck]{Name: "checks", Columns: []string{"id", "monitor_id"}, Bind: func(r *redirectedCheck, d []any) { d[0], d[1] = &r.ID, &r.MonitorID }}
+		target := orm.Model[int64]{Name: "monitors", Columns: []string{"id"}, Bind: func(r *int64, d []any) { d[0] = r }}
+		direct := orm.Related(&c, "monitor_id", func(r *owner) *int64 { return &r.ID }, func(r *redirectedCheck) *int64 { return &r.MonitorID }, func(r *owner, rows []redirectedCheck) { r.Checks = rows })
+		through := orm.Through(&c, &target, "monitor_id", "id", "id", func(r *owner) int64 { return r.ID }, func(r *redirectedCheck) int64 { return r.MonitorID }, func(r *redirectedCheck) int64 { return r.ID }, func(r *int64) int64 { return *r }, func(r *owner, rows []int64) { r.Targets = rows })
+		q := m.Query(orm.Open(pool, orm.Config{Dialect: dialect}))
+		for name, path := range map[string]orm.Load[owner]{"direct": direct, "keyless": direct.WithoutIdentity(), "pivot": through} {
+			rows, err := q.With(path).All(t.Context())
+			if err == nil || !strings.Contains(err.Error(), "hook changed record identity") || rows != nil {
+				t.Errorf("%s returned %+v, error %v", name, rows, err)
+			}
+		}
+	})
 }

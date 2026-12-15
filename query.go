@@ -259,14 +259,45 @@ func Project[R, T any](ctx context.Context, source querySource[T], cols []string
 	return read(ctx, q, cols, bind, nil, nil, nil)
 }
 
-// readModels supplies the full model mapping for loads and identity checks.
+// modelRead keeps the original mapping for nested loads separate from the
+// columns a hook must preserve before the caller can group the rows.
+type modelRead[T any] struct {
+	model, identity *Model[T]
+	loads           []Load[T]
+}
+
+// readModels protects the keys used to identify and attach complete rows.
 // Projections can use the same Go type while omitting its key.
-func readModels[T any](ctx context.Context, q Query[T], page *readWindow[T]) ([]T, error) {
-	return read(ctx, q, q.model.Columns, q.model.Bind, &q, nil, page)
+func readModels[T any](ctx context.Context, q Query[T], page *readWindow[T], links ...string) ([]T, error) {
+	source := modelRead[T]{model: q.model, loads: q.loads}
+	if _, hooked := any((*T)(nil)).(AfterFinder); hooked && q.err == nil && (!q.appendOnly || len(links) > 0) {
+		source.identity = hookIdentity(q, links)
+	}
+	return read(ctx, q, q.model.Columns, q.model.Bind, &source, nil, page)
+}
+
+// hookIdentity includes relationship columns only for the current load. Even
+// a keyless child needs a stable owner until attachment is complete.
+func hookIdentity[T any](q Query[T], links []string) *Model[T] {
+	if len(links) == 0 {
+		return q.model
+	}
+	var keys []string
+	if !q.appendOnly {
+		keys = q.model.keys()
+	}
+	for _, col := range links {
+		if !slices.Contains(keys, col) {
+			keys = append(slices.Clip(keys), col)
+		}
+	}
+	m := *q.model
+	m.Keys = keys
+	return &m
 }
 
 // read closes the cursor before invoking child loaders on a single connection.
-func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R, []any), source *Query[R], calculations []Calculation[T], page *readWindow[R]) ([]R, error) {
+func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R, []any), source *modelRead[R], calculations []Calculation[T], page *readWindow[R]) ([]R, error) {
 	if q.err != nil {
 		return nil, q.err
 	}
@@ -319,9 +350,9 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 					return err
 				}
 			}
-			if _, hooked := any((*R)(nil)).(AfterFinder); hooked && !source.appendOnly {
+			if source.identity != nil {
 				for i := range result {
-					if err := afterFindRow(ctx, d, e, source.model, &result[i]); err != nil {
+					if err := afterFindRow(ctx, d, e, source.identity, &result[i]); err != nil {
 						return err
 					}
 				}
