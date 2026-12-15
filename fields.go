@@ -113,6 +113,16 @@ func (f TextField[T, V, B, I]) Matches(value V) Condition[T] {
 // NullableField exposes the operations of a generated NullableColumn without shared mutable state.
 type NullableField[T any, V any, B fieldTable[T], I any] struct{ Field[T, *V, B, I] }
 
+// Set writes a present value, including an empty string, false or zero.
+func (f NullableField[T, V, B, I]) Set(value V) Assignment[T] {
+	return NullableColumn[T, V]{f.scalar()}.Set(value)
+}
+
+// SetNull writes SQL NULL to the selected field.
+func (f NullableField[T, V, B, I]) SetNull() Assignment[T] {
+	return NullableColumn[T, V]{f.scalar()}.SetNull()
+}
+
 // Coalesce uses another mapped value when the first column is null.
 func (f NullableField[T, V, B, I]) Coalesce(other valueColumn[T, V]) Column[T, V] {
 	return NullableColumn[T, V]{f.scalar()}.Coalesce(other)

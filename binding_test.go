@@ -2,6 +2,7 @@ package orm
 
 import (
 	"context"
+	"database/sql/driver"
 	"reflect"
 	"strings"
 	"testing"
@@ -168,5 +169,26 @@ func TestReportColumn(t *testing.T) {
 		}
 	}); n != 0 {
 		t.Fatal(n)
+	}
+}
+
+// storedLabel requires its address to encode the database representation.
+type storedLabel string
+
+// Value exposes the difference between a driver value and the plain string.
+func (label *storedLabel) Value() (driver.Value, error) {
+	return "stored-" + string(*label), nil
+}
+
+// TestNullableAssignment preserves pointer-only encoders and bypasses them for SQL NULL.
+func TestNullableAssignment(t *testing.T) {
+	m := Model[int]{Columns: []string{"label"}}
+	c := BindNullableColumn[int, storedLabel](&m, 0)
+	got, err := driver.DefaultParameterConverter.ConvertValue(c.Set("west").value)
+	if err != nil || got != "stored-west" {
+		t.Fatal(got, err)
+	}
+	if c.SetNull().value != nil {
+		t.Fatal("expected a SQL NULL argument")
 	}
 }

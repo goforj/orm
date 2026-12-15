@@ -502,10 +502,16 @@ Disable two monitors and clear their owners in one statement. An omitted selecte
 {{selected}}
 ```
 
-Update one field on a known key. `UpdateOne` returns `sql.ErrNoRows` when the row is missing or hidden.
+Assign an owner by ID. `Set` takes the value directly, even though the model stores `OwnerID` as `*int64`. `UpdateOne` returns `sql.ErrNoRows` when the row is missing or hidden.
 
 ```go
 {{one}}
+```
+
+To remove the owner, use `SetNull()`. It writes SQL NULL. `Set(0)` stores the number zero.
+
+```go
+{{unassign}}
 ```
 
 Apply different changes to different keys in one transaction. A failure rolls back the batch.

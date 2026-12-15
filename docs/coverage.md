@@ -4,7 +4,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behaviors | Native | Partial | Explicit SQL | Missing | Excluded |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 207 | 188 | 6 | 6 | 3 | 4 |
+| 208 | 189 | 6 | 6 | 3 | 4 |
 
 26 rows link to direct comparisons and 37 to benchmarks. Links identify source code. They do not certify a passing run or support on every database. Empty cells indicate no separate evidence of that kind. Each example runs inside a cookbook test.
 
@@ -17,11 +17,11 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Resolve a table through the session | native | | [Routes](../integration/db_test.go#L48) | | |
 | Generate integer identities from schema metadata | native | | [NativeKeys](../cmd/ormgen/catalog_app_test.go#L239) | | |
 | Retain caller assigned keys | native | | [AssignedKeys](../integration/catalog_test.go#L245) | | |
-| Look up a compound primary key | native | [composite](../integration/cookbook_test.go#L665) | [ScalarBinding](../integration/catalog_test.go#L259) | | |
+| Look up a compound primary key | native | [composite](../integration/cookbook_test.go#L680) | [ScalarBinding](../integration/catalog_test.go#L259) | | |
 | Map existing fields and local scalar types | native | | [ExistingModels](../cmd/ormgen/existing_test.go#L18) | | |
 | Preserve a named string key through generation | native | | [StringKeys](../cmd/ormgen/string_keys_test.go#L19) | | |
-| Append records without inventing an identity | native | [appendonly](../integration/cookbook_test.go#L833) | [AppendOnly](../integration/append_test.go#L44) | | |
-| Remove matching duplicates with a keyless mapping | native | [cleanup](../integration/cookbook_test.go#L849) | [KeylessCleanup](../integration/append_test.go#L136) | | |
+| Append records without inventing an identity | native | [appendonly](../integration/cookbook_test.go#L848) | [AppendOnly](../integration/append_test.go#L44) | | |
+| Remove matching duplicates with a keyless mapping | native | [cleanup](../integration/cookbook_test.go#L864) | [KeylessCleanup](../integration/append_test.go#L136) | | |
 | Use flat mapped fields for embedded application data | partial | | [ExistingScalarValidation](../cmd/ormgen/existing_test.go#L82) | | |
 
 ## Predicates
@@ -52,7 +52,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | --- | --- | --- | --- | --- | --- |
 | Read a record by key | native | [key](../integration/cookbook_test.go#L58) | [ColumnReads](../benchmarks/shapes_test.go#L369) | [ColumnReads](../benchmarks/shapes_test.go#L369) | [Dispatch](../benchmarks/isolated/workload_test.go#L153) |
 | Choose the first or last record by explicit ordering | native | [first](../integration/cookbook_test.go#L65) | [QuerySemantics](../benchmarks/shapes_test.go#L229) | [QuerySemantics](../benchmarks/shapes_test.go#L229) | |
-| Fetch a sorted set of IDs | native | [ids](../integration/cookbook_test.go#L72) | [KeyListValidation](../binding_test.go#L63) | | [NativeKeyLists](../integration/filter_test.go#L72) |
+| Fetch a sorted set of IDs | native | [ids](../integration/cookbook_test.go#L72) | [KeyListValidation](../binding_test.go#L64) | | [NativeKeyLists](../integration/filter_test.go#L72) |
 | Test existence without returning a record | native | [exists](../integration/cookbook_test.go#L80) | | [WriteParity](../benchmarks/shapes_test.go#L466) | |
 | Stream one row at a time | native | [each](../integration/cookbook_test.go#L173) | [EachBindingOwnership](../integration/read_test.go#L223) | | |
 | Read bounded batches | native | [batches](../integration/cookbook_test.go#L183) | [NativeCursors](../integration/cursor_test.go#L18) | | [NativeBatches](../integration/cursor_test.go#L278) |
@@ -106,17 +106,17 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Bind named nullable measures for empty and all-null groups | native | | [GroupedReport](../integration/group_test.go#L16) | | |
 | Count distinct non-null owners | native | [nullagg](../integration/cookbook_test.go#L357) | [ColumnAggregates](../integration/column_aggregate_test.go#L11) | [ColumnReads](../benchmarks/shapes_test.go#L369) | |
 | Count non-null values independently of row count | native | | [ColumnAggregates](../integration/column_aggregate_test.go#L11) | [ColumnReads](../benchmarks/shapes_test.go#L369) | |
-| Sum a numeric column without a report struct | native | [numeric](../integration/cookbook_test.go#L630) | [ColumnAggregates](../integration/column_aggregate_test.go#L11) | [ColumnReads](../benchmarks/shapes_test.go#L369) | |
+| Sum a numeric column without a report struct | native | [numeric](../integration/cookbook_test.go#L645) | [ColumnAggregates](../integration/column_aggregate_test.go#L11) | [ColumnReads](../benchmarks/shapes_test.go#L369) | |
 | Average a numeric column without truncating fractions | native | | [ColumnAggregates](../integration/column_aggregate_test.go#L11) | [ColumnReads](../benchmarks/shapes_test.go#L369) | |
 | Rank groups and filter by count | native | [rank](../integration/cookbook_test.go#L402) | [QueryShapes](../benchmarks/shapes_test.go#L15) | [QueryShapes](../benchmarks/shapes_test.go#L15) | [GroupedReport](../benchmarks/report_test.go#L65) |
 | Group by more than one field | native | [multiple](../integration/cookbook_test.go#L413) | [GroupedReport](../integration/group_test.go#L16) | | |
 | Read distinct combinations without a count | native | [pairs](../integration/cookbook_test.go#L420) | [DistinctGroups](../integration/scan_test.go#L231) | | |
-| Count duplicate keyless rows | native | [duplicates](../integration/cookbook_test.go#L842) | [AppendReports](../integration/append_test.go#L97) | | |
+| Count duplicate keyless rows | native | [duplicates](../integration/cookbook_test.go#L857) | [AppendReports](../integration/append_test.go#L97) | | |
 | Rank counts with a maximum using inferred fields | native | [summary](../integration/cookbook_test.go#L432) | [InferredReport](../integration/inferred_test.go#L13) | [QueryShapes](../benchmarks/shapes_test.go#L15) | [ReportBinding](../benchmarks/report_test.go#L191) |
 | Use a typed expression in scalar grouped and related aggregates | native | | [InferredExpressions](../integration/inferred_test.go#L261) | | |
 | Reject missing and ambiguous inferred measures | native | | [InferredErrors](../integration/inferred_test.go#L102) | | |
 | Filter and sort grouped measures by typed report fields | native | | [GroupedReport](../integration/group_test.go#L16) | [QueryShapes](../benchmarks/shapes_test.go#L15) | [GroupedReport](../benchmarks/report_test.go#L65) |
-| Compute a sum and a fractional average | native | [averages](../integration/cookbook_test.go#L637) | [GroupedReport](../integration/group_test.go#L16) | | |
+| Compute a sum and a fractional average | native | [averages](../integration/cookbook_test.go#L652) | [GroupedReport](../integration/group_test.go#L16) | | |
 | Infer the count field from a filtered path | native | | [ScanReport](../integration/scan_test.go#L42) | | |
 | Return one named relationship aggregate without a sample | native | [countpath](../integration/cookbook_test.go#L364) | [InferredAlias](../integration/inferred_test.go#L341) | | [FailureReport](../benchmarks/report_test.go#L15) |
 | Count two subsets of one path under separate aliases | native | [parent](../integration/cookbook_test.go#L375) | [CookbookReads](../integration/cookbook_test.go#L15) | | [FailureReport](../benchmarks/report_test.go#L15) |
@@ -139,7 +139,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Filter by the absence of a relationship | native | [missing](../integration/cookbook_test.go#L227) | [RelationshipFilters](../integration/relationship_filter_test.go#L12) | | |
 | Filter by the number of related rows | native | [has](../integration/cookbook_test.go#L220) | [RelationshipFilters](../integration/relationship_filter_test.go#L12) | | |
 | Require a matching grandchild | native | [hasnested](../integration/cookbook_test.go#L248) | [ChildPredicates](../integration/composition_test.go#L17) | | |
-| Count groups from a derived table | sql | [derived](../integration/cookbook_test.go#L897) | | | |
+| Count groups from a derived table | sql | [derived](../integration/cookbook_test.go#L912) | | | |
 | Compose arbitrary correlated scalar subqueries | missing | | | | |
 
 ## Joins
@@ -150,16 +150,16 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Pair matching reports on typed keys | native | [inner](../integration/cookbook_test.go#L275) | [JoinVisibility](../benchmarks/shapes_test.go#L310) | [JoinVisibility](../benchmarks/shapes_test.go#L310) | |
 | Preserve unmatched and nullable right rows | native | [left](../integration/cookbook_test.go#L284) | [LeftJoinAs](../integration/left_join_test.go#L17) | [JoinVisibility](../benchmarks/shapes_test.go#L310) | |
 | Scope both inputs and exclude deleted rows | native | | [LeftJoinScopes](../integration/left_join_test.go#L104) | | |
-| Join a table twice with a non-equality condition | sql | [compound](../integration/cookbook_test.go#L922) | | | |
-| Count distinct pairs in a derived table | sql | [tuples](../integration/cookbook_test.go#L910) | | | |
+| Join a table twice with a non-equality condition | sql | [compound](../integration/cookbook_test.go#L937) | | | |
+| Count distinct pairs in a derived table | sql | [tuples](../integration/cookbook_test.go#L925) | | | |
 | Build a full outer join with typed projections | missing | | | | |
 
 ## Advanced SQL
 
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
-| Rank rows in a common table expression | sql | [window](../integration/cookbook_test.go#L872) | [WindowReport](../benchmarks/shapes_test.go#L94) | [WindowReport](../benchmarks/shapes_test.go#L94) | |
-| Combine results with a union | sql | [union](../integration/cookbook_test.go#L935) | | | |
+| Rank rows in a common table expression | sql | [window](../integration/cookbook_test.go#L887) | [WindowReport](../benchmarks/shapes_test.go#L94) | [WindowReport](../benchmarks/shapes_test.go#L94) | |
+| Combine results with a union | sql | [union](../integration/cookbook_test.go#L950) | | | |
 | Build a recursive common table expression | missing | | | | |
 | Keep free-form clause injection outside the typed builder | excluded | | | | |
 | Execute bound application SQL in a shared transaction | sql | | [SharedTransaction](../integration/sqlc_test.go#L13) | | |
@@ -168,7 +168,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
-| Declare a one-to-one relationship and its inverse | native | [inverse](../integration/cookbook_test.go#L681) | [BelongsTo](../cmd/ormgen/catalog_app_test.go#L113) | | [References](../benchmarks/reference_test.go#L37) |
+| Declare a one-to-one relationship and its inverse | native | [inverse](../integration/cookbook_test.go#L696) | [BelongsTo](../cmd/ormgen/catalog_app_test.go#L113) | | [References](../benchmarks/reference_test.go#L37) |
 | Traverse a self-reference to a finite depth | native | | [Tree](../benchmarks/tree_test.go#L207) | | [Tree](../benchmarks/tree_test.go#L241) |
 | Resolve polymorphic owners with discriminator checks | native | | [RelatedKeys](../integration/returning_test.go#L155) | | |
 | Use separate inverses for two kinds of the same owner | native | | [MorphInverse](../cmd/ormgen/existing_test.go#L275) | | |
@@ -197,10 +197,10 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
 | Create a child through its parent | native | [child](../integration/cookbook_test.go#L493) | [RelatedCreate](../integration/returning_test.go#L93) | | |
-| Create a single related profile | native | [profile](../integration/cookbook_test.go#L673) | [OwnerWritePolicy](../integration/returning_test.go#L217) | | |
-| Attach pivot keys | native | [attach](../integration/cookbook_test.go#L652) | [Visibility](../integration/catalog_test.go#L55) | | |
-| Replace the visible link set | native | [pivot](../integration/cookbook_test.go#L689) | [SingleOwnerTags](../integration/catalog_test.go#L284) | | |
-| Detach and clear links | native | [detach](../integration/cookbook_test.go#L697) | [Visibility](../integration/catalog_test.go#L55) | | |
+| Create a single related profile | native | [profile](../integration/cookbook_test.go#L688) | [OwnerWritePolicy](../integration/returning_test.go#L217) | | |
+| Attach pivot keys | native | [attach](../integration/cookbook_test.go#L667) | [Visibility](../integration/catalog_test.go#L55) | | |
+| Replace the visible link set | native | [pivot](../integration/cookbook_test.go#L704) | [SingleOwnerTags](../integration/catalog_test.go#L284) | | |
+| Detach and clear links | native | [detach](../integration/cookbook_test.go#L712) | [Visibility](../integration/catalog_test.go#L55) | | |
 | Set a foreign key through an explicit model update | partial | | [UpdatesExplicitValues](../integration/updates_test.go#L15) | | |
 | Require explicit graph writes to avoid implicit cascades | excluded | | | | |
 
@@ -210,7 +210,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | --- | --- | --- | --- | --- | --- |
 | Insert rows and publish generated IDs | native | [many](../integration/cookbook_test.go#L482) | [WriteParity](../benchmarks/shapes_test.go#L466) | [WriteParity](../benchmarks/shapes_test.go#L466) | [Database](../benchmarks/crud_test.go#L61) |
 | Skip ID readback for ingestion | native | [noids](../integration/cookbook_test.go#L501) | [AtomicIngestion](../benchmarks/ingestion_test.go#L204) | | [AtomicIngestion](../benchmarks/ingestion_test.go#L233) |
-| Choose database defaults by typed selector | native | [defaults](../integration/cookbook_test.go#L602) | [TypedWriteOptions](../integration/updates_test.go#L215) | | |
+| Choose database defaults by typed selector | native | [defaults](../integration/cookbook_test.go#L617) | [TypedWriteOptions](../integration/updates_test.go#L226) | | |
 | Read back trigger effects inside the writer transaction | native | | [StoredKeys](../integration/returning_test.go#L190) | | |
 | Roll back a later chunk without publishing earlier IDs | native | | [MySQLBatchRollback](../integration/mysql_test.go#L100) | | |
 | Abort a batch on a failing trigger | native | | [SQLiteBatchTrigger](../integration/sqlite_keys_test.go#L51) | | |
@@ -223,22 +223,23 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Identify invalid query scopes without exposing values | native | | [ScopeDiagnostics](../integration/query_dx_test.go#L246) | | |
 | Write only selected fields including zero and NULL | native | [selected](../integration/cookbook_test.go#L511) | [UpdatesExplicitValues](../integration/updates_test.go#L15) | [QuerySemantics](../benchmarks/shapes_test.go#L229) | [SelectedUpdate](../benchmarks/shapes_test.go#L190) |
 | Change one row by identity | native | [one](../integration/cookbook_test.go#L525) | [WriteParity](../benchmarks/shapes_test.go#L466) | [WriteParity](../benchmarks/shapes_test.go#L466) | |
-| Apply different changes to a batch | native | [eachupdate](../integration/cookbook_test.go#L532) | [ReusableChanges](../integration/updates_test.go#L185) | | [UpdateEach](../benchmarks/update_each_test.go#L17) |
-| Retain the original owner in nullable filters and assignments | native | | [ReusableNullableValues](../integration/updates_test.go#L248) | | |
-| Combine a replacement with an atomic increment | native | [increment](../integration/cookbook_test.go#L612) | [UpdatesExplicitValues](../integration/updates_test.go#L15) | | [TypedWorkloads](../benchmarks/shapes_test.go#L131) |
-| Save a complete record without an implicit insert | native | [save](../integration/cookbook_test.go#L542) | [TypedHooks](../integration/edit_test.go#L181) | | |
-| Check a typed revision column for stale edits | native | [cas](../integration/cookbook_test.go#L620) | [TypedWriteOptions](../integration/updates_test.go#L215) | | |
-| Roll back changes when a hook vetoes the operation | native | | [UpdatesHookRollback](../integration/updates_test.go#L153) | | |
+| Set a nullable field to SQL NULL or a scalar value | native | [unassign](../integration/cookbook_test.go#L536) | [UpdatesExplicitValues](../integration/updates_test.go#L15) | | |
+| Apply different changes to a batch | native | [eachupdate](../integration/cookbook_test.go#L547) | [ReusableChanges](../integration/updates_test.go#L196) | | [UpdateEach](../benchmarks/update_each_test.go#L17) |
+| Retain the original owner in nullable filters and assignments | native | | [ReusableNullableValues](../integration/updates_test.go#L259) | | |
+| Combine a replacement with an atomic increment | native | [increment](../integration/cookbook_test.go#L627) | [UpdatesExplicitValues](../integration/updates_test.go#L15) | | [TypedWorkloads](../benchmarks/shapes_test.go#L131) |
+| Save a complete record without an implicit insert | native | [save](../integration/cookbook_test.go#L557) | [TypedHooks](../integration/edit_test.go#L181) | | |
+| Check a typed revision column for stale edits | native | [cas](../integration/cookbook_test.go#L635) | [TypedWriteOptions](../integration/updates_test.go#L226) | | |
+| Roll back changes when a hook vetoes the operation | native | | [UpdatesHookRollback](../integration/updates_test.go#L164) | | |
 
 ## Conflicts
 
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
-| Find a visible winner or insert defaults | native | [findcreate](../integration/cookbook_test.go#L553) | [FindOrCreate](../integration/find_or_create_test.go#L14) | | |
+| Find a visible winner or insert defaults | native | [findcreate](../integration/cookbook_test.go#L568) | [FindOrCreate](../integration/find_or_create_test.go#L14) | | |
 | Initialize an absent record in Go and explicitly choose when to write | partial | | [FindOrCreate](../integration/find_or_create_test.go#L14) | | |
-| Keep the first row for a unique key | native | [ignore](../integration/cookbook_test.go#L561) | [ConflictBatches](../integration/conflict_batch_test.go#L15) | | |
-| Replace selected fields in a batch | native | [upsert](../integration/cookbook_test.go#L572) | [ConflictBatches](../integration/conflict_batch_test.go#L15) | | [Upsert](../integration/upsert_bench_test.go#L12) |
-| Read the stored row after either branch | native | [readback](../integration/cookbook_test.go#L581) | [UpsertReturning](../integration/upsert_returning_test.go#L14) | | |
+| Keep the first row for a unique key | native | [ignore](../integration/cookbook_test.go#L576) | [ConflictBatches](../integration/conflict_batch_test.go#L15) | | |
+| Replace selected fields in a batch | native | [upsert](../integration/cookbook_test.go#L587) | [ConflictBatches](../integration/conflict_batch_test.go#L15) | | [Upsert](../integration/upsert_bench_test.go#L12) |
+| Read the stored row after either branch | native | [readback](../integration/cookbook_test.go#L596) | [UpsertReturning](../integration/upsert_returning_test.go#L14) | | |
 | Reject competing unique indexes atomically | native | | [CompetingIndexes](../integration/edit_test.go#L94) | | |
 | Keep hidden winners out of insert and readback results | native | | [UpsertReturningVisibility](../integration/upsert_returning_test.go#L94) | | |
 | Protect duplicate inserts from hidden rows | native | | [IgnoreVisibility](../integration/conflict_batch_test.go#L108) | | |
@@ -249,19 +250,19 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
-| Delete a filtered record without soft deletion | native | [harddelete](../integration/cookbook_test.go#L589) | [WriteParity](../benchmarks/shapes_test.go#L466) | [WriteParity](../benchmarks/shapes_test.go#L466) | |
-| Soft delete a visible row | native | [delete](../integration/cookbook_test.go#L707) | [DeletedReads](../integration/composition_test.go#L115) | | |
-| Read deleted rows under the tenant policy | native | [trash](../integration/cookbook_test.go#L717) | [DeletedReads](../integration/composition_test.go#L115) | | |
-| Restore selected rows | native | [restore](../integration/cookbook_test.go#L724) | [DeletedReads](../integration/composition_test.go#L115) | | |
+| Delete a filtered record without soft deletion | native | [harddelete](../integration/cookbook_test.go#L604) | [WriteParity](../benchmarks/shapes_test.go#L466) | [WriteParity](../benchmarks/shapes_test.go#L466) | |
+| Soft delete a visible row | native | [delete](../integration/cookbook_test.go#L722) | [DeletedReads](../integration/composition_test.go#L115) | | |
+| Read deleted rows under the tenant policy | native | [trash](../integration/cookbook_test.go#L732) | [DeletedReads](../integration/composition_test.go#L115) | | |
+| Restore selected rows | native | [restore](../integration/cookbook_test.go#L739) | [DeletedReads](../integration/composition_test.go#L115) | | |
 | Keep blanket policy bypass out of unscoped reads | excluded | | | | |
 
 ## Transactions
 
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
-| Roll back a nested callback with a savepoint | native | [savepoint](../integration/cookbook_test.go#L743) | [NativeContracts](../integration/db_test.go#L145) | | |
-| Bind a caller-owned transaction | native | [bind](../integration/cookbook_test.go#L765) | [SharedTransaction](../integration/sqlc_test.go#L13) | | |
-| Keep a prepared session inside its lifetime | native | [prepared](../integration/cookbook_test.go#L731) | [PreparedLifetime](../integration/session_test.go#L17) | | |
+| Roll back a nested callback with a savepoint | native | [savepoint](../integration/cookbook_test.go#L758) | [NativeContracts](../integration/db_test.go#L145) | | |
+| Bind a caller-owned transaction | native | [bind](../integration/cookbook_test.go#L780) | [SharedTransaction](../integration/sqlc_test.go#L13) | | |
+| Keep a prepared session inside its lifetime | native | [prepared](../integration/cookbook_test.go#L746) | [PreparedLifetime](../integration/session_test.go#L17) | | |
 | Cancel a wait for a prepared statement | native | | [PrepareFailure](../integration/session_test.go#L287) | | |
 | Use database/sql to pin an individual connection outside a transaction | partial | | [PoolPrepared](../integration/session_test.go#L178) | | |
 
@@ -269,7 +270,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
-| Lock a queue page and skip locked rows | native | [lock](../integration/cookbook_test.go#L791) | [LockOwnership](../integration/session_test.go#L150) | | |
+| Lock a queue page and skip locked rows | native | [lock](../integration/cookbook_test.go#L806) | [LockOwnership](../integration/session_test.go#L150) | | |
 | Keep a lock until its caller transaction ends | native | | [LockOwnership](../integration/session_test.go#L150) | | |
 | Partition work across a shared pool | native | | [MonitorTraffic](../benchmarks/traffic_test.go#L225) | | [MonitorTraffic](../benchmarks/traffic_test.go#L238) |
 
@@ -288,7 +289,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
 | Reject unsafe writes and incomplete conditions | native | | [ReadGuards](../integration/composition_test.go#L87) | | |
-| Protect tenant boundaries during bulk updates | native | | [UpdatesVisibility](../integration/updates_test.go#L110) | | |
+| Protect tenant boundaries during bulk updates | native | | [UpdatesVisibility](../integration/updates_test.go#L121) | | |
 | Reject malformed relationship filters before writes | native | | [InvalidRelationshipFilters](../integration/relationship_filter_test.go#L67) | | |
 | Reject missing and mutable binary scope inputs | native | | [BinaryScope](../integration/scope_input_test.go#L20) | | |
 | Reject a disallowed route without fallback | native | | [RejectedRoute](../integration/db_test.go#L405) | | |
@@ -297,7 +298,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
-| Route reads to replicas and pin writer reads | native | [route](../integration/cookbook_test.go#L861) | [Routes](../integration/db_test.go#L48) | | |
+| Route reads to replicas and pin writer reads | native | [route](../integration/cookbook_test.go#L876) | [Routes](../integration/db_test.go#L48) | | |
 | Pin a graph to one resolved reader | native | | [RoutedComposition](../integration/composition_test.go#L145) | | |
 | Resolve a shard and physical table | native | | [LeftJoinScopes](../integration/left_join_test.go#L104) | | |
 | Handle stale and unavailable PostgreSQL replicas | native | | [ReplicaEndpoints](../integration/session_test.go#L99) | | |

@@ -523,10 +523,25 @@ func cookbookWrites(t *testing.T, dialect orm.Dialect) {
 	}
 
 	// readme:begin one
-	err = monitors.UpdateOne(ctx, ids[0], m.LastStatus.Set("down"))
+	err = monitors.UpdateOne(ctx, ids[0], m.OwnerID.Set(42))
 	// readme:end one
 	if err != nil {
 		t.Fatalf("one failed, error %v", err)
+	}
+	assigned, err := monitors.ByID(ctx, ids[0])
+	if err != nil || assigned.OwnerID == nil || *assigned.OwnerID != 42 {
+		t.Fatal(assigned, err)
+	}
+
+	// readme:begin unassign
+	err = monitors.UpdateOne(ctx, ids[0], m.OwnerID.SetNull())
+	// readme:end unassign
+	if err != nil {
+		t.Fatal(err)
+	}
+	unassigned, err := monitors.ByID(ctx, ids[0])
+	if err != nil || unassigned.OwnerID != nil {
+		t.Fatal(unassigned, err)
 	}
 
 	// readme:begin eachupdate

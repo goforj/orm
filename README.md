@@ -674,10 +674,16 @@ changed, err := monitors.WhereIDs(ids).
 	Update(ctx, dashboard.Monitor{Enabled: false, OwnerID: nil})
 ```
 
-Update one field on a known key. `UpdateOne` returns `sql.ErrNoRows` when the row is missing or hidden.
+Assign an owner by ID. `Set` takes the value directly, even though the model stores `OwnerID` as `*int64`. `UpdateOne` returns `sql.ErrNoRows` when the row is missing or hidden.
 
 ```go
-err = monitors.UpdateOne(ctx, ids[0], m.LastStatus.Set("down"))
+err = monitors.UpdateOne(ctx, ids[0], m.OwnerID.Set(42))
+```
+
+To remove the owner, use `SetNull()`. It writes SQL NULL. `Set(0)` stores the number zero.
+
+```go
+err = monitors.UpdateOne(ctx, ids[0], m.OwnerID.SetNull())
 ```
 
 Apply different changes to different keys in one transaction. A failure rolls back the batch.

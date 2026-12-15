@@ -45,7 +45,7 @@ func TestUpdatesExplicitValues(t *testing.T) {
 			if n, err := q.WhereIDs(ids).Filter(m.Enabled.Eq(true)).Update(t.Context(), m.LastStatus.Set("missed")); err != nil || n != 0 {
 				t.Fatal(n, err)
 			}
-			if n, err := q.WhereID(rows[1].ID).Update(t.Context(), orm.Changes(m.OwnerID.Set(&owner), m.Enabled.Set(true))); err != nil || n != 1 {
+			if n, err := q.WhereID(rows[1].ID).Update(t.Context(), orm.Changes(m.OwnerID.Set(owner), m.Enabled.Set(true))); err != nil || n != 1 {
 				t.Fatal(n, err)
 			}
 			if n, err := q.WhereID(rows[1].ID).Update(t.Context(), orm.Changes(m.LastStatus.Set("counted"), m.OwnerID.Add(3))); err != nil || n != 1 {
@@ -58,12 +58,23 @@ func TestUpdatesExplicitValues(t *testing.T) {
 			if err != nil || got.OwnerID == nil || *got.OwnerID != 8 || got.LastStatus != "counted" || !got.Enabled {
 				t.Fatal(got, err)
 			}
-			if n, err := q.WhereIDs(ids).Update(t.Context(), m.Enabled.Set(true).And(m.OwnerID.Set(new(int64)), m.LastStatus.Set(""))); err != nil || n != 2 {
+			if n, err := q.WhereIDs(ids).Update(t.Context(), m.Enabled.Set(true).And(m.OwnerID.Set(0), m.LastStatus.Set(""))); err != nil || n != 2 {
 				t.Fatal(n, err)
 			}
 			got, err = q.ByID(t.Context(), rows[0].ID)
 			if err != nil || !got.Enabled || got.OwnerID == nil || *got.OwnerID != 0 {
 				t.Fatal(got, err)
+			}
+			if err := q.UpdateOne(t.Context(), rows[0].ID, dashboard.Monitors.OwnerID.SetNull()); err != nil {
+				t.Fatal(err)
+			}
+			got, err = q.ByID(t.Context(), rows[0].ID)
+			if err != nil || got.OwnerID != nil || !got.Enabled || got.Name != "renamed" {
+				t.Fatal(got, err)
+			}
+			other, err := q.ByID(t.Context(), rows[1].ID)
+			if err != nil || other.OwnerID == nil || *other.OwnerID != 0 {
+				t.Fatal(other, err)
 			}
 		})
 	}
@@ -259,7 +270,7 @@ func TestReusableNullableValues(t *testing.T) {
 			one := m.OwnerID.Eq(&owner)
 			owners := m.OwnerID.In(&owner)
 			owner = 8
-			change := m.OwnerID.Set(&owner)
+			change := m.OwnerID.Set(owner)
 			owner = 9
 			for _, filter := range []orm.Condition[dashboard.Monitor]{one, owners} {
 				if row, err := q.Filter(filter).First(ctx); err != nil || row.ID != 1 {

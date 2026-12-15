@@ -95,6 +95,20 @@ func TestNullableFields(t *testing.T) {
 	if n, err := events.WhereID(event.ID).Select(f.Temperature, f.SeenAt).Update(ctx, audit.Event{}); err != nil || n != 1 {
 		t.Fatal(n, err)
 	}
+	preserved, err := events.ByID(ctx, event.ID)
+	if err != nil || preserved.Description == nil || *preserved.Description != "" || preserved.Attempts == nil || *preserved.Attempts != 0 || preserved.Enabled == nil || *preserved.Enabled {
+		t.Fatal(preserved, err)
+	}
+	if err := events.UpdateOne(ctx, event.ID, f.Description.SetNull().And(f.Attempts.SetNull(), f.Enabled.SetNull())); err != nil {
+		t.Fatal(err)
+	}
+	cleared, err := events.ByID(ctx, event.ID)
+	if err != nil || cleared.Description != nil || cleared.Attempts != nil || cleared.Enabled != nil || cleared.SeenAt != nil || cleared.Temperature != nil {
+		t.Fatal(cleared, err)
+	}
+	if err := events.UpdateOne(ctx, event.ID, f.Description.Set("").And(f.Attempts.Set(0), f.Enabled.Set(false))); err != nil {
+		t.Fatal(err)
+	}
 	got, err := events.ByID(ctx, event.ID)
 	if err != nil {
 		t.Fatal(err)

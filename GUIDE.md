@@ -95,7 +95,7 @@ Sync leaves `OwnerName` out of base-table reads, writes and column selectors. Yo
 
 When moving a model from GORM to native queries, replace `gorm.DeletedAt` with `orm.DeletedAt` from `goforj.dev/orm`. If your package declares `type RemovedAt = gorm.DeletedAt`, change the alias to `type RemovedAt = orm.DeletedAt`. The marker already accepts SQL NULL, so leave off the extra pointer. Check `row.DeletedAt != nil` in place of `row.DeletedAt.Valid`.
 
-`ormgen make:model` uses pointers such as `*string`, `*int64`, `*bool` and `*time.Time` for nullable columns. Binary columns use `[]byte`. You can replace `null.String` with `*string` and `null.StringFrom("")` with `new("")`. A nil pointer writes SQL NULL and encodes as JSON `null` by default. A pointer to an empty string preserves `""` in both places. No extra package is required.
+`ormgen make:model` uses pointers such as `*string`, `*int64`, `*bool` and `*time.Time` for nullable columns. Binary columns use `[]byte`. When replacing `null.String` with `*string`, use `&description` for a supplied string and `nil` for SQL NULL. A nil pointer writes SQL NULL and encodes as JSON `null` by default. A pointer to an empty string preserves `""` in both places. No extra package is required.
 
 When decoding a partial JSON update into a fresh struct, both an omitted field and an explicit `null` leave the pointer nil. Track which fields were supplied and [select only those columns](#write-records) when you update the row.
 
@@ -256,9 +256,9 @@ rows, err := public.WhereAny(recent, unassigned).
 	Sort(m.ID.Desc()).Limit(32).All(ctx)
 ```
 
-For a nullable ID, `m.OwnerID.Value().Eq(7)` and `m.OwnerID.Value().In(7, 9)` take numbers directly. Use the original column for nullable reads and `Set(nil)`. Use `IsNull()` and `IsNotNull()` for SQL NULL checks.
+For a nullable ID, `m.OwnerID.Value().Eq(7)` and `m.OwnerID.Value().In(7, 9)` take numbers directly. Use the original column for nullable reads. Use `IsNull()` and `IsNotNull()` for SQL NULL checks.
 
-Typed filters and `Set` capture nullable numbers, booleans, strings, timestamps and byte slices when you build the condition or assignment. You can reuse a variable after calling `m.OwnerID.Eq(&owner)` or `m.OwnerID.Set(&owner)`. Keep custom values that hold pointers or implement their own database conversions stable until execution.
+Typed filters and `Set` capture nullable numbers, booleans, strings, timestamps and byte slices when you build the condition or assignment. You can reuse a variable after calling `m.OwnerID.Eq(&owner)` or `m.OwnerID.Set(owner)`. Keep custom values that hold pointers or implement their own database conversions stable until execution.
 
 Pass relationship paths by value, as in `monitors.With(down)`. If you pass `&down` and replace the path, the ORM rejects the changed path when it tries to load it.
 
@@ -542,6 +542,18 @@ n, err := monitors.WhereIDs(ids).
 The database writes `false` and SQL `NULL` in one statement. Names and statuses stay intact. If you omit a selected field from the literal, Go supplies its zero value and the ORM writes it. Leave a column out of `Select` to preserve its stored value.
 
 For an operation you reuse across queries, you can still define a change struct beside the model and run `ormgen sync -native`. See [MonitorStatusUpdate](dashboard/monitor.go).
+
+For a pointer field, pass the underlying value to `Set`. Use `SetNull()` to write SQL NULL. If you already have a pointer that may be nil, pass it through the selected model field as shown above.
+
+```go
+err := monitors.UpdateOne(ctx, id, m.OwnerID.Set(42))
+// The monitor belongs to owner 42.
+```
+
+```go
+err := monitors.UpdateOne(ctx, id, m.OwnerID.SetNull())
+// The monitor has no owner.
+```
 
 For one field, pass a single assignment to `Update`. Combine assignments with `And` to update several fields in one statement. For a slice built at runtime, pass `orm.Changes(fields...)`.
 

@@ -140,6 +140,7 @@ Updates,native,Apply fractional increments to floating point columns,,ColumnErgo
 Updates,native,Identify invalid query scopes without exposing values,,ScopeDiagnostics,,,
 Updates,native,Write only selected fields including zero and NULL,selected,UpdatesExplicitValues,Updates UpdateColumns,QuerySemantics,SelectedUpdate
 Updates,native,Change one row by identity,one,WriteParity,Update UpdateColumn,WriteParity,
+Updates,native,Set a nullable field to SQL NULL or a scalar value,unassign,UpdatesExplicitValues,,,
 Updates,native,Apply different changes to a batch,eachupdate,ReusableChanges,,,UpdateEach
 Updates,native,Retain the original owner in nullable filters and assignments,,ReusableNullableValues,,,
 Updates,native,Combine a replacement with an atomic increment,increment,UpdatesExplicitValues,,,TypedWorkloads

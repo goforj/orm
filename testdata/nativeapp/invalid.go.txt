@@ -22,10 +22,15 @@ func invalidQueries(ctx context.Context, db orm.DB) {
 	q := dashboard.Monitor{}.Query(db)
 	q.Filter(m.Enabled.Eq(true).Or(c.Status.Eq("down")))                                                    // reject
 	m.OwnerID.Value().In("bad")                                                                             // reject
+	m.OwnerID.Set(nil)                                                                                      // reject
+	m.OwnerID.Set(new(int64))                                                                               // reject
+	m.Name.SetNull()                                                                                        // reject
+	dashboard.Monitors.Enabled.SetNull()                                                                    // reject
+	dashboard.Monitors.OwnerID.Set(false)                                                                   // reject
 	m.ID.Add(0.25)                                                                                          // reject
 	q.Filter(c.Status.Eq("down"))                                                                           // reject
 	m.Enabled.Eq("yes")                                                                                     // reject
-	m.OwnerID.Set(3)                                                                                        // reject
+	m.OwnerID.Set("bad")                                                                                    // reject
 	q.Update(ctx, map[string]any{"enabled": false})                                                         // reject
 	q.Update(ctx, c.Status.Set("up"))                                                                       // reject
 	q.OnConflict(m.ID).Replace(c.Status)                                                                    // reject

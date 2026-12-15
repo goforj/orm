@@ -135,3 +135,18 @@ func TestRelationshipAllocations(t *testing.T) {
 		t.Fatalf("nested preload used %.0f allocations, budget 3", n)
 	}
 }
+
+// TestNullableAssignmentAllocations catches taking the address of every scalar for a custom encoder.
+func TestNullableAssignmentAllocations(t *testing.T) {
+	field := dashboard.Monitors.OwnerID
+	var set, clear orm.Assignment[dashboard.Monitor]
+	n := testing.AllocsPerRun(100, func() {
+		set = field.Set(42)
+		clear = field.SetNull()
+	})
+	runtime.KeepAlive(set)
+	runtime.KeepAlive(clear)
+	if n != 0 {
+		t.Fatalf("small integer and NULL assignments used %.0f allocations", n)
+	}
+}
