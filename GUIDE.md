@@ -661,7 +661,9 @@ These are separate operations. Clearing the visible links makes a later lookup o
 
 For 12 or more rows, the default writer can batch inserts on InnoDB. The table needs an auto-increment primary key. The session needs strict SQL mode. Rows can repeat the same values.
 
-Keep your existing permissions. The writer checks for direct schema grants for `SELECT` and `TRIGGER` before it inspects the table. If it cannot verify those grants, it inserts rows individually. It also uses individual inserts for record hooks, write policies, and insert triggers. A failed metadata query stops the write and returns the error.
+Keep your existing permissions. For generated IDs, the writer checks for a direct schema grant for `SELECT` before inspecting the table. A connection-local temporary table can batch without a `TRIGGER` grant. For a permanent table, the writer also checks for a direct `TRIGGER` grant so it can detect triggers that change IDs.
+
+If the writer cannot verify the required grants, it inserts rows individually. The same applies to record hooks, write policies, and insert triggers. A failed metadata query stops the write and returns the error. If you only need to store the rows, `InsertManyWithoutIDs` can batch without checking trigger visibility.
 
 On shared tables, MariaDB 10.5 and later returns the generated IDs with the insert. MySQL reads the actual keys starting at the first ID the server assigned. If a concurrent commit adds extra keys to that read, the ORM rolls the chunk back to a savepoint before it inserts the rows individually. The rollback can leave gaps in the ID sequence. Custom encoders run only once.
 

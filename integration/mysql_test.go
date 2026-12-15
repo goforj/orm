@@ -17,6 +17,8 @@ import (
 	"goforj.dev/orm/dashboard"
 )
 
+const mysqlMonitorDDL = " (id BIGINT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(120) UNIQUE, enabled BOOLEAN, last_status VARCHAR(40), owner_id BIGINT) ENGINE=InnoDB"
+
 // mysqlWriter keeps session settings on one connection and isolates trigger DDL.
 func mysqlWriter(t *testing.T, interpolate, multi bool) (*sql.DB, string) {
 	t.Helper()
@@ -37,7 +39,7 @@ func mysqlWriter(t *testing.T, interpolate, multi bool) (*sql.DB, string) {
 	pool.SetMaxOpenConns(1)
 	t.Cleanup(func() { pool.Close() })
 	table := "batch_" + strings.ToLower(rand.Text())
-	if _, err := pool.Exec("CREATE TABLE " + table + " (id BIGINT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(120) UNIQUE, enabled BOOLEAN, last_status VARCHAR(40), owner_id BIGINT) ENGINE=InnoDB"); err != nil {
+	if _, err := pool.Exec("CREATE TABLE " + table + mysqlMonitorDDL); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -795,5 +797,94 @@ func TestMySQLBatchProbeErrors(t *testing.T) {
 	}
 	if n := mysqlInsertCount(t, pool); n != 0 {
 		t.Fatal("attempted writes after probe failure", n)
+	}
+}
+
+// TestMySQLBatchTemporaryAccess verifies both sides of a temporary table
+// shadowing a permanent table with a trigger the writer cannot inspect.
+func TestMySQLBatchTemporaryAccess(t *testing.T) {
+	dsn := os.Getenv("ORM_MYSQL_APP_DSN")
+	if dsn == "" {
+		t.Skip("requires disposable application writer")
+	}
+	owner, table := mysqlWriter(t, false, false)
+	// The forced ID must sort before the first generated ID so a positional
+	// assignment cannot accidentally pass when the trigger is invisible.
+	if _, err := owner.Exec("ALTER TABLE " + table + " AUTO_INCREMENT=100000"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Exec("CREATE TRIGGER " + table + "_id BEFORE INSERT ON " + table + " FOR EACH ROW SET NEW.id=IF(NEW.name='row-7',90001,NEW.id)"); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	pool.SetMaxOpenConns(1)
+	ctx := t.Context()
+	q := orm.Open(pool, mysqlConfig(table)).Query[dashboard.Monitor]()
+	insert := func(size int) []dashboard.Monitor {
+		t.Helper()
+		rows := make([]dashboard.Monitor, size)
+		for i := range rows {
+			rows[i].Name = fmt.Sprintf("row-%d", i)
+		}
+		if err := q.InsertMany(ctx, rows); err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	if _, err := pool.Exec("CREATE TEMPORARY TABLE " + table + mysqlMonitorDDL); err != nil {
+		t.Fatal(err)
+	}
+	for _, size := range []int{32, 128, 257} {
+		before := mysqlInsertCount(t, pool)
+		rows := insert(size)
+		count := mysqlInsertCount(t, pool) - before
+		t.Logf("temporary table, %d rows, %d inserts", size, count)
+		if count != (size+127)/128 {
+			t.Errorf("got %d inserts for %d rows", count, size)
+		}
+		stored, err := q.All(ctx)
+		if err != nil || len(stored) != size {
+			t.Fatal(len(stored), err)
+		}
+		names := make(map[int64]string, size)
+		for _, row := range stored {
+			names[row.ID] = row.Name
+		}
+		for _, row := range rows {
+			if names[row.ID] != row.Name {
+				t.Fatal(row, names[row.ID])
+			}
+		}
+		if _, err := pool.Exec("DELETE FROM " + table); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pool.Exec("DROP TEMPORARY TABLE " + table); err != nil {
+		t.Fatal(err)
+	}
+	before := mysqlInsertCount(t, pool)
+	rows := insert(32)
+	if n := mysqlInsertCount(t, pool) - before; n != len(rows) {
+		t.Fatalf("got %d inserts with an invisible trigger", n)
+	}
+	if rows[7].ID != 90001 {
+		t.Fatal("wrong trigger-assigned key", rows[7].ID)
+	}
+	for i := range rows {
+		rows[i] = dashboard.Monitor{Name: fmt.Sprintf("no-id-%d", i)}
+	}
+	before = mysqlInsertCount(t, pool)
+	if err := q.InsertManyWithoutIDs(ctx, rows); err != nil {
+		t.Fatal(err)
+	}
+	if n := mysqlInsertCount(t, pool) - before; n != 1 {
+		t.Fatalf("got %d inserts without ID readback", n)
+	}
+	if count, err := q.Count(ctx); err != nil || count != 64 {
+		t.Fatal(count, err)
 	}
 }

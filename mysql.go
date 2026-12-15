@@ -194,16 +194,18 @@ func (d DB) mysqlBulkKey(ctx context.Context, table, key string) (mysqlReadback,
 	// can still use individual inserts without any metadata access.
 	// MariaDB enables the versioned expression when it supports RETURNING.
 	const session = `SELECT @@SESSION.sql_mode, 0 /*M!100500 + 1 */,
- (SELECT COUNT(DISTINCT PRIVILEGE_TYPE)=2 FROM information_schema.SCHEMA_PRIVILEGES
+ COUNT(CASE WHEN PRIVILEGE_TYPE='SELECT' THEN 1 END)>0,
+ COUNT(CASE WHEN PRIVILEGE_TYPE='TRIGGER' THEN 1 END)>0
+ FROM information_schema.SCHEMA_PRIVILEGES
  WHERE BINARY REPLACE(TABLE_SCHEMA,CONCAT(CHAR(92),'_'),'_')=BINARY DATABASE() AND PRIVILEGE_TYPE IN ('SELECT','TRIGGER')
  AND LENGTH(CURRENT_USER())-LENGTH(REPLACE(CURRENT_USER(),'@',''))=1
- AND BINARY GRANTEE=BINARY CONCAT(QUOTE(SUBSTRING_INDEX(CURRENT_USER(),'@',1)),'@',QUOTE(SUBSTRING_INDEX(CURRENT_USER(),'@',-1))))`
+ AND BINARY GRANTEE=BINARY CONCAT(QUOTE(SUBSTRING_INDEX(CURRENT_USER(),'@',1)),'@',QUOTE(SUBSTRING_INDEX(CURRENT_USER(),'@',-1)))`
 	var mode string
-	var returning, visible bool
-	if err := d.tx.QueryRowContext(ctx, session).Scan(&mode, &returning, &visible); err != nil {
+	var returning, canRead, canInspectTriggers bool
+	if err := d.tx.QueryRowContext(ctx, session).Scan(&mode, &returning, &canRead, &canInspectTriggers); err != nil {
 		return mysqlIndividual, err
 	}
-	if !mysqlStrict(mode) || !visible {
+	if !mysqlStrict(mode) || !canRead {
 		return mysqlIndividual, nil
 	}
 	// Retain the metadata lock until the insert completes. LIMIT 0 avoids
@@ -231,8 +233,13 @@ func (d DB) mysqlBulkKey(ctx context.Context, table, key string) (mysqlReadback,
 	if !strings.Contains(ddl, ") ENGINE=InnoDB ") {
 		return mysqlIndividual, nil
 	}
+	// Temporary tables have no triggers. On a shared table, an empty
+	// trigger list is conclusive only when the writer can see the triggers.
 	if strings.HasPrefix(ddl, "CREATE TEMPORARY TABLE ") {
 		return mysqlPrivate, nil
+	}
+	if !canInspectTriggers {
+		return mysqlIndividual, nil
 	}
 	triggers, err := d.tx.QueryContext(ctx, "SHOW TRIGGERS WHERE `Table`='"+strings.Trim(table, "`")+"' AND `Event`='INSERT'")
 	if err != nil {

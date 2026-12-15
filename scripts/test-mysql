@@ -25,6 +25,8 @@ done
 # Verify key readback without UPDATE, DELETE or LOCK TABLES on the writer.
 limited=$(openssl rand -hex 24)
 if ! docker exec -i "$instance" sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot' 2>/dev/null <<SQL
+CREATE USER 'app_dml'@'%' IDENTIFIED BY '$limited';
+GRANT SELECT, INSERT, UPDATE, DELETE, CREATE TEMPORARY TABLES ON \`orm\_test\`.* TO 'app_dml'@'%';
 CREATE USER 'insert_only'@'%' IDENTIFIED BY '$limited';
 GRANT INSERT ON \`orm\_test\`.* TO 'insert_only'@'%';
 CREATE USER 'batch_writer'@'%' IDENTIFIED BY '$limited';
@@ -35,6 +37,7 @@ then
     exit 1
 fi
 unset MYSQL_ROOT_PASSWORD
+ORM_MYSQL_APP_DSN="app_dml:$limited@tcp(127.0.0.1:$port)/orm_test?parseTime=true" \
 ORM_MYSQL_INSERT_DSN="insert_only:$limited@tcp(127.0.0.1:$port)/orm_test?parseTime=true" \
 ORM_MYSQL_LIMITED_DSN="batch_writer:$limited@tcp(127.0.0.1:$port)/orm_test?parseTime=true" \
 ORM_MYSQL_DSN="orm:$MYSQL_PASSWORD@tcp(127.0.0.1:$port)/orm_test?parseTime=true" ORM_TEST_SERVER="$server" ./scripts/database-tests "$@"
