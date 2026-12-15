@@ -58,3 +58,34 @@ func TestStringOwnerConversions(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestMixedReferenceKeys checks absent, invalid and physically overlapping foreign keys.
+func TestMixedReferenceKeys(t *testing.T) {
+	type row struct {
+		Raw     *string
+		Encoded *roundTripKey
+	}
+	m := Model[row]{Columns: []string{"raw", "encoded"}, Bind: func(r *row, d []any) { d[0], d[1] = &r.Raw, &r.Encoded }}
+	rows := []row{{Raw: new("::a"), Encoded: new(roundTripKey(":a"))}, {}}
+	read := func(r *row) *roundTripKey { return (*roundTripKey)(r.Raw) }
+	key, err := referenceKeys(&m, "raw", rows, read)
+	if err != nil || key(&rows[1]) != nil || *key(&rows[0]) != ":a" {
+		t.Fatal(err)
+	}
+	raw := referenceDecoder[row, string](&m, "encoded")
+	if got, err := raw(&rows[0]); err != nil || got != "::a" {
+		t.Fatal(got, err)
+	}
+	if _, err := raw(&rows[1]); !errors.Is(err, ErrScope) {
+		t.Fatal(err)
+	}
+	for _, invalid := range []string{"bad", ":error", "!wrong"} {
+		rows[0].Raw = &invalid
+		if _, err := referenceKeys(&m, "raw", rows, read); !errors.Is(err, ErrScope) {
+			t.Fatal(invalid, err)
+		}
+	}
+	if _, err := relationshipKey((*roundTripKey)(nil)); !errors.Is(err, ErrScope) {
+		t.Fatal(err)
+	}
+}

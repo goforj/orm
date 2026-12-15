@@ -42,6 +42,10 @@ func Membership[P, J, C any, A, B comparable](db DB, parent *Model[P], join *Mod
 		if owner == zero {
 			return errors.New("unset owner key")
 		}
+		ownerKey, err := relationshipKey(owner)
+		if err != nil {
+			return err
+		}
 		var opts *sql.TxOptions
 		if db.tx == nil && db.cfg.Dialect == MySQL && db.cfg.Hooks.Before != nil {
 			// A before hook can read before the owner lock. Keep later reads current
@@ -49,14 +53,14 @@ func Membership[P, J, C any, A, B comparable](db DB, parent *Model[P], join *Mod
 			opts = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
 		}
 		return db.writeTransaction(ctx, parent.Name, opts, func(tx DB) error {
-			root := parent.Query(tx).Where(parent.keys()[0]+" = ?", owner)
+			root := parent.Query(tx).Where(parent.keys()[0]+" = ?", ownerKey)
 			if tx.cfg.Dialect != SQLite {
 				root = root.ForUpdate()
 			}
 			if _, err := root.First(ctx); err != nil {
 				return err
 			}
-			q := join.Query(tx).Where(left+" = ?", owner)
+			q := join.Query(tx).Where(left+" = ?", ownerKey)
 			current := q
 			if tx.cfg.Dialect == MySQL && db.tx != nil {
 				// Nested edits inherit the caller's isolation and possibly an earlier snapshot.
@@ -68,23 +72,36 @@ func Membership[P, J, C any, A, B comparable](db DB, parent *Model[P], join *Mod
 			}
 			have := make(map[B]bool, len(rows))
 			want := make(map[B]bool, len(ids))
-			keys := make([]any, 0, len(rows)+len(ids))
+			keys := make([]B, 0, len(rows)+len(ids))
 			for _, id := range ids {
 				if !want[id] {
 					keys = append(keys, id)
 				}
 				want[id] = true
 			}
+			readTarget := linkKey(join, right, source)
 			for i := range rows {
-				k := source(&rows[i])
+				k, err := readTarget(&rows[i])
+				if err != nil {
+					return err
+				}
 				if replace && !want[k] && !have[k] {
 					keys = append(keys, k)
 				}
 				have[k] = true
 			}
 			visible := map[B]bool{}
+			stored := make(map[B]any, len(keys))
 			for group := range slices.Chunk(keys, 500) {
-				target := child.Query(tx).Where(child.keys()[0]+" IN ?", group...)
+				args := make([]any, len(group))
+				for i, id := range group {
+					key, err := relationshipKey(id)
+					if err != nil {
+						return err
+					}
+					stored[id], args[i] = key, key
+				}
+				target := child.Query(tx).Where(child.keys()[0]+" IN ?", args...)
 				if tx.cfg.Dialect != SQLite {
 					target = target.ForUpdate()
 				}
@@ -107,10 +124,9 @@ func Membership[P, J, C any, A, B comparable](db DB, parent *Model[P], join *Mod
 				}
 			}
 			var remove []any
-			for _, r := range rows {
-				k := source(&r)
+			for k := range have {
 				if visible[k] && (replace && !want[k] || !add && want[k]) {
-					remove = append(remove, k)
+					remove = append(remove, stored[k])
 				}
 			}
 			for group := range slices.Chunk(remove, 500) {
@@ -118,7 +134,22 @@ func Membership[P, J, C any, A, B comparable](db DB, parent *Model[P], join *Mod
 					return err
 				}
 			}
-			batch := join.Query(tx)
+			if len(insert) == 0 {
+				return nil
+			}
+			// Bind the exact endpoint values checked above. Generated bridges may
+			// use different named types and direct inserts take stored values.
+			bridge := *join
+			fields := bridge.insertColumns()
+			a, b := slices.Index(fields, left), slices.Index(fields, right)
+			if a < 0 || b < 0 || a == b {
+				return errColumn
+			}
+			bridge.Values = func(row *J, args []any) {
+				join.Values(row, args)
+				args[a], args[b] = ownerKey, stored[source(row)]
+			}
+			batch := bridge.Query(tx)
 			// A generated keyless bridge has no assigned identity, even when a payload field comes first.
 			_, batch.appendOnly = any((*J)(nil)).(interface{ Query(DB) KeylessQuery[J] })
 			return batch.InsertManyWithoutIDs(ctx, insert)

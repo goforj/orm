@@ -177,7 +177,7 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 	hooks := createHooks(&rows[0])
 	var decode func(*T) error
 	if !reload || hooks {
-		decode = q.model.insertDecoder()
+		decode = q.model.insertDecoder(required)
 	}
 	var decoded []T
 	if !hooks && decode != nil {
@@ -268,6 +268,11 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 				}
 			}
 			q.model.Values(row, args)
+			// Related fields are logical values, including changes made by BeforeCreate.
+			for _, r := range required {
+				pos := slices.Index(q.model.insertColumns(), r.Column)
+				args[pos] = scannedArgument(args[pos])
+			}
 			if err := validateValues(q, args); err != nil {
 				return err
 			}

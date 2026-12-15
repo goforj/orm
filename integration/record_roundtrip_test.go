@@ -322,3 +322,109 @@ func TestGeneratedCodecBatch(t *testing.T) {
 		}
 	})
 }
+
+// codedOwner and its child use overlapping physical and logical identities.
+type codedOwner struct{ ID recordCode }
+
+type codedOwnerQuery struct {
+	orm.Bound[codedOwner, recordCode, codedOwnerQuery]
+}
+
+type codedChild struct {
+	ID       int64
+	Owner    recordCode
+	Redirect bool
+}
+
+// BeforeCreate attempts a redirect to a real neighboring key.
+func (c *codedChild) BeforeCreate(context.Context, orm.DB) error {
+	if c.Redirect {
+		c.Owner = "a"
+	}
+	return nil
+}
+
+// AfterCreate verifies that the logical field was never decoded twice.
+func (c *codedChild) AfterCreate(context.Context, orm.DB) error {
+	if c.Owner != "stored-a" {
+		return errors.New("unexpected owner in hook")
+	}
+	return nil
+}
+
+// TestEncodedRelatedWrite verifies both hook phases and a rollback against independent SQL.
+func TestEncodedRelatedWrite(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		pool := poolFor(t, dialect)
+		for _, stmt := range []string{"CREATE TEMPORARY TABLE coded_owners(id VARCHAR(64) PRIMARY KEY)", "INSERT INTO coded_owners VALUES('stored-a'),('stored-stored-a')", "CREATE TEMPORARY TABLE coded_children(id " + generatedKey(dialect) + ",owner_id VARCHAR(64) NOT NULL)"} {
+			if _, err := pool.Exec(stmt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		db := orm.Open(pool, orm.Config{Dialect: dialect})
+		owners := orm.Model[codedOwner]{Name: "coded_owners", Columns: []string{"id"}, Bind: func(r *codedOwner, d []any) { d[0] = &r.ID }}
+		children := orm.Model[codedChild]{Name: "coded_children", Columns: []string{"id", "owner_id"}, ID: func(r *codedChild) *int64 { return &r.ID }, Bind: func(r *codedChild, d []any) { d[0], d[1] = &r.ID, &r.Owner }, Values: func(r *codedChild, d []any) { d[0] = r.Owner }}
+		q := owners.PrepareQuery[recordCode, codedOwnerQuery](nil)(db)
+		path := orm.Related(&children, "owner_id", func(r *codedOwner) *recordCode { return &r.ID }, func(r *codedChild) *recordCode { return &r.Owner }, func(*codedOwner, []codedChild) {})
+		for _, bad := range []codedChild{{Redirect: true}, {Owner: "a"}} {
+			if _, err := orm.InsertRelated(ctx, q, "stored-a", path, bad); !errors.Is(err, orm.ErrScope) {
+				t.Fatal(err)
+			}
+		}
+		got, err := orm.InsertRelated(ctx, q, "stored-a", path, codedChild{})
+		if err != nil || got.Owner != "stored-a" {
+			t.Fatal(got, err)
+		}
+		var count int
+		var raw string
+		if err := pool.QueryRow("SELECT count(*),min(owner_id) FROM coded_children").Scan(&count, &raw); err != nil || count != 1 || raw != "stored-stored-a" {
+			t.Fatal(count, raw, err)
+		}
+	})
+}
+
+// TestEncodedMembership crosses the visibility and insertion chunk boundaries in both directions.
+func TestEncodedMembership(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		pool := poolFor(t, dialect)
+		for _, stmt := range []string{"CREATE TEMPORARY TABLE endpoints(id VARCHAR(64) PRIMARY KEY)", "CREATE TEMPORARY TABLE edges(owner_id VARCHAR(64),target_id VARCHAR(64),PRIMARY KEY(owner_id,target_id))", "INSERT INTO endpoints VALUES('stored-a'),('stored-stored-a')", "INSERT INTO edges VALUES('stored-a','stored-a')"} {
+			if _, err := pool.Exec(stmt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		type edge struct{ Owner, Target recordCode }
+		db := orm.Open(pool, orm.Config{Dialect: dialect})
+		nodes := orm.Model[codedOwner]{Name: "endpoints", Columns: []string{"id"}, InsertColumns: []string{"id"}, Bind: func(r *codedOwner, d []any) { d[0] = &r.ID }, Values: func(r *codedOwner, d []any) { d[0] = r.ID }}
+		cols := []string{"owner_id", "target_id"}
+		edges := orm.Model[edge]{Name: "edges", Columns: cols, InsertColumns: cols, Keys: cols, Bind: func(r *edge, d []any) { d[0], d[1] = &r.Owner, &r.Target }, Values: func(r *edge, d []any) { d[0], d[1] = r.Owner, r.Target }}
+		ids := make([]recordCode, 501)
+		rows := make([]codedOwner, len(ids))
+		for i := range ids {
+			ids[i] = recordCode(fmt.Sprint(i))
+			rows[i].ID = "stored-" + ids[i]
+		}
+		if err := nodes.Query(db).InsertManyWithoutIDs(ctx, rows); err != nil {
+			t.Fatal(err)
+		}
+		links := orm.Membership(db, &nodes, &edges, &nodes, recordCode("stored-a"), "owner_id", "target_id", func(r *edge) recordCode { return r.Target }, func(a, b recordCode) edge { return edge{a, b} })
+		if err := links.Attach(ctx, ids...); err != nil {
+			t.Fatal(err)
+		}
+		if err := links.Replace(ctx, "missing"); !errors.Is(err, orm.ErrScope) {
+			t.Fatal(err)
+		}
+		var count int
+		if err := pool.QueryRow("SELECT count(*) FROM edges WHERE owner_id='stored-stored-a'").Scan(&count); err != nil || count != 501 {
+			t.Fatal(count, err)
+		}
+		if err := links.Clear(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var owner, target string
+		if err := pool.QueryRow("SELECT count(*),min(owner_id),min(target_id) FROM edges").Scan(&count, &owner, &target); err != nil || count != 1 || owner != "stored-a" || target != "stored-a" {
+			t.Fatal(count, owner, target, err)
+		}
+	})
+}

@@ -38,7 +38,7 @@ func TestAssignedCodecErrors(t *testing.T) {
 		}
 	}
 	m.InsertColumns = []string{}
-	if m.insertDecoder() != nil {
+	if m.insertDecoder(nil) != nil {
 		t.Fatal("omitted field selected for decoding")
 	}
 }

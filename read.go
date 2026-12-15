@@ -149,7 +149,7 @@ func eachRow[T any](ctx context.Context, q Query[T], scratch *T, visit func(*T) 
 		}
 		if selected != nil && len(*selected) > 0 {
 			for _, load := range q.loads {
-				if err := load.attach(ctx, d, *selected); err != nil {
+				if err := load.attach(ctx, d, q.model, *selected); err != nil {
 					return err
 				}
 			}

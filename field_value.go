@@ -16,7 +16,7 @@ type fieldCodec interface {
 
 // insertDecoder locates writable value fields that database/sql reads through
 // a pointer but inserts in their stored form. Write-only models have no Bind.
-func (m *Model[T]) insertDecoder() func(*T) error {
+func (m *Model[T]) insertDecoder(required []Constraint) func(*T) error {
 	if m.Bind == nil {
 		return nil
 	}
@@ -24,7 +24,7 @@ func (m *Model[T]) insertDecoder() func(*T) error {
 	m.Bind(new(T), dest)
 	var indices []int
 	for i, field := range dest {
-		if _, ok := field.(fieldCodec); !ok {
+		if _, ok := field.(fieldCodec); !ok || requiredColumn(required, m.Columns[i]) {
 			continue
 		}
 		typ := reflect.TypeOf(field)
@@ -107,4 +107,23 @@ func boundFieldValue(dest any) (driver.Value, error) {
 		return nil, errors.New("invalid field binding")
 	}
 	return driver.DefaultParameterConverter.ConvertValue(scannedArgument(slot.Elem().Interface()))
+}
+
+// requiredColumn keeps logical fields supplied by a relationship out of direct insert decoding.
+func requiredColumn(required []Constraint, name string) bool {
+	for _, r := range required {
+		if r.Column == name {
+			return true
+		}
+	}
+	return false
+}
+
+// relationshipKey freezes a key before a lookup and its dependent writes share it.
+func relationshipKey(value any) (driver.Value, error) {
+	key, err := driver.DefaultParameterConverter.ConvertValue(scannedArgument(value))
+	if err != nil || nullValue(key) {
+		return nil, ErrScope
+	}
+	return ownBuffer(key), nil
 }

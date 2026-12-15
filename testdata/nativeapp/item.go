@@ -4,6 +4,8 @@ import (
 	"database/sql/driver"
 	"fmt"
 	"strings"
+
+	"goforj.dev/orm"
 )
 
 // Code requires its address to encode and decode the stored value.
@@ -91,9 +93,49 @@ func (u *Units) Scan(v any) error {
 //
 //orm:columns
 type Stock struct {
-	ID       Code
-	Quantity *Units
+	ID        Code
+	Quantity  *Units
+	Bins      []Bin
+	Movements []Movement
 }
 
 // TableName identifies the generated stock fixture.
 func (Stock) TableName() string { return "stock" }
+
+// Relationships exposes the encoded stock key on both direct and pivot paths.
+func (s Stock) Relationships(r orm.Relations) {
+	r.HasMany(Movement{}.StockID, s.Movements)
+	r.ManyToMany(Bin{}, Placement{}.StockID, Placement{}.BinID, s.Bins)
+}
+
+// Bin exercises edits with the encoded key on the target side.
+type Bin struct {
+	ID     int64
+	Stocks []Stock
+}
+
+// TableName identifies the storage bins.
+func (Bin) TableName() string { return "bins" }
+
+// Relationships exposes the reverse membership operation.
+func (b Bin) Relationships(r orm.Relations) {
+	r.ManyToMany(Stock{}, Placement{}.BinID, Placement{}.StockID, b.Stocks)
+}
+
+// Placement stores the physical representation of the stock key.
+type Placement struct {
+	StockID string
+	BinID   int64
+}
+
+// TableName identifies the bridge.
+func (Placement) TableName() string { return "placements" }
+
+// Movement carries the same logical key as its owner.
+type Movement struct {
+	ID      int64
+	StockID Code
+}
+
+// TableName identifies stock movements.
+func (Movement) TableName() string { return "movements" }

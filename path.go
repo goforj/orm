@@ -11,7 +11,7 @@ import (
 
 // Load allows paths with different child types on a single parent query.
 type Load[P any] interface {
-	attach(context.Context, DB, []P) error
+	attach(context.Context, DB, *Model[P], []P) error
 	filter(Query[P], int) Query[P]
 	loadScope() (*DB, error)
 	retainPath(Load[P]) Load[P]
@@ -38,7 +38,7 @@ type pathData[P, C any] struct {
 	parentKind, kind    string
 	name, local, remote string
 	through             func(context.Context, DB, string, []any) (string, []any, error)
-	link                func(context.Context, DB, []P, Query[C], int) error
+	link                func(context.Context, DB, *Model[P], string, []P, Query[C], int) error
 }
 
 // newPath builds a session-free template shared by generated helpers.
@@ -238,14 +238,14 @@ func (p Path[P, C]) Limit(n int) Path[P, C] {
 }
 
 // attach pins the target query to the parent's resolved session.
-func (p Path[P, C]) attach(ctx context.Context, d DB, parents []P) error {
+func (p Path[P, C]) attach(ctx context.Context, d DB, model *Model[P], parents []P) error {
 	if err := p.loadError(); err != nil {
 		return err
 	}
 	child := p.child
 	child.db = d
 	child.loads = p.children
-	return p.link(ctx, d, parents, child, p.limit)
+	return p.link(ctx, d, model, p.local, parents, child, p.limit)
 }
 
 // Load checks scoped parent IDs before attaching paths to a projected page.
@@ -268,7 +268,7 @@ func (q Query[T]) Load(ctx context.Context, rows []T) error {
 	}
 	pending := slices.Clone(rows)
 	for _, load := range q.loads {
-		if err := load.attach(ctx, d, pending); err != nil {
+		if err := load.attach(ctx, d, q.model, pending); err != nil {
 			return err
 		}
 	}
@@ -280,11 +280,19 @@ func (q Query[T]) Load(ctx context.Context, rows []T) error {
 func Related[P, C any, K comparable](target *Model[C], column string, local func(*P) *K, remote func(*C) *K, set func(*P, []C), children ...Load[C]) Path[P, C] {
 	path := newPath[P](target, column).With(children...)
 
-	path.link = func(ctx context.Context, d DB, parents []P, q Query[C], limit int) error {
+	path.link = func(ctx context.Context, d DB, model *Model[P], inverse string, parents []P, q Query[C], limit int) error {
+		parentKey := local
+		if inverse != "" {
+			var err error
+			parentKey, err = referenceKeys(model, inverse, parents, local)
+			if err != nil {
+				return err
+			}
+		}
 		for group := range slices.Chunk(parents, 500) {
 			ids := make([]any, 0, len(group))
 			for i := range group {
-				if id := local(&group[i]); id != nil {
+				if id := parentKey(&group[i]); id != nil {
 					ids = append(ids, scannedArgument(*id))
 				}
 			}
@@ -301,10 +309,14 @@ func Related[P, C any, K comparable](target *Model[C], column string, local func
 					return err
 				}
 			}
-			rows, spans := groupRelated(rows, remote, len(group))
+			childKey, err := referenceKeys(target, column, rows, remote)
+			if err != nil {
+				return err
+			}
+			rows, spans := groupRelated(rows, childKey, len(group))
 			for i := range group {
 				var out []C
-				if id := local(&group[i]); id != nil {
+				if id := parentKey(&group[i]); id != nil {
 					if span, ok := spans[*id]; ok {
 						out = rows[span.start:span.end:span.end]
 					}
@@ -387,7 +399,7 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 	_, joinHook := any((*J)(nil)).(AfterFinder)
 	_, targetHook := any((*C)(nil)).(AfterFinder)
 	unique := len(join.Keys) == 2 && left != joinRight && slices.Contains(join.Keys, left) && slices.Contains(join.Keys, joinRight)
-	p.link = func(ctx context.Context, d DB, parents []P, q Query[C], limit int) error {
+	p.link = func(ctx context.Context, d DB, _ *Model[P], _ string, parents []P, q Query[C], limit int) error {
 		hooks := d.cfg.Hooks
 		direct := unique && !joinHook && !targetHook && hooks.Before == nil && hooks.After == nil
 		if direct && limit == 0 {
@@ -411,6 +423,8 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 			set(&parents[0], rows)
 			return nil
 		}
+		readOwner := linkKey(join, left, source)
+		readTarget := linkKey(join, joinRight, dest)
 		for group := range slices.Chunk(parents, 500) {
 			ids := make([]any, len(group))
 			for i := range group {
@@ -426,15 +440,22 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 			}
 			targets = membership(targets, right, linked, joinRight)
 			if direct && limit > 0 {
-				rows, err = limitedTargets(ctx, linked, targets, owners, limit, source, dest, key)
+				rows, err = limitedTargets(ctx, linked, targets, owners, limit, readOwner, readTarget, key)
 			} else {
 				links, linkErr := linked.All(ctx)
 				if linkErr != nil {
 					return linkErr
 				}
 				for i := range links {
-					k := dest(&links[i])
-					owners[k] = append(owners[k], source(&links[i]))
+					k, err := readTarget(&links[i])
+					if err != nil {
+						return err
+					}
+					owner, err := readOwner(&links[i])
+					if err != nil {
+						return err
+					}
+					owners[k] = append(owners[k], owner)
 				}
 				if len(links) > 0 && limit != 0 {
 					rows, err = targets.All(ctx)
@@ -463,10 +484,17 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 // limitedTargets retains each visible target once, even when several owners need it.
 // Scanning stops only when every linked owner has a full page. A hidden target can
 // leave its owner under the limit, in which case the cursor runs to exhaustion.
-func limitedTargets[J, C any, A, B comparable](ctx context.Context, linked Query[J], q Query[C], owners map[B][]A, limit int, source func(*J) A, dest func(*J) B, key func(*C) B) ([]C, error) {
+func limitedTargets[J, C any, A, B comparable](ctx context.Context, linked Query[J], q Query[C], owners map[B][]A, limit int, source func(*J) (A, error), dest func(*J) (B, error), key func(*C) B) ([]C, error) {
 	remaining := make(map[A]int)
 	err := eachRow(ctx, linked, new(J), func(link *J) (bool, error) {
-		id, owner := dest(link), source(link)
+		id, err := dest(link)
+		if err != nil {
+			return false, err
+		}
+		owner, err := source(link)
+		if err != nil {
+			return false, err
+		}
 		owners[id] = append(owners[id], owner)
 		remaining[owner] = limit
 		return true, nil

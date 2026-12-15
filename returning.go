@@ -113,6 +113,9 @@ func InsertRelated[P, C any, K comparable](ctx context.Context, source ownerSour
 	if err := path.child.model.assignRequired(&child, required); err != nil {
 		return zero, err
 	}
+	// byKey added one private scalar predicate. Use the same frozen argument
+	// as the foreign key even when Value depends on mutable application state.
+	owner.filters[len(owner.filters)-1].args[0] = required[0].Value
 	var saved C
 	err := owner.db.run(ctx, owner.model.Name, "create_related", true, true, func(ctx context.Context, tx DB, e *Event) error {
 		owner, err := secureQuery(ctx, owner, tx, true)
@@ -152,8 +155,8 @@ func (m *Model[T]) assignRequired(row *T, required []Constraint) error {
 			return errors.New("invalid relationship binding")
 		}
 		field := slot.Elem()
-		bound, err := driver.DefaultParameterConverter.ConvertValue(r.Value)
-		if err != nil || nullValue(bound) {
+		bound, err := relationshipKey(r.Value)
+		if err != nil {
 			return ErrScope
 		}
 		value, err := requiredValue(field.Type(), reflect.ValueOf(r.Value), bound)
@@ -189,7 +192,7 @@ func requiredValue(target reflect.Type, value reflect.Value, bound driver.Value)
 		if err := scanner.Scan(bound); err != nil {
 			return reflect.Value{}, ErrScope
 		}
-		actual, err := driver.DefaultParameterConverter.ConvertValue(dst.Elem().Interface())
+		actual, err := relationshipKey(dst.Elem().Interface())
 		if err != nil || !reflect.DeepEqual(actual, bound) {
 			return reflect.Value{}, ErrScope
 		}

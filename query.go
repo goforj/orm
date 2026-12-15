@@ -309,7 +309,7 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 		e.Rows = int64(len(result))
 		if len(result) > 0 {
 			for _, load := range loads {
-				if err := load.attach(ctx, d, result); err != nil {
+				if err := load.attach(ctx, d, any(q.model).(*Model[R]), result); err != nil {
 					return err
 				}
 			}

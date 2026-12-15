@@ -454,3 +454,58 @@ func TestEncodedRecord(t *testing.T) {
 		t.Fatal(raw, err)
 	}
 }
+
+// TestEncodedRelationships checks generated edits against physical keys that overlap logical IDs.
+func TestEncodedRelationships(t *testing.T) {
+	ctx, pool, db := appDB(t)
+	if _, err := pool.ExecContext(ctx, `INSERT INTO stock(id) VALUES('stored-x'),('stored-stored-x');
+	INSERT INTO bins VALUES(1),(2);
+	INSERT INTO placements VALUES('stored-x',1);`); err != nil {
+		t.Fatal(err)
+	}
+	q := db.Query[audit.Stock]()
+	owner, err := q.ByID(ctx, "stored-x")
+	if err != nil || owner.ID != "stored-x" {
+		t.Fatal(owner, err)
+	}
+	move, err := orm.InsertRelated(ctx, q, owner.ID, owner.WithMovements(), audit.Movement{})
+	if err != nil || move.StockID != owner.ID {
+		t.Fatal(move, err)
+	}
+	var key string
+	if err := pool.QueryRowContext(ctx, "SELECT stock_id FROM movements").Scan(&key); err != nil || key != "stored-stored-x" {
+		t.Fatal(key, err)
+	}
+	check := func(err error, want string) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		if err := pool.QueryRowContext(ctx, "SELECT coalesce(group_concat(stock_id||'='||bin_id), '') FROM (SELECT * FROM placements ORDER BY stock_id,bin_id)").Scan(&got); err != nil || got != want {
+			t.Fatal(got, want, err)
+		}
+	}
+	bins := owner.EditBins(db)
+	const first = "stored-x=1"
+	const both = "stored-stored-x=2,stored-x=1"
+	check(bins.Attach(ctx, 2, 2), both)
+	check(bins.Detach(ctx, 1), both)
+	check(bins.Replace(ctx, 1), "stored-stored-x=1,stored-x=1")
+	check(bins.Clear(ctx), first)
+	for _, path := range []orm.Path[audit.Stock, audit.Bin]{owner.WithBins(), owner.WithBins().Limit(1)} {
+		rows, err := q.WhereIDs([]audit.Code{"x", "stored-x"}).OrderBy("id").With(path).All(ctx)
+		if err != nil || len(rows) != 2 || len(rows[0].Bins) != 0 || len(rows[1].Bins) != 1 {
+			t.Fatal(rows, err)
+		}
+	}
+	placement, err := db.Query[audit.Placement]().WithStock().First(ctx)
+	if err != nil || placement.Stock == nil || placement.Stock.ID != "x" {
+		t.Fatal(placement, err)
+	}
+	stocks := (audit.Bin{ID: 1}).EditStocks(db)
+	check(stocks.Attach(ctx, owner.ID), "stored-stored-x=1,stored-x=1")
+	check(stocks.Detach(ctx, "x"), "stored-stored-x=1")
+	check(stocks.Replace(ctx, "x"), first)
+	check(stocks.Clear(ctx), "")
+}
