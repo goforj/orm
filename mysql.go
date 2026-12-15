@@ -2,6 +2,7 @@ package orm
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"reflect"
@@ -138,63 +139,129 @@ const (
 	mysqlIndividual mysqlReadback = iota
 	mysqlPrivate
 	mysqlShared
+	mysqlReturning
 )
 
-// mysqlBulkKey establishes the InnoDB read view and acquires the metadata
-// lock before inspecting the table. Non-strict multi-row statements can
-// silently replace an invalid NULL with zero even when a single insert fails.
-func (d DB) mysqlBulkKey(ctx context.Context, table, key string) mysqlReadback {
-	var mode string
-	var exists bool
-	if d.tx.QueryRowContext(ctx, "SELECT @@SESSION.sql_mode, EXISTS(SELECT "+key+" FROM "+table+")").Scan(&mode, &exists) != nil {
-		return mysqlIndividual
-	}
+// mysqlStrict checks the writer session because MySQL can store zero for a
+// rejected NULL in a non-strict multi-row statement.
+func mysqlStrict(mode string) bool {
 	modes := strings.Split(mode, ",")
-	if !slices.Contains(modes, "STRICT_TRANS_TABLES") && !slices.Contains(modes, "STRICT_ALL_TABLES") {
-		return mysqlIndividual
+	return slices.Contains(modes, "STRICT_TRANS_TABLES") || slices.Contains(modes, "STRICT_ALL_TABLES")
+}
+
+// mysqlMayBindNull keeps plain scalar batches on the single-statement path.
+// A pointer or custom encoder can produce NULL at bind time. Never invoke
+// a stateful encoder to predict its result.
+func mysqlMayBindNull(args []any) bool {
+	for _, arg := range args {
+		if _, custom := arg.(driver.Valuer); custom || nullValue(arg) || !driver.IsValue(arg) {
+			return true
+		}
 	}
-	var name, ddl string
-	if d.tx.QueryRowContext(ctx, "SHOW CREATE TABLE "+table).Scan(&name, &ddl) != nil || !strings.Contains(ddl, ") ENGINE=InnoDB ") {
-		return mysqlIndividual
+	return false
+}
+
+// mysqlNullableBatch pins the mode check and write to the same connection.
+// A non-strict session needs one insert per row to reject invalid NULLs.
+// Protect the whole group if the caller catches an error inside a transaction.
+func mysqlNullableBatch[T any](ctx context.Context, d DB, model *Model[T], table, query string, args []any) error {
+	width := len(model.insertColumns())
+	run := func(tx DB) error {
+		var mode string
+		if err := tx.tx.QueryRowContext(ctx, "SELECT @@SESSION.sql_mode").Scan(&mode); err != nil {
+			return err
+		}
+		if mysqlStrict(mode) {
+			return execBatch(ctx, tx, query, args, len(args)/width)
+		}
+		insert := func(writer DB) error { return insertSingles(ctx, model, writer, table, "", nil, args) }
+		if d.tx != nil {
+			return tx.nested(ctx, insert)
+		}
+		return insert(tx)
+	}
+	if d.tx != nil {
+		return run(d)
+	}
+	return d.Transaction(ctx, run)
+}
+
+// mysqlBulkKey takes a metadata lock without reading a row. A real read can
+// lock the empty index under SERIALIZABLE. A failed probe may have aborted
+// the transaction, so only successful checks may select individual inserts.
+func (d DB) mysqlBulkKey(ctx context.Context, table, key string) (mysqlReadback, error) {
+	// Check privileges before touching the table. An INSERT-only account
+	// can still use individual inserts without any metadata access.
+	// MariaDB enables the versioned expression when it supports RETURNING.
+	const session = `SELECT @@SESSION.sql_mode, 0 /*M!100500 + 1 */,
+ (SELECT COUNT(DISTINCT PRIVILEGE_TYPE)=2 FROM information_schema.SCHEMA_PRIVILEGES
+ WHERE BINARY REPLACE(TABLE_SCHEMA,CONCAT(CHAR(92),'_'),'_')=BINARY DATABASE() AND PRIVILEGE_TYPE IN ('SELECT','TRIGGER')
+ AND LENGTH(CURRENT_USER())-LENGTH(REPLACE(CURRENT_USER(),'@',''))=1
+ AND BINARY GRANTEE=BINARY CONCAT(QUOTE(SUBSTRING_INDEX(CURRENT_USER(),'@',1)),'@',QUOTE(SUBSTRING_INDEX(CURRENT_USER(),'@',-1))))`
+	var mode string
+	var returning, visible bool
+	if err := d.tx.QueryRowContext(ctx, session).Scan(&mode, &returning, &visible); err != nil {
+		return mysqlIndividual, err
+	}
+	if !mysqlStrict(mode) || !visible {
+		return mysqlIndividual, nil
+	}
+	// Retain the metadata lock until the insert completes. LIMIT 0 avoids
+	// taking a shared gap lock even when the index is empty.
+	rows, err := d.tx.QueryContext(ctx, "SELECT "+key+" FROM "+table+" LIMIT 0")
+	if err != nil {
+		return mysqlIndividual, err
+	}
+	if err := rows.Close(); err != nil {
+		return mysqlIndividual, err
 	}
 	var field, typ, null, index, extra string
 	var def any
-	err := d.tx.QueryRowContext(ctx, "SHOW COLUMNS FROM "+table+" WHERE Field='"+strings.Trim(key, "`")+"'").Scan(&field, &typ, &null, &index, &def, &extra)
-	if err != nil || field != strings.Trim(key, "`") || index != "PRI" || extra != "auto_increment" {
-		return mysqlIndividual
+	err = d.tx.QueryRowContext(ctx, "SHOW COLUMNS FROM "+table+" WHERE Field='"+strings.Trim(key, "`")+"'").Scan(&field, &typ, &null, &index, &def, &extra)
+	if err != nil && err != sql.ErrNoRows {
+		return mysqlIndividual, err
 	}
-	// Temporary tables cannot have triggers or concurrent writers.
+	if field != strings.Trim(key, "`") || index != "PRI" || extra != "auto_increment" {
+		return mysqlIndividual, nil
+	}
+	var name, ddl string
+	if err := d.tx.QueryRowContext(ctx, "SHOW CREATE TABLE "+table).Scan(&name, &ddl); err != nil {
+		return mysqlIndividual, err
+	}
+	if !strings.Contains(ddl, ") ENGINE=InnoDB ") {
+		return mysqlIndividual, nil
+	}
 	if strings.HasPrefix(ddl, "CREATE TEMPORARY TABLE ") {
-		return mysqlPrivate
-	}
-	// An empty trigger list is inconclusive unless the writer can see triggers.
-	const grants = `SELECT EXISTS(SELECT 1 FROM information_schema.SCHEMA_PRIVILEGES
- WHERE BINARY REPLACE(TABLE_SCHEMA,CONCAT(CHAR(92),'_'),'_')=BINARY DATABASE() AND PRIVILEGE_TYPE='TRIGGER'
- AND LENGTH(CURRENT_USER())-LENGTH(REPLACE(CURRENT_USER(),'@',''))=1
- AND BINARY GRANTEE=BINARY CONCAT(QUOTE(SUBSTRING_INDEX(CURRENT_USER(),'@',1)),'@',QUOTE(SUBSTRING_INDEX(CURRENT_USER(),'@',-1))))`
-	var visible bool
-	if d.tx.QueryRowContext(ctx, grants).Scan(&visible) != nil || !visible {
-		return mysqlIndividual
+		return mysqlPrivate, nil
 	}
 	triggers, err := d.tx.QueryContext(ctx, "SHOW TRIGGERS WHERE `Table`='"+strings.Trim(table, "`")+"' AND `Event`='INSERT'")
 	if err != nil {
-		return mysqlIndividual
+		return mysqlIndividual, err
 	}
-	defer triggers.Close()
-	if triggers.Next() || triggers.Err() != nil {
-		return mysqlIndividual
+	found := triggers.Next()
+	if err := triggers.Close(); err != nil {
+		return mysqlIndividual, err
 	}
-	return mysqlShared
+	if err := triggers.Err(); err != nil {
+		return mysqlIndividual, err
+	}
+	if found {
+		return mysqlIndividual, nil
+	}
+	if returning {
+		return mysqlReturning, nil
+	}
+	return mysqlShared, nil
 }
 
 // mysqlReplayable keeps stateful encoders out of a possible second bind.
 // A custom binding may hide a Valuer behind another pointer or an interface.
 func mysqlReplayable(arg any) bool {
-	if driver.IsValue(arg) {
-		return true
-	}
 	if _, ok := arg.(driver.Valuer); ok {
 		return false
+	}
+	if driver.IsValue(arg) {
+		return true
 	}
 	t := reflect.TypeOf(arg)
 	return t.Kind() != reflect.Pointer || (t.Elem().Kind() != reflect.Pointer && t.Elem().Kind() != reflect.Interface)
@@ -208,16 +275,37 @@ func mysqlInsertGroup[T any](ctx context.Context, q Query[T], d DB, table, key s
 	if mode == mysqlPrivate {
 		return mysqlInsertKeys(ctx, q, d, table, key, group, args)
 	}
+	if mode == mysqlReturning {
+		text, err := insertInto(q.model, d, table, len(group), " RETURNING "+key)
+		if err != nil {
+			return err
+		}
+		result, err := d.tx.QueryContext(ctx, text, args...)
+		if err != nil {
+			return err
+		}
+		// InnoDB allocates keys in input order, but a result set can arrive
+		// in any order. Sort only the returned IDs, never the input records.
+		ids := make([]int64, len(group))
+		if err := batchResults(result, nil, func(id *int64) *int64 { return id }, ids); err != nil {
+			return err
+		}
+		slices.Sort(ids)
+		for i, id := range ids {
+			*q.model.ID(&group[i]) = id
+		}
+		return nil
+	}
 	for _, arg := range args {
 		if !mysqlReplayable(arg) {
-			return singleKeys(ctx, q, d, table, "", group, args)
+			return insertSingles(ctx, q.model, d, table, "", group, args)
 		}
 	}
 	err := d.nested(ctx, func(tx DB) error {
 		return mysqlInsertKeys(ctx, q, tx, table, key, group, args)
 	})
 	if err == errExtraBatchKey {
-		return singleKeys(ctx, q, d, table, "", group, args)
+		return insertSingles(ctx, q.model, d, table, "", group, args)
 	}
 	return err
 }

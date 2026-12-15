@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-sql-driver/mysql"
 	"goforj.dev/orm"
@@ -333,32 +334,84 @@ func TestMySQLBulkNull(t *testing.T) {
 		}
 	}
 	for _, target := range []string{table, "private_batch"} {
-		q := orm.Open(pool, mysqlConfig(target)).Query[dashboard.Monitor]()
-		for _, size := range []int{1, 11, 12, 32, 129} {
-			rows := make([]dashboard.Monitor, size)
-			for i := range rows {
-				rows[i] = dashboard.Monitor{Name: fmt.Sprint(i), OwnerID: new(int64(i + 1))}
-			}
-			rows[size-1].OwnerID = nil
-			var failure *mysql.MySQLError
-			if err := q.InsertMany(t.Context(), rows); !errors.As(err, &failure) || failure.Number != 1048 {
-				t.Fatalf("%s size %d expected NULL rejection, got %v", target, size, err)
-			}
-			for _, row := range rows {
-				if row.ID != 0 {
-					t.Fatal("published key", row.ID)
+		db := orm.Open(pool, mysqlConfig(target))
+		q := db.Query[dashboard.Monitor]()
+		cols := []string{"name", "owner_id"}
+		assigned := orm.Model[dashboard.Monitor]{
+			Name: target, Columns: cols, InsertColumns: cols, Keys: []string{"name"},
+			Values: func(m *dashboard.Monitor, args []any) { args[0], args[1] = m.Name, m.OwnerID },
+		}
+		writers := []struct {
+			name   string
+			insert func(context.Context, []dashboard.Monitor) error
+		}{
+			{"generated", q.InsertMany},
+			{"without IDs", q.InsertManyWithoutIDs},
+			{"assigned", assigned.Query(db).InsertMany},
+			{"append", orm.AppendOnly(db, &assigned).InsertMany},
+		}
+		for _, writer := range writers {
+			for _, size := range []int{1, 2, 11, 12, 32, 129, 130} {
+				rows := make([]dashboard.Monitor, size)
+				for i := range rows {
+					rows[i] = dashboard.Monitor{Name: fmt.Sprint(i), OwnerID: new(int64(i + 1))}
+				}
+				rows[size-1].OwnerID = nil
+				var failure *mysql.MySQLError
+				if err := writer.insert(t.Context(), rows); !errors.As(err, &failure) || failure.Number != 1048 {
+					t.Fatalf("%s %s size %d expected NULL rejection, got %v", target, writer.name, size, err)
+				}
+				for _, row := range rows {
+					if row.ID != 0 {
+						t.Fatal("published key", row.ID)
+					}
+				}
+				if n, err := q.Count(t.Context()); err != nil || n != 0 {
+					t.Fatal("stored rows", n, err)
 				}
 			}
-			if n, err := q.Count(t.Context()); err != nil || n != 0 {
-				t.Fatal("stored rows", n, err)
-			}
 		}
+	}
+}
+
+// TestMySQLBatchNullSavepoint preserves earlier work when the caller handles
+// an error from a non-strict batch and commits the surrounding transaction.
+func TestMySQLBatchNullSavepoint(t *testing.T) {
+	pool, table := mysqlWriter(t, false, false)
+	ctx := t.Context()
+	if _, err := pool.Exec("ALTER TABLE " + table + " MODIFY owner_id BIGINT NOT NULL"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec("SET SESSION sql_mode=''"); err != nil {
+		t.Fatal(err)
+	}
+	db := orm.Open(pool, mysqlConfig(table))
+	err := db.Transaction(ctx, func(tx orm.DB) error {
+		q := tx.Query[dashboard.Monitor]()
+		first := dashboard.Monitor{Name: "first", OwnerID: new(int64(5))}
+		if err := q.Insert(ctx, &first); err != nil {
+			return err
+		}
+		rows := []dashboard.Monitor{{Name: "valid", OwnerID: new(int64(6))}, {Name: "invalid"}}
+		var failure *mysql.MySQLError
+		if err := q.InsertManyWithoutIDs(ctx, rows); !errors.As(err, &failure) || failure.Number != 1048 {
+			return fmt.Errorf("expected NULL rejection, got %v", err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.Query[dashboard.Monitor]().All(ctx)
+	if err != nil || len(rows) != 1 || rows[0].Name != "first" {
+		t.Fatal(rows, err)
 	}
 }
 
 type competingWriter struct {
 	driver.Connector
 	afterInsert func() error
+	beforeQuery func(string) error
 }
 
 // Connect keeps the real driver and injects a second commit at the readback boundary.
@@ -367,12 +420,13 @@ func (c competingWriter) Connect(ctx context.Context) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return competingConn{conn, c.afterInsert}, nil
+	return competingConn{conn, c.afterInsert, c.beforeQuery}, nil
 }
 
 type competingConn struct {
 	driver.Conn
 	afterInsert func() error
+	beforeQuery func(string) error
 }
 
 // ExecContext makes the race deterministic without timing assumptions.
@@ -382,6 +436,24 @@ func (c competingConn) ExecContext(ctx context.Context, text string, args []driv
 		err = c.afterInsert()
 	}
 	return res, err
+}
+
+// QueryContext interleaves the same competing commit before the caller
+// consumes MariaDB's INSERT RETURNING result.
+func (c competingConn) QueryContext(ctx context.Context, text string, args []driver.NamedValue) (driver.Rows, error) {
+	if c.beforeQuery != nil {
+		if err := c.beforeQuery(text); err != nil {
+			return nil, err
+		}
+	}
+	rows, err := c.Conn.(driver.QueryerContext).QueryContext(ctx, text, args)
+	if err == nil && strings.HasPrefix(text, "INSERT INTO ") {
+		if err := c.afterInsert(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+	}
+	return rows, err
 }
 
 // TestMySQLBulkChecks uses a shared table with duplicate values and no
@@ -401,7 +473,7 @@ func TestMySQLBulkChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	writes := 0
-	pool := sql.OpenDB(competingWriter{connector, func() error {
+	pool := sql.OpenDB(competingWriter{Connector: connector, afterInsert: func() error {
 		writes++
 		_, err := other.Exec("INSERT INTO " + table + "(monitor_id,status) VALUES (999,'other')")
 		return err
@@ -514,5 +586,214 @@ func checkMySQLBatchEncoders(t *testing.T, pool *sql.DB, table string) {
 				t.Fatal(kind, row.id, row.value.calls)
 			}
 		}
+	}
+}
+
+// TestMySQLBatchDeadlock makes the smaller transaction the deadlock victim.
+// Continuing on that connection after server rollback can autocommit every row.
+func TestMySQLBatchDeadlock(t *testing.T) {
+	_, table := mysqlWriter(t, false, false)
+	_, gate := mysqlWriter(t, false, false)
+	pool, err := sql.Open("mysql", os.Getenv("ORM_MYSQL_DSN"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	for _, stmt := range []string{
+		"INSERT INTO " + gate + " (name) VALUES ('gate')",
+		"INSERT INTO " + table + " (name) VALUES ('a'),('b'),('c'),('d'),('e'),('f'),('g'),('h'),('i'),('j')",
+	} {
+		if _, err := pool.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx, err := pool.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "UPDATE "+gate+" SET enabled=1 WHERE id=1"); err != nil {
+		t.Fatal(err)
+	}
+	blocker, err := pool.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Rollback()
+	if _, err := blocker.ExecContext(ctx, "UPDATE "+table+" SET enabled=1,name=CONCAT('changed',name)"); err != nil {
+		t.Fatal(err)
+	}
+	other := make(chan error, 1)
+	go func() {
+		if _, err := blocker.ExecContext(ctx, "UPDATE "+gate+" SET enabled=0 WHERE id=1"); err != nil {
+			other <- err
+			return
+		}
+		other <- blocker.Commit()
+	}()
+	rows := make([]dashboard.Monitor, 32)
+	for i := range rows {
+		rows[i].Name = fmt.Sprintf("rollback-%d", i)
+	}
+	q := orm.Open(pool, mysqlConfig(table)).BindTx(tx).Query[dashboard.Monitor]()
+	err = q.InsertMany(ctx, rows)
+	rollback := tx.Rollback()
+	otherErr := <-other
+	var stored int
+	if e := pool.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table+" WHERE name LIKE 'rollback-%'").Scan(&stored); e != nil {
+		t.Fatal(e)
+	}
+	var failure *mysql.MySQLError
+	if !errors.As(err, &failure) || failure.Number != 1213 || rollback != nil || otherErr != nil || stored != 0 {
+		t.Fatalf("insert %v, rollback %v, competing writer %v, persisted %d", err, rollback, otherErr, stored)
+	}
+	for _, row := range rows {
+		if row.ID != 0 {
+			t.Fatal("published key", row.ID)
+		}
+	}
+}
+
+// TestMySQLBatchEmptyTable synchronizes writers after the metadata checks.
+// A locking read on the empty index would block both inserts at this point.
+func TestMySQLBatchEmptyTable(t *testing.T) {
+	_, table := mysqlWriter(t, false, false)
+	pool, err := sql.Open("mysql", os.Getenv("ORM_MYSQL_DSN"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	db := orm.Open(pool, mysqlConfig(table))
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	ready := make(chan struct{}, 2)
+	start := make(chan struct{})
+	done := make(chan error, 2)
+	for writer := range 2 {
+		go func() {
+			first := true
+			model := orm.Model[dashboard.Monitor]{
+				Name: table, Columns: []string{"id", "name"},
+				ID: func(row *dashboard.Monitor) *int64 { return &row.ID },
+				Values: func(row *dashboard.Monitor, args []any) {
+					if first {
+						first = false
+						ready <- struct{}{}
+						select {
+						case <-start:
+						case <-ctx.Done():
+						}
+					}
+					args[0] = row.Name
+				},
+			}
+			rows := make([]dashboard.Monitor, 12)
+			for i := range rows {
+				rows[i].Name = fmt.Sprintf("%d:%d", writer, i)
+			}
+			done <- db.TransactionWith(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable}, func(tx orm.DB) error {
+				return model.Query(tx).InsertMany(ctx, rows)
+			})
+		}()
+	}
+	for range 2 {
+		select {
+		case <-ready:
+		case err := <-done:
+			t.Fatal("writer exited before binding", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	close(start)
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+	if n, err := db.Query[dashboard.Monitor]().Count(ctx); err != nil || n != 24 {
+		t.Fatal(n, err)
+	}
+}
+
+// TestMySQLBatchAccess keeps exact single inserts available through writable
+// views and to writers that cannot read back a group of generated keys.
+func TestMySQLBatchAccess(t *testing.T) {
+	owner, table := mysqlWriter(t, false, false)
+	view := table + "_view"
+	if _, err := owner.Exec("CREATE VIEW " + view + " AS SELECT * FROM " + table); err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Exec("DROP VIEW " + view)
+	for _, tc := range []struct{ target, dsn string }{
+		{view, "ORM_MYSQL_DSN"}, {table, "ORM_MYSQL_INSERT_DSN"},
+	} {
+		if os.Getenv(tc.dsn) == "" {
+			continue
+		}
+		pool, err := sql.Open("mysql", os.Getenv(tc.dsn))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pool.Close()
+		pool.SetMaxOpenConns(1)
+		q := orm.Open(pool, mysqlConfig(tc.target)).Query[dashboard.Monitor]()
+		rows := make([]dashboard.Monitor, 12)
+		for i := range rows {
+			rows[i].Name = fmt.Sprintf("%s:%d", tc.target, i)
+		}
+		if err := q.InsertMany(t.Context(), rows); err != nil {
+			t.Fatal(tc.dsn, err)
+		}
+		for _, row := range rows {
+			var name string
+			if err := owner.QueryRow("SELECT name FROM "+table+" WHERE id=?", row.ID).Scan(&name); err != nil || name != row.Name {
+				t.Fatal(row, name, err)
+			}
+		}
+	}
+}
+
+// TestMySQLBatchProbeErrors distinguishes a failed metadata read from an
+// unsupported table. Losing the first error can cause writes after rollback.
+func TestMySQLBatchProbeErrors(t *testing.T) {
+	_, table := mysqlWriter(t, false, false)
+	cfg, err := mysql.ParseDSN(os.Getenv("ORM_MYSQL_DSN"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	connector, err := mysql.NewConnector(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failure := errors.New("interrupted probe")
+	var fail string
+	pool := sql.OpenDB(competingWriter{Connector: connector, afterInsert: func() error { return errors.New("unexpected insert") }, beforeQuery: func(query string) error {
+		if strings.HasPrefix(query, fail) {
+			return failure
+		}
+		return nil
+	}})
+	defer pool.Close()
+	pool.SetMaxOpenConns(1)
+	q := orm.Open(pool, mysqlConfig(table)).Query[dashboard.Monitor]()
+	rows := make([]dashboard.Monitor, 12)
+	for i := range rows {
+		rows[i].Name = fmt.Sprint(i)
+	}
+	for _, prefix := range []string{"SELECT @@SESSION.sql_mode", "SELECT `id` FROM", "SHOW COLUMNS", "SHOW CREATE TABLE", "SHOW TRIGGERS"} {
+		fail = prefix
+		if err := q.InsertMany(t.Context(), rows); !errors.Is(err, failure) {
+			t.Fatal(prefix, err)
+		}
+	}
+	fail = "SELECT @@SESSION.sql_mode"
+	if err := q.InsertManyWithoutIDs(t.Context(), rows); !errors.Is(err, failure) {
+		t.Fatal(err)
+	}
+	if n := mysqlInsertCount(t, pool); n != 0 {
+		t.Fatal("attempted writes after probe failure", n)
 	}
 }

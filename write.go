@@ -409,21 +409,35 @@ func insertBatch[T any](ctx context.Context, q Query[T], rows []T) error {
 					return err
 				}
 			}
-			result, err := d.conn().ExecContext(ctx, query, args[:len(chunk)*width]...)
+			values := args[:len(chunk)*width]
+			if d.cfg.Dialect == MySQL && len(chunk) > 1 && mysqlMayBindNull(values) {
+				err = mysqlNullableBatch(ctx, d, q.model, table, query, values)
+			} else {
+				err = execBatch(ctx, d, query, values, len(chunk))
+			}
 			if err != nil {
 				return err
 			}
-			n, err := result.RowsAffected()
-			if err != nil {
-				return err
-			}
-			if n != int64(len(chunk)) {
-				return errors.New("incomplete batch")
-			}
-			e.Rows += n
+			e.Rows += int64(len(chunk))
 		}
 		return nil
 	})
+}
+
+// execBatch rejects statements that silently skip input rows.
+func execBatch(ctx context.Context, d DB, query string, args []any, size int) error {
+	result, err := d.conn().ExecContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != int64(size) {
+		return errors.New("incomplete batch")
+	}
+	return nil
 }
 
 // changeTable writes to the physical table selected before any row lock or record callback.

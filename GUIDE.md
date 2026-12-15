@@ -659,13 +659,15 @@ These are separate operations. Clearing the visible links makes a later lookup o
 
 ### MySQL batches with generated IDs
 
-For a batch of 12 or more rows, the default writer can use a multi-row insert on InnoDB. You need strict SQL mode and an auto-increment primary key. On a shared table, the writer also needs to verify that no insert trigger can change the keys. You can repeat values across rows without adding a unique column.
+For 12 or more rows, the default writer can batch inserts on InnoDB. The table needs an auto-increment primary key. The session needs strict SQL mode. Rows can repeat the same values.
 
-The ORM reads the actual keys in order, starting at the first ID the server returned. Under `REPEATABLE READ`, it takes a snapshot before writing. If another commit becomes visible during readback, the ORM can see more keys than it inserted. It then rolls back the chunk to a savepoint and inserts its rows individually. That rollback can leave gaps in the ID sequence.
+Keep your existing permissions. The writer checks for direct schema grants for `SELECT` and `TRIGGER` before it inspects the table. If it cannot verify those grants, it inserts rows individually. It also uses individual inserts for record hooks, write policies, and insert triggers. A failed metadata query stops the write and returns the error.
 
-Keep your existing database permissions. If the writer cannot verify the table or trigger metadata, it uses individual inserts. The same applies to non-strict sessions, write policies, record hooks and custom value encoders on shared tables. In non-strict mode a multi-row statement can silently store zero for a rejected `NULL`. Individual inserts preserve the database error.
+On shared tables, MariaDB 10.5 and later returns the generated IDs with the insert. MySQL reads the actual keys starting at the first ID the server assigned. If a concurrent commit adds extra keys to that read, the ORM rolls the chunk back to a savepoint before it inserts the rows individually. The rollback can leave gaps in the ID sequence. Custom encoders run only once.
 
-The [MySQL tests](integration/mysql_test.go) check stored values, statement counts, concurrent commits, trigger-assigned IDs and rollback. [Measure batches on a shared table](benchmarks/README.md#measure-inserts-on-a-shared-table) to include the cost of metadata checks and key readback.
+With strict mode disabled, a multi-row insert can turn a rejected `NULL` into zero. The default writer uses individual inserts for generated IDs in these sessions. For `InsertManyWithoutIDs`, assigned keys, and append-only models, it checks the session mode when a value can bind as `NULL`. If a row fails, the batch rolls back.
+
+The [MySQL tests](integration/mysql_test.go) check stored values, statement counts, concurrent commits, deadlocks, and rollback. [Measure batches on a shared table](benchmarks/README.md#measure-inserts-on-a-shared-table) to include the cost of metadata checks and key readback.
 
 If you need every ID and network latency dominates, you can give `InsertMany` a dedicated writer pool. This example uses `github.com/go-sql-driver/mysql` v1.10.2. Open the pool once at startup and close it when the writer stops.
 

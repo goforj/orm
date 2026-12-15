@@ -29,7 +29,10 @@ func insertGenerated[T any](ctx context.Context, q Query[T], d DB, table string,
 		if len(rows) < 12 || len(q.rules) != 0 {
 			return false, nil
 		}
-		mode = d.mysqlBulkKey(ctx, table, key)
+		mode, err = d.mysqlBulkKey(ctx, table, key)
+		if err != nil {
+			return true, err
+		}
 		if mode == mysqlIndividual {
 			return false, nil
 		}
@@ -74,7 +77,7 @@ func insertGenerated[T any](ctx context.Context, q Query[T], d DB, table string,
 			}
 		}
 		if !ok {
-			if err := singleKeys(ctx, q, d, table, suffix, group, values); err != nil {
+			if err := insertSingles(ctx, q.model, d, table, suffix, group, values); err != nil {
 				return true, err
 			}
 			continue
@@ -189,22 +192,25 @@ func batchResults[T any](result *sql.Rows, positions map[any]int, id func(*T) *i
 	return nil
 }
 
-// singleKeys keeps opaque codecs and ambiguous inputs on exact per-row readback.
-// Reuse the already validated arguments so policy encoders are not invoked again.
-func singleKeys[T any](ctx context.Context, q Query[T], d DB, table, suffix string, group []T, args []any) error {
-	text, err := insertInto(q.model, d, table, 1, suffix)
+// insertSingles reuses bound arguments when a multi-row statement would
+// change validation or lose key correspondence. A nil group skips ID readback.
+func insertSingles[T any](ctx context.Context, model *Model[T], d DB, table, suffix string, group []T, args []any) error {
+	text, err := insertInto(model, d, table, 1, suffix)
 	if err != nil {
 		return err
 	}
-	width := len(q.model.insertColumns())
+	width := len(model.insertColumns())
 	stmt, err := d.tx.PrepareContext(ctx, text)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
-	for i := range group {
+	for i := range len(args) / width {
 		values := args[i*width : (i+1)*width]
-		id := q.model.ID(&group[i])
+		var id *int64
+		if group != nil {
+			id = model.ID(&group[i])
+		}
 		if suffix == "" {
 			result, err := stmt.ExecContext(ctx, values...)
 			if err != nil {
