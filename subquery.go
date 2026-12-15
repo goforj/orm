@@ -421,10 +421,13 @@ func RelatedAggregate[V any, K comparable, P, C any](ctx context.Context, parent
 			return err
 		}
 		defer rows.Close()
+		var binary binaryColumns
 		for rows.Next() {
 			var id K
 			var value *V
-			if err := rows.Scan(&id, &value); err != nil {
+			dest := []any{&id, &value}
+			binary.bind(dest)
+			if err := rows.Scan(dest...); err != nil {
 				return err
 			}
 			out[id] = value

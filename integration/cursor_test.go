@@ -126,7 +126,21 @@ func TestBinaryCursors(t *testing.T) {
 			if _, err := pool.Exec("INSERT INTO cursor_binary VALUES (1,NULL),(2,NULL)," + values); err != nil {
 				t.Fatal(err)
 			}
-			q := model.Query(orm.Open(pool, orm.Config{Dialect: dialect}))
+			db := orm.Open(pool, orm.Config{Dialect: dialect})
+			checkBinaryPage[binaryPayload](t, db)
+			checkBinaryPage[*binaryPayload](t, db)
+			checkBinaryPage[*[]byte](t, db)
+			q := model.Query(db)
+			if dialect == orm.SQLite {
+				minimum, err := orm.Aggregate[binaryPayload](t.Context(), q, "MIN", "payload")
+				if err != nil || minimum == nil || *minimum == nil || len(*minimum) != 0 {
+					t.Fatal("empty aggregate", minimum, err)
+				}
+				values, err := orm.RelatedAggregate[binaryPayload, int64](t.Context(), q, "id", q, "id", "MIN", "payload")
+				if err != nil || len(values) != 5 || values[1] != nil || values[3] == nil || *values[3] == nil || len(*values[3]) != 0 {
+					t.Fatal("empty related aggregate", values, err)
+				}
+			}
 			for _, ordered := range []orm.Query[item]{q.OrderBy("payload").OrderBy("id"), q.OrderByDesc("payload").OrderBy("id")} {
 				want, err := ordered.All(t.Context())
 				if err != nil || len(want) != 5 {
@@ -147,6 +161,29 @@ func TestBinaryCursors(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type binaryPayload []byte
+
+// checkBinaryPage forces the empty BLOB to be the continuation between NULL and nonempty values.
+func checkBinaryPage[B any](t *testing.T, db orm.DB) {
+	t.Helper()
+	type row struct {
+		ID      int64
+		Payload B
+	}
+	m := orm.Model[row]{Name: "cursor_binary", Columns: []string{"id", "payload"},
+		Bind: func(r *row, d []any) { d[0], d[1] = &r.ID, &r.Payload }}
+	payload := orm.BindColumn[row, B](&m, 1)
+	q := m.Query(db).Sort(payload.Asc().NullsFirst()).Limit(1)
+	var last *row
+	for id := int64(1); id <= 5; id++ {
+		rows, more, err := q.PageAfter(t.Context(), last)
+		if err != nil || len(rows) != 1 || rows[0].ID != id || more != (id < 5) {
+			t.Fatalf("payload %T page %d returned %v, more %v, error %v", *new(B), id, rows, more, err)
+		}
+		last = &rows[0]
 	}
 }
 

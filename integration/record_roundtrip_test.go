@@ -493,3 +493,62 @@ func TestReturnedIdentity(t *testing.T) {
 		}
 	})
 }
+
+// TestReadIdentity rejects changed model keys even without a continuation row.
+func TestReadIdentity(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		pool := poolFor(t, dialect)
+		if _, err := pool.Exec("INSERT INTO monitors(id,name,enabled,last_status) VALUES(1,'first',true,'a'),(2,'neighbor',true,'b')"); err != nil {
+			t.Fatal(err)
+		}
+		m := orm.Model[rewrittenKey]{Name: "monitors", Columns: []string{"id", "name"}, Bind: func(r *rewrittenKey, d []any) { d[0], d[1] = &r.ID, &r.Label }}
+		m.ID = func(r *rewrittenKey) *int64 { return &r.ID }
+		q := m.Query(orm.Open(pool, orm.Config{Dialect: dialect})).OrderBy("id")
+		if row, err := q.ByID(ctx, 1); err == nil || !strings.Contains(err.Error(), "hook changed record identity") || row != (rewrittenKey{}) {
+			t.Errorf("ByID published %+v, error %v", row, err)
+		}
+		if rows, err := q.All(ctx); err == nil || rows != nil {
+			t.Errorf("All published %+v, error %v", rows, err)
+		}
+		if rows, more, err := q.Limit(2).PageAfter(ctx, nil); err == nil || more || rows != nil {
+			t.Errorf("final page published %+v, error %v", rows, err)
+		}
+		if rows, err := q.AllAfter(ctx, rewrittenKey{ID: 1}); err == nil || rows != nil {
+			t.Errorf("continuation published %+v, error %v", rows, err)
+		}
+		called := false
+		if err := q.Batches(ctx, 1, func([]rewrittenKey) error { called = true; return nil }); err == nil || called {
+			t.Errorf("batch visited=%v, error %v", called, err)
+		}
+	})
+}
+
+// rewrittenPart models a generated ID paired with a second identity column.
+type rewrittenPart struct {
+	ID   int64
+	Name string
+}
+
+// AfterFind changes only the caller-assigned part of the key.
+func (r *rewrittenPart) AfterFind(context.Context, orm.DB) error {
+	r.Name += "changed"
+	return nil
+}
+
+// TestReadCompoundIdentity ensures the generated ID accessor cannot hide another key change.
+func TestReadCompoundIdentity(t *testing.T) {
+	pool := poolFor(t, orm.SQLite)
+	if _, err := pool.Exec("INSERT INTO monitors(name,enabled) VALUES('first',true)"); err != nil {
+		t.Fatal(err)
+	}
+	m := orm.Model[rewrittenPart]{
+		Name: "monitors", Columns: []string{"id", "name"}, Keys: []string{"id", "name"},
+		ID:   func(r *rewrittenPart) *int64 { return &r.ID },
+		Bind: func(r *rewrittenPart, d []any) { d[0], d[1] = &r.ID, &r.Name },
+	}
+	rows, err := m.Query(orm.Open(pool, orm.Config{Dialect: orm.SQLite})).All(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "hook changed record identity") || rows != nil {
+		t.Fatalf("published %+v, error %v", rows, err)
+	}
+}

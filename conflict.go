@@ -384,7 +384,7 @@ func (q Query[T]) FindOrCreate(ctx context.Context, defaults T, columns ...strin
 			return err
 		}
 		e.Rows = 1
-		return afterReadback(ctx, scoped, &saved, e)
+		return afterFindRow(ctx, d, e, q.model, &saved)
 	})
 	if err != nil {
 		var zero T

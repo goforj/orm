@@ -259,8 +259,14 @@ func Project[R, T any](ctx context.Context, source querySource[T], cols []string
 	return read(ctx, q, cols, bind, nil, nil, nil)
 }
 
+// readModels supplies the full model mapping for loads and identity checks.
+// Projections can use the same Go type while omitting its key.
+func readModels[T any](ctx context.Context, q Query[T], page *readWindow[T]) ([]T, error) {
+	return read(ctx, q, q.model.Columns, q.model.Bind, &q, nil, page)
+}
+
 // read closes the cursor before invoking child loaders on a single connection.
-func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R, []any), loads []Load[R], calculations []Calculation[T], page *readWindow[R]) ([]R, error) {
+func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R, []any), source *Query[R], calculations []Calculation[T], page *readWindow[R]) ([]R, error) {
 	if q.err != nil {
 		return nil, q.err
 	}
@@ -307,11 +313,19 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 			}
 		}
 		e.Rows = int64(len(result))
-		if len(result) > 0 {
-			for _, load := range loads {
-				if err := load.attach(ctx, d, any(q.model).(*Model[R]), result); err != nil {
+		if source != nil && len(result) > 0 {
+			for _, load := range source.loads {
+				if err := load.attach(ctx, d, source.model, result); err != nil {
 					return err
 				}
+			}
+			if _, hooked := any((*R)(nil)).(AfterFinder); hooked && !source.appendOnly {
+				for i := range result {
+					if err := afterFindRow(ctx, d, e, source.model, &result[i]); err != nil {
+						return err
+					}
+				}
+				return nil
 			}
 		}
 		return afterFind(ctx, d, e, result)
@@ -324,7 +338,7 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 
 // All returns a fully attached page or a single error.
 func (q Query[T]) All(ctx context.Context) ([]T, error) {
-	return read(ctx, q, q.model.Columns, q.model.Bind, q.loads, nil, nil)
+	return readModels(ctx, q, nil)
 }
 
 // First preserves an explicit zero limit.
@@ -467,4 +481,32 @@ func afterFind[R any](ctx context.Context, d DB, e *Event, result []R) error {
 		}
 	}
 	return nil
+}
+
+// afterFindRow protects model identities on reads and write readbacks.
+// Projections and keyless rows have no model identity to preserve.
+func afterFindRow[T any](ctx context.Context, d DB, e *Event, model *Model[T], row *T) error {
+	hook, ok := any(row).(AfterFinder)
+	if !ok {
+		return nil
+	}
+	// Generated integer keys need no scan destinations or argument slices.
+	if model.ID != nil && len(model.Keys) == 0 {
+		id := *model.ID(row)
+		if err := hook.AfterFind(ctx, d.callback(*e)); err != nil {
+			return err
+		}
+		if *model.ID(row) != id {
+			return errors.New("hook changed record identity")
+		}
+		return nil
+	}
+	keys, err := model.identity(row)
+	if err != nil {
+		return err
+	}
+	if err := hook.AfterFind(ctx, d.callback(*e)); err != nil {
+		return err
+	}
+	return model.checkIdentity(row, keys)
 }

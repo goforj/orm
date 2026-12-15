@@ -55,7 +55,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Fetch a sorted set of IDs | native | [ids](../integration/cookbook_test.go#L72) | [KeyListValidation](../binding_test.go#L65) | | [NativeKeyLists](../integration/filter_test.go#L72) |
 | Test existence without returning a record | native | [exists](../integration/cookbook_test.go#L80) | | [WriteParity](../benchmarks/shapes_test.go#L466) | |
 | Stream one row at a time | native | [each](../integration/cookbook_test.go#L173) | [EachBindingOwnership](../integration/read_test.go#L231) | | |
-| Read bounded batches | native | [batches](../integration/cookbook_test.go#L183) | [NativeCursors](../integration/cursor_test.go#L18) | | [NativeBatches](../integration/cursor_test.go#L280) |
+| Read bounded batches | native | [batches](../integration/cookbook_test.go#L183) | [NativeCursors](../integration/cursor_test.go#L18) | | [NativeBatches](../integration/cursor_test.go#L317) |
 | Read one typed value | native | [value](../integration/cookbook_test.go#L329) | [ColumnReads](../benchmarks/shapes_test.go#L369) | [ColumnReads](../benchmarks/shapes_test.go#L369) | |
 | Read a single column | native | [pluck](../integration/cookbook_test.go#L336) | [ColumnReads](../benchmarks/shapes_test.go#L369) | [ColumnReads](../benchmarks/shapes_test.go#L369) | |
 | Remove duplicate values | native | [distinct](../integration/cookbook_test.go#L343) | [ColumnReads](../benchmarks/shapes_test.go#L369) | [ColumnReads](../benchmarks/shapes_test.go#L369) | |
@@ -89,11 +89,11 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
 | Page by offset with a total count | native | [page](../integration/cookbook_test.go#L154) | [Pages](../integration/read_test.go#L16) | [ColumnReads](../benchmarks/shapes_test.go#L369) | |
-| Continue by the last visible key | native | [cursor](../integration/cookbook_test.go#L161) | [NativeCursors](../integration/cursor_test.go#L18) | | [NativeBatches](../integration/cursor_test.go#L280) |
+| Continue by the last visible key | native | [cursor](../integration/cookbook_test.go#L161) | [NativeCursors](../integration/cursor_test.go#L18) | | [NativeBatches](../integration/cursor_test.go#L317) |
 | Preserve explicit null placement across cursor pages and batches | native | | [NativeCursors](../integration/cursor_test.go#L18) | | |
 | Continue past null and empty binary keys without skipping rows | native | | [BinaryCursors](../integration/cursor_test.go#L107) | | |
-| Continue with compound keys | native | | [CompoundCursor](../integration/cursor_test.go#L154) | | |
-| Keep policy constraints outside cursor alternatives | native | | [ScopedPages](../integration/cursor_test.go#L319) | | |
+| Continue with compound keys | native | | [CompoundCursor](../integration/cursor_test.go#L191) | | |
+| Keep policy constraints outside cursor alternatives | native | | [ScopedPages](../integration/cursor_test.go#L356) | | |
 
 ## Aggregation
 

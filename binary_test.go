@@ -34,3 +34,40 @@ func TestBinaryValue(t *testing.T) {
 		t.Fatal("unsupported driver value was accepted")
 	}
 }
+
+// TestBinaryDestinations checks ownership, custom scanners and optional fields.
+func TestBinaryDestinations(t *testing.T) {
+	type payload []byte
+	var named payload
+	var optional *payload
+	var custom binaryCode
+	var customPtr *binaryCode
+	dest := []any{&named, &optional, &custom, &customPtr, nil}
+	var columns binaryColumns
+	columns.bind(dest)
+	if dest[2] != &custom || dest[3] != &customPtr || dest[4] != nil {
+		t.Fatal("overrode user binding")
+	}
+	first, second := dest[0].(binaryTarget), dest[1].(binaryTarget)
+	source := []byte{1}
+	if err := first.Scan(source); err != nil {
+		t.Fatal(err)
+	}
+	source[0] = 2
+	if !bytes.Equal(named, []byte{1}) {
+		t.Fatal(named)
+	}
+	if err := second.Scan([]byte(nil)); err != nil || optional == nil || *optional == nil {
+		t.Fatal(optional, err)
+	}
+	previous := optional
+	if err := second.Scan("new"); err != nil || optional == previous || len(*previous) != 0 {
+		t.Fatal(optional, err)
+	}
+	if err := second.Scan(nil); err != nil || optional != nil {
+		t.Fatal(optional, err)
+	}
+	if err := first.Scan(struct{}{}); err == nil {
+		t.Fatal("invalid binary input")
+	}
+}

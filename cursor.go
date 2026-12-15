@@ -22,22 +22,9 @@ func (q Query[T]) PageAfter(ctx context.Context, last *T) ([]T, bool, error) {
 	}
 	q = cursorPage(ctx, q, last)
 	page := readWindow[T]{detectMore: true}
-	var identity []any
-	if _, hooked := any((*T)(nil)).(AfterFinder); hooked {
-		page.advance = func(row *T) error {
-			var err error
-			identity, err = q.model.identity(row)
-			return err
-		}
-	}
-	rows, err := read(ctx, q.Limit(q.limit+1), q.model.Columns, q.model.Bind, q.loads, nil, &page)
+	rows, err := readModels(ctx, q.Limit(q.limit+1), &page)
 	if err != nil {
 		return nil, false, err
-	}
-	if identity != nil {
-		if err := q.model.checkIdentity(&rows[len(rows)-1], identity); err != nil {
-			return nil, false, err
-		}
 	}
 	return rows, page.more, nil
 }
@@ -143,7 +130,7 @@ func (q Query[T]) Batches(ctx context.Context, size int, visit func([]T) error) 
 				return next.err
 			}
 		}
-		rows, err := read(ctx, next.Limit(n), q.model.Columns, q.model.Bind, q.loads, nil, &window)
+		rows, err := readModels(ctx, next.Limit(n), &window)
 		if err != nil || len(rows) == 0 {
 			return err
 		}

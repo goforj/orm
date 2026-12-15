@@ -72,28 +72,11 @@ func reloadStored[T any](ctx context.Context, q Query[T], table string, row *T, 
 		}
 		return err
 	}
-	if err := afterReadback(ctx, q, &stored, e); err != nil {
+	if err := afterFindRow(ctx, q.db, e, q.model, &stored); err != nil {
 		return err
 	}
 	*row = stored
 	return nil
-}
-
-// afterReadback allows presentation changes but rolls back a write if the
-// returned key would redirect the caller's next Save or DeleteRecord.
-func afterReadback[T any](ctx context.Context, q Query[T], row *T, e *Event) error {
-	hook, ok := any(row).(AfterFinder)
-	if !ok {
-		return nil
-	}
-	keys, err := q.model.identity(row)
-	if err != nil {
-		return err
-	}
-	if err := hook.AfterFind(ctx, q.db.callback(*e)); err != nil {
-		return err
-	}
-	return q.model.checkIdentity(row, keys)
 }
 
 type ownerSource[P any, K comparable] interface{ byKey(K) Query[P] }
