@@ -601,7 +601,7 @@ The ORM splits the input at 128 rows or the parameter budget, whichever comes fi
 
 - SQLite uses one multi-row `INSERT ... RETURNING` for identical bindings or rows with a distinct integer or text field that the column preserves. The ORM matches that field even if the driver [returns rows in reverse order](integration/sqlite_keys_test.go). Ambiguous values use individual inserts.
 - PostgreSQL uses one command per chunk. Identical bindings share a multi-row insert. For different inputs, each insert has its own result slot in a writable CTE. A [trigger can rewrite keys](integration/db_test.go) without changing which input receives each ID.
-- MySQL and MariaDB can read back a batch by a unique column or from a connection-local temporary table. See [MySQL batches with generated IDs](#mysql-batches-with-generated-ids) for the requirements.
+- MySQL and MariaDB can read back generated IDs even when several rows have the same values. See [MySQL batches with generated IDs](#mysql-batches-with-generated-ids) for the requirements.
 
 If you only need to store the rows, `InsertManyWithoutIDs` groups them into multi-row statements and leaves their IDs unset. It rejects models with create hooks. [Compare both paths](benchmarks/README.md#compare-batch-inserts) on the same data.
 
@@ -659,9 +659,13 @@ These are separate operations. Clearing the visible links makes a later lookup o
 
 ### MySQL batches with generated IDs
 
-For 12 or more rows without a write policy or record hooks, the default writer checks the InnoDB table and its auto-increment key. On a temporary table, it reads the new IDs starting at the first inserted key. On a permanent table, it matches the stored IDs by a unique UTF-8 `VARCHAR` column. The input values must be distinct and fit the column. The writer must be able to verify that there are no insert triggers. These metadata checks and the readback add round trips.
+For a batch of 12 or more rows, the default writer can use a multi-row insert on InnoDB. You need strict SQL mode and an auto-increment primary key. On a shared table, the writer also needs to verify that no insert trigger can change the keys. You can repeat values across rows without adding a unique column.
 
-When those checks fail, the ORM uses a prepared insert per row. Keep your existing database permissions. The [MySQL tests](integration/mysql_test.go) check statement counts, non-unit increments, truncation and trigger-assigned IDs.
+The ORM reads the actual keys in order, starting at the first ID the server returned. Under `REPEATABLE READ`, it takes a snapshot before writing. If another commit becomes visible during readback, the ORM can see more keys than it inserted. It then rolls back the chunk to a savepoint and inserts its rows individually. That rollback can leave gaps in the ID sequence.
+
+Keep your existing database permissions. If the writer cannot verify the table or trigger metadata, it uses individual inserts. The same applies to non-strict sessions, write policies, record hooks and custom value encoders on shared tables. In non-strict mode a multi-row statement can silently store zero for a rejected `NULL`. Individual inserts preserve the database error.
+
+The [MySQL tests](integration/mysql_test.go) check stored values, statement counts, concurrent commits, trigger-assigned IDs and rollback. [Measure batches on a shared table](benchmarks/README.md#measure-inserts-on-a-shared-table) to include the cost of metadata checks and key readback.
 
 If you need every ID and network latency dominates, you can give `InsertMany` a dedicated writer pool. This example uses `github.com/go-sql-driver/mysql` v1.10.2. Open the pool once at startup and close it when the writer stops.
 

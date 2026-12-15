@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"os"
@@ -220,15 +221,6 @@ func TestMySQLGeneratedBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := orm.Open(pool, mysqlConfig(table)).Query[dashboard.Monitor]()
-	count := func(pool *sql.DB) int {
-		t.Helper()
-		var name string
-		var n int
-		if err := pool.QueryRow("SHOW SESSION STATUS LIKE 'Com_insert'").Scan(&name, &n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
 	if dsn := os.Getenv("ORM_MYSQL_LIMITED_DSN"); dsn != "" {
 		limited, err := sql.Open("mysql", dsn)
 		if err != nil {
@@ -241,11 +233,11 @@ func TestMySQLGeneratedBatch(t *testing.T) {
 			batch[i].Name = fmt.Sprintf("limited-%02d", i)
 		}
 		writer := orm.Open(limited, mysqlConfig(table)).Query[dashboard.Monitor]()
-		before := count(limited)
+		before := mysqlInsertCount(t, limited)
 		if err := writer.InsertMany(t.Context(), batch); err != nil {
 			t.Fatal(err)
 		}
-		if n := count(limited) - before; n != 1 {
+		if n := mysqlInsertCount(t, limited) - before; n != 1 {
 			t.Fatal("limited writer inserts", n)
 		}
 		for _, row := range batch {
@@ -259,11 +251,11 @@ func TestMySQLGeneratedBatch(t *testing.T) {
 		for i := range rows {
 			rows[i].Name = fmt.Sprintf("%03d-%03d '?🐬", size, size-i)
 		}
-		before := count(pool)
+		before := mysqlInsertCount(t, pool)
 		if err := q.InsertMany(t.Context(), rows); err != nil {
 			t.Fatal(err)
 		}
-		if n := count(pool) - before; n != (size+127)/128 {
+		if n := mysqlInsertCount(t, pool) - before; n != (size+127)/128 {
 			t.Fatal(size, n)
 		}
 		for i, row := range rows {
@@ -293,6 +285,10 @@ func TestMySQLGeneratedBatch(t *testing.T) {
 			t.Fatal(row, got, err)
 		}
 	}
+	// Keep the trigger test independent of the non-strict fallback.
+	if _, err := pool.Exec("SET SESSION sql_mode='STRICT_ALL_TABLES'"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := pool.Exec("CREATE TRIGGER " + table + "_force BEFORE INSERT ON " + table + " FOR EACH ROW SET NEW.id=IF(NEW.name='forced',90001,NEW.id)"); err != nil {
 		t.Fatal(err)
 	}
@@ -301,11 +297,222 @@ func TestMySQLGeneratedBatch(t *testing.T) {
 		rows[i].Name = fmt.Sprint(i)
 	}
 	rows[15].Name = "forced"
-	before := count(pool)
+	before := mysqlInsertCount(t, pool)
 	if err := q.InsertMany(t.Context(), rows); err != nil {
 		t.Fatal(err)
 	}
-	if rows[15].ID != 90001 || count(pool)-before != len(rows) {
-		t.Fatal(rows[15], count(pool)-before)
+	if rows[15].ID != 90001 || mysqlInsertCount(t, pool)-before != len(rows) {
+		t.Fatal(rows[15], mysqlInsertCount(t, pool)-before)
+	}
+}
+
+// mysqlInsertCount distinguishes one multi-row insert from a command containing many statements.
+func mysqlInsertCount(t *testing.T, pool *sql.DB) int {
+	t.Helper()
+	var name string
+	var n int
+	if err := pool.QueryRow("SHOW SESSION STATUS LIKE 'Com_insert'").Scan(&name, &n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// TestMySQLBulkNull guards against non-strict multi-row inserts turning a
+// rejected NULL into a stored zero. Check both permanent and temporary tables.
+func TestMySQLBulkNull(t *testing.T) {
+	_, table := mysqlWriter(t, false, false)
+	pool, err := sql.Open("mysql", os.Getenv("ORM_MYSQL_DSN"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	pool.SetMaxOpenConns(1)
+	for _, stmt := range []string{"SET SESSION sql_mode=''", "ALTER TABLE " + table + " MODIFY owner_id BIGINT NOT NULL", "CREATE TEMPORARY TABLE private_batch LIKE " + table} {
+		if _, err := pool.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, target := range []string{table, "private_batch"} {
+		q := orm.Open(pool, mysqlConfig(target)).Query[dashboard.Monitor]()
+		for _, size := range []int{1, 11, 12, 32, 129} {
+			rows := make([]dashboard.Monitor, size)
+			for i := range rows {
+				rows[i] = dashboard.Monitor{Name: fmt.Sprint(i), OwnerID: new(int64(i + 1))}
+			}
+			rows[size-1].OwnerID = nil
+			var failure *mysql.MySQLError
+			if err := q.InsertMany(t.Context(), rows); !errors.As(err, &failure) || failure.Number != 1048 {
+				t.Fatalf("%s size %d expected NULL rejection, got %v", target, size, err)
+			}
+			for _, row := range rows {
+				if row.ID != 0 {
+					t.Fatal("published key", row.ID)
+				}
+			}
+			if n, err := q.Count(t.Context()); err != nil || n != 0 {
+				t.Fatal("stored rows", n, err)
+			}
+		}
+	}
+}
+
+type competingWriter struct {
+	driver.Connector
+	afterInsert func() error
+}
+
+// Connect keeps the real driver and injects a second commit at the readback boundary.
+func (c competingWriter) Connect(ctx context.Context) (driver.Conn, error) {
+	conn, err := c.Connector.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return competingConn{conn, c.afterInsert}, nil
+}
+
+type competingConn struct {
+	driver.Conn
+	afterInsert func() error
+}
+
+// ExecContext makes the race deterministic without timing assumptions.
+func (c competingConn) ExecContext(ctx context.Context, text string, args []driver.NamedValue) (driver.Result, error) {
+	res, err := c.Conn.(driver.ExecerContext).ExecContext(ctx, text, args)
+	if err == nil && strings.HasPrefix(text, "INSERT INTO ") {
+		err = c.afterInsert()
+	}
+	return res, err
+}
+
+// TestMySQLBulkChecks uses a shared table with duplicate values and no
+// unique business key. The second writer commits before every ID lookup.
+func TestMySQLBulkChecks(t *testing.T) {
+	other, table := mysqlWriter(t, true, true)
+	if _, err := other.Exec("ALTER TABLE " + table + " DROP COLUMN name, DROP COLUMN enabled, DROP COLUMN last_status, DROP COLUMN owner_id, ADD monitor_id BIGINT NOT NULL, ADD status VARCHAR(40) NOT NULL"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := mysql.ParseDSN(os.Getenv("ORM_MYSQL_DSN"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.InterpolateParams = true
+	connector, err := mysql.NewConnector(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writes := 0
+	pool := sql.OpenDB(competingWriter{connector, func() error {
+		writes++
+		_, err := other.Exec("INSERT INTO " + table + "(monitor_id,status) VALUES (999,'other')")
+		return err
+	}})
+	defer pool.Close()
+	pool.SetMaxOpenConns(1)
+	if _, err := pool.Exec("SET SESSION auto_increment_increment=7"); err != nil {
+		t.Fatal(err)
+	}
+	q := orm.Open(pool, mysqlConfig(table)).Query[dashboard.Check]()
+	for _, size := range []int{32, 128, 257} {
+		rows := make([]dashboard.Check, size)
+		for i := range rows {
+			rows[i] = dashboard.Check{MonitorID: int64(i%7 + 1), Status: fmt.Sprint(i % 3)}
+		}
+		writes = 0
+		before := mysqlInsertCount(t, pool)
+		if err := q.InsertMany(t.Context(), rows); err != nil {
+			t.Fatal(size, err)
+		}
+		if n := mysqlInsertCount(t, pool) - before; n != (size+127)/128 || writes != n {
+			t.Fatal(size, n, writes)
+		}
+		seen := map[int64]bool{}
+		for _, row := range rows {
+			if seen[row.ID] || row.ID == 0 {
+				t.Fatal(row)
+			}
+			seen[row.ID] = true
+			if got, err := q.ByID(t.Context(), row.ID); err != nil || got.MonitorID != row.MonitorID || got.Status != row.Status {
+				t.Fatal(row, got, err)
+			}
+		}
+	}
+	// A one-shot isolation override is invisible in SHOW SESSION VARIABLES.
+	if _, err := pool.Exec("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	writer := orm.Open(pool, mysqlConfig(table)).BindTx(tx).Query[dashboard.Check]()
+	rows := make([]dashboard.Check, 32)
+	for i := range rows {
+		rows[i] = dashboard.Check{MonitorID: int64(i + 50), Status: "override"}
+	}
+	writes = 0
+	if err := writer.InsertMany(t.Context(), rows); err != nil {
+		t.Fatal("read committed", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if writes != 1 {
+		t.Fatal("expected one competing commit", writes)
+	}
+	for _, row := range rows {
+		if got, err := q.ByID(t.Context(), row.ID); err != nil || got.MonitorID != row.MonitorID {
+			t.Fatal(row, got, err)
+		}
+	}
+	var n int
+	if err := other.QueryRow("SELECT COUNT(*) FROM " + table + " WHERE status='override'").Scan(&n); err != nil || n != len(rows) {
+		t.Fatal("repeated an insert", n, err)
+	}
+
+	checkMySQLBatchEncoders(t, pool, table)
+}
+
+// checkMySQLBatchEncoders verifies that even indirect custom bindings run
+// exactly once when concurrent writes would otherwise require a retry.
+func checkMySQLBatchEncoders(t *testing.T, pool *sql.DB, table string) {
+	t.Helper()
+	type entry struct {
+		id    int64
+		value *encodedTenant
+	}
+	if _, err := pool.Exec("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED"); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"direct", "pointer", "interface"} {
+		model := orm.Model[entry]{
+			Name: table, Columns: []string{"id", "monitor_id", "status"},
+			ID: func(r *entry) *int64 { return &r.id },
+			Values: func(r *entry, args []any) {
+				switch kind {
+				case "direct":
+					args[0] = r.value
+				case "pointer":
+					args[0] = &r.value
+				case "interface":
+					var indirect any = r.value
+					args[0] = &indirect
+				}
+				args[1] = kind
+			},
+		}
+		rows := make([]entry, 32)
+		for i := range rows {
+			rows[i].value = &encodedTenant{}
+		}
+		q := model.Query(orm.Open(pool, orm.Config{Dialect: orm.MySQL}))
+		if err := q.InsertMany(t.Context(), rows); err != nil {
+			t.Fatal(kind, err)
+		}
+		for _, row := range rows {
+			if row.id == 0 || row.value.calls != 1 {
+				t.Fatal(kind, row.id, row.value.calls)
+			}
+		}
 	}
 }

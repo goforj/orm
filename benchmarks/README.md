@@ -145,6 +145,19 @@ Compare clients within the same case. `native` uses GoForj ORM, `gorm` uses GORM
 
 The GoForj timings include a savepoint for both cases. The separate `insert32_loop` benchmark measures 32 calls to the single-row API.
 
+### Measure inserts on a shared table
+
+Run these commands from the repository root with Docker running. Each command starts a disposable server and removes it after the run.
+
+```sh
+./scripts/test-mysql ./benchmarks -run '^$' -bench '^BenchmarkMySQLChecks$' -benchmem -benchtime=150ms -count=6 -cpu=4
+./scripts/test-mysql --mariadb ./benchmarks -run '^$' -bench '^BenchmarkMySQLChecks$' -benchmem -benchtime=150ms -count=6 -cpu=4
+```
+
+The [benchmark](mysql_test.go) writes repeated monitor IDs and statuses to a permanent InnoDB table. Only the primary key is unique. The timer includes metadata checks, savepoints and ID readback in an open transaction. It excludes the rollback between samples.
+
+Read `inserts/op` for the number of insert statements the server executed per batch. With the supplied server settings, expect one insert for 32 or 128 rows and three for 257 rows. The counter excludes metadata queries and key lookups. Compare `ns/op` for the total time in the ORM call.
+
 ## Query setup, concurrent reads and committed writes
 
 `BenchmarkWorkload` compares three clients on a two-column table with assigned string keys. Each run creates and drops a randomly named table so all four connections can see the same rows. Use a disposable database with permission to create tables. SQLite uses a private file.

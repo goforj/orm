@@ -24,14 +24,13 @@ func insertGenerated[T any](ctx context.Context, q Query[T], d DB, table string,
 		return false, err
 	}
 	server := d.cfg.Dialect
-	var lookup mysqlLookup
+	var mode mysqlReadback
 	if server == MySQL {
 		if len(rows) < 12 || len(q.rules) != 0 {
 			return false, nil
 		}
-		var ok bool
-		lookup, ok = d.mysqlBulkKey(ctx, table, key, cols)
-		if !ok {
+		mode = d.mysqlBulkKey(ctx, table, key)
+		if mode == mysqlIndividual {
 			return false, nil
 		}
 	}
@@ -51,7 +50,7 @@ func insertGenerated[T any](ctx context.Context, q Query[T], d DB, table string,
 			}
 		}
 		if server == MySQL {
-			if err := mysqlInsertGroup(ctx, q, d, table, key, group, values, lookup); err != nil {
+			if err := mysqlInsertGroup(ctx, q, d, table, key, group, values, mode); err != nil {
 				return true, err
 			}
 			continue
@@ -146,6 +145,8 @@ func batchIndex(args []any, col, width int) map[any]int {
 	return index
 }
 
+var errExtraBatchKey = errors.New("unexpected generated key")
+
 // batchResults validates the whole result before the caller can see any keys.
 func batchResults[T any](result *sql.Rows, positions map[any]int, id func(*T) *int64, group []T) error {
 	defer result.Close()
@@ -155,7 +156,7 @@ func batchResults[T any](result *sql.Rows, positions map[any]int, id func(*T) *i
 	for result.Next() {
 		pos := n
 		if n >= len(group) {
-			return errors.New("unexpected generated key")
+			return errExtraBatchKey
 		}
 		if positions != nil {
 			if err := result.Scan(&key, &field); err != nil {
