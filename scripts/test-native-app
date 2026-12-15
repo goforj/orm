@@ -23,7 +23,7 @@ go mod edit -require="goforj.dev/sqlite@$sqlite_version"
 export ORM_DATABASE="$tmp/app.sqlite"
 sqlite3 "$ORM_DATABASE" < "$root/integration/catalog/schema.sql"
 sqlite3 "$ORM_DATABASE" <"$root/dashboard/schema.sql"
-sqlite3 "$ORM_DATABASE" 'CREATE TABLE events(id INTEGER PRIMARY KEY,account_id INTEGER NOT NULL REFERENCES accounts(id),title TEXT NOT NULL,description TEXT,temperature REAL,delta REAL NOT NULL DEFAULT 0);'
+sqlite3 "$ORM_DATABASE" 'CREATE TABLE events(id INTEGER PRIMARY KEY,account_id INTEGER NOT NULL REFERENCES accounts(id),title TEXT NOT NULL,description TEXT,temperature REAL,attempts INTEGER,enabled BOOLEAN,seen_at DATETIME,delta REAL NOT NULL DEFAULT 0);'
 mkdir -p internal/catalog internal/monitoring/dashboard
 for dir in "$root/integration/catalog" "$root/dashboard"; do
     target=internal/catalog
@@ -49,7 +49,7 @@ if [ "$#" -eq 2 ]; then
     test "$(go list -m -f '{{.Version}}:{{if .Replace}}local{{end}}' goforj.dev/orm)" = "$2:"
 fi
 go list -deps -test ./... >"$tmp/deps"
-if grep -E '^(gorm\.io/|github.com/(jackc/pgx|go-sql-driver/mysql))' "$tmp/deps"; then exit 1; fi
+if grep -E '^(gorm\.io/|github.com/(goforj/null|jackc/pgx|go-sql-driver/mysql))' "$tmp/deps"; then exit 1; fi
 go vet ./...
 go test -race ./...
 

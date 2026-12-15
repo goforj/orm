@@ -95,6 +95,10 @@ Sync leaves `OwnerName` out of base-table reads, writes and column selectors. Yo
 
 When moving a model from GORM to native queries, replace `gorm.DeletedAt` with `orm.DeletedAt` from `goforj.dev/orm`. If your package declares `type RemovedAt = gorm.DeletedAt`, change the alias to `type RemovedAt = orm.DeletedAt`. The marker already accepts SQL NULL, so leave off the extra pointer. Check `row.DeletedAt != nil` in place of `row.DeletedAt.Valid`.
 
+`ormgen make:model` uses pointers such as `*string`, `*int64`, `*bool` and `*time.Time` for nullable columns. Binary columns use `[]byte`. You can replace `null.String` with `*string` and `null.StringFrom("")` with `new("")`. A nil pointer writes SQL NULL and encodes as JSON `null` by default. A pointer to an empty string preserves `""` in both places. No extra package is required.
+
+When decoding a partial JSON update into a fresh struct, both an omitted field and an explicit `null` leave the pointer nil. Track which fields were supplied and [select only those columns](#write-records) when you update the row.
+
 Run `ormgen sync -native -diff` before regenerating. If a nullable column maps to a plain value such as `string`, sync warns that reading NULL can fail. Use a pointer to distinguish a missing value from an empty one, or use a type that implements `sql.Scanner` and `driver.Valuer`. Add a `db` tag for imported scanner types. The [round-trip test](cmd/ormgen/testdata/existing/models_test.go) reads and writes both nullable values and a custom scanner. Test how your own scanners handle NULL, since sync cannot infer that behavior.
 
 For a many-to-many relationship, use matching underlying key types on the pivot and both endpoints if you need generated membership edits. Sync can read a narrower signed pivot key into a wider owner key. It omits the edit method when writing back could truncate the key. For a direct child, `InsertRelated` returns `orm.ErrScope` if the supplied owner ID cannot fit the foreign key.

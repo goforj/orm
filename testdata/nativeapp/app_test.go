@@ -3,6 +3,7 @@ package app_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"os"
 	"testing"
 	"time"
@@ -60,6 +61,56 @@ func TestDomains(t *testing.T) {
 	pairs, err := accounts.Join(ctx, catalog.Accounts.ID, events, fields.AccountID)
 	if err != nil || len(pairs) != 1 || !pairs[0].Right.Custom() || pairs[0].Left.ID != a.ID || pairs[0].Left.Name != "renamed" {
 		t.Fatal(pairs, err)
+	}
+}
+
+// TestNullableFields keeps SQL NULL distinct from supplied zero values in a scaffolded model.
+func TestNullableFields(t *testing.T) {
+	ctx, pool, base := appDB(t)
+	tx, err := pool.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	db := base.BindTx(tx)
+	account := catalog.Account{Name: "nullable", TenantID: 3}
+	if err := account.Query(db).Insert(ctx, &account); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	event := audit.Event{
+		AccountID: account.ID, Title: "sample",
+		Description: new(""), Attempts: new(int64(0)), Enabled: new(false),
+		Temperature: new(0.0), SeenAt: &at,
+	}
+	events := db.Query[audit.Event]()
+	if err := events.Insert(ctx, &event); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := events.ByID(ctx, event.ID)
+	if err != nil || stored.Temperature == nil || *stored.Temperature != 0 || stored.SeenAt == nil || !stored.SeenAt.Equal(at) {
+		t.Fatal(stored, err)
+	}
+	f := audit.Events
+	if n, err := events.WhereID(event.ID).Select(f.Temperature, f.SeenAt).Update(ctx, audit.Event{}); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	got, err := events.ByID(ctx, event.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"Description": `""`, "Attempts": "0", "Enabled": "false", "Temperature": "null", "SeenAt": "null"} {
+		if string(fields[name]) != want {
+			t.Errorf("%s = %s, want %s", name, fields[name], want)
+		}
 	}
 }
 
