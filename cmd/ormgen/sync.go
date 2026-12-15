@@ -539,22 +539,6 @@ func planPackage(db *catalog, dir string, p *packageSource, known map[string]str
 		}
 		primary[table] = keys
 	}
-	models, err := inspectCatalog(p.fset, p.file, p.names, p.cols, primary)
-	if err != nil {
-		return nil, err
-	}
-	for i := range models {
-		m := &models[i]
-		if err := resolveDeclaredKeys(db, m); err != nil {
-			return nil, err
-		}
-		if m.Keyless {
-			continue
-		}
-		if keys := primary[m.SQL]; len(keys) == 0 || (len(keys) == 1 && keys[0] != m.KeySQL) {
-			return nil, fmt.Errorf("%s needs a single primary key mapped to %s", m.SQL, m.KeySQL)
-		}
-	}
 	storePath := filepath.Join(dir, "store_gen.go")
 	queryPath := filepath.Join(dir, "queries_gen.go")
 	oldQueries, err := os.ReadFile(queryPath)
@@ -576,6 +560,22 @@ func planPackage(db *catalog, dir string, p *packageSource, known map[string]str
 	fresh := !queries && !hasStore && !options.store && !p.legacyImports
 	native := options.native || (hasQueries && !gormQueries) || p.nativeDeclarations || fresh
 	queries = queries || native
+	models, err := inspectCatalog(p.fset, p.file, p.names, p.cols, primary, native)
+	if err != nil {
+		return nil, err
+	}
+	for i := range models {
+		m := &models[i]
+		if err := resolveDeclaredKeys(db, m); err != nil {
+			return nil, err
+		}
+		if m.Keyless {
+			continue
+		}
+		if keys := primary[m.SQL]; len(keys) == 0 || (len(keys) == 1 && keys[0] != m.KeySQL) {
+			return nil, fmt.Errorf("%s needs a single primary key mapped to %s", m.SQL, m.KeySQL)
+		}
+	}
 	if !native && slices.ContainsFunc(models, func(m model) bool { return m.Keyless }) {
 		return nil, fmt.Errorf("%s: append-only models require native queries", dir)
 	}
@@ -586,7 +586,6 @@ func planPackage(db *catalog, dir string, p *packageSource, known map[string]str
 		queries = true
 	}
 	for i := range models {
-		models[i].Native = native
 		if !native && models[i].TypedColumns {
 			// A scaffold can also be synced into an existing GORM package.
 			models[i].TypedColumns = false

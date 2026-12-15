@@ -71,10 +71,6 @@ func scalarImports(models []model, native bool) ([]string, error) {
 	paths := map[string]string{}
 	for _, m := range models {
 		for _, f := range m.Fields {
-			// A plain scanner preserves the timestamp but loses GORM's row visibility rules.
-			if name, typ, _ := strings.Cut(strings.TrimPrefix(f.Type, "*"), "."); native && typ == "DeletedAt" && f.Imports[name] == gormImport {
-				return nil, fmt.Errorf("%s.%s: replace %s with orm.DeletedAt from %s to preserve soft deletion", m.Name, f.Name, f.Type, ormImport)
-			}
 			if native && !m.TypedColumns && !(len(m.KeyParts) == 0 && f.Name == m.KeyName()) && !containsKeyPart(m, f.Name) {
 				continue
 			}

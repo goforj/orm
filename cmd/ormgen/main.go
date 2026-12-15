@@ -79,55 +79,101 @@ func (p bindingPackage) UsesTime() bool {
 	return false
 }
 
-// timestampField follows local aliases in the declaring file's import scope.
-// Keep ordinary time aliases in their original spelling for generated updates.
-func timestampField(fset *token.FileSet, file *ast.File, expr ast.Expr, aliases map[string]ast.Expr) string {
-	pointers, followed := 0, 0
+// timestampBase follows aliases without loading the package while its bindings are incomplete.
+// A type argument belongs to the caller's scope, even if it shares a name with a parameter.
+func timestampBase(expr ast.Expr, aliases map[string]*ast.TypeSpec) (ast.Expr, int, bool) {
+	type scope struct {
+		params map[string]ast.Expr
+		depth  int
+	}
+	var scopes []scope
+	var aliased bool
+	pointers, depth := 0, 0
 	for {
 		expr = ast.Unparen(expr)
-		if ptr, ok := expr.(*ast.StarExpr); ok {
+		var args []ast.Expr
+		switch t := expr.(type) {
+		case *ast.StarExpr:
 			pointers++
-			expr = ptr.X
+			expr = t.X
 			continue
+		case *ast.IndexExpr:
+			expr, args = t.X, []ast.Expr{t.Index}
+		case *ast.IndexListExpr:
+			expr, args = t.X, t.Indices
 		}
 		id, ok := expr.(*ast.Ident)
-		if !ok || aliases[id.Name] == nil {
+		if !ok {
 			break
 		}
-		if followed == len(aliases) {
-			return ""
-		}
-		followed++
-		expr = aliases[id.Name]
-	}
-	sel, ok := expr.(*ast.SelectorExpr)
-	if !ok || (sel.Sel.Name != "Time" && sel.Sel.Name != "DeletedAt") {
-		return ""
-	}
-	id, ok := sel.X.(*ast.Ident)
-	if !ok {
-		return ""
-	}
-	for _, d := range file.Decls {
-		imp, ok := d.(*ast.GenDecl)
-		if !ok || imp.Tok != token.IMPORT || fset.File(imp.Pos()) != fset.File(id.Pos()) {
-			continue
-		}
-		for _, sp := range imp.Specs {
-			item := sp.(*ast.ImportSpec)
-			path, _ := strconv.Unquote(item.Path.Value)
-			if id.Name != importName(item, path) {
+		if n := len(scopes); n > 0 {
+			if arg := scopes[n-1].params[id.Name]; arg != nil {
+				expr, depth, scopes = arg, scopes[n-1].depth, scopes[:n-1]
 				continue
 			}
-			if path == "time" && sel.Sel.Name == "Time" && followed == 0 && pointers <= 1 {
-				return strings.Repeat("*", pointers) + "time.Time"
-			}
-			if (path == compatImport || path == ormImport) && sel.Sel.Name == "DeletedAt" {
-				if pointers != 0 {
-					return "*orm.DeletedAt"
+		}
+		spec := aliases[id.Name]
+		if spec == nil {
+			break
+		}
+		// Bound recursive declarations without counting nested uses of the same alias twice.
+		if depth == len(aliases) || spec.TypeParams.NumFields() != len(args) {
+			return nil, 0, false
+		}
+		if len(args) > 0 {
+			params := make(map[string]ast.Expr, len(args))
+			for _, field := range spec.TypeParams.List {
+				for _, param := range field.Names {
+					params[param.Name], args = args[0], args[1:]
 				}
-				return "orm.DeletedAt"
 			}
+			scopes = append(scopes, scope{params, depth})
+		} else {
+			scopes = nil
+		}
+		aliased = true
+		depth++
+		expr = spec.Type
+	}
+	return expr, pointers, aliased
+}
+
+// timestampField checks the marker's declaring import and preserves ordinary time aliases.
+func timestampField(fset *token.FileSet, file *ast.File, expr ast.Expr, aliases map[string]*ast.TypeSpec, native bool) string {
+	expr, pointers, aliased := timestampBase(expr, aliases)
+	var qualifier, name string
+	switch t := expr.(type) {
+	case *ast.SelectorExpr:
+		id, ok := t.X.(*ast.Ident)
+		if !ok {
+			return ""
+		}
+		qualifier, name = id.Name, t.Sel.Name
+	case *ast.Ident:
+		qualifier, name = ".", t.Name
+	}
+	if name != "Time" && name != "DeletedAt" {
+		return ""
+	}
+	for _, item := range file.Imports {
+		if fset.File(item.Pos()) != fset.File(expr.Pos()) {
+			continue
+		}
+		path, _ := strconv.Unquote(item.Path.Value)
+		if qualifier != importName(item, path) {
+			continue
+		}
+		if path == "time" && name == "Time" && !aliased && pointers <= 1 {
+			return strings.Repeat("*", pointers) + "time.Time"
+		}
+		if native && path == gormImport && name == "DeletedAt" {
+			return "gorm.DeletedAt"
+		}
+		if (path == compatImport || path == ormImport) && name == "DeletedAt" {
+			if pointers != 0 {
+				return "*orm.DeletedAt"
+			}
+			return "orm.DeletedAt"
 		}
 	}
 	return ""
@@ -178,7 +224,7 @@ func relationshipMethod(fn *ast.FuncDecl) bool {
 
 // inspect extracts supported fields; unsupported shapes require an explicit design decision.
 func inspect(fset *token.FileSet, file *ast.File, names optionList, overrides optionList) ([]model, error) {
-	return inspectCatalog(fset, file, names, overrides, nil)
+	return inspectCatalog(fset, file, names, overrides, nil, false)
 }
 
 // modelDirective reads a directive on an individual type without affecting siblings.
@@ -191,7 +237,7 @@ func modelDirective(group *ast.GenDecl, spec *ast.TypeSpec, directive string) bo
 }
 
 // inspectCatalog resolves composite identity fields against mapped Go names after applying overrides.
-func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides optionList, primary map[string][]string) ([]model, error) {
+func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides optionList, primary map[string][]string, native bool) ([]model, error) {
 	tables, err := parseOptions(names, false)
 	if err != nil {
 		return nil, err
@@ -224,7 +270,7 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 	appendOnly := map[string]bool{}
 	cleanup := map[string]bool{}
 	typedColumns := map[string]bool{}
-	aliases := map[string]ast.Expr{}
+	aliases := map[string]*ast.TypeSpec{}
 	structs := map[string]*ast.StructType{}
 	for _, decl := range file.Decls {
 		group, ok := decl.(*ast.GenDecl)
@@ -234,7 +280,7 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 		for _, item := range group.Specs {
 			spec := item.(*ast.TypeSpec)
 			if spec.Assign.IsValid() {
-				aliases[spec.Name.Name] = spec.Type
+				aliases[spec.Name.Name] = spec
 			}
 			if st, ok := spec.Type.(*ast.StructType); ok {
 				structs[spec.Name.Name] = st
@@ -248,7 +294,7 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 	var out []model
 	for _, mapping := range names {
 		name, _, _ := strings.Cut(mapping, "=")
-		m := model{TypedColumns: typedColumns[name] || cleanup[name], keyBases: bases, Name: name, SQL: tables[name], HasRelationships: declares[name], HasTableMethods: len(methods[name+"Table"]) > 0, reserved: methods[name]}
+		m := model{Native: native, TypedColumns: typedColumns[name] || cleanup[name], keyBases: bases, Name: name, SQL: tables[name], HasRelationships: declares[name], HasTableMethods: len(methods[name+"Table"]) > 0, reserved: methods[name]}
 		st := structs[name]
 		if st == nil {
 			return nil, fmt.Errorf("no struct %s", name)
@@ -296,7 +342,10 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 				}
 				delete(cols, name+"."+n)
 			}
-			if typ := timestampField(fset, file, f.Type, aliases); typ != "" {
+			if typ := timestampField(fset, file, f.Type, aliases, native); typ != "" {
+				if typ == "gorm.DeletedAt" {
+					return nil, fmt.Errorf("%s.%s: replace gorm.DeletedAt with orm.DeletedAt from %s to preserve soft deletion", name, n, ormImport)
+				}
 				if typ == "*orm.DeletedAt" {
 					return nil, fmt.Errorf("%s.%s: use orm.DeletedAt without an extra pointer because it is already nullable", name, n)
 				}
