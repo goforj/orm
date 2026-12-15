@@ -610,9 +610,12 @@ func cookbookWrites(t *testing.T, dialect orm.Dialect) {
 }
 
 // TestCookbookCatalog exercises tenant visibility, assigned keys, optimistic edits and pivot writes.
-func TestCookbookCatalog(t *testing.T) {
+func TestCookbookCatalog(t *testing.T) { eachDatabase(t, cookbookCatalog) }
+
+// cookbookCatalog checks scoped writes and transactions on each supported database.
+func cookbookCatalog(t *testing.T, dialect orm.Dialect) {
 	ctx := t.Context()
-	pool, db := catalogDB(t)
+	pool, db := catalogFor(t, dialect)
 
 	// readme:begin defaults
 	accounts := db.Query[catalog.Account]()

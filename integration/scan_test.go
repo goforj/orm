@@ -14,13 +14,23 @@ import (
 	"goforj.dev/orm/dashboard"
 )
 
-// reportDB snapshots seeded checks because MySQL cannot reopen a temporary table
-// for two correlated expressions in the same statement.
+// reportDB gives correlated report expressions a reusable copy of the seeded checks.
 func reportDB(t *testing.T, pool *sql.DB, cfg orm.Config) orm.DB {
 	t.Helper()
 	if cfg.Dialect == orm.MySQL {
-		table := "report_checks_" + strings.ToLower(rand.Text())
-		if _, err := pool.Exec("CREATE TABLE " + table + " AS SELECT * FROM checks"); err != nil {
+		cfg.Table = mysqlSnapshots(t, pool, "checks")
+	}
+	return orm.Open(pool, cfg)
+}
+
+// mysqlSnapshots isolates read fixtures that reference a table twice in one statement.
+// MySQL cannot reopen a temporary table within the same statement.
+func mysqlSnapshots(t *testing.T, pool *sql.DB, names ...string) func(string, string) (string, error) {
+	t.Helper()
+	tables := make(map[string]string, len(names))
+	for _, name := range names {
+		table := "snapshot_" + name + "_" + strings.ToLower(rand.Text())
+		if _, err := pool.Exec("CREATE TABLE " + table + " AS SELECT * FROM " + name); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() {
@@ -28,14 +38,14 @@ func reportDB(t *testing.T, pool *sql.DB, cfg orm.Config) orm.DB {
 				t.Error(err)
 			}
 		})
-		cfg.Table = func(_, name string) (string, error) {
-			if name == "checks" {
-				return table, nil
-			}
-			return name, nil
-		}
+		tables[name] = table
 	}
-	return orm.Open(pool, cfg)
+	return func(_, name string) (string, error) {
+		if table, ok := tables[name]; ok {
+			return table, nil
+		}
+		return name, nil
+	}
 }
 
 // TestScanReport checks filtered aggregates, nullable results, and independent branches.
@@ -153,78 +163,85 @@ func (r *vetoRow) AfterFind(context.Context, orm.DB) error {
 
 // TestScanAtomic verifies that late conversion and hook failures discard all results.
 func TestScanAtomic(t *testing.T) {
-	ctx := t.Context()
-	pool := poolFor(t, orm.SQLite)
-	if _, err := pool.Exec("INSERT INTO monitors(id,name,enabled,last_status) VALUES(1,'1',true,'up'),(2,'bad',true,'down')"); err != nil {
-		t.Fatal(err)
-	}
-	db := orm.Open(pool, orm.Config{Dialect: orm.SQLite})
-	m := dashboard.Monitor{}.Columns()
-	q := dashboard.Monitor{}.Query(db).Sort(m.ID.Asc())
-	type row struct{ Name int }
-	if rows, err := q.Report[row]().All(ctx); err == nil || rows != nil {
-		t.Fatal(rows, err)
-	}
-	if rows, err := q.Report[vetoRow]().All(ctx); !errors.Is(err, errVeto) || rows != nil {
-		t.Fatal(rows, err)
-	}
-	if first, err := q.Report[row]().First(ctx); err != nil || first.Name != 1 {
-		t.Fatal(first, err)
-	}
-	if rows, err := q.Limit(0).Report[row]().All(ctx); err != nil || rows == nil || len(rows) != 0 {
-		t.Fatal(rows, err)
-	}
-	if _, err := q.Limit(0).Report[row]().First(ctx); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatal(err)
-	}
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		pool := poolFor(t, dialect)
+		if _, err := pool.Exec("INSERT INTO monitors(id,name,enabled,last_status) VALUES(1,'1',true,'up'),(2,'bad',true,'down')"); err != nil {
+			t.Fatal(err)
+		}
+		db := orm.Open(pool, orm.Config{Dialect: dialect})
+		m := dashboard.Monitor{}.Columns()
+		q := dashboard.Monitor{}.Query(db).Sort(m.ID.Asc())
+		type row struct{ Name int }
+		if rows, err := q.Report[row]().All(ctx); err == nil || rows != nil {
+			t.Fatal(rows, err)
+		}
+		if rows, err := q.Report[vetoRow]().All(ctx); !errors.Is(err, errVeto) || rows != nil {
+			t.Fatal(rows, err)
+		}
+		if first, err := q.Report[row]().First(ctx); err != nil || first.Name != 1 {
+			t.Fatal(first, err)
+		}
+		if rows, err := q.Limit(0).Report[row]().All(ctx); err != nil || rows == nil || len(rows) != 0 {
+			t.Fatal(rows, err)
+		}
+		if _, err := q.Limit(0).Report[row]().First(ctx); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatal(err)
+		}
+	})
 }
 
 // TestReportBinding checks inferred types before the driver can coerce numbers into text.
 func TestReportBinding(t *testing.T) {
-	ctx := t.Context()
-	pool := poolFor(t, orm.SQLite)
-	if _, err := pool.Exec("INSERT INTO monitors(id,name,enabled,last_status) VALUES(1,'API',true,'up'); INSERT INTO checks(id,monitor_id,status) VALUES(3,1,'down')"); err != nil {
-		t.Fatal(err)
-	}
-	q := dashboard.Monitor{}.Query(orm.Open(pool, orm.Config{Dialect: orm.SQLite}))
-	m, c := dashboard.Monitor{}.Columns(), dashboard.Check{}.Columns()
-	path := dashboard.Monitor{}.WithChecks()
-	type bad struct{ ChecksMax string }
-	if rows, err := q.Report[bad]().WithMax(path, c.ID).All(ctx); err == nil || rows != nil {
-		t.Fatal(rows, err)
-	}
-	type scanned struct{ ChecksMax sql.NullInt64 }
-	if got, err := q.Report[scanned]().WithMax(path, c.ID).First(ctx); err != nil || !got.ChecksMax.Valid || got.ChecksMax.Int64 != 3 {
-		t.Fatal(got, err)
-	}
-	var r struct {
-		Name    string
-		OwnerID int64
-	}
-	base := q.Report(&r)
-	row, err := base.Field(m.Name.Lower(), &r.Name).OrDefault(m.OwnerID, 42, &r.OwnerID).First(ctx)
-	if err != nil || row.Name != "api" || row.OwnerID != 42 {
-		t.Fatal(row, err)
-	}
-	if _, err := base.Field(m.Name, &r.Name).Field(m.Name.Lower(), &r.Name).All(ctx); err == nil {
-		t.Fatal("accepted duplicate target")
-	}
-	if _, err := base.Field[string](nil, &r.Name).All(ctx); err == nil {
-		t.Fatal("accepted missing expression")
-	}
-	if _, err := base.OrDefault[int64](nil, 0, &r.OwnerID).All(ctx); err == nil {
-		t.Fatal("accepted missing fallback column")
-	}
-	if _, err := q.Report[struct{}]().First(ctx); err == nil || errors.Is(err, sql.ErrNoRows) {
-		t.Fatal(err)
-	}
-	var maxID struct{ Last int64 }
-	if got, err := q.Report(&maxID).MaxAs(m.ID, &maxID.Last).First(ctx); err != nil || got.Last != 1 {
-		t.Fatal(got, err)
-	}
-	if _, err := q.Report[bad]().Count(new(int64)).All(ctx); err == nil {
-		t.Fatal("missing sample")
-	}
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		pool := poolFor(t, dialect)
+		if _, err := pool.Exec("INSERT INTO monitors(id,name,enabled,last_status) VALUES(1,'API',true,'up')"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec("INSERT INTO checks(id,monitor_id,status) VALUES(3,1,'down')"); err != nil {
+			t.Fatal(err)
+		}
+		q := dashboard.Monitor{}.Query(orm.Open(pool, orm.Config{Dialect: dialect}))
+		m, c := dashboard.Monitor{}.Columns(), dashboard.Check{}.Columns()
+		path := dashboard.Monitor{}.WithChecks()
+		type bad struct{ ChecksMax string }
+		if rows, err := q.Report[bad]().WithMax(path, c.ID).All(ctx); err == nil || rows != nil {
+			t.Fatal(rows, err)
+		}
+		type scanned struct{ ChecksMax sql.NullInt64 }
+		if got, err := q.Report[scanned]().WithMax(path, c.ID).First(ctx); err != nil || !got.ChecksMax.Valid || got.ChecksMax.Int64 != 3 {
+			t.Fatal(got, err)
+		}
+		var r struct {
+			Name    string
+			OwnerID int64
+		}
+		base := q.Report(&r)
+		row, err := base.Field(m.Name.Lower(), &r.Name).OrDefault(m.OwnerID, 42, &r.OwnerID).First(ctx)
+		if err != nil || row.Name != "api" || row.OwnerID != 42 {
+			t.Fatal(row, err)
+		}
+		if _, err := base.Field(m.Name, &r.Name).Field(m.Name.Lower(), &r.Name).All(ctx); err == nil {
+			t.Fatal("accepted duplicate target")
+		}
+		if _, err := base.Field[string](nil, &r.Name).All(ctx); err == nil {
+			t.Fatal("accepted missing expression")
+		}
+		if _, err := base.OrDefault[int64](nil, 0, &r.OwnerID).All(ctx); err == nil {
+			t.Fatal("accepted missing fallback column")
+		}
+		if _, err := q.Report[struct{}]().First(ctx); err == nil || errors.Is(err, sql.ErrNoRows) {
+			t.Fatal(err)
+		}
+		var maxID struct{ Last int64 }
+		if got, err := q.Report(&maxID).MaxAs(m.ID, &maxID.Last).First(ctx); err != nil || got.Last != 1 {
+			t.Fatal(got, err)
+		}
+		if _, err := q.Report[bad]().Count(new(int64)).All(ctx); err == nil {
+			t.Fatal("missing sample")
+		}
+	})
 }
 
 // TestDistinctGroups keeps explicit grouping separate from ordinary projection and count filters.

@@ -324,81 +324,83 @@ func TestPostgresKeys(t *testing.T) {
 
 // TestScopeIsolation keeps reusable queries, rejected writes and read policies independent.
 func TestScopeIsolation(t *testing.T) {
-	ctx := t.Context()
-	pool := poolFor(t, orm.SQLite)
-	db := orm.Open(pool, orm.Config{Dialect: orm.SQLite})
-	m := dashboard.Monitor{}
-	q := m.Query(db)
-	if err := q.InsertMany(ctx, []dashboard.Monitor{{Name: "public", Enabled: true}, {Name: "hidden"}}); err != nil {
-		t.Fatal(err)
-	}
-	visible := q.Where("enabled = ?", true)
-	if _, err := visible.ByID(ctx, 2); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatal(err)
-	}
-	names, err := orm.Pluck[string](ctx, visible, "name")
-	if err != nil || !reflect.DeepEqual(names, []string{"public"}) {
-		t.Fatal(names, err)
-	}
-	if _, err := orm.Pluck[int](ctx, q, "name"); err == nil {
-		t.Fatal("bad scan accepted")
-	}
-	if _, err := q.Limit(1).Count(ctx); err == nil {
-		t.Fatal("discarded window")
-	}
-	if _, err := q.OrderByDesc("id; drop table monitors").All(ctx); err == nil {
-		t.Fatal("bad ordering")
-	}
-	if _, err := q.Limit(-1).All(ctx); err == nil {
-		t.Fatal("bad limit")
-	}
-	if _, err := q.ForUpdate().All(ctx); err == nil {
-		t.Fatal("unlocked read")
-	}
-	if _, err := orm.Project[string](ctx, q, nil, nil); err == nil {
-		t.Fatal("empty projection")
-	}
-	if _, err := orm.Pluck[int](ctx, q.WithChecks(), "id"); err == nil {
-		t.Fatal("discarded preload")
-	}
-	if _, err := orm.Pluck[int](ctx, q, "fake"); err == nil {
-		t.Fatal("unknown field")
-	}
-	if _, err := q.Update(ctx, dashboard.Status{}); err == nil {
-		t.Fatal("unfiltered update")
-	}
-	if err := visible.Insert(ctx, &m); err == nil {
-		t.Fatal("filtered insert")
-	}
-	if err := q.Insert(ctx, nil); err == nil {
-		t.Fatal("nil row")
-	}
-	if err := q.Insert(ctx, &dashboard.Monitor{ID: 1}); err == nil {
-		t.Fatal("assigned key")
-	}
-	if err := q.UpsertMany(ctx, nil, "name", "name"); err == nil {
-		t.Fatal("identity overwrite")
-	}
-	if err := q.InsertMany(ctx, []dashboard.Monitor{{Name: "first"}, {Name: "hidden"}}); err == nil {
-		t.Fatal("duplicate")
-	}
-	if n, err := q.Count(ctx); err != nil || n != 2 {
-		t.Fatal(n, err)
-	}
-	if _, err := q.Where("id = ?", 1).Update(ctx, dashboard.Status{LastStatus: ""}); err != nil {
-		t.Fatal(err)
-	}
-	stopCtx, stop := context.WithCancel(ctx)
-	stop()
-	if _, err := q.All(stopCtx); !errors.Is(err, context.Canceled) {
-		t.Fatal(err)
-	}
-	if err := db.Transaction(stopCtx, func(orm.DB) error { t.Fatal("ran canceled callback"); return nil }); !errors.Is(err, context.Canceled) {
-		t.Fatal(err)
-	}
-	if pool.Stats().InUse != 0 {
-		t.Fatal("leaked cursor")
-	}
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		pool := poolFor(t, dialect)
+		db := orm.Open(pool, orm.Config{Dialect: dialect})
+		m := dashboard.Monitor{}
+		q := m.Query(db)
+		if err := q.InsertMany(ctx, []dashboard.Monitor{{Name: "public", Enabled: true}, {Name: "hidden"}}); err != nil {
+			t.Fatal(err)
+		}
+		visible := q.Where("enabled = ?", true)
+		if _, err := visible.ByID(ctx, 2); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatal(err)
+		}
+		names, err := orm.Pluck[string](ctx, visible, "name")
+		if err != nil || !reflect.DeepEqual(names, []string{"public"}) {
+			t.Fatal(names, err)
+		}
+		if _, err := orm.Pluck[int](ctx, q, "name"); err == nil {
+			t.Fatal("bad scan accepted")
+		}
+		if _, err := q.Limit(1).Count(ctx); err == nil {
+			t.Fatal("discarded window")
+		}
+		if _, err := q.OrderByDesc("id; drop table monitors").All(ctx); err == nil {
+			t.Fatal("bad ordering")
+		}
+		if _, err := q.Limit(-1).All(ctx); err == nil {
+			t.Fatal("bad limit")
+		}
+		if _, err := q.ForUpdate().All(ctx); err == nil {
+			t.Fatal("unlocked read")
+		}
+		if _, err := orm.Project[string](ctx, q, nil, nil); err == nil {
+			t.Fatal("empty projection")
+		}
+		if _, err := orm.Pluck[int](ctx, q.WithChecks(), "id"); err == nil {
+			t.Fatal("discarded preload")
+		}
+		if _, err := orm.Pluck[int](ctx, q, "fake"); err == nil {
+			t.Fatal("unknown field")
+		}
+		if _, err := q.Update(ctx, dashboard.Status{}); err == nil {
+			t.Fatal("unfiltered update")
+		}
+		if err := visible.Insert(ctx, &m); err == nil {
+			t.Fatal("filtered insert")
+		}
+		if err := q.Insert(ctx, nil); err == nil {
+			t.Fatal("nil row")
+		}
+		if err := q.Insert(ctx, &dashboard.Monitor{ID: 1}); err == nil {
+			t.Fatal("assigned key")
+		}
+		if err := q.UpsertMany(ctx, nil, "name", "name"); err == nil {
+			t.Fatal("identity overwrite")
+		}
+		if err := q.InsertMany(ctx, []dashboard.Monitor{{Name: "first"}, {Name: "hidden"}}); err == nil {
+			t.Fatal("duplicate")
+		}
+		if n, err := q.Count(ctx); err != nil || n != 2 {
+			t.Fatal(n, err)
+		}
+		if _, err := q.Where("id = ?", 1).Update(ctx, dashboard.Status{LastStatus: ""}); err != nil {
+			t.Fatal(err)
+		}
+		stopCtx, stop := context.WithCancel(ctx)
+		stop()
+		if _, err := q.All(stopCtx); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		if err := db.Transaction(stopCtx, func(orm.DB) error { t.Fatal("ran canceled callback"); return nil }); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		if pool.Stats().InUse != 0 {
+			t.Fatal("leaked cursor")
+		}
+	})
 }
 
 // TestRejectedRoute ensures a failed resolver or physical table mapping cannot fall back.
@@ -464,5 +466,13 @@ func TestRecordCheck(t *testing.T) {
 				t.Fatal(n, err)
 			}
 		})
+	}
+}
+
+// eachDatabase gives every portable case its own fixture and per-dialect test result.
+func eachDatabase(t *testing.T, run func(*testing.T, orm.Dialect)) {
+	t.Helper()
+	for _, dialect := range []orm.Dialect{orm.SQLite, orm.Postgres, orm.MySQL} {
+		t.Run(string(dialect), func(t *testing.T) { run(t, dialect) })
 	}
 }

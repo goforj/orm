@@ -134,7 +134,7 @@ Inserts,native,Insert rows and publish generated IDs,many,WriteParity,Create Cre
 Inserts,native,Skip ID readback for ingestion,noids,AtomicIngestion,,,AtomicIngestion
 Inserts,native,Choose database defaults by typed selector,defaults,TypedWriteOptions,,,
 Inserts,native,Read back trigger effects inside the writer transaction,,StoredKeys,,,
-Inserts,native,Roll back a later chunk without publishing earlier IDs,,MySQLBatchRollback,,,
+Inserts,native,Roll back a later chunk without publishing earlier IDs,,BatchGeneratedIDs,,,
 Inserts,native,Abort a batch on a failing trigger,,SQLiteBatchTrigger,,,
 Updates,native,Apply fractional increments to floating point columns,,ColumnErgonomics,,,
 Updates,native,Identify invalid query scopes without exposing values,,ScopeDiagnostics,,,

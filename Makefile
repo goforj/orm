@@ -53,10 +53,13 @@ parity:
 	python3 -B scripts/test_parity.py
 	python3 -B scripts/parity.py
 
-.PHONY: test-mariadb
+.PHONY: test-databases test-mariadb
+test-databases:
+	python3 -B scripts/test_parity.py
+	$(MAKE) test-postgres test-mysql test-mariadb
+
 test-mariadb:
-	./scripts/test-mysql --mariadb ./cmd/ormgen -run 'TestNativeKeys|TestMySQLSchema'
-	./scripts/test-mysql --mariadb ./integration -count=1 -run 'TestCookbook|TestScan|TestPivotReport|TestGroupedReport|TestLeftJoin|TestUpsertReturning|TestMappedExpressions|TestComputedFields|TestExpressionReads|TestInferred|TestColumnAggregates|TestReadBinding|TestEmptyMembership|TestReusableNullableValues|TestNullableModelWrites|TestNativeCursors|TestBinaryCursors|TestRepeatedLoads|TestWideConditions|TestMembershipSnapshot|TestMembershipOwners|TestMembershipBeforeRead|TestColumnErgonomics|TestRecordTable'
+	./scripts/test-mysql --mariadb
 
 bench-regression:
 	@test -n "$$BASE" || { echo 'Usage: make bench-regression BASE=<git-revision>'; exit 1; }
@@ -67,5 +70,5 @@ release-check:
 	$(MAKE) check-generated check-dx vet test-race security
 	./scripts/test-native-modules
 	python3 -B scripts/test_bench.py
-	$(MAKE) test-postgres test-mysql test-mariadb parity
+	$(MAKE) test-databases
 	$(MAKE) bench-regression

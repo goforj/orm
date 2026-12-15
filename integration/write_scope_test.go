@@ -71,28 +71,30 @@ func (c retainedChange) Assignments(_ *dashboard.Check) ([]string, []any) {
 
 // TestRetainedChange guards against replacing an increment with its bound parameter on reuse.
 func TestRetainedChange(t *testing.T) {
-	pool := poolFor(t, orm.SQLite)
-	db := orm.Open(pool, orm.Config{Dialect: orm.SQLite})
-	q := db.Query[dashboard.Check]()
-	ctx := t.Context()
-	row := dashboard.Check{MonitorID: 10}
-	if err := q.Insert(ctx, &row); err != nil {
-		t.Fatal(err)
-	}
-	names, values := dashboard.Checks.Status.Set("done").And(dashboard.Checks.MonitorID.Add(2)).Assignments(nil)
-	change := retainedChange{names, values}
-	for _, want := range []int64{12, 14} {
-		if err := q.UpdateOne(ctx, row.ID, change); err != nil {
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		pool := poolFor(t, dialect)
+		db := orm.Open(pool, orm.Config{Dialect: dialect})
+		q := db.Query[dashboard.Check]()
+		ctx := t.Context()
+		row := dashboard.Check{MonitorID: 10}
+		if err := q.Insert(ctx, &row); err != nil {
 			t.Fatal(err)
 		}
-		got, err := q.ByID(ctx, row.ID)
-		if err != nil || got.MonitorID != want || got.Status != "done" {
-			t.Fatal(got, err)
+		names, values := dashboard.Checks.Status.Set("done").And(dashboard.Checks.MonitorID.Add(2)).Assignments(nil)
+		change := retainedChange{names, values}
+		for _, want := range []int64{12, 14} {
+			if err := q.UpdateOne(ctx, row.ID, change); err != nil {
+				t.Fatal(err)
+			}
+			got, err := q.ByID(ctx, row.ID)
+			if err != nil || got.MonitorID != want || got.Status != "done" {
+				t.Fatal(got, err)
+			}
 		}
-	}
-	for _, v := range values {
-		if _, ok := v.(orm.Assignment[dashboard.Check]); !ok {
-			t.Fatalf("mutated caller's assignment to %T", v)
+		for _, v := range values {
+			if _, ok := v.(orm.Assignment[dashboard.Check]); !ok {
+				t.Fatalf("mutated caller's assignment to %T", v)
+			}
 		}
-	}
+	})
 }

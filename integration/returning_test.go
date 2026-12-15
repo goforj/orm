@@ -215,56 +215,60 @@ func TestStoredKeys(t *testing.T) {
 
 // TestOwnerWritePolicy rejects a readable owner when the writer scope excludes it.
 func TestOwnerWritePolicy(t *testing.T) {
-	ctx := t.Context()
-	pool := poolFor(t, orm.SQLite)
-	if _, err := pool.Exec("INSERT INTO monitors(id,name,enabled,last_status) VALUES(1,'edge',true,'up')"); err != nil {
-		t.Fatal(err)
-	}
-	db := orm.Open(pool, orm.Config{Dialect: orm.SQLite, Policy: func(_ context.Context, r orm.Route) ([]orm.Constraint, error) {
-		if r.Table == "monitors" && r.Write {
-			return nil, orm.ErrScope
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		pool := poolFor(t, dialect)
+		if _, err := pool.Exec("INSERT INTO monitors(id,name,enabled,last_status) VALUES(1,'edge',true,'up')"); err != nil {
+			t.Fatal(err)
 		}
-		return nil, nil
-	}})
-	m := dashboard.Monitor{}
-	if _, err := orm.InsertRelated(ctx, m.Query(db), 1, m.WithChecks(), dashboard.Check{}); !errors.Is(err, orm.ErrScope) {
-		t.Fatal(err)
-	}
-	var absent *dashboard.MonitorQuery
-	if _, err := orm.InsertRelated(ctx, absent, 1, m.WithChecks(), dashboard.Check{}); err == nil {
-		t.Fatal("missing owner")
-	}
+		db := orm.Open(pool, orm.Config{Dialect: dialect, Policy: func(_ context.Context, r orm.Route) ([]orm.Constraint, error) {
+			if r.Table == "monitors" && r.Write {
+				return nil, orm.ErrScope
+			}
+			return nil, nil
+		}})
+		m := dashboard.Monitor{}
+		if _, err := orm.InsertRelated(ctx, m.Query(db), 1, m.WithChecks(), dashboard.Check{}); !errors.Is(err, orm.ErrScope) {
+			t.Fatal(err)
+		}
+		var absent *dashboard.MonitorQuery
+		if _, err := orm.InsertRelated(ctx, absent, 1, m.WithChecks(), dashboard.Check{}); err == nil {
+			t.Fatal("missing owner")
+		}
+	})
 }
 
 // TestReturningHooks ensures a rejected readback cannot publish a pending row.
 func TestReturningHooks(t *testing.T) {
-	ctx := t.Context()
-	pool := poolFor(t, orm.SQLite)
-	db := orm.Open(pool, orm.Config{Dialect: orm.SQLite})
-	model := orm.Model[returningRow]{Name: "checks", Columns: []string{"id", "monitor_id", "status"}, ID: func(r *returningRow) *int64 { return &r.ID }, Values: func(r *returningRow, v []any) { v[0], v[1] = r.MonitorID, r.Status }, Bind: func(r *returningRow, v []any) { v[0], v[1], v[2] = &r.ID, &r.MonitorID, &r.Status }}
-	q := model.Query(db)
-	if got, err := q.InsertReturning(ctx, returningRow{Status: "reject"}); !errors.Is(err, orm.ErrScope) || got.ID != 0 {
-		t.Fatal(got, err)
-	}
-	if n, err := q.Count(ctx); err != nil || n != 0 {
-		t.Fatal(n, err)
-	}
-	if got, err := q.InsertReturning(ctx, returningRow{Status: "ok"}); err != nil || got.Status != "ok!" {
-		t.Fatal(got, err)
-	}
-	if _, err := pool.Exec("CREATE UNIQUE INDEX uq_checks_monitor ON checks(monitor_id)"); err != nil {
-		t.Fatal(err)
-	}
-	write := q.OnConflict(orm.BindColumn[returningRow, int64](&model, 1)).Replace(orm.BindColumn[returningRow, string](&model, 2))
-	if got, err := write.UpsertReturning(ctx, returningRow{Status: "reject"}); !errors.Is(err, orm.ErrScope) || got.ID != 0 {
-		t.Fatal(got, err)
-	}
-	if got, err := q.First(ctx); err != nil || got.Status != "ok!" {
-		t.Fatal(got, err)
-	}
-	if got, err := write.UpsertReturning(ctx, returningRow{Status: "changed"}); err != nil || got.Status != "changed!" {
-		t.Fatal(got, err)
-	}
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		pool := poolFor(t, dialect)
+		db := orm.Open(pool, orm.Config{Dialect: dialect})
+		model := orm.Model[returningRow]{Name: "checks", Columns: []string{"id", "monitor_id", "status"}, ID: func(r *returningRow) *int64 { return &r.ID }, Values: func(r *returningRow, v []any) { v[0], v[1] = r.MonitorID, r.Status }, Bind: func(r *returningRow, v []any) { v[0], v[1], v[2] = &r.ID, &r.MonitorID, &r.Status }}
+		q := model.Query(db)
+		if got, err := q.InsertReturning(ctx, returningRow{Status: "reject"}); !errors.Is(err, orm.ErrScope) || got.ID != 0 {
+			t.Fatal(got, err)
+		}
+		if n, err := q.Count(ctx); err != nil || n != 0 {
+			t.Fatal(n, err)
+		}
+		if got, err := q.InsertReturning(ctx, returningRow{Status: "ok"}); err != nil || got.Status != "ok!" {
+			t.Fatal(got, err)
+		}
+		if _, err := pool.Exec("CREATE UNIQUE INDEX uq_checks_monitor ON checks(monitor_id)"); err != nil {
+			t.Fatal(err)
+		}
+		write := q.OnConflict(orm.BindColumn[returningRow, int64](&model, 1)).Replace(orm.BindColumn[returningRow, string](&model, 2))
+		if got, err := write.UpsertReturning(ctx, returningRow{Status: "reject"}); !errors.Is(err, orm.ErrScope) || got.ID != 0 {
+			t.Fatal(got, err)
+		}
+		if got, err := q.First(ctx); err != nil || got.Status != "ok!" {
+			t.Fatal(got, err)
+		}
+		if got, err := write.UpsertReturning(ctx, returningRow{Status: "changed"}); err != nil || got.Status != "changed!" {
+			t.Fatal(got, err)
+		}
+	})
 }
 
 type returningRow struct {

@@ -17,7 +17,11 @@ A method name can hide several behaviors. In particular, check the result type o
 | Can a window query return the same results? | [TestWindowReport](../benchmarks/shapes_test.go) compares two executions of explicit SQL. Neither execution builds the window through typed methods. |
 | Which examples run without GORM? | [Cookbook tests](../integration/cookbook_test.go) check native results against known fixtures. The [compile checks](../testdata/nativeapp/invalid.go.txt) exercise invalid model and column combinations. |
 
-Run `make check-generated` to check the guide and [capability inventory](coverage.md) against the pinned GORM source. Run `make parity` with Docker available to compare results on SQLite, PostgreSQL, MySQL, and MariaDB.
+Run `make check-generated` to check the guide and [capability inventory](coverage.md) against the pinned GORM source. With Docker running, use `make test-databases` for the full integration suite on SQLite, PostgreSQL, MySQL, and MariaDB. The suite starts each server once and removes it after its tests and comparisons finish. PostgreSQL also starts a second instance for reader routing. SQLite runs in the test process.
+
+The suite checks that every integration case named `TestName/sqlite` also passes on each server, including nested subtests. Engine-specific tests run against their own database.
+
+Use `make parity` to run only the comparison checks. Both commands fail if a registered comparison skips a database.
 
 The remaining rows map capabilities and limits. A native test checks the specified behavior against its fixture. Matching one example does not establish equivalence for other combinations of scopes, callbacks, or dialects.
 

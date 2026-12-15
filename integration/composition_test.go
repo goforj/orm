@@ -85,60 +85,64 @@ func TestChildPredicates(t *testing.T) {
 
 // TestReadGuards prevents incomplete groups or query modifiers from broadening a write.
 func TestReadGuards(t *testing.T) {
-	ctx := t.Context()
-	db := orm.Open(poolFor(t, orm.SQLite), orm.Config{Dialect: orm.SQLite})
-	m := dashboard.Monitor{}
-	q := m.Query(db)
-	for i, bad := range []dashboard.MonitorQuery{
-		q.WhereAny(), q.WhereAny(nil), q.WhereAny(q), q.WhereAny(q.WhereID(1).Limit(1)), q.WhereAny(m.Query(db.Shard("other")).WhereID(1)),
-		q.WhereAny(q.Where("bad = ?", 1)), q.WhereAny(q.WhereNotIn("id", []int64{})), q.OnlyDeleted(),
-		q.SkipLocked(), q.NoWait(), q.ForUpdate().SkipLocked(),
-		q.WhereHas(m.WithChecks().WhereHasAtLeast(dashboard.Check{}.WithNotes(), 0)),
-		q.WhereHas(m.WithChecks().WhereMissing(nil)),
-	} {
-		if _, err := bad.WhereID(1).Delete(ctx); err == nil {
-			t.Fatal(i)
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		db := orm.Open(poolFor(t, dialect), orm.Config{Dialect: dialect})
+		m := dashboard.Monitor{}
+		q := m.Query(db)
+		for i, bad := range []dashboard.MonitorQuery{
+			q.WhereAny(), q.WhereAny(nil), q.WhereAny(q), q.WhereAny(q.WhereID(1).Limit(1)), q.WhereAny(m.Query(db.Shard("other")).WhereID(1)),
+			q.WhereAny(q.Where("bad = ?", 1)), q.WhereAny(q.WhereNotIn("id", []int64{})), q.OnlyDeleted(),
+			q.SkipLocked(), q.NoWait(), q.ForUpdate().SkipLocked(),
+			q.WhereHas(m.WithChecks().WhereHasAtLeast(dashboard.Check{}.WithNotes(), 0)),
+			q.WhereHas(m.WithChecks().WhereMissing(nil)),
+		} {
+			if _, err := bad.WhereID(1).Delete(ctx); err == nil {
+				t.Fatal(i)
+			}
 		}
-	}
-	if _, err := orm.Value[string](ctx, q.Limit(0), "name"); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatal(err)
-	}
-	if _, err := orm.Value[string](ctx, q, "unknown"); err == nil {
-		t.Fatal("invalid scalar")
-	}
-	if _, err := orm.DistinctValues[string](ctx, q.OrderBy("id"), "name"); err == nil {
-		t.Fatal("invalid distinct order")
-	}
+		if _, err := orm.Value[string](ctx, q.Limit(0), "name"); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatal(err)
+		}
+		if _, err := orm.Value[string](ctx, q, "unknown"); err == nil {
+			t.Fatal("invalid scalar")
+		}
+		if _, err := orm.DistinctValues[string](ctx, q.OrderBy("id"), "name"); err == nil {
+			t.Fatal("invalid distinct order")
+		}
+	})
 }
 
 // TestDeletedReads keeps the tenant constraint active across a recycle bin and restoration.
 func TestDeletedReads(t *testing.T) {
-	ctx := t.Context()
-	pool, db := catalogDB(t)
-	if _, err := pool.Exec("INSERT INTO accounts VALUES(1,1,'mine',1,CURRENT_TIMESTAMP),(2,2,'other',1,CURRENT_TIMESTAMP),(3,1,'live',1,NULL)"); err != nil {
-		t.Fatal(err)
-	}
-	q := catalog.Account{}.Query(db)
-	bin := q.OnlyDeleted()
-	rows, err := bin.WithTags().All(ctx)
-	if err != nil || len(rows) != 1 || rows[0].ID != 1 {
-		t.Fatal(rows, err)
-	}
-	if err := bin.WithTags().Load(ctx, rows); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := bin.WhereID(1).Delete(ctx); err == nil {
-		t.Fatal("deleted scope accepted a write")
-	}
-	if _, err := bin.WhereAny(q.WhereID(3)).Count(ctx); err == nil {
-		t.Fatal("mixed visibility")
-	}
-	if n, err := bin.WhereIDs([]int64{1, 2}).Restore(ctx); err != nil || n != 1 {
-		t.Fatal(n, err)
-	}
-	if n, err := q.Count(ctx); err != nil || n != 2 {
-		t.Fatal(n, err)
-	}
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		pool, db := catalogFor(t, dialect)
+		if _, err := pool.Exec("INSERT INTO accounts VALUES(1,1,'mine',1,CURRENT_TIMESTAMP),(2,2,'other',1,CURRENT_TIMESTAMP),(3,1,'live',1,NULL)"); err != nil {
+			t.Fatal(err)
+		}
+		q := catalog.Account{}.Query(db)
+		bin := q.OnlyDeleted()
+		rows, err := bin.WithTags().All(ctx)
+		if err != nil || len(rows) != 1 || rows[0].ID != 1 {
+			t.Fatal(rows, err)
+		}
+		if err := bin.WithTags().Load(ctx, rows); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := bin.WhereID(1).Delete(ctx); err == nil {
+			t.Fatal("deleted scope accepted a write")
+		}
+		if _, err := bin.WhereAny(q.WhereID(3)).Count(ctx); err == nil {
+			t.Fatal("mixed visibility")
+		}
+		if n, err := bin.WhereIDs([]int64{1, 2}).Restore(ctx); err != nil || n != 1 {
+			t.Fatal(n, err)
+		}
+		if n, err := q.Count(ctx); err != nil || n != 2 {
+			t.Fatal(n, err)
+		}
+	})
 }
 
 // TestRoutedComposition keeps the graph and its observers on one resolved reader.
@@ -197,55 +201,57 @@ func TestRoutedComposition(t *testing.T) {
 
 // TestScopedGraphMatrix checks that neither parent nor child paging consumes a hidden row.
 func TestScopedGraphMatrix(t *testing.T) {
-	pool, db := catalogDB(t)
-	for _, stmt := range []string{
-		"INSERT INTO accounts VALUES (1,2,'foreign',1,NULL),(2,1,'old',1,'2026-01-01'),(3,1,'first',1,NULL),(4,1,'second',1,NULL)",
-		"INSERT INTO tags VALUES ('a',2,'visible'),('b',1,'other'),('c',1,'visible'),('d',1,'visible')",
-		"INSERT INTO memberships VALUES (1,'c'),(2,'c'),(3,'a'),(3,'b'),(3,'c'),(3,'d'),(4,'a'),(4,'d')",
-	} {
-		if _, err := pool.Exec(stmt); err != nil {
-			t.Fatal(err)
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		pool, db := catalogFor(t, dialect)
+		for _, stmt := range []string{
+			"INSERT INTO accounts VALUES (1,2,'foreign',1,NULL),(2,1,'old',1,'2026-01-01'),(3,1,'first',1,NULL),(4,1,'second',1,NULL)",
+			"INSERT INTO tags VALUES ('a',2,'visible'),('b',1,'other'),('c',1,'visible'),('d',1,'visible')",
+			"INSERT INTO memberships VALUES (1,'c'),(2,'c'),(3,'a'),(3,'b'),(3,'c'),(3,'d'),(4,'a'),(4,'d')",
+		} {
+			if _, err := pool.Exec(stmt); err != nil {
+				t.Fatal(err)
+			}
 		}
-	}
-	a, tag := catalog.Account{}.Columns(), catalog.Tag{}.Columns()
-	for mask := 0; mask < 16; mask++ {
-		deleted, page, filter, limit := mask&1 != 0, mask&2 != 0, mask&4 != 0, mask&8 != 0
-		q := catalog.Account{}.Query(db)
-		ids := []int64{3, 4}
-		if deleted {
-			q = q.OnlyDeleted()
-			ids = []int64{2}
-		}
-		if page {
-			q = q.Limit(1)
-			ids = ids[:1]
-		}
-		path := catalog.Account{}.WithTags().Sort(tag.ID.Asc())
-		if filter {
-			path = path.Filter(tag.Label.Eq("visible"))
-		}
-		if limit {
-			path = path.Limit(1)
-		}
-		rows, err := q.With(path).Sort(a.ID.Asc()).All(t.Context())
-		if err != nil || len(rows) != len(ids) {
-			t.Fatalf("case %04b returned %v, error %v", mask, rows, err)
-		}
-		for i, row := range rows {
-			want := map[int64]string{2: "c", 3: "bcd", 4: "d"}[ids[i]]
-			if filter && ids[i] == 3 {
-				want = "cd"
+		a, tag := catalog.Account{}.Columns(), catalog.Tag{}.Columns()
+		for mask := 0; mask < 16; mask++ {
+			deleted, page, filter, limit := mask&1 != 0, mask&2 != 0, mask&4 != 0, mask&8 != 0
+			q := catalog.Account{}.Query(db)
+			ids := []int64{3, 4}
+			if deleted {
+				q = q.OnlyDeleted()
+				ids = []int64{2}
+			}
+			if page {
+				q = q.Limit(1)
+				ids = ids[:1]
+			}
+			path := catalog.Account{}.WithTags().Sort(tag.ID.Asc())
+			if filter {
+				path = path.Filter(tag.Label.Eq("visible"))
 			}
 			if limit {
-				want = want[:1]
+				path = path.Limit(1)
 			}
-			var got string
-			for _, child := range row.Tags {
-				got += child.ID
+			rows, err := q.With(path).Sort(a.ID.Asc()).All(t.Context())
+			if err != nil || len(rows) != len(ids) {
+				t.Fatalf("case %04b returned %v, error %v", mask, rows, err)
 			}
-			if row.ID != ids[i] || got != want {
-				t.Fatalf("case %04b got owner %d with %s, want %d with %s", mask, row.ID, got, ids[i], want)
+			for i, row := range rows {
+				want := map[int64]string{2: "c", 3: "bcd", 4: "d"}[ids[i]]
+				if filter && ids[i] == 3 {
+					want = "cd"
+				}
+				if limit {
+					want = want[:1]
+				}
+				var got string
+				for _, child := range row.Tags {
+					got += child.ID
+				}
+				if row.ID != ids[i] || got != want {
+					t.Fatalf("case %04b got owner %d with %s, want %d with %s", mask, row.ID, got, ids[i], want)
+				}
 			}
 		}
-	}
+	})
 }

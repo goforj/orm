@@ -148,46 +148,48 @@ func TestColumnErgonomics(t *testing.T) {
 
 // TestConditionGroups prevents optional filters from widening writes or escaping policy.
 func TestConditionGroups(t *testing.T) {
-	ctx := t.Context()
-	pool := poolFor(t, orm.SQLite)
-	db := orm.Open(pool, orm.Config{Dialect: orm.SQLite, Policy: func(_ context.Context, r orm.Route) ([]orm.Constraint, error) {
-		if r.Table == "monitors" {
-			return []orm.Constraint{{Column: "enabled", Value: true}}, nil
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		pool := poolFor(t, dialect)
+		db := orm.Open(pool, orm.Config{Dialect: dialect, Policy: func(_ context.Context, r orm.Route) ([]orm.Constraint, error) {
+			if r.Table == "monitors" {
+				return []orm.Constraint{{Column: "enabled", Value: true}}, nil
+			}
+			return nil, nil
+		}})
+		if _, err := pool.Exec("INSERT INTO monitors VALUES(1,'a',true,'up',1),(2,'b',false,'down',NULL),(3,'c',true,'up',3)"); err != nil {
+			t.Fatal(err)
 		}
-		return nil, nil
-	}})
-	if _, err := pool.Exec("INSERT INTO monitors VALUES(1,'a',true,'up',1),(2,'b',false,'down',NULL),(3,'c',true,'up',3)"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec("INSERT INTO checks VALUES(1,1,'down')"); err != nil {
-		t.Fatal(err)
-	}
-	m := dashboard.Monitor{}.Columns()
-	c := dashboard.Check{}.Columns()
-	q := dashboard.Monitor{}.Query(db)
-	checks := dashboard.Check{}.Query(db)
-	in := m.ID.InQuery(checks, c.MonitorID)
-	for _, choice := range []orm.Condition[dashboard.Monitor]{
-		m.OwnerID.Eq(1).Or(m.OwnerID.IsNull()), m.ID.In().Or(in), in.Or(m.ID.Eq(2)), m.ID.Eq(2).Or(m.ID.Eq(1)).And(m.Name.Eq("a")),
-	} {
-		if rows, err := q.Filter(choice).All(ctx); err != nil || len(rows) != 1 || rows[0].ID != 1 {
-			t.Fatal(rows, err)
+		if _, err := pool.Exec("INSERT INTO checks VALUES(1,1,'down')"); err != nil {
+			t.Fatal(err)
 		}
-	}
-	foreign := m.ID.InQuery(dashboard.Check{}.Query(orm.Open(pool, orm.Config{Dialect: orm.SQLite})), c.MonitorID)
-	for _, bad := range []orm.Condition[dashboard.Monitor]{
-		m.ID.NotIn().Or(m.ID.Eq(3)), m.ID.NotIn().And(m.ID.NotIn()), in.Or(foreign), foreign.And(in), m.ID.Eq(1).And(orm.Condition[dashboard.Monitor]{}),
-	} {
-		if n, err := q.Filter(bad).Delete(ctx); err == nil || n != 0 {
+		m := dashboard.Monitor{}.Columns()
+		c := dashboard.Check{}.Columns()
+		q := dashboard.Monitor{}.Query(db)
+		checks := dashboard.Check{}.Query(db)
+		in := m.ID.InQuery(checks, c.MonitorID)
+		for _, choice := range []orm.Condition[dashboard.Monitor]{
+			m.OwnerID.Eq(1).Or(m.OwnerID.IsNull()), m.ID.In().Or(in), in.Or(m.ID.Eq(2)), m.ID.Eq(2).Or(m.ID.Eq(1)).And(m.Name.Eq("a")),
+		} {
+			if rows, err := q.Filter(choice).All(ctx); err != nil || len(rows) != 1 || rows[0].ID != 1 {
+				t.Fatal(rows, err)
+			}
+		}
+		foreign := m.ID.InQuery(dashboard.Check{}.Query(orm.Open(pool, orm.Config{Dialect: dialect})), c.MonitorID)
+		for _, bad := range []orm.Condition[dashboard.Monitor]{
+			m.ID.NotIn().Or(m.ID.Eq(3)), m.ID.NotIn().And(m.ID.NotIn()), in.Or(foreign), foreign.And(in), m.ID.Eq(1).And(orm.Condition[dashboard.Monitor]{}),
+		} {
+			if n, err := q.Filter(bad).Delete(ctx); err == nil || n != 0 {
+				t.Fatal(n, err)
+			}
+		}
+		if n, err := q.Filter(m.ID.In().Or(m.ID.In())).Delete(ctx); err != nil || n != 0 {
 			t.Fatal(n, err)
 		}
-	}
-	if n, err := q.Filter(m.ID.In().Or(m.ID.In())).Delete(ctx); err != nil || n != 0 {
-		t.Fatal(n, err)
-	}
-	if n, err := q.Count(ctx); err != nil || n != 2 {
-		t.Fatal(n, err)
-	}
+		if n, err := q.Count(ctx); err != nil || n != 2 {
+			t.Fatal(n, err)
+		}
+	})
 }
 
 // TestReportInspect checks parameter counts, policy enforcement and validation without executing SQL.

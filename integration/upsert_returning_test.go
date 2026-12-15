@@ -92,24 +92,30 @@ func TestUpsertReturning(t *testing.T) {
 
 // TestUpsertReturningVisibility protects composite targets and their tombstones during replacement.
 func TestUpsertReturningVisibility(t *testing.T) {
-	ctx := t.Context()
-	_, db := catalogDB(t)
-	q := catalog.Account{}.Query(db)
-	aCols := catalog.Account{}.Columns()
-	write := q.OnConflict(aCols.TenantID, aCols.Name).Replace(aCols.Version)
-	a := catalog.Account{TenantID: 1, Name: "edge", Version: 1}
-	saved, err := write.UpsertReturning(ctx, a)
-	if err != nil || saved.ID == 0 {
-		t.Fatal(saved, err)
-	}
-	a.Version++
-	if got, err := write.UpsertReturning(ctx, a); err != nil || got.ID != saved.ID || got.Version != 2 {
-		t.Fatal(got, err)
-	}
-	if _, err := q.WhereID(saved.ID).Delete(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := write.UpsertReturning(ctx, a); !errors.Is(err, orm.ErrScope) || got.ID != 0 {
-		t.Fatal(got, err)
-	}
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		_, db := catalogFor(t, dialect)
+		q := catalog.Account{}.Query(db)
+		aCols := catalog.Account{}.Columns()
+		write := q.OnConflict(aCols.TenantID, aCols.Name).Replace(aCols.Version)
+		a := catalog.Account{TenantID: 1, Name: "edge", Version: 1}
+		saved, err := write.UpsertReturning(ctx, a)
+		if err != nil || saved.ID == 0 {
+			t.Fatal(saved, err)
+		}
+		a.Version++
+		if got, err := write.UpsertReturning(ctx, a); err != nil || got.ID != saved.ID || got.Version != 2 {
+			t.Fatal(got, err)
+		}
+		if _, err := q.WhereID(saved.ID).Delete(ctx); err != nil {
+			t.Fatal(err)
+		}
+		a.Version++
+		if got, err := write.UpsertReturning(ctx, a); !hiddenConflict(dialect, err) || got.ID != 0 {
+			t.Fatal(got, err)
+		}
+		if stored, err := q.OnlyDeleted().ByID(ctx, saved.ID); err != nil || stored.Version != 2 {
+			t.Fatal(stored, err)
+		}
+	})
 }

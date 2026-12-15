@@ -3,10 +3,14 @@ set -eu
 cd "$(dirname "$0")/.."
 export GOWORK=off
 if [ "$#" -eq 0 ]; then
-    for module in . cmd/ormgen gorm integration benchmarks; do
+    for module in . cmd/ormgen gorm; do
         go -C "$module" test -count=1 -race -v ./...
     done
-    exit 0
+    if [ -n "${ORM_TEST_SERVER:-}" ]; then
+        exec python3 -B scripts/parity.py --suite "$ORM_TEST_SERVER"
+    fi
+    go -C integration test -count=1 -race -v ./...
+    exec go -C benchmarks test -count=1 -race -v ./...
 fi
 for arg in "$@"; do
     case "$arg" in

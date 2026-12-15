@@ -70,40 +70,42 @@ func TestReports(t *testing.T) {
 
 // TestReportErrors prevents silent projection changes and invalid SQL.
 func TestReportErrors(t *testing.T) {
-	_, db := catalogDB(t)
-	ctx := t.Context()
-	a := catalog.Account{}
-	q := a.Query(db)
-	p := a.WithTags()
-	type report struct{ ID, Tags int64 }
-	good := p.Count("Tags")
-	for _, c := range [][]orm.Calculation[catalog.Account]{
-		nil,
-		{good, good},
-		{good, p.Count("ID")},
-		{p.Count("Missing")},
-		{p.Min("bad", "Tags")},
-		{p.OrderBy("id").Count("Tags")},
-		{p.Limit(1).Count("Tags")},
-		{p.Where("bad = ?", 1).Count("Tags")},
-		{{}},
-	} {
-		if _, err := orm.ProjectWith[report](ctx, q, c...); err == nil {
-			t.Fatal("invalid projection", c)
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		_, db := catalogFor(t, dialect)
+		ctx := t.Context()
+		a := catalog.Account{}
+		q := a.Query(db)
+		p := a.WithTags()
+		type report struct{ ID, Tags int64 }
+		good := p.Count("Tags")
+		for _, c := range [][]orm.Calculation[catalog.Account]{
+			nil,
+			{good, good},
+			{good, p.Count("ID")},
+			{p.Count("Missing")},
+			{p.Min("bad", "Tags")},
+			{p.OrderBy("id").Count("Tags")},
+			{p.Limit(1).Count("Tags")},
+			{p.Where("bad = ?", 1).Count("Tags")},
+			{{}},
+		} {
+			if _, err := orm.ProjectWith[report](ctx, q, c...); err == nil {
+				t.Fatal("invalid projection", c)
+			}
 		}
-	}
-	if _, err := orm.ProjectWith[report](ctx, q.WithTags(), good); err == nil {
-		t.Fatal("silently dropped eager load")
-	}
-	if _, err := orm.ProjectWith[string](ctx, q); err == nil {
-		t.Fatal("non-struct report")
-	}
-	if _, err := orm.ProjectWith[struct{}](ctx, q); err == nil {
-		t.Fatal("empty report")
-	}
-	if _, err := orm.ProjectWith[report](ctx, a.Query(db.Shard("unknown")), good); !errors.Is(err, orm.ErrScope) {
-		t.Fatal(err)
-	}
+		if _, err := orm.ProjectWith[report](ctx, q.WithTags(), good); err == nil {
+			t.Fatal("silently dropped eager load")
+		}
+		if _, err := orm.ProjectWith[string](ctx, q); err == nil {
+			t.Fatal("non-struct report")
+		}
+		if _, err := orm.ProjectWith[struct{}](ctx, q); err == nil {
+			t.Fatal("empty report")
+		}
+		if _, err := orm.ProjectWith[report](ctx, a.Query(db.Shard("unknown")), good); !errors.Is(err, orm.ErrScope) {
+			t.Fatal(err)
+		}
+	})
 }
 
 // TestPivotReport checks policy arguments at all three levels on every placeholder dialect.

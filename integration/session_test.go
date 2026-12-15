@@ -251,61 +251,65 @@ func TestPoolPrepared(t *testing.T) {
 
 // TestPreparedWait releases the cache lock while a new statement waits on an occupied pool.
 func TestPreparedWait(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	busy, free := poolFor(t, orm.SQLite), poolFor(t, orm.SQLite)
-	db := orm.Open(nil, orm.Config{Dialect: orm.SQLite, Resolve: orm.Replicas(free, busy)})
-	conn, err := busy.Conn(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	done := make(chan error, 1)
-	err = db.Prepared(2, func(session orm.DB) error {
-		go func() { _, err := (dashboard.Monitor{}).Query(session).Count(ctx); done <- err }()
-		for busy.Stats().WaitCount == 0 {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			time.Sleep(time.Millisecond)
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		busy, free := poolFor(t, dialect), poolFor(t, dialect)
+		db := orm.Open(nil, orm.Config{Dialect: dialect, Resolve: orm.Replicas(free, busy)})
+		conn, err := busy.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
 		}
-		_, err := (dashboard.Monitor{}).Query(session.Primary()).Count(ctx)
-		return err
+		defer conn.Close()
+		done := make(chan error, 1)
+		err = db.Prepared(2, func(session orm.DB) error {
+			go func() { _, err := (dashboard.Monitor{}).Query(session).Count(ctx); done <- err }()
+			for busy.Stats().WaitCount == 0 {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				time.Sleep(time.Millisecond)
+			}
+			_, err := (dashboard.Monitor{}).Query(session.Primary()).Count(ctx)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; !errors.Is(err, sql.ErrTxDone) {
+			t.Fatal(err)
+		}
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := conn.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-done; !errors.Is(err, sql.ErrTxDone) {
-		t.Fatal(err)
-	}
 }
 
 // TestPrepareFailure returns the reservation to the cache when the pool wait times out.
 func TestPrepareFailure(t *testing.T) {
-	pool := poolFor(t, orm.SQLite)
-	db := orm.Open(pool, orm.Config{Dialect: orm.SQLite})
-	ctx := t.Context()
-	if err := db.Prepared(1, func(session orm.DB) error {
-		conn, err := pool.Conn(ctx)
-		if err != nil {
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		pool := poolFor(t, dialect)
+		db := orm.Open(pool, orm.Config{Dialect: dialect})
+		ctx := t.Context()
+		if err := db.Prepared(1, func(session orm.DB) error {
+			conn, err := pool.Conn(ctx)
+			if err != nil {
+				return err
+			}
+			q := dashboard.Monitor{}.Query(session)
+			wait, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+			defer cancel()
+			_, err = q.Count(wait)
+			if e := conn.Close(); e != nil {
+				return e
+			}
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatal(err)
+			}
+			_, err = q.Count(ctx)
 			return err
-		}
-		q := dashboard.Monitor{}.Query(session)
-		wait, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
-		defer cancel()
-		_, err = q.Count(wait)
-		if e := conn.Close(); e != nil {
-			return e
-		}
-		if !errors.Is(err, context.DeadlineExceeded) {
+		}); err != nil {
 			t.Fatal(err)
 		}
-		_, err = q.Count(ctx)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 }

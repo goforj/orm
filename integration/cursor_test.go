@@ -216,42 +216,44 @@ func (r *cursorRecord) AfterFind(context.Context, orm.DB) error { r.Status = "z"
 
 // TestCursorHydration captures the stored key before hooks and skips decoding the lookahead row.
 func TestCursorHydration(t *testing.T) {
-	ctx := t.Context()
-	pool := poolFor(t, orm.SQLite)
-	if _, err := pool.Exec("INSERT INTO monitors(name,enabled,last_status) VALUES('first',1,'a'),('second',1,NULL),('third',1,'c')"); err != nil {
-		t.Fatal(err)
-	}
-	db := orm.Open(pool, orm.Config{Dialect: orm.SQLite})
-	q := dashboard.Monitor{}.Query(db).Limit(1)
-	rows, more, err := q.PageAfter(ctx, nil)
-	if err != nil || !more || len(rows) != 1 || rows[0].ID != 1 {
-		t.Fatal(rows, more, err)
-	}
-	if got, more, err := q.PageAfter(ctx, &rows[0]); err == nil || more || got != nil {
-		t.Fatal("second row must fail only on its own page", got, more, err)
-	}
-	m := orm.Model[cursorRecord]{Name: "monitors", Columns: []string{"id", "last_status"}, Bind: func(r *cursorRecord, d []any) { d[0] = &r.ID; d[1] = &r.Status }}
-	ordered := m.Query(db).Where("last_status IS NOT NULL").OrderBy("last_status")
-	var ids []int64
-	err = ordered.Batches(ctx, 1, func(rows []cursorRecord) error {
-		if rows[0].Status != "z" || len(ids) > 2 {
-			t.Fatal(rows)
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		pool := poolFor(t, dialect)
+		if _, err := pool.Exec("INSERT INTO monitors(name,enabled,last_status) VALUES('first',true,'a'),('second',true,NULL),('third',true,'c')"); err != nil {
+			t.Fatal(err)
 		}
-		ids = append(ids, rows[0].ID)
-		return nil
+		db := orm.Open(pool, orm.Config{Dialect: dialect})
+		q := dashboard.Monitor{}.Query(db).Limit(1)
+		rows, more, err := q.PageAfter(ctx, nil)
+		if err != nil || !more || len(rows) != 1 || rows[0].ID != 1 {
+			t.Fatal(rows, more, err)
+		}
+		if got, more, err := q.PageAfter(ctx, &rows[0]); err == nil || more || got != nil {
+			t.Fatal("second row must fail only on its own page", got, more, err)
+		}
+		m := orm.Model[cursorRecord]{Name: "monitors", Columns: []string{"id", "last_status"}, Bind: func(r *cursorRecord, d []any) { d[0] = &r.ID; d[1] = &r.Status }}
+		ordered := m.Query(db).Where("last_status IS NOT NULL").OrderBy("last_status")
+		var ids []int64
+		err = ordered.Batches(ctx, 1, func(rows []cursorRecord) error {
+			if rows[0].Status != "z" || len(ids) > 2 {
+				t.Fatal(rows)
+			}
+			ids = append(ids, rows[0].ID)
+			return nil
+		})
+		if err != nil || !slices.Equal(ids, []int64{1, 3}) {
+			t.Fatal(ids, err)
+		}
+		stop := errors.New("stop")
+		if err := ordered.Batches(ctx, 1, func([]cursorRecord) error { return stop }); !errors.Is(err, stop) {
+			t.Fatal(err)
+		}
+		cancelCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		if err := ordered.Batches(cancelCtx, 10, func([]cursorRecord) error { cancel(); return nil }); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
 	})
-	if err != nil || !slices.Equal(ids, []int64{1, 3}) {
-		t.Fatal(ids, err)
-	}
-	stop := errors.New("stop")
-	if err := ordered.Batches(ctx, 1, func([]cursorRecord) error { return stop }); !errors.Is(err, stop) {
-		t.Fatal(err)
-	}
-	cancelCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	if err := ordered.Batches(cancelCtx, 10, func([]cursorRecord) error { cancel(); return nil }); !errors.Is(err, context.Canceled) {
-		t.Fatal(err)
-	}
 }
 
 // TestCursorValues rejects missing keys and unsupported values before invoking the database.
@@ -315,27 +317,29 @@ func BenchmarkNativeBatches(b *testing.B) {
 
 // TestScopedPages keeps visibility predicates outside the cursor's disjunction.
 func TestScopedPages(t *testing.T) {
-	pool, db := catalogDB(t)
-	ctx := t.Context()
-	if _, err := pool.Exec("INSERT INTO accounts(id,tenant_id,name,version,deleted_at) VALUES (1,1,'a',1,NULL),(2,2,'b',2,NULL),(3,1,'c',2,CURRENT_TIMESTAMP),(4,1,'d',2,NULL),(5,1,'e',2,NULL)"); err != nil {
-		t.Fatal(err)
-	}
-	q := catalog.Account{}.Query(db).OrderBy("version")
-	first, more, err := q.Limit(1).PageAfter(ctx, nil)
-	if err != nil || !more || len(first) != 1 || first[0].ID != 1 {
-		t.Fatal(first, more, err)
-	}
-	tail, more, err := q.Limit(2).PageAfter(ctx, &first[0])
-	if err != nil || more || len(tail) != 2 || tail[0].ID != 4 || tail[1].ID != 5 {
-		t.Fatal(tail, more, err)
-	}
-	seen := []int64{}
-	err = q.Batches(ctx, 1, func(rows []catalog.Account) error {
-		seen = append(seen, rows[0].ID)
-		_, err := rows[0].Query(db).WhereID(rows[0].ID).Delete(ctx)
-		return err
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		pool, db := catalogFor(t, dialect)
+		ctx := t.Context()
+		if _, err := pool.Exec("INSERT INTO accounts(id,tenant_id,name,version,deleted_at) VALUES (1,1,'a',1,NULL),(2,2,'b',2,NULL),(3,1,'c',2,CURRENT_TIMESTAMP),(4,1,'d',2,NULL),(5,1,'e',2,NULL)"); err != nil {
+			t.Fatal(err)
+		}
+		q := catalog.Account{}.Query(db).OrderBy("version")
+		first, more, err := q.Limit(1).PageAfter(ctx, nil)
+		if err != nil || !more || len(first) != 1 || first[0].ID != 1 {
+			t.Fatal(first, more, err)
+		}
+		tail, more, err := q.Limit(2).PageAfter(ctx, &first[0])
+		if err != nil || more || len(tail) != 2 || tail[0].ID != 4 || tail[1].ID != 5 {
+			t.Fatal(tail, more, err)
+		}
+		seen := []int64{}
+		err = q.Batches(ctx, 1, func(rows []catalog.Account) error {
+			seen = append(seen, rows[0].ID)
+			_, err := rows[0].Query(db).WhereID(rows[0].ID).Delete(ctx)
+			return err
+		})
+		if err != nil || !slices.Equal(seen, []int64{1, 4, 5}) {
+			t.Fatal(seen, err)
+		}
 	})
-	if err != nil || !slices.Equal(seen, []int64{1, 4, 5}) {
-		t.Fatal(seen, err)
-	}
 }

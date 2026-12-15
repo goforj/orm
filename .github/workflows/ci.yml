@@ -37,6 +37,4 @@ jobs:
           python3 -B scripts/test_bench.py
           make bench-compare CURRENT=HEAD BASE=HEAD SAMPLES=1 BENCHTIME=1x
       - if: matrix.go == 'stable'
-        run: make check-generated test-postgres test-mysql
-      - if: matrix.go == 'stable'
-        run: make test-mariadb parity
+        run: make check-generated test-databases

@@ -137,31 +137,33 @@ func BenchmarkKeyPairRead(b *testing.B) {
 
 // TestWhereNot keeps tenant policy outside nested alternatives and guards empty exclusions.
 func TestWhereNot(t *testing.T) {
-	pool, db := catalogDB(t)
-	if _, err := pool.Exec("INSERT INTO accounts(id,tenant_id,name,version) VALUES(1,1,'keep',1),(2,1,'skip',2),(3,2,'hidden',1)"); err != nil {
-		t.Fatal(err)
-	}
-	q := catalog.Account{}.Query(db)
-	c := catalog.Account{}.Columns()
-	matches := q.WhereNot(q.WhereAny(q.Filter(c.Name.Like("s%")), q.Filter(c.Version.Gt(2))))
-	rows, err := matches.All(t.Context())
-	if err != nil || len(rows) != 1 || rows[0].Name != "keep" {
-		t.Fatal(rows, err)
-	}
-	for _, empty := range []catalog.AccountQuery{q.WhereIDs(nil), q.Where("id IN ? OR id IN ?", []int64{}, []int64{}), q.WhereAny(q.Filter(c.ID.In()), q.WhereIDs(nil))} {
-		all := q.WhereNot(empty)
-		if n, err := all.Count(t.Context()); err != nil || n != 2 {
-			t.Fatal(n, err)
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		pool, db := catalogFor(t, dialect)
+		if _, err := pool.Exec("INSERT INTO accounts(id,tenant_id,name,version) VALUES(1,1,'keep',1),(2,1,'skip',2),(3,2,'hidden',1)"); err != nil {
+			t.Fatal(err)
 		}
-		if _, err := all.Delete(t.Context()); err == nil {
-			t.Fatal("negated empty set authorized a write")
+		q := catalog.Account{}.Query(db)
+		c := catalog.Account{}.Columns()
+		matches := q.WhereNot(q.WhereAny(q.Filter(c.Name.Like("s%")), q.Filter(c.Version.Gt(2))))
+		rows, err := matches.All(t.Context())
+		if err != nil || len(rows) != 1 || rows[0].Name != "keep" {
+			t.Fatal(rows, err)
 		}
-	}
-	for _, bad := range []catalog.AccountQuery{q, q.Limit(1), q.Where("missing = ?", 1), q.OnlyDeleted().WhereID(1)} {
-		if _, err := q.WhereNot(bad).Count(t.Context()); err == nil {
-			t.Fatal("invalid branch accepted")
+		for _, empty := range []catalog.AccountQuery{q.WhereIDs(nil), q.Where("id IN ? OR id IN ?", []int64{}, []int64{}), q.WhereAny(q.Filter(c.ID.In()), q.WhereIDs(nil))} {
+			all := q.WhereNot(empty)
+			if n, err := all.Count(t.Context()); err != nil || n != 2 {
+				t.Fatal(n, err)
+			}
+			if _, err := all.Delete(t.Context()); err == nil {
+				t.Fatal("negated empty set authorized a write")
+			}
 		}
-	}
+		for _, bad := range []catalog.AccountQuery{q, q.Limit(1), q.Where("missing = ?", 1), q.OnlyDeleted().WhereID(1)} {
+			if _, err := q.WhereNot(bad).Count(t.Context()); err == nil {
+				t.Fatal("invalid branch accepted")
+			}
+		}
+	})
 }
 
 // TestEmptyMembershipGuard checks that wrapping an empty selection cannot authorize a bulk write.
@@ -216,32 +218,34 @@ func TestEmptyMembershipGuard(t *testing.T) {
 
 // TestEmptyMembershipPolicy ensures static write checks never erase a child's read policy.
 func TestEmptyMembershipPolicy(t *testing.T) {
-	db := orm.Open(poolFor(t, orm.SQLite), orm.Config{Dialect: orm.SQLite, Policy: func(_ context.Context, route orm.Route) ([]orm.Constraint, error) {
-		if route.Table == "checks" {
-			return nil, orm.ErrScope
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		db := orm.Open(poolFor(t, dialect), orm.Config{Dialect: dialect, Policy: func(_ context.Context, route orm.Route) ([]orm.Constraint, error) {
+			if route.Table == "checks" {
+				return nil, orm.ErrScope
+			}
+			return nil, nil
+		}})
+		q := dashboard.Monitor{}.Query(db)
+		m := dashboard.Monitor{}.Columns()
+		c := dashboard.Check{}.Columns()
+		empty := m.ID.InQuery(dashboard.Check{}.Query(db).Filter(c.ID.In()), c.MonitorID)
+		path := dashboard.Monitor{}.WithChecks().Filter(c.ID.In())
+		for _, query := range []dashboard.MonitorQuery{
+			q.Filter(m.ID.Eq(1).Or(empty).Or(m.ID.Eq(2))),
+			q.Filter(m.ID.Eq(1).And(empty.And(m.ID.Eq(2)))),
+			q.WhereMissing(path),
+			q.WhereNot(q.WhereHas(path)),
+			q.WhereNot(q.WhereIDs(nil).WhereHas(path)),
+			q.WhereAny(q.WhereHas(path).WhereIDs(nil), q.WhereID(1)),
+		} {
+			if _, err := query.Count(t.Context()); !errors.Is(err, orm.ErrScope) {
+				t.Fatal(err)
+			}
+			if _, err := query.WhereID(1).Delete(t.Context()); !errors.Is(err, orm.ErrScope) {
+				t.Fatal("keyed delete bypassed the child policy", err)
+			}
 		}
-		return nil, nil
-	}})
-	q := dashboard.Monitor{}.Query(db)
-	m := dashboard.Monitor{}.Columns()
-	c := dashboard.Check{}.Columns()
-	empty := m.ID.InQuery(dashboard.Check{}.Query(db).Filter(c.ID.In()), c.MonitorID)
-	path := dashboard.Monitor{}.WithChecks().Filter(c.ID.In())
-	for _, query := range []dashboard.MonitorQuery{
-		q.Filter(m.ID.Eq(1).Or(empty).Or(m.ID.Eq(2))),
-		q.Filter(m.ID.Eq(1).And(empty.And(m.ID.Eq(2)))),
-		q.WhereMissing(path),
-		q.WhereNot(q.WhereHas(path)),
-		q.WhereNot(q.WhereIDs(nil).WhereHas(path)),
-		q.WhereAny(q.WhereHas(path).WhereIDs(nil), q.WhereID(1)),
-	} {
-		if _, err := query.Count(t.Context()); !errors.Is(err, orm.ErrScope) {
-			t.Fatal(err)
-		}
-		if _, err := query.WhereID(1).Delete(t.Context()); !errors.Is(err, orm.ErrScope) {
-			t.Fatal("keyed delete bypassed the child policy", err)
-		}
-	}
+	})
 }
 
 // TestWideConditions exercises several hundred matched pairs without nesting SQL once per pair.

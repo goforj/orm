@@ -102,44 +102,46 @@ func TestLeftJoinAs(t *testing.T) {
 
 // TestLeftJoinScopes keeps policy and soft deletion inside both mapped sources.
 func TestLeftJoinScopes(t *testing.T) {
-	pool, _ := catalogDB(t)
-	for _, statement := range []string{
-		"ALTER TABLE accounts RENAME TO accounts_scoped",
-		"INSERT INTO accounts_scoped (id,tenant_id,name,version,deleted_at) VALUES (1,1,'visible',0,NULL),(2,2,'other',0,NULL),(3,1,'deleted',0,'2026-01-01'),(4,1,'unmatched',0,NULL)",
-		"INSERT INTO profiles (id,account_id,tenant_id,description) VALUES (1,1,2,'hidden'),(2,2,1,'visible'),(3,3,1,'deleted parent')",
-	} {
-		if _, err := pool.Exec(statement); err != nil {
-			t.Fatal(err)
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		pool, _ := catalogFor(t, dialect)
+		for _, statement := range []string{
+			"ALTER TABLE accounts RENAME TO accounts_scoped",
+			"INSERT INTO accounts_scoped (id,tenant_id,name,version,deleted_at) VALUES (1,1,'visible',0,NULL),(2,2,'other',0,NULL),(3,1,'deleted',0,'2026-01-01'),(4,1,'unmatched',0,NULL)",
+			"INSERT INTO profiles (id,account_id,tenant_id,description) VALUES (1,1,2,'hidden'),(2,2,1,'visible'),(3,3,1,'deleted parent')",
+		} {
+			if _, err := pool.Exec(statement); err != nil {
+				t.Fatal(err)
+			}
 		}
-	}
-	db := orm.Open(pool, orm.Config{Dialect: orm.SQLite, Policy: tenantPolicy, Table: func(_ string, logical string) (string, error) {
-		if logical == "accounts" {
-			return "accounts_scoped", nil
+		db := orm.Open(pool, orm.Config{Dialect: dialect, Policy: tenantPolicy, Table: func(_ string, logical string) (string, error) {
+			if logical == "accounts" {
+				return "accounts_scoped", nil
+			}
+			return logical, nil
+		}}).Shard("1")
+		type account struct{ Name string }
+		type profile struct{ Description *string }
+		rows, err := catalog.Account{}.Query(db).LeftJoinAs[account, profile](t.Context(), catalog.Account{}.Columns().ID, catalog.Profile{}.Query(db), catalog.Profile{}.Columns().AccountID)
+		if err != nil || len(rows) != 2 {
+			t.Fatal(rows, err)
 		}
-		return logical, nil
-	}}).Shard("1")
-	type account struct{ Name string }
-	type profile struct{ Description *string }
-	rows, err := catalog.Account{}.Query(db).LeftJoinAs[account, profile](t.Context(), catalog.Account{}.Columns().ID, catalog.Profile{}.Query(db), catalog.Profile{}.Columns().AccountID)
-	if err != nil || len(rows) != 2 {
-		t.Fatal(rows, err)
-	}
-	for _, row := range rows {
-		if row.Right.Description != nil || row.Left.Name != "visible" && row.Left.Name != "unmatched" {
-			t.Fatal(row)
+		for _, row := range rows {
+			if row.Right.Description != nil || row.Left.Name != "visible" && row.Left.Name != "unmatched" {
+				t.Fatal(row)
+			}
 		}
-	}
-	type profileID struct{ ID int64 }
-	type nullableAccount struct{ Name *string }
-	reversed, err := catalog.Profile{}.Query(db).LeftJoinAs[profileID, nullableAccount](t.Context(), catalog.Profile{}.Columns().AccountID, catalog.Account{}.Query(db), catalog.Account{}.Columns().ID)
-	if err != nil || len(reversed) != 2 {
-		t.Fatal(reversed, err)
-	}
-	for _, row := range reversed {
-		if row.Right.Name != nil {
-			t.Fatal("hidden or deleted account escaped right scope", row)
+		type profileID struct{ ID int64 }
+		type nullableAccount struct{ Name *string }
+		reversed, err := catalog.Profile{}.Query(db).LeftJoinAs[profileID, nullableAccount](t.Context(), catalog.Profile{}.Columns().AccountID, catalog.Account{}.Query(db), catalog.Account{}.Columns().ID)
+		if err != nil || len(reversed) != 2 {
+			t.Fatal(reversed, err)
 		}
-	}
+		for _, row := range reversed {
+			if row.Right.Name != nil {
+				t.Fatal("hidden or deleted account escaped right scope", row)
+			}
+		}
+	})
 }
 
 // TestLeftJoinValidation fails closed for invalid reports, sources and hook failures.
