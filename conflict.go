@@ -384,10 +384,7 @@ func (q Query[T]) FindOrCreate(ctx context.Context, defaults T, columns ...strin
 			return err
 		}
 		e.Rows = 1
-		if hook, ok := any(&saved).(AfterFinder); ok {
-			return hook.AfterFind(ctx, d.callback(*e))
-		}
-		return nil
+		return afterReadback(ctx, scoped, &saved, e)
 	})
 	if err != nil {
 		var zero T

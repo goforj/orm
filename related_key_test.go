@@ -89,3 +89,24 @@ func TestMixedReferenceKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestRelatedValueOwnership exercises predicate reuse after a hook edits its inputs.
+func TestRelatedValueOwnership(t *testing.T) {
+	type entry struct {
+		Label *sql.NullString
+		Body  []byte
+	}
+	m := Model[entry]{Columns: []string{"id", "label", "body"}, Bind: func(r *entry, d []any) { d[1], d[2] = &r.Label, &r.Body }}
+	label := &sql.NullString{Valid: true, String: "first"}
+	body := []byte("first")
+	rules := []Constraint{{"label", label}, {"body", body}}
+	var v entry
+	if err := m.assignRequired(&v, rules); err != nil {
+		t.Fatal(err)
+	}
+	v.Label.String = "second"
+	v.Body[0] = 'z'
+	if label.String != "first" || string(body) != "first" {
+		t.Fatal(label, string(body))
+	}
+}

@@ -72,13 +72,28 @@ func reloadStored[T any](ctx context.Context, q Query[T], table string, row *T, 
 		}
 		return err
 	}
-	if hook, ok := any(&stored).(AfterFinder); ok {
-		if err := hook.AfterFind(ctx, q.db.callback(*e)); err != nil {
-			return err
-		}
+	if err := afterReadback(ctx, q, &stored, e); err != nil {
+		return err
 	}
 	*row = stored
 	return nil
+}
+
+// afterReadback allows presentation changes but rolls back a write if the
+// returned key would redirect the caller's next Save or DeleteRecord.
+func afterReadback[T any](ctx context.Context, q Query[T], row *T, e *Event) error {
+	hook, ok := any(row).(AfterFinder)
+	if !ok {
+		return nil
+	}
+	keys, err := q.model.identity(row)
+	if err != nil {
+		return err
+	}
+	if err := hook.AfterFind(ctx, q.db.callback(*e)); err != nil {
+		return err
+	}
+	return q.model.checkIdentity(row, keys)
 }
 
 type ownerSource[P any, K comparable] interface{ byKey(K) Query[P] }
@@ -155,11 +170,18 @@ func (m *Model[T]) assignRequired(row *T, required []Constraint) error {
 			return errors.New("invalid relationship binding")
 		}
 		field := slot.Elem()
-		bound, err := relationshipKey(r.Value)
+		// A failed hook must not mutate a reusable path's predicate.
+		input := typedArgument(r.Value)
+		bound, err := relationshipKey(input)
 		if err != nil {
 			return ErrScope
 		}
-		value, err := requiredValue(field.Type(), reflect.ValueOf(r.Value), bound)
+		// typedArgument leaves opaque pointers intact. Rehydrate those codecs
+		// through Scan so the hook owns the destination without copying internal state.
+		if _, ok := input.(fieldCodec); ok && reflect.TypeOf(input).Kind() == reflect.Pointer && input == r.Value {
+			input = bound
+		}
+		value, err := requiredValue(field.Type(), reflect.ValueOf(input), bound)
 		if err != nil || !field.IsZero() && !reflect.DeepEqual(field.Interface(), value.Interface()) {
 			return ErrScope
 		}

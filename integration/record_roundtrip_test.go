@@ -224,7 +224,10 @@ func TestDynamicFilterBranches(t *testing.T) {
 }
 
 // rewrittenKey simulates a hook that invalidates a public continuation.
-type rewrittenKey struct{ ID int64 }
+type rewrittenKey struct {
+	ID    int64
+	Label string
+}
 
 // AfterFind replaces the key before the caller receives the page.
 func (r *rewrittenKey) AfterFind(context.Context, orm.DB) error { r.ID++; return nil }
@@ -333,12 +336,15 @@ type codedOwnerQuery struct {
 type codedChild struct {
 	ID       int64
 	Owner    recordCode
+	Label    *recordCode
 	Redirect bool
 }
 
 // BeforeCreate attempts a redirect to a real neighboring key.
 func (c *codedChild) BeforeCreate(context.Context, orm.DB) error {
-	if c.Redirect {
+	if c.Redirect && c.Label != nil {
+		*c.Label = "changed"
+	} else if c.Redirect {
 		c.Owner = "a"
 	}
 	return nil
@@ -357,14 +363,19 @@ func TestEncodedRelatedWrite(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
 		ctx := t.Context()
 		pool := poolFor(t, dialect)
-		for _, stmt := range []string{"CREATE TEMPORARY TABLE coded_owners(id VARCHAR(64) PRIMARY KEY)", "INSERT INTO coded_owners VALUES('stored-a'),('stored-stored-a')", "CREATE TEMPORARY TABLE coded_children(id " + generatedKey(dialect) + ",owner_id VARCHAR(64) NOT NULL)"} {
+		for _, stmt := range []string{"CREATE TEMPORARY TABLE coded_owners(id VARCHAR(64) PRIMARY KEY)", "INSERT INTO coded_owners VALUES('stored-a'),('stored-stored-a')", "CREATE TEMPORARY TABLE coded_children(id " + generatedKey(dialect) + ",owner_id VARCHAR(64) NOT NULL,label VARCHAR(64))"} {
 			if _, err := pool.Exec(stmt); err != nil {
 				t.Fatal(err)
 			}
 		}
 		db := orm.Open(pool, orm.Config{Dialect: dialect})
 		owners := orm.Model[codedOwner]{Name: "coded_owners", Columns: []string{"id"}, Bind: func(r *codedOwner, d []any) { d[0] = &r.ID }}
-		children := orm.Model[codedChild]{Name: "coded_children", Columns: []string{"id", "owner_id"}, ID: func(r *codedChild) *int64 { return &r.ID }, Bind: func(r *codedChild, d []any) { d[0], d[1] = &r.ID, &r.Owner }, Values: func(r *codedChild, d []any) { d[0] = r.Owner }}
+		children := orm.Model[codedChild]{
+			Name: "coded_children", Columns: []string{"id", "owner_id", "label"},
+			ID:     func(r *codedChild) *int64 { return &r.ID },
+			Bind:   func(r *codedChild, d []any) { d[0], d[1], d[2] = &r.ID, &r.Owner, &r.Label },
+			Values: func(r *codedChild, d []any) { d[0], d[1] = r.Owner, r.Label },
+		}
 		q := owners.PrepareQuery[recordCode, codedOwnerQuery](nil)(db)
 		path := orm.Related(&children, "owner_id", func(r *codedOwner) *recordCode { return &r.ID }, func(r *codedChild) *recordCode { return &r.Owner }, func(*codedOwner, []codedChild) {})
 		for _, bad := range []codedChild{{Redirect: true}, {Owner: "a"}} {
@@ -372,9 +383,17 @@ func TestEncodedRelatedWrite(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		label := orm.BindNullableColumn[codedChild, recordCode](&children, 2)
+		path = path.Filter(label.Eq("initial"))
+		if _, err := orm.InsertRelated(ctx, q, "stored-a", path, codedChild{Redirect: true}); !errors.Is(err, orm.ErrScope) {
+			t.Fatal(err)
+		}
 		got, err := orm.InsertRelated(ctx, q, "stored-a", path, codedChild{})
-		if err != nil || got.Owner != "stored-a" {
+		if err != nil || got.Owner != "stored-a" || got.Label == nil {
 			t.Fatal(got, err)
+		}
+		if *got.Label != "initial" {
+			t.Fatal("retry inherited a rejected hook change", *got.Label)
 		}
 		var count int
 		var raw string
@@ -425,6 +444,52 @@ func TestEncodedMembership(t *testing.T) {
 		var owner, target string
 		if err := pool.QueryRow("SELECT count(*),min(owner_id),min(target_id) FROM edges").Scan(&count, &owner, &target); err != nil || count != 1 || owner != "stored-a" || target != "stored-a" {
 			t.Fatal(count, owner, target, err)
+		}
+	})
+}
+
+// TestReturnedIdentity prevents a readback hook from publishing a different existing key.
+func TestReturnedIdentity(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		pool := poolFor(t, dialect)
+		for _, stmt := range []string{
+			"CREATE TEMPORARY TABLE numbered_rows(id BIGINT PRIMARY KEY, label VARCHAR(20) NOT NULL)",
+			"INSERT INTO numbered_rows VALUES(2,'neighbor')",
+		} {
+			if _, err := pool.Exec(stmt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cols := []string{"id", "label"}
+		m := orm.Model[rewrittenKey]{Name: "numbered_rows", Columns: cols, InsertColumns: cols,
+			Bind:   func(row *rewrittenKey, d []any) { d[0], d[1] = &row.ID, &row.Label },
+			Values: func(row *rewrittenKey, d []any) { d[0], d[1] = row.ID, row.Label }}
+		q := m.Query(orm.Open(pool, orm.Config{Dialect: dialect}))
+		target := q.OnConflict(orm.BindColumn[rewrittenKey, int64](&m, 0))
+		write := target.Replace(orm.BindColumn[rewrittenKey, string](&m, 1))
+		for _, op := range []string{"insert", "find", "upsert"} {
+			t.Run(op, func(t *testing.T) {
+				row := rewrittenKey{ID: 1, Label: op}
+				var got rewrittenKey
+				var err error
+				switch op {
+				case "insert":
+					got, err = q.InsertReturning(ctx, row)
+				case "find":
+					got, err = target.FindOrCreate(ctx, row)
+				case "upsert":
+					got, err = write.UpsertReturning(ctx, row)
+				}
+				if err == nil || !strings.Contains(err.Error(), "hook changed record identity") || got != (rewrittenKey{}) {
+					t.Errorf("hook published %+v, error %v", got, err)
+				}
+				var count int
+				var name string
+				if err := pool.QueryRow("SELECT count(*),min(label) FROM numbered_rows").Scan(&count, &name); err != nil || count != 1 || name != "neighbor" {
+					t.Fatal(count, name, err)
+				}
+			})
 		}
 	})
 }
