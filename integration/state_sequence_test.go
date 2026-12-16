@@ -109,3 +109,120 @@ func TestMonitorStateSequence(t *testing.T) {
 		}
 	})
 }
+
+// membershipPair keeps the physical composite key independent of model conversions.
+type membershipPair struct{ owner, target string }
+
+// storedMemberships reads the entire link table to catch writes to a neighboring owner.
+func storedMemberships(t *testing.T, pool *sql.DB) map[membershipPair]bool {
+	t.Helper()
+	rows, err := pool.QueryContext(t.Context(), "SELECT owner_id, target_id FROM edges")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	got := make(map[membershipPair]bool)
+	for rows.Next() {
+		var pair membershipPair
+		if err := rows.Scan(&pair.owner, &pair.target); err != nil {
+			t.Fatal(err)
+		}
+		got[pair] = true
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// TestMembershipStateSequence gives each decoded key a valid physical neighbor.
+// The reference set changes only after a successful commit.
+func TestMembershipStateSequence(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		pool := poolFor(t, dialect)
+		for _, statement := range []string{
+			"CREATE TEMPORARY TABLE endpoints(id VARCHAR(64) PRIMARY KEY)",
+			"CREATE TEMPORARY TABLE edges(owner_id VARCHAR(64), target_id VARCHAR(64), PRIMARY KEY(owner_id,target_id))",
+			"INSERT INTO endpoints VALUES ('stored-a'),('stored-stored-a'),('stored-b'),('stored-stored-b')",
+			"INSERT INTO edges VALUES ('stored-a','stored-b'),('stored-stored-a','stored-stored-b')",
+		} {
+			if _, err := pool.ExecContext(ctx, statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		type edge struct{ owner, target recordCode }
+		nodes := orm.Model[codedOwner]{Name: "endpoints", Columns: []string{"id"},
+			Bind: func(r *codedOwner, d []any) { d[0] = &r.ID }}
+		cols := []string{"owner_id", "target_id"}
+		edges := orm.Model[edge]{Name: "edges", Columns: cols, Keys: cols, InsertColumns: cols,
+			Bind:   func(r *edge, d []any) { d[0], d[1] = &r.owner, &r.target },
+			Values: func(r *edge, d []any) { d[0], d[1] = r.owner, r.target }}
+		db := orm.Open(pool, orm.Config{Dialect: dialect})
+		links := func(session orm.DB, owner recordCode) orm.Pivot[recordCode] {
+			return orm.Membership(session, &nodes, &edges, &nodes, owner, "owner_id", "target_id",
+				func(r *edge) recordCode { return r.target }, func(a, b recordCode) edge { return edge{a, b} })
+		}
+		want := map[membershipPair]bool{{"stored-a", "stored-b"}: true, {"stored-stored-a", "stored-stored-b"}: true}
+		const seed = 10501
+		rng := rand.New(rand.NewPCG(seed, 2))
+		ids := []recordCode{"a", "stored-a", "b", "stored-b"}
+		rollback := errors.New("cancel membership edit")
+		for step := range 48 {
+			owner, target := ids[rng.IntN(2)], ids[rng.IntN(len(ids))]
+			pair := membershipPair{"stored-" + string(owner), "stored-" + string(target)}
+			pivot := links(db, owner)
+			op := []string{"attach", "detach", "replace", "clear", "reject", "rollback"}[rng.IntN(6)]
+			var err error
+			switch op {
+			case "attach":
+				err = pivot.Attach(ctx, target, target)
+				want[pair] = true
+			case "detach":
+				err = pivot.Detach(ctx, target)
+				delete(want, pair)
+			case "replace", "clear":
+				if op == "clear" {
+					err = pivot.Clear(ctx)
+				} else {
+					err = pivot.Replace(ctx, target, target)
+				}
+				for k := range want {
+					if k.owner == pair.owner {
+						delete(want, k)
+					}
+				}
+				if op == "replace" {
+					want[pair] = true
+				}
+			case "reject":
+				err = pivot.Replace(ctx, target, "missing")
+				if !errors.Is(err, orm.ErrScope) {
+					t.Fatalf("seed %d step %d expected missing endpoint, got %v", seed, step, err)
+				}
+				err = nil
+			case "rollback":
+				err = db.Transaction(ctx, func(tx orm.DB) error {
+					edit := links(tx, owner)
+					if err := edit.Clear(ctx); err != nil {
+						return err
+					}
+					if err := edit.Attach(ctx, target); err != nil {
+						return err
+					}
+					return rollback
+				})
+				if !errors.Is(err, rollback) {
+					t.Fatalf("seed %d step %d expected rollback, got %v", seed, step, err)
+				}
+				err = nil
+			}
+			if err != nil {
+				t.Fatalf("seed %d step %d %s %+v: %v", seed, step, op, pair, err)
+			}
+			if got := storedMemberships(t, pool); !reflect.DeepEqual(got, want) {
+				t.Fatalf("seed %d step %d %s %+v: stored %+v, want %+v", seed, step, op, pair, got, want)
+			}
+		}
+	})
+}
