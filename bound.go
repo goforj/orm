@@ -84,13 +84,26 @@ func (m *Model[T]) keys() []string {
 	return m.Columns[:1]
 }
 
-// generatedColumn honors explicit scalar keys on hand-written mappings.
-// Generated models keep their integer identity in the first position.
+// generatedColumn identifies the one compound key component omitted from
+// insert bindings. An ambiguous mapping cannot safely publish a generated ID.
 func (m *Model[T]) generatedColumn() string {
 	if len(m.Keys) == 1 {
 		return m.Keys[0]
 	}
-	return m.Columns[0]
+	if len(m.Keys) == 0 {
+		return m.Columns[0]
+	}
+	var generated string
+	cols := m.insertColumns()
+	for _, key := range m.Keys {
+		if !slices.Contains(cols, key) {
+			if generated != "" {
+				return ""
+			}
+			generated = key
+		}
+	}
+	return generated
 }
 
 // insertColumns excludes generated fields and includes caller-assigned keys.

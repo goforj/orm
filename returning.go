@@ -25,27 +25,11 @@ func createReturning[T any](ctx context.Context, q Query[T], row T, required []C
 	return rows[0], nil
 }
 
-// freezeKeys evaluates each component once before a compound identity is used twice.
-func freezeKeys[T any](q Query[T], args []any) error {
-	for _, key := range q.model.keys() {
-		i := slices.Index(q.model.insertColumns(), key)
-		if i < 0 {
-			return errors.New("missing inserted key")
-		}
-		v, err := driver.DefaultParameterConverter.ConvertValue(args[i])
-		if err != nil || nullValue(v) {
-			return errors.New("invalid inserted key")
-		}
-		args[i] = v
-	}
-	return nil
-}
-
 // reloadInserted uses the actual bound key instead of re-evaluating application valuers.
 func reloadInserted[T any](ctx context.Context, q Query[T], table string, row *T, args []any, e *Event, required []Constraint) error {
 	for _, key := range q.model.keys() {
 		var value any
-		if q.model.ID != nil {
+		if q.model.ID != nil && key == q.model.generatedColumn() {
 			value = *q.model.ID(row)
 		} else {
 			i := slices.Index(q.model.insertColumns(), key)

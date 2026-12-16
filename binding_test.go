@@ -273,3 +273,22 @@ func TestHookFieldOwnership(t *testing.T) {
 		t.Fatal(row, pending)
 	}
 }
+
+// TestGeneratedComponent refuses to guess which key a database allocated.
+func TestGeneratedComponent(t *testing.T) {
+	type row struct{ ID int64 }
+	m := Model[row]{Columns: []string{"owner", "id", "label"}, Keys: []string{"owner", "id"}, ID: func(r *row) *int64 { return &r.ID }}
+	for _, cols := range [][]string{{"label"}, {"owner", "id", "label"}} {
+		m.InsertColumns = cols
+		if err := validateValues(m.Query(DB{}), make([]any, len(cols))); err == nil || !strings.Contains(err.Error(), "expected one generated key component") {
+			t.Fatal(cols, err)
+		}
+	}
+	m.InsertColumns = []string{"owner", "label"}
+	if err := validateValues(m.Query(DB{}), []any{nil, "item"}); err == nil {
+		t.Fatal("missing owner")
+	}
+	if err := validateValues(m.Query(DB{}), []any{int64(7), "item"}); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -644,3 +644,74 @@ func TestReorderedKey(t *testing.T) {
 		}
 	})
 }
+
+// mixedIdentity combines a generated ID with an owner supplied by the caller.
+type mixedIdentity struct {
+	Owner, ID int64
+	Status    string
+}
+
+// AfterCreate changes only the assigned component to exercise the complete identity check.
+func (r *mixedIdentity) AfterCreate(context.Context, orm.DB) error {
+	if r.Status == "move" {
+		r.Owner++
+	}
+	return nil
+}
+
+// TestMixedIdentity checks that readback and post-create hooks use both components.
+func TestMixedIdentity(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		pool := poolFor(t, dialect)
+		m := orm.Model[mixedIdentity]{Name: "checks", Columns: []string{"monitor_id", "id", "status"}, Keys: []string{"monitor_id", "id"}, InsertColumns: []string{"monitor_id", "status"},
+			ID:     func(r *mixedIdentity) *int64 { return &r.ID },
+			Bind:   func(r *mixedIdentity, d []any) { d[0], d[1], d[2] = &r.Owner, &r.ID, &r.Status },
+			Values: func(r *mixedIdentity, d []any) { d[0], d[1] = r.Owner, r.Status }}
+		q := m.Query(orm.Open(pool, orm.Config{Dialect: dialect}))
+		got, err := q.InsertReturning(ctx, mixedIdentity{Owner: 9, Status: "stay"})
+		if err != nil || got.Owner != 9 || got.ID == 0 || got.ID == 9 || got.Status != "stay" {
+			t.Errorf("readback %+v, error %v", got, err)
+		}
+		bad := mixedIdentity{Owner: 12, Status: "move"}
+		if err := q.Insert(ctx, &bad); err == nil || bad.ID != 0 || bad.Owner != 12 {
+			t.Errorf("redirected insert %+v, error %v", bad, err)
+		}
+		var count, owner, id int64
+		if err := pool.QueryRow("SELECT COUNT(*),MIN(monitor_id),MIN(id) FROM checks").Scan(&count, &owner, &id); err != nil || count != 1 || owner != 9 || id != got.ID {
+			t.Errorf("stored %d rows, owner %d, id %d, error %v", count, owner, id, err)
+		}
+	})
+}
+
+// TestNullCompoundInsert checks ordinary and returning inserts on SQLite, where
+// a composite primary key can otherwise include a NULL component.
+func TestNullCompoundInsert(t *testing.T) {
+	ctx := t.Context()
+	pool := poolFor(t, orm.SQLite)
+	if _, err := pool.Exec("CREATE TABLE compound_entries(a INTEGER,b INTEGER,PRIMARY KEY(a,b))"); err != nil {
+		t.Fatal(err)
+	}
+	type entry struct {
+		A int64
+		B *int64
+	}
+	cols := []string{"a", "b"}
+	m := orm.Model[entry]{Name: "compound_entries", Columns: cols, Keys: cols, InsertColumns: cols,
+		Bind:   func(r *entry, d []any) { d[0], d[1] = &r.A, &r.B },
+		Values: func(r *entry, d []any) { d[0], d[1] = r.A, r.B }}
+	q := m.Query(orm.Open(pool, orm.Config{Dialect: orm.SQLite}))
+	rows := []entry{{1, new(int64(10))}, {2, nil}}
+	if err := q.InsertMany(ctx, rows); err == nil {
+		t.Error("accepted null batch key")
+	}
+	if err := q.InsertManyWithoutIDs(ctx, rows[1:]); err == nil {
+		t.Error("accepted null key without readback")
+	}
+	if _, err := q.InsertReturning(ctx, rows[1]); err == nil {
+		t.Error("accepted null returning key")
+	}
+	if n, err := q.Count(ctx); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+}

@@ -282,11 +282,6 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 			if err := validateValues(q, args); err != nil {
 				return err
 			}
-			if reload && len(q.model.keys()) > 1 {
-				if err := freezeKeys(q, args); err != nil {
-					return err
-				}
-			}
 			if returning == "" {
 				result, err := exec(ctx, query, args...)
 				if err != nil {
@@ -306,7 +301,7 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 				}
 				var key int64
 				var assigned []any
-				if id != nil {
+				if id != nil && len(q.model.Keys) < 2 {
 					key = *id
 				} else if !q.appendOnly {
 					assigned, err = q.model.identity(row)
@@ -317,7 +312,7 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 				if err := afterWrite(ctx, d.callback(*e), row, "create"); err != nil {
 					return err
 				}
-				if id == nil && !q.appendOnly {
+				if assigned != nil {
 					if err := q.model.checkIdentity(row, assigned); err != nil {
 						return err
 					}
