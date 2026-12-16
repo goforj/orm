@@ -715,3 +715,163 @@ func TestNullCompoundInsert(t *testing.T) {
 		t.Fatal(n, err)
 	}
 }
+
+// swappedID exchanges the first two physical IDs to expose a missed conversion.
+type swappedID int64
+
+// Value is its own inverse so both stored keys have valid logical counterparts.
+func (id *swappedID) Value() (driver.Value, error) {
+	if *id == 1 || *id == 2 {
+		return 3 - int64(*id), nil
+	}
+	return int64(*id), nil
+}
+
+// Scan accepts both numerical and textual integer driver values.
+func (id *swappedID) Scan(src any) error {
+	var n sql.NullInt64
+	if err := n.Scan(src); err != nil {
+		return err
+	}
+	*id = swappedID(n.Int64)
+	if *id == 1 || *id == 2 {
+		*id = 3 - *id
+	}
+	return nil
+}
+
+// TestGeneratedKeyCodec mirrors ormgen's integer ID accessor and named scan destination.
+func TestGeneratedKeyCodec(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		pool := poolFor(t, dialect)
+		type item struct {
+			ID   swappedID
+			Name string
+		}
+		m := orm.Model[item]{Name: "monitors", Columns: []string{"id", "name", "enabled"},
+			ID:     func(r *item) *int64 { return (*int64)(&r.ID) },
+			Bind:   func(r *item, d []any) { d[0], d[1], d[2] = &r.ID, &r.Name, new(bool) },
+			Values: func(r *item, d []any) { d[0], d[1] = r.Name, true }}
+		q := m.Query(orm.Open(pool, orm.Config{Dialect: dialect}))
+		rows := []item{{Name: "first"}, {Name: "second"}}
+		if err := q.InsertMany(ctx, rows); err != nil {
+			t.Fatal(err)
+		}
+		if rows[0].ID != 2 || rows[1].ID != 1 {
+			t.Errorf("published %+v", rows)
+		}
+		page, more, err := q.Limit(1).PageAfter(ctx, nil)
+		if err != nil || !more || len(page) != 1 || page[0].ID != 2 {
+			t.Fatal(page, more, err)
+		}
+		next, more, err := q.Limit(1).PageAfter(ctx, &page[0])
+		if err != nil || more || len(next) != 1 || next[0].ID != 1 {
+			t.Errorf("next page %+v, more %v, error %v", next, more, err)
+		}
+		rows[0].Name = "changed"
+		if err := q.Save(ctx, &rows[0]); err != nil {
+			t.Fatal(err)
+		}
+		var first, second string
+		if err := pool.QueryRow("SELECT MAX(CASE WHEN id=1 THEN name END),MAX(CASE WHEN id=2 THEN name END) FROM monitors").Scan(&first, &second); err != nil || first != "changed" || second != "second" {
+			t.Fatal(first, second, err)
+		}
+	})
+}
+
+// hookedGeneratedKey requires the same decoded ID at creation and on later reads.
+type hookedGeneratedKey struct {
+	ID   swappedID
+	Name string
+}
+
+// AfterCreate rejects a physical key reaching application code.
+func (r *hookedGeneratedKey) AfterCreate(context.Context, orm.DB) error {
+	if r.ID != 2 {
+		return fmt.Errorf("hook received %d", r.ID)
+	}
+	return nil
+}
+
+// TestGeneratedKeyHook keeps the physical lookup key separate from the hook's logical value.
+func TestGeneratedKeyHook(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		pool := poolFor(t, dialect)
+		m := orm.Model[hookedGeneratedKey]{Name: "monitors", Columns: []string{"id", "name", "enabled"},
+			ID:     func(r *hookedGeneratedKey) *int64 { return (*int64)(&r.ID) },
+			Bind:   func(r *hookedGeneratedKey, d []any) { d[0], d[1], d[2] = &r.ID, &r.Name, new(bool) },
+			Values: func(r *hookedGeneratedKey, d []any) { d[0], d[1] = r.Name, true }}
+		got, err := m.Query(orm.Open(pool, orm.Config{Dialect: dialect})).InsertReturning(t.Context(), hookedGeneratedKey{Name: "first"})
+		if err != nil || got.ID != 2 || got.Name != "first" {
+			t.Fatal(got, err)
+		}
+	})
+}
+
+// rejectedID models a codec that cannot represent every physical integer.
+type rejectedID int64
+
+// Scan accepts one key and simulates a failed scan or a zero logical ID.
+func (id *rejectedID) Scan(src any) error {
+	raw := src.(int64)
+	if raw == 2 {
+		return errors.New("rejected key")
+	}
+	if raw != 3 {
+		*id = rejectedID(raw)
+	}
+	return nil
+}
+
+// Value exercises encoding errors and a different physical identity.
+func (id *rejectedID) Value() (driver.Value, error) {
+	switch *id {
+	case 4:
+		return nil, errors.New("encoding failed")
+	case 5:
+		return int64(6), nil
+	}
+	return int64(*id), nil
+}
+
+// TestGeneratedKeyRollback checks rollback before publication for both single and batch writes.
+func TestGeneratedKeyRollback(t *testing.T) {
+	for _, first := range []int{1, 2, 3, 4, 5} {
+		t.Run(fmt.Sprint(first), func(t *testing.T) {
+			pool := poolFor(t, orm.SQLite)
+			if _, err := pool.Exec("INSERT INTO monitors(id,name,enabled) VALUES(?, 'seed', true)", first-1); err != nil {
+				t.Fatal(err)
+			}
+			type item struct {
+				ID   rejectedID
+				Name string
+			}
+			m := orm.Model[item]{Name: "monitors", Columns: []string{"id", "name", "enabled"},
+				ID:     func(r *item) *int64 { return (*int64)(&r.ID) },
+				Bind:   func(r *item, d []any) { d[0], d[1], d[2] = &r.ID, &r.Name, new(bool) },
+				Values: func(r *item, d []any) { d[0], d[1] = r.Name, true }}
+			rows := []item{{Name: "first"}}
+			if first == 1 {
+				rows = append(rows, item{Name: "second"})
+			}
+			q := m.Query(orm.Open(pool, orm.Config{Dialect: orm.SQLite}))
+			if err := q.InsertMany(t.Context(), rows); err == nil {
+				t.Fatal("accepted invalid ID")
+			}
+			for _, r := range rows {
+				if r.ID != 0 {
+					t.Fatal(rows)
+				}
+			}
+			if first > 1 {
+				if got, err := q.InsertReturning(t.Context(), rows[0]); err == nil || got != (item{}) {
+					t.Errorf("invalid readback %+v, error %v", got, err)
+				}
+			}
+			if n, err := q.Count(t.Context()); err != nil || n != 1 {
+				t.Fatal(n, err)
+			}
+		})
+	}
+}

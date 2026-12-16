@@ -26,11 +26,11 @@ func createReturning[T any](ctx context.Context, q Query[T], row T, required []C
 }
 
 // reloadInserted uses the actual bound key instead of re-evaluating application valuers.
-func reloadInserted[T any](ctx context.Context, q Query[T], table string, row *T, args []any, e *Event, required []Constraint) error {
+func reloadInserted[T any](ctx context.Context, q Query[T], table string, row *T, args []any, generated int64, e *Event, required []Constraint) error {
 	for _, key := range q.model.keys() {
 		var value any
 		if q.model.ID != nil && key == q.model.generatedColumn() {
-			value = *q.model.ID(row)
+			value = generated
 		} else {
 			i := slices.Index(q.model.insertColumns(), key)
 			if i < 0 {
@@ -43,15 +43,15 @@ func reloadInserted[T any](ctx context.Context, q Query[T], table string, row *T
 	// InsertRelated puts the owner first. Other path predicates can describe
 	// presentation fields that AfterFind is free to format.
 	if len(required) > 0 {
-		return reloadStored(ctx, q, table, row, e, required[0].Column)
+		return reloadStored(ctx, q, table, row, e, &generated, required[0].Column)
 	}
-	return reloadStored(ctx, q, table, row, e)
+	return reloadStored(ctx, q, table, row, e, &generated)
 }
 
 // reloadStored checks read visibility before exposing database defaults or running AfterFind.
-func reloadStored[T any](ctx context.Context, q Query[T], table string, row *T, e *Event, links ...string) error {
+func reloadStored[T any](ctx context.Context, q Query[T], table string, row *T, e *Event, generated *int64, links ...string) error {
 	var stored T
-	lookup, err := storedRow(ctx, q, table, &stored)
+	lookup, err := storedRow(ctx, q, table, &stored, generated)
 	if err != nil {
 		return err
 	}

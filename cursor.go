@@ -160,9 +160,6 @@ func (q Query[T]) Batches(ctx context.Context, size int, visit func([]T) error) 
 // For example, ORDER BY score DESC,id seeks lower scores or a higher ID at the same score.
 func afterRow[T any](q Query[T], last *T) Query[T] {
 	keys := q.model.keys()
-	if q.model.ID != nil && len(keys) == 1 && q.order == keys[0] {
-		return addFilter(q, predicate{column: keys[0], op: "> ?", args: []any{*q.model.ID(last)}})
-	}
 	dest := make([]any, len(q.model.Columns))
 	q.model.Bind(last, dest)
 	var prefix []predicate
@@ -197,6 +194,9 @@ func afterRow[T any](q Query[T], last *T) Query[T] {
 			continue
 		}
 		args := captureArgs([]any{value})
+		if len(keys) == 1 && q.order == keys[0] {
+			return addFilter(q, predicate{column: col, op: "> ?", args: args})
+		}
 		op := "> ?"
 		if desc {
 			op = "< ?"

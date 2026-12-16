@@ -157,7 +157,7 @@ func upsertRows[T any](ctx context.Context, q Query[T], rows []T, c Conflict, sa
 			}
 			e.Rows++
 			if saved != nil {
-				return reloadStored(ctx, match, table, saved, e)
+				return reloadStored(ctx, match, table, saved, e, nil)
 			}
 		}
 		return nil
@@ -397,7 +397,7 @@ func (q Query[T]) FindOrCreate(ctx context.Context, defaults T, columns ...strin
 // trigger ON DUPLICATE KEY. All dialects read back database defaults on the pinned writer.
 func findWinner[T any](ctx context.Context, q Query[T], table, suffix string, args []any, saved *T) error {
 	d := q.db
-	lookup, err := storedRow(ctx, q, table, saved)
+	lookup, err := storedRow(ctx, q, table, saved, nil)
 	if err != nil {
 		return err
 	}
@@ -435,7 +435,7 @@ func lockedLookup[T any](ctx context.Context, q Query[T], table, fields string) 
 }
 
 // storedRow prepares a scoped read on the original writer and physical table.
-func storedRow[T any](ctx context.Context, q Query[T], table string, saved *T) (func() error, error) {
+func storedRow[T any](ctx context.Context, q Query[T], table string, saved *T, generated *int64) (func() error, error) {
 	d := q.db
 	visible, err := secureQuery(ctx, q, d, false)
 	if err != nil {
@@ -470,6 +470,17 @@ func storedRow[T any](ctx context.Context, q Query[T], table string, saved *T) (
 		}
 		if rows.Next() {
 			return errors.New("ambiguous conflict key")
+		}
+		if generated != nil && q.model.ID != nil {
+			idx := slices.Index(q.model.Columns, q.model.generatedColumn())
+			if idx < 0 {
+				return errors.New("unmapped generated key")
+			}
+			if codec, ok := dest[idx].(fieldCodec); ok {
+				if err := verifyGeneratedID(*q.model.ID(saved), codec, *generated); err != nil {
+					return err
+				}
+			}
 		}
 		return rows.Err()
 	}, nil

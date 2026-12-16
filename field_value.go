@@ -16,9 +16,9 @@ type fieldCodec interface {
 
 // insertDecoder locates writable value fields that database/sql reads through
 // a pointer but inserts in their stored form. Write-only models have no Bind.
-func (m *Model[T]) insertDecoder(required []Constraint) func(*T) error {
+func (m *Model[T]) insertDecoder(required []Constraint) (fields func(*T) error, ids func([]T) error) {
 	if m.Bind == nil {
-		return nil
+		return nil, nil
 	}
 	dest := make([]any, len(m.Columns))
 	m.Bind(new(T), dest)
@@ -27,13 +27,26 @@ func (m *Model[T]) insertDecoder(required []Constraint) func(*T) error {
 		if _, ok := field.(fieldCodec); !ok || requiredColumn(required, m.Columns[i]) {
 			continue
 		}
+		if m.ID != nil && m.Columns[i] == m.generatedColumn() {
+			ids = func(rows []T) error {
+				for j := range rows {
+					row := &rows[j]
+					m.Bind(row, dest)
+					if err := decodeGeneratedID(m.ID(row), dest[i].(fieldCodec)); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
+			continue
+		}
 		typ := reflect.TypeOf(field)
 		if typ.Kind() == reflect.Pointer && !typ.Elem().Implements(reflect.TypeFor[driver.Valuer]()) && slices.Contains(m.insertColumns(), m.Columns[i]) {
 			indices = append(indices, i)
 		}
 	}
 	if len(indices) == 0 {
-		return nil
+		return nil, ids
 	}
 	// Each insert owns a scratch binding shared by its rows.
 	return func(row *T) error {
@@ -44,7 +57,30 @@ func (m *Model[T]) insertDecoder(required []Constraint) func(*T) error {
 			}
 		}
 		return nil
+	}, ids
+}
+
+// decodeGeneratedID converts the database integer into the same logical key
+// as a normal read. Save treats a zero generated ID as a request to insert.
+func decodeGeneratedID(id *int64, codec fieldCodec) error {
+	stored := *id
+	*id = 0
+	if err := codec.Scan(stored); err != nil {
+		return err
 	}
+	return verifyGeneratedID(*id, codec, stored)
+}
+
+// verifyGeneratedID requires the decoded ID to select the same row on a later Save.
+func verifyGeneratedID(id int64, codec fieldCodec, stored int64) error {
+	encoded, err := codec.Value()
+	if err != nil {
+		return err
+	}
+	if id == 0 || encoded != stored {
+		return errors.New("generated key does not round trip")
+	}
+	return nil
 }
 
 // decodeInserted checks that the decoded field will identify the same stored

@@ -176,8 +176,9 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 	}
 	hooks := createHooks(&rows[0])
 	var decode func(*T) error
+	var decodeIDs func([]T) error
 	if !reload || hooks {
-		decode = q.model.insertDecoder(required)
+		decode, decodeIDs = q.model.insertDecoder(required)
 	}
 	var decoded []T
 	if !hooks && decode != nil {
@@ -207,7 +208,7 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 			return errors.New("expected unset key")
 		}
 	}
-	err := q.db.run(ctx, q.model.Name, "create", true, len(rows) > 1 || hooks || reload, func(ctx context.Context, d DB, e *Event) error {
+	err := q.db.run(ctx, q.model.Name, "create", true, len(rows) > 1 || hooks || reload || decodeIDs != nil, func(ctx context.Context, d DB, e *Event) error {
 		q, err := secureQuery(ctx, q, d, true)
 		if err != nil {
 			return err
@@ -227,6 +228,9 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 			}
 			if done {
 				e.Rows = int64(len(pending))
+				if decodeIDs != nil {
+					return decodeIDs(pending)
+				}
 				return nil
 			}
 		}
@@ -247,6 +251,9 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 				return err
 			}
 			e.Rows = int64(len(pending))
+			if decodeIDs != nil {
+				return decodeIDs(pending)
+			}
 			return nil
 		}
 		args := make([]any, len(q.model.insertColumns()))
@@ -293,6 +300,15 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 			} else if err := d.scanRow(ctx, query, args, id); err != nil {
 				return err
 			}
+			var generated int64
+			if reload && id != nil {
+				generated = *id
+			}
+			if decodeIDs != nil {
+				if err := decodeIDs(pending[i : i+1]); err != nil {
+					return err
+				}
+			}
 			if hooks {
 				if decode != nil {
 					if err := decode(row); err != nil {
@@ -322,7 +338,7 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 			}
 			e.Rows++
 			if reload {
-				return reloadInserted(ctx, q, name, row, args, e, required)
+				return reloadInserted(ctx, q, name, row, args, generated, e, required)
 			}
 		}
 		return nil
