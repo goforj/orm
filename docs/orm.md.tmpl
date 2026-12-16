@@ -166,7 +166,9 @@ The examples use the [generated selectors](dashboard/queries_gen.go) from the da
 
 The examples share query variables within each section. Each snippet shows the operation and its result variables. Check `err` before using a result or continuing to the next operation. The linked tests include the setup, error checks, and expected rows.
 
-### Start with the model
+<a id="start-with-the-model"></a>
+
+### Start with the database session
 
 Run the [cookbook tests](integration/cookbook_test.go) from this checkout with `go -C integration test -run Cookbook -count=1 .`. The default run uses in-memory SQLite. To run the portable reads and writes plus the server-only lock example, use `./scripts/test-postgres ./integration -run TestCookbook` or `./scripts/test-mysql ./integration -run TestCookbook` with Docker.
 
@@ -176,7 +178,7 @@ Start with `ctx`, an open `db`, and two [dashboard models](dashboard). The fixtu
 {{models}}
 ```
 
-The short names `m` and `c` keep repeated expressions in the cookbook compact. Use the plural selectors directly for a single query. Existing `dashboard.Monitor{}.Query(db)` and `dashboard.Monitor{}.Columns()` calls still work. If your package already defines `Monitors`, sync keeps that name available to your code and reports the conflict. Use `dashboard.Monitor{}.Columns()` in that case.
+Start each query on the session that should run it. Use the plural selectors inline to filter or sort by a column. Existing `dashboard.Monitor{}.Query(db)` and `dashboard.Monitor{}.Columns()` calls still work. If your package already defines `Monitors`, sync keeps that name available to your code and reports the conflict. Use `dashboard.Monitor{}.Columns()` in that case.
 
 Each query is reusable. Adding a filter to `active` leaves `monitors` unchanged. Pass a query through a Go function to reuse a scope.
 
@@ -404,13 +406,13 @@ For a single aggregate, choose the column and pass the filtered query to `From`.
 {{scalar}}
 ```
 
-Count distinct owners without transferring their IDs. `active.Count(ctx)` counts monitors, `m.OwnerID.From(active).Count(ctx)` counts assigned monitors, and `CountDistinct` counts different owners. Both column counts skip NULL.
+Count distinct owners without transferring their IDs. `active.Count(ctx)` counts monitors, `dashboard.Monitors.OwnerID.From(active).Count(ctx)` counts assigned monitors, and `CountDistinct` counts different owners. Both column counts skip NULL.
 
 ```go
 {{nullagg}}
 ```
 
-Use `Sum` or `Avg` on a numeric column. For example, `c.ID.From(failed).Avg(ctx)` returns a `*float64`. For several aggregates in one statement, use a [grouped report](#defaults-and-concurrent-edits).
+Use `Sum` or `Avg` on a numeric column. For example, `dashboard.Checks.ID.From(failed).Avg(ctx)` returns a `*float64`. For several aggregates in one statement, use a [grouped report](#defaults-and-concurrent-edits).
 
 Count failed checks without loading any checks. The database selects `Name` and counts matching checks in one statement. `Failures` is the only field outside the monitor model and has the exact count type, `int64`. Search stays in the result with a count of zero.
 
@@ -458,7 +460,7 @@ Add the highest failing check ID to each count. The result type names the groupi
 {{summary}}
 ```
 
-`Count()` fills `Count`. For other measures, combine the operation and the mapped column name. For example, `Max(c.ID)` fills `MaxID`. The ORM checks names and measure types before running the query. A missing or ambiguous field returns an error. Ties sort by the grouping keys in report order.
+`Count()` fills `Count`. For other measures, combine the operation and the mapped column name. For example, `Max(dashboard.Checks.ID)` fills `MaxID`. The ORM checks names and measure types before running the query. A missing or ambiguous field returns an error. Ties sort by the grouping keys in report order.
 
 For [custom field names](GUIDE.md#combine-several-measures), bind aliases explicitly. The [report tests](integration/inferred_test.go) exercise both forms against the same data.
 
@@ -570,7 +572,7 @@ On a model without a soft-delete column, a filtered delete removes matching rows
 
 These examples use the [catalog schema](integration/catalog/schema.sql). The session applies [tenant policy](integration/catalog_test.go) for tenant 1. The database supplies a default version of 1.
 
-Ask the database to supply a default and return the stored value. Use `accounts.Defaults(a.Version).Insert(ctx, &account)` when you only need the generated identity.
+Ask the database to supply a default and return the stored value. Use `accounts.Defaults(catalog.Accounts.Version).Insert(ctx, &account)` when you only need the generated identity.
 
 ```go
 {{defaults}}
