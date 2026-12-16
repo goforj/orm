@@ -267,16 +267,25 @@ func Project[R, T any](ctx context.Context, source querySource[T], cols []string
 type modelRead[T any] struct {
 	model, identity *Model[T]
 	loads           []Load[T]
+	dest            []any
 }
 
 // readModels protects the keys used to identify and attach complete rows.
 // Projections can use the same Go type while omitting its key.
 func readModels[T any](ctx context.Context, q Query[T], page *readWindow[T], links ...string) ([]T, error) {
+	rows, _, err := readModelBindings(ctx, q, page, links...)
+	return rows, err
+}
+
+// readModelBindings exposes the completed scan destinations to the relationship
+// loader so it can recognize matching key types without binding a second model.
+func readModelBindings[T any](ctx context.Context, q Query[T], page *readWindow[T], links ...string) ([]T, []any, error) {
 	source := modelRead[T]{model: q.model, loads: q.loads}
 	if _, hooked := any((*T)(nil)).(AfterFinder); hooked && q.err == nil && (!q.appendOnly || len(links) > 0) {
 		source.identity = hookIdentity(q, links)
 	}
-	return read(ctx, q, q.model.Columns, q.model.Bind, &source, nil, page)
+	rows, err := read(ctx, q, q.model.Columns, q.model.Bind, &source, nil, page)
+	return rows, source.dest, err
 }
 
 // hookIdentity includes relationship columns only for the current load. Even
@@ -353,6 +362,7 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 		}
 		e.Rows = int64(len(result))
 		if source != nil && len(result) > 0 {
+			source.dest = dest
 			for _, load := range source.loads {
 				if err := load.attach(ctx, d, source.model, result); err != nil {
 					return err

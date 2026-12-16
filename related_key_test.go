@@ -110,3 +110,38 @@ func TestRelatedValueOwnership(t *testing.T) {
 		t.Fatal(label, string(body))
 	}
 }
+
+// TestScannedReferenceKeys protects the allocation-free path without bypassing mixed codecs.
+func TestScannedReferenceKeys(t *testing.T) {
+	type row struct {
+		ID     roundTripKey
+		Parent *roundTripKey
+		Raw    string
+	}
+	rows := []row{{ID: "first", Parent: new(roundTripKey("parent")), Raw: "::child"}}
+	bindings := 0
+	m := Model[row]{Columns: []string{"id", "parent", "raw"}, Bind: func(r *row, d []any) {
+		bindings++
+		d[0], d[1], d[2] = &r.ID, &r.Parent, &r.Raw
+	}}
+	dest := []any{&rows[0].ID, &rows[0].Parent, &rows[0].Raw}
+	id := func(r *row) *roundTripKey { return &r.ID }
+	parent := func(r *row) *roundTripKey { return r.Parent }
+	for column, get := range map[string]func(*row) *roundTripKey{"id": id, "parent": parent, "missing": id} {
+		key, err := scannedReferenceKeys(&m, column, rows, get, dest)
+		if err != nil || key(&rows[0]) != get(&rows[0]) || bindings != 0 {
+			t.Fatal(column, err, bindings)
+		}
+	}
+	if _, err := scannedReferenceKeys(&m, "id", nil, id, nil); err != nil || bindings != 0 {
+		t.Fatal(err, bindings)
+	}
+	key, err := scannedReferenceKeys(&m, "raw", rows, id, dest)
+	if err != nil || *key(&rows[0]) != ":child" {
+		t.Fatal(err)
+	}
+	rows[0].Raw = "invalid"
+	if _, err := scannedReferenceKeys(&m, "raw", rows, id, dest); !errors.Is(err, ErrScope) {
+		t.Fatalf("invalid stored key returned %v", err)
+	}
+}

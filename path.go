@@ -297,6 +297,7 @@ func Related[P, C any, K comparable](target *Model[C], column string, local func
 				}
 			}
 			var rows []C
+			var dest []any
 			if len(ids) > 0 && limit != 0 {
 				q.hint = len(group) * 2
 				if limit > 0 {
@@ -304,12 +305,12 @@ func Related[P, C any, K comparable](target *Model[C], column string, local func
 					q.perParent = limit
 				}
 				var err error
-				rows, err = readModels(ctx, ownedSet(q, column, ids, false), nil, column)
+				rows, dest, err = readModelBindings(ctx, ownedSet(q, column, ids, false), nil, column)
 				if err != nil {
 					return err
 				}
 			}
-			childKey, err := referenceKeys(target, column, rows, remote)
+			childKey, err := scannedReferenceKeys(target, column, rows, remote, dest)
 			if err != nil {
 				return err
 			}

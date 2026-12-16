@@ -43,6 +43,21 @@ func referenceDecoder[T any, K comparable](m *Model[T], column string) func(*T) 
 	}
 }
 
+// scannedReferenceKeys keeps named and nullable keys on the generated accessor
+// when the driver already decoded the foreign key into the endpoint type.
+func scannedReferenceKeys[T any, K comparable](m *Model[T], column string, rows []T, get func(*T) *K, dest []any) (func(*T) *K, error) {
+	if len(rows) == 0 {
+		return get, nil
+	}
+	if idx := slices.Index(m.Columns, column); idx >= 0 {
+		switch dest[idx].(type) {
+		case *K, **K:
+			return get, nil
+		}
+	}
+	return referenceKeys(m, column, rows, get)
+}
+
 // referenceKeys preserves nullable and discriminator checks from the generated
 // accessor. Decode mixed representations once before grouping or packing rows.
 func referenceKeys[T any, K comparable](m *Model[T], column string, rows []T, get func(*T) *K) (func(*T) *K, error) {
