@@ -88,6 +88,12 @@ func inspectFields[T any](ctx context.Context, q Query[T], columns []string, cal
 
 // Each streams scalar models on one connection. Returning an error closes the cursor.
 func (q Query[T]) Each(ctx context.Context, visit func(T) error) error {
+	if visit == nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return errors.New("missing Each callback")
+	}
 	return eachRow(ctx, q, nil, func(row *T) (bool, error) { return true, visit(*row) }, nil)
 }
 

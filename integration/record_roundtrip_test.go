@@ -604,3 +604,43 @@ func TestLoadIdentity(t *testing.T) {
 		}
 	})
 }
+
+// TestReorderedKey keeps generated key readback independent of projection order.
+func TestReorderedKey(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		pool := poolFor(t, dialect)
+		if _, err := pool.Exec("CREATE TEMPORARY TABLE reordered_keys(id " + generatedKey(dialect) + ",score BIGINT NOT NULL)"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec("INSERT INTO reordered_keys(score) VALUES(2)"); err != nil {
+			t.Fatal(err)
+		}
+		type row struct{ Score, ID int64 }
+		m := orm.Model[row]{Name: "reordered_keys", Columns: []string{"score", "id"}, Keys: []string{"id"}, InsertColumns: []string{"score"},
+			ID:     func(r *row) *int64 { return &r.ID },
+			Bind:   func(r *row, d []any) { d[0], d[1] = &r.Score, &r.ID },
+			Values: func(r *row, d []any) { d[0] = r.Score }}
+		q := m.Query(orm.Open(pool, orm.Config{Dialect: dialect}))
+		if got, err := q.InsertReturning(ctx, row{Score: 1}); err != nil || got != (row{1, 2}) {
+			t.Errorf("insert returned %+v, error %v", got, err)
+		}
+		if got, err := q.ByID(ctx, 1); err != nil || got != (row{2, 1}) {
+			t.Errorf("lookup returned %+v, error %v", got, err)
+		}
+		if _, err := q.Where("absent = ?", 1).ByID(ctx, 1); err == nil {
+			t.Fatal("lookup ignored invalid predicate")
+		}
+		inferred := m
+		inferred.InsertColumns = nil
+		batch := []row{{Score: 7}, {Score: 8}}
+		if err := inferred.Query(orm.Open(pool, orm.Config{Dialect: dialect})).InsertMany(ctx, batch); err != nil || !slices.Equal(batch, []row{{7, 3}, {8, 4}}) {
+			t.Errorf("batch returned %+v, error %v", batch, err)
+		}
+		compound := m
+		compound.Keys = []string{"score", "id"}
+		if got, err := compound.Query(orm.Open(pool, orm.Config{Dialect: dialect})).ByID(ctx, 1); err == nil {
+			t.Errorf("partial key returned %+v", got)
+		}
+	})
+}

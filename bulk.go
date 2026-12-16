@@ -19,7 +19,7 @@ func insertGenerated[T any](ctx context.Context, q Query[T], d DB, table string,
 	if width == 0 {
 		return false, nil
 	}
-	key, err := d.quote(q.model.Columns[0])
+	key, err := d.quote(q.model.generatedColumn())
 	if err != nil {
 		return false, err
 	}

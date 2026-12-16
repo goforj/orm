@@ -84,10 +84,24 @@ func (m *Model[T]) keys() []string {
 	return m.Columns[:1]
 }
 
+// generatedColumn honors explicit scalar keys on hand-written mappings.
+// Generated models keep their integer identity in the first position.
+func (m *Model[T]) generatedColumn() string {
+	if len(m.Keys) == 1 {
+		return m.Keys[0]
+	}
+	return m.Columns[0]
+}
+
 // insertColumns excludes generated fields and includes caller-assigned keys.
 func (m *Model[T]) insertColumns() []string {
 	if m.InsertColumns != nil {
 		return m.InsertColumns
+	}
+	if m.ID != nil && len(m.Keys) == 1 {
+		if i := slices.Index(m.Columns, m.Keys[0]); i > 0 {
+			return slices.Concat(m.Columns[:i], m.Columns[i+1:])
+		}
 	}
 	return m.Columns[1:]
 }

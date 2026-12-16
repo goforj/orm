@@ -106,6 +106,12 @@ func (q Query[T]) Batches(ctx context.Context, size int, visit func([]T) error) 
 	if q.err != nil {
 		return q.err
 	}
+	if visit == nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return errors.New("missing Batches callback")
+	}
 	q = cursorSort(stableOrder(q))
 	if q.err != nil {
 		return q.err

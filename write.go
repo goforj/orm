@@ -232,7 +232,7 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 		}
 		var returning string
 		if q.model.ID != nil && d.cfg.Dialect != MySQL {
-			key, err := d.quote(q.model.Columns[0])
+			key, err := d.quote(q.model.generatedColumn())
 			if err != nil {
 				return err
 			}

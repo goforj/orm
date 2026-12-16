@@ -380,3 +380,51 @@ func TestScanIgnoredFields(t *testing.T) {
 		})
 	}
 }
+
+// TestProjectionBindings rejects an incomplete second binding before it can overwrite the first row.
+func TestProjectionBindings(t *testing.T) {
+	pool := poolFor(t, orm.SQLite)
+	if _, err := pool.Exec("INSERT INTO monitors(name,enabled) VALUES('first',true),('second',true)"); err != nil {
+		t.Fatal(err)
+	}
+	q := dashboard.Monitor{}.Query(orm.Open(pool, orm.Config{Dialect: orm.SQLite})).OrderBy("id").Limit(2)
+	var first *string
+	rows, err := orm.Project(t.Context(), q, []string{"name"}, func(name *string, d []any) {
+		if first == nil {
+			first = name
+			d[0] = name
+		}
+	})
+	if err == nil || rows != nil || first == nil || *first != "first" {
+		t.Fatalf("returned %v, error %v", rows, err)
+	}
+}
+
+// TestChangingProjection keeps empty BLOBs distinct from NULL when a later row uses a binary destination.
+func TestChangingProjection(t *testing.T) {
+	pool := poolFor(t, orm.SQLite)
+	if _, err := pool.Exec("CREATE TEMPORARY TABLE variants(id INTEGER PRIMARY KEY, payload BLOB)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec("INSERT INTO variants VALUES(1,'text'),(2,X'')"); err != nil {
+		t.Fatal(err)
+	}
+	m := orm.Model[int]{Name: "variants", Columns: []string{"id", "payload"}}
+	q := m.Query(orm.Open(pool, orm.Config{Dialect: orm.SQLite})).OrderBy("id")
+	type result struct {
+		Text string
+		Data binaryPayload
+	}
+	index := 0
+	rows, err := orm.Project(t.Context(), q, []string{"payload"}, func(r *result, d []any) {
+		if index == 0 {
+			d[0] = &r.Text
+		} else {
+			d[0] = &r.Data
+		}
+		index++
+	})
+	if err != nil || len(rows) != 2 || rows[0].Text != "text" || rows[1].Data == nil || len(rows[1].Data) != 0 {
+		t.Fatal(rows, err)
+	}
+}

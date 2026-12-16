@@ -190,6 +190,9 @@ func (d DB) TransactionWith(ctx context.Context, opts *sql.TxOptions, fn func(DB
 	if d.tx != nil && opts != nil {
 		return errors.New("cannot change transaction options in a savepoint")
 	}
+	if fn == nil {
+		return errors.New("orm: missing transaction callback")
+	}
 	d, err := d.pin(ctx, "", !d.readOnly)
 	if err != nil {
 		return err

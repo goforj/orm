@@ -244,6 +244,9 @@ func (q Query[T]) queryHandle() Query[T] { return q }
 
 // Project scans a narrow list before releasing the cursor to nested queries.
 func Project[R, T any](ctx context.Context, source querySource[T], cols []string, bind func(*R, []any)) ([]R, error) {
+	if bind == nil {
+		return nil, errors.New("missing projection binding")
+	}
 	q := source.queryHandle()
 	if len(cols) == 0 {
 		return nil, errors.New("empty projection")
@@ -329,6 +332,11 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 			}
 			var zero R
 			result = append(result, zero)
+			// A projection callback may choose different destinations on each row.
+			if source == nil {
+				clear(dest)
+				binary.plain = false
+			}
 			bind(&result[len(result)-1], dest)
 			binary.bind(dest)
 			if err := rows.Scan(dest...); err != nil {
@@ -394,7 +402,15 @@ func firstRow[R any](rows []R, err error) (R, error) {
 
 // ByID keeps all caller predicates on a key lookup.
 func (q Query[T]) ByID(ctx context.Context, id int64) (T, error) {
-	return q.Where(q.model.Columns[0]+" = ?", id).First(ctx)
+	if q.err != nil {
+		var zero T
+		return zero, q.err
+	}
+	if len(q.model.keys()) != 1 {
+		var zero T
+		return zero, errors.New("incomplete key")
+	}
+	return q.Where(q.model.keys()[0]+" = ?", id).First(ctx)
 }
 
 // Count counts the entire filtered set.

@@ -313,3 +313,24 @@ func TestPrepareFailure(t *testing.T) {
 		}
 	})
 }
+
+// TestMissingCallbacks rejects incomplete operations before routing or opening a transaction.
+func TestMissingCallbacks(t *testing.T) {
+	ctx := t.Context()
+	db := orm.Open(nil, orm.Config{Dialect: orm.SQLite, Resolve: func(context.Context, orm.Route) (*sql.DB, error) {
+		t.Fatal("invalid callback reached resolver")
+		return nil, nil
+	}})
+	q := dashboard.Monitor{}.Query(db)
+	_, projection := orm.Project[int64](ctx, q, []string{"id"}, nil)
+	for _, err := range []error{db.Transaction(ctx, nil), q.Each(ctx, nil), q.Batches(ctx, 1, nil), projection} {
+		if err == nil {
+			t.Fatal("accepted missing callback")
+		}
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := q.Each(cancelled, nil); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}
