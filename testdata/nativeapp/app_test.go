@@ -509,3 +509,44 @@ func TestEncodedRelationships(t *testing.T) {
 	check(stocks.Replace(ctx, "x"), first)
 	check(stocks.Clear(ctx), "")
 }
+
+// TestCounterIdentity checks physical rows separately so matching read and write bugs cannot cancel out.
+func TestCounterIdentity(t *testing.T) {
+	ctx, pool, db := appDB(t)
+	q := db.Query[audit.Counter]()
+	rows := []audit.Counter{{Name: "first"}, {Name: "second"}}
+	if err := q.InsertMany(ctx, rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows[0].ID != 2 || rows[1].ID != 1 {
+		t.Fatalf("published keys %v", rows)
+	}
+	var last *audit.Counter
+	for i, want := range rows {
+		page, more, err := q.Limit(1).PageAfter(ctx, last)
+		if err != nil || len(page) != 1 || page[0] != want || more != (i == 0) {
+			t.Fatalf("page %d returned %v, more %v, error %v", i, page, more, err)
+		}
+		last = &page[0]
+	}
+	row, err := q.ByID(ctx, rows[0].ID)
+	if err != nil || row != rows[0] {
+		t.Fatal(row, err)
+	}
+	row.Name = "changed"
+	if err := q.Save(ctx, &row); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want string) {
+		t.Helper()
+		var got string
+		if err := pool.QueryRowContext(ctx, "SELECT group_concat(id || '=' || name, ',') FROM (SELECT id,name FROM counters ORDER BY id)").Scan(&got); err != nil || got != want {
+			t.Fatalf("stored %q, want %q, error %v", got, want, err)
+		}
+	}
+	check("1=changed,2=second")
+	if err := q.DeleteRecord(ctx, &row); err != nil {
+		t.Fatal(err)
+	}
+	check("2=second")
+}

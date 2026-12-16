@@ -139,3 +139,30 @@ type Movement struct {
 
 // TableName identifies stock movements.
 func (Movement) TableName() string { return "movements" }
+
+// CounterID swaps two valid database keys so a missing conversion targets a neighbor.
+type CounterID int64
+
+// Value encodes a logical key only when the driver receives its address.
+func (id *CounterID) Value() (driver.Value, error) { return 3 - int64(*id), nil }
+
+// Scan restores the logical key from SQLite's integer representation.
+func (id *CounterID) Scan(src any) error {
+	n, ok := src.(int64)
+	if !ok {
+		return fmt.Errorf("unexpected counter key %T", src)
+	}
+	*id = CounterID(3 - n)
+	return nil
+}
+
+// Counter exercises generated integer key accessors with a named scanner.
+//
+//orm:columns
+type Counter struct {
+	ID   CounterID
+	Name string
+}
+
+// TableName lets sync discover the existing counter model.
+func (Counter) TableName() string { return "counters" }
