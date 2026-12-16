@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"reflect"
 	"testing"
+	"time"
 
 	"goforj.dev/orm"
 	"goforj.dev/orm/dashboard"
@@ -114,9 +115,9 @@ func TestMonitorStateSequence(t *testing.T) {
 type membershipPair struct{ owner, target string }
 
 // storedMemberships reads the entire link table to catch writes to a neighboring owner.
-func storedMemberships(t *testing.T, pool *sql.DB) map[membershipPair]bool {
+func storedMemberships(t *testing.T, pool *sql.DB, table string) map[membershipPair]bool {
 	t.Helper()
-	rows, err := pool.QueryContext(t.Context(), "SELECT owner_id, target_id FROM edges")
+	rows, err := pool.QueryContext(t.Context(), "SELECT owner_id, target_id FROM "+table)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,11 +142,20 @@ func TestMembershipStateSequence(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
 		ctx := t.Context()
 		pool := poolFor(t, dialect)
+		// MariaDB 10.11.6 loses a deleted and reinserted key on rollback in temporary InnoDB tables, even with direct SQL.
+		table := fmt.Sprintf("edges_%d", time.Now().UnixNano())
+		if _, err := pool.ExecContext(ctx, "CREATE TABLE "+table+" (owner_id VARCHAR(64), target_id VARCHAR(64), PRIMARY KEY(owner_id,target_id))"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := pool.Exec("DROP TABLE " + table); err != nil {
+				t.Error(err)
+			}
+		})
 		for _, statement := range []string{
 			"CREATE TEMPORARY TABLE endpoints(id VARCHAR(64) PRIMARY KEY)",
-			"CREATE TEMPORARY TABLE edges(owner_id VARCHAR(64), target_id VARCHAR(64), PRIMARY KEY(owner_id,target_id))",
 			"INSERT INTO endpoints VALUES ('stored-a'),('stored-stored-a'),('stored-b'),('stored-stored-b')",
-			"INSERT INTO edges VALUES ('stored-a','stored-b'),('stored-stored-a','stored-stored-b')",
+			"INSERT INTO " + table + " VALUES ('stored-a','stored-b'),('stored-stored-a','stored-stored-b')",
 		} {
 			if _, err := pool.ExecContext(ctx, statement); err != nil {
 				t.Fatal(err)
@@ -155,7 +165,7 @@ func TestMembershipStateSequence(t *testing.T) {
 		nodes := orm.Model[codedOwner]{Name: "endpoints", Columns: []string{"id"},
 			Bind: func(r *codedOwner, d []any) { d[0] = &r.ID }}
 		cols := []string{"owner_id", "target_id"}
-		edges := orm.Model[edge]{Name: "edges", Columns: cols, Keys: cols, InsertColumns: cols,
+		edges := orm.Model[edge]{Name: table, Columns: cols, Keys: cols, InsertColumns: cols,
 			Bind:   func(r *edge, d []any) { d[0], d[1] = &r.owner, &r.target },
 			Values: func(r *edge, d []any) { d[0], d[1] = r.owner, r.target }}
 		db := orm.Open(pool, orm.Config{Dialect: dialect})
@@ -220,7 +230,7 @@ func TestMembershipStateSequence(t *testing.T) {
 			if err != nil {
 				t.Fatalf("seed %d step %d %s %+v: %v", seed, step, op, pair, err)
 			}
-			if got := storedMemberships(t, pool); !reflect.DeepEqual(got, want) {
+			if got := storedMemberships(t, pool, table); !reflect.DeepEqual(got, want) {
 				t.Fatalf("seed %d step %d %s %+v: stored %+v, want %+v", seed, step, op, pair, got, want)
 			}
 		}
