@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"testing"
@@ -99,47 +100,53 @@ func TestUninitializedPaths(t *testing.T) {
 
 // TestSharedPaths reuses a generated graph across pools and independently scoped requests.
 func TestSharedPaths(t *testing.T) {
-	root := dashboard.Monitor{}
-	notes := dashboard.Check{}.WithNotes()
-	children := []orm.Load[dashboard.Check]{notes}
-	base := root.WithChecks(children...)
-	children[0] = nil
-	for _, status := range []string{"east", "west"} {
-		t.Run(status, func(t *testing.T) {
-			t.Parallel()
-			ctx := t.Context()
-			pool := poolFor(t, orm.SQLite)
-			for _, stmt := range []string{
-				"CREATE TEMPORARY TABLE notes(id INTEGER PRIMARY KEY,owner_id INTEGER,owner_kind TEXT,body TEXT)",
-				"INSERT INTO monitors VALUES(1,'api',true,'ok',NULL)",
-				"INSERT INTO checks VALUES(1,1,'east'),(2,1,'west')",
-				"INSERT INTO notes VALUES(1,1,'check','first'),(2,2,'check','second'),(3,1,'monitor','unrelated')",
-			} {
-				if _, err := pool.Exec(stmt); err != nil {
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		root := dashboard.Monitor{}
+		notes := dashboard.Check{}.WithNotes()
+		children := []orm.Load[dashboard.Check]{notes}
+		base := root.WithChecks(children...)
+		children[0] = nil
+		for _, status := range []string{"east", "west"} {
+			t.Run(status, func(t *testing.T) {
+				t.Parallel()
+				ctx := t.Context()
+				pool := poolFor(t, dialect)
+				for _, stmt := range []string{
+					"CREATE TEMPORARY TABLE notes(id INTEGER PRIMARY KEY,owner_id INTEGER,owner_kind TEXT,body TEXT)",
+					"INSERT INTO monitors VALUES(1,'api',true,'ok',NULL)",
+					"INSERT INTO checks VALUES(1,1,'east'),(2,1,'west')",
+					"INSERT INTO notes VALUES(1,1,'check','first'),(2,2,'check','second'),(3,1,'monitor','unrelated')",
+				} {
+					if _, err := pool.Exec(stmt); err != nil {
+						t.Fatal(err)
+					}
+				}
+				update := "UPDATE notes SET body=?"
+				if dialect == orm.Postgres {
+					update = "UPDATE notes SET body=$1"
+				}
+				if _, err := pool.Exec(update, status); err != nil {
 					t.Fatal(err)
 				}
-			}
-			if _, err := pool.Exec("UPDATE notes SET body=?", status); err != nil {
-				t.Fatal(err)
-			}
-			q := root.Query(orm.Open(pool, orm.Config{Dialect: orm.SQLite}))
-			for range 8 {
-				scoped := base.Where("status = ?", status).OrderByDesc("id").Limit(1)
-				row, err := q.With(scoped).ByID(ctx, 1)
-				if err != nil || len(row.Checks) != 1 || row.Checks[0].Status != status || len(row.Checks[0].Notes) != 1 || row.Checks[0].Notes[0].Body != status {
-					t.Fatalf("scoped graph %+v: %v", row, err)
+				q := root.Query(orm.Open(pool, orm.Config{Dialect: dialect}))
+				for range 8 {
+					scoped := base.Where("status = ?", status).OrderByDesc("id").Limit(1)
+					row, err := q.With(scoped).ByID(ctx, 1)
+					if err != nil || len(row.Checks) != 1 || row.Checks[0].Status != status || len(row.Checks[0].Notes) != 1 || row.Checks[0].Notes[0].Body != status {
+						t.Fatalf("scoped graph %+v: %v", row, err)
+					}
+					row, err = q.WhereHas(base).With(base.OrderBy("id")).ByID(ctx, 1)
+					if err != nil || len(row.Checks) != 2 || len(row.Checks[0].Notes) != 1 || len(row.Checks[1].Notes) != 1 {
+						t.Fatalf("shared graph %+v: %v", row, err)
+					}
+					row, err = q.WithChecks().ByID(ctx, 1)
+					if err != nil || len(row.Checks) != 2 || row.Checks[0].Notes != nil || row.Checks[1].Notes != nil {
+						t.Fatalf("unscoped graph %+v: %v", row, err)
+					}
 				}
-				row, err = q.WhereHas(base).With(base.OrderBy("id")).ByID(ctx, 1)
-				if err != nil || len(row.Checks) != 2 || len(row.Checks[0].Notes) != 1 || len(row.Checks[1].Notes) != 1 {
-					t.Fatalf("shared graph %+v: %v", row, err)
-				}
-				row, err = q.WithChecks().ByID(ctx, 1)
-				if err != nil || len(row.Checks) != 2 || row.Checks[0].Notes != nil || row.Checks[1].Notes != nil {
-					t.Fatalf("unscoped graph %+v: %v", row, err)
-				}
-			}
-		})
-	}
+			})
+		}
+	})
 }
 
 // TestPathBranches keeps invalid descendants and membership filters local to their branch.
@@ -186,7 +193,140 @@ func TestPreloadAllocations(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Allow one extra allocation for differences in compiler escape analysis.
-	if allocations > 4 {
+	if allocations > 3 {
 		t.Fatalf("nested preload used %.1f allocations per query", allocations)
 	}
+}
+
+// TestPathMembershipScope keeps session requirements on derived paths, including nested filters.
+func TestPathMembershipScope(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		pool := poolFor(t, dialect)
+		if _, err := pool.Exec("INSERT INTO monitors VALUES (1,'api',true,'down',NULL)"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec("INSERT INTO checks VALUES (2,1,'down')"); err != nil {
+			t.Fatal(err)
+		}
+		routes := 0
+		cfg := orm.Config{Dialect: dialect, Resolve: func(context.Context, orm.Route) (*sql.DB, error) {
+			routes++
+			return pool, nil
+		}}
+		if dialect == orm.MySQL {
+			cfg.Table = mysqlSnapshots(t, pool, "monitors", "checks")
+		}
+		db := orm.Open(nil, cfg)
+		m, c := dashboard.Monitor{}.Columns(), dashboard.Check{}.Columns()
+		monitors, checks := dashboard.Monitor{}.Query(db), dashboard.Check{}.Query(db)
+		base := dashboard.Monitor{}.WithChecks()
+		path := base.Filter(c.MonitorID.InQuery(monitors, m.ID))
+		parent := dashboard.Check{}.WithMonitor().Filter(m.ID.InQuery(checks, c.MonitorID))
+		nested := base.With(parent)
+		row, err := monitors.With(nested).First(ctx)
+		if err != nil || len(row.Checks) != 1 || row.Checks[0].Monitor == nil || row.Checks[0].Monitor.ID != 1 {
+			t.Fatal(row, err)
+		}
+		if routes != 1 {
+			t.Fatal("nested filters resolved more than one pool", routes)
+		}
+		if n, err := monitors.WhereHas(base.WhereHas(parent)).Count(ctx); err != nil || n != 1 {
+			t.Fatal(n, err)
+		}
+		if n, err := monitors.WhereHas(base.WhereMissing(parent)).Count(ctx); err != nil || n != 0 {
+			t.Fatal(n, err)
+		}
+		other := dashboard.Monitor{}.Query(db.Shard("other"))
+		if _, err := other.With(base).First(ctx); err != nil {
+			t.Fatal("changed the original path", err)
+		}
+		foreign := c.MonitorID.InQuery(other, m.ID)
+		replaceable := base
+		pending := monitors.With(&replaceable)
+		replaceable = base.Filter(foreign)
+		if _, err := pending.First(ctx); err == nil {
+			t.Fatal("accepted a replacement path from another shard")
+		}
+		for _, q := range []dashboard.MonitorQuery{
+			other.With(path), other.With(nested), other.With(base.WhereHas(parent)),
+			other.WhereMissing(path), other.WhereHas(nested), other.WhereHas(base.WhereMissing(parent)),
+			monitors.With(path.Filter(foreign)), monitors.With(base.Filter(foreign).With(parent)),
+			monitors.With(base.Filter(c.ID.InQuery(dashboard.Check{}.Query(orm.DB{}), c.ID))),
+			monitors.WhereHas(base.Filter(foreign).WhereHas(parent)),
+		} {
+			if _, err := q.Limit(0).All(ctx); err == nil {
+				t.Fatal("mixed sessions on an empty page")
+			}
+		}
+		type result struct{ ChecksCount int64 }
+		if _, err := other.Report[result]().WithCount(path).All(ctx); err == nil {
+			t.Fatal("mixed sessions in report")
+		}
+		if _, err := orm.ProjectWith[result](ctx, other, path.Count("ChecksCount")); err == nil {
+			t.Fatal("mixed sessions in projection")
+		}
+		if n, err := other.WhereID(1).WhereHas(path).Delete(ctx); err == nil || n != 0 {
+			t.Fatal("mixed sessions authorized a write", n, err)
+		}
+		if err := db.Transaction(ctx, func(tx orm.DB) error {
+			q := dashboard.Monitor{}.Query(tx)
+			if _, err := q.With(path).First(ctx); err == nil {
+				t.Fatal("pool query accepted inside transaction")
+			}
+			local := base.Filter(c.MonitorID.InQuery(q, m.ID))
+			if row, err := q.With(local).First(ctx); err != nil || len(row.Checks) != 1 {
+				t.Fatal(row, err)
+			}
+			got, err := q.Report[result]().WithCount(local).First(ctx)
+			if err != nil || got.ChecksCount != 1 {
+				t.Fatal(got, err)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// TestReplacedPath rejects a looser path supplied after a query captured a pointer.
+func TestReplacedPath(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		pool := poolFor(t, dialect)
+		for _, stmt := range []string{
+			"INSERT INTO monitors VALUES (1,'api',true,'up',7)",
+			"INSERT INTO checks VALUES (1,1,'up'),(2,1,'down')",
+		} {
+			if _, err := pool.Exec(stmt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		q := dashboard.Monitor{}.Query(orm.Open(pool, orm.Config{Dialect: dialect}))
+		checks := dashboard.Monitor{}.WithChecks()
+		down := checks.Filter(dashboard.Check{}.Columns().Status.Eq("down"))
+		pending := q.With(&down)
+		if row, err := pending.First(ctx); err != nil || len(row.Checks) != 1 || row.Checks[0].ID != 2 {
+			t.Fatal(row, err)
+		}
+		wrapped := &struct{ orm.Load[dashboard.Monitor] }{down}
+		frozen := q.With(wrapped)
+		wrapped.Load = checks
+		if row, err := frozen.First(ctx); err != nil || len(row.Checks) != 1 || row.Checks[0].ID != 2 {
+			t.Fatal("changed a wrapped filter", row, err)
+		}
+		down = checks
+		if row, err := pending.First(ctx); err == nil {
+			t.Fatal("replacement widened the eager load", row)
+		}
+		parent := dashboard.Check{}.WithMonitor().Filter(dashboard.Monitor{}.Columns().Enabled.Eq(false))
+		nested := checks.With(&parent)
+		parent = dashboard.Check{}.WithMonitor()
+		if row, err := q.With(nested).First(ctx); err == nil {
+			t.Fatal("replacement widened a descendant", row)
+		}
+		if n, err := q.WhereHas(nested).Delete(ctx); err == nil || n != 0 {
+			t.Fatal("replacement authorized deletion", n, err)
+		}
+	})
 }

@@ -39,8 +39,9 @@ func schemaCommandWithOutput(command string, args []string, out, diagnostics io.
 	dialect := set.String("driver", "sqlite", "sqlite, postgres, or mysql")
 	table := set.String("table", "", "database table to scaffold (make:model only)")
 	name := set.String("name", "", "override the inferred Go model name (make:model only)")
-	var queries, diff, appendOnly bool
+	var queries, diff, appendOnly, keyless bool
 	if command == "make:model" {
+		set.BoolVar(&keyless, "keyless", false, "generate reads, inserts and filtered cleanup for a table without a primary key")
 		set.BoolVar(&appendOnly, "append-only", false, "generate reads and inserts for a table without a primary key")
 	}
 	output := syncOutput{warnings: diagnostics}
@@ -56,6 +57,9 @@ func schemaCommandWithOutput(command string, args []string, out, diagnostics io.
 	}
 	if set.NArg() != 0 {
 		return fmt.Errorf("unexpected arguments: %s", strings.Join(set.Args(), " "))
+	}
+	if keyless && appendOnly {
+		return fmt.Errorf("choose either -keyless or -append-only")
 	}
 	if output.store && (queries || output.native) {
 		return fmt.Errorf("-store cannot be combined with -native or -model-queries")
@@ -92,7 +96,13 @@ func schemaCommandWithOutput(command string, args []string, out, diagnostics io.
 	}
 	db := &catalog{query: pool.Query, dialect: *dialect}
 	if command == "make:model" {
-		return scaffoldModel(db, *root, *table, *name, appendOnly)
+		mode := ""
+		if appendOnly {
+			mode = "append-only"
+		} else if keyless {
+			mode = "keyless"
+		}
+		return scaffoldModel(db, *root, *table, *name, mode)
 	}
 	if diff {
 		output.patch = out
@@ -136,7 +146,7 @@ func scalarType(col catalogColumn) (string, error) {
 }
 
 // scaffoldModel records explicit consent before generating a model without an identity.
-func scaffoldModel(db *catalog, dir, table, name string, appendOnly bool) error {
+func scaffoldModel(db *catalog, dir, table, name, mode string) error {
 	if !identifier.MatchString(table) {
 		return fmt.Errorf("invalid table name %q", table)
 	}
@@ -155,13 +165,13 @@ func scaffoldModel(db *catalog, dir, table, name string, appendOnly bool) error 
 		return err
 	}
 	directive := ""
-	if appendOnly {
+	if mode != "" {
 		if len(keys) != 0 {
-			return fmt.Errorf("%s has a primary key, omit -append-only", table)
+			return fmt.Errorf("%s has a primary key, omit -%s", table, mode)
 		}
-		directive = "//orm:append-only\n"
+		directive = "//orm:" + mode + "\n"
 	} else if len(keys) == 0 {
-		return fmt.Errorf("%s needs a single primary key or -append-only", table)
+		return fmt.Errorf("%s needs a single primary key or -append-only or -keyless", table)
 	}
 	var body strings.Builder
 	importTime := ""
@@ -207,6 +217,10 @@ func scaffoldModel(db *catalog, dir, table, name string, appendOnly bool) error 
 	}
 	if !identifier.MatchString(filepath.Base(filepath.Clean(dir))) && dir != "." {
 		return fmt.Errorf("invalid package directory")
+	}
+	// Native selectors must not shadow an application column named Columns.
+	if _, conflict := fieldNames["Columns"]; !conflict && mode != "keyless" {
+		directive += "//orm:columns\n"
 	}
 	pkg := filepath.Base(filepath.Clean(dir))
 	if abs, err := filepath.Abs(dir); err == nil {
@@ -264,12 +278,13 @@ type packageSource struct {
 	sites              map[string]modelSite
 	declarations       []modelDeclaration
 	inlineFiles        map[string]bool
+	extraFiles         []*ast.File
 	input              map[string][]byte
 }
 
 // tableMethod recognizes GORM's ordinary literal TableName method without executing application code.
 func tableMethod(fn *ast.FuncDecl) (string, string) {
-	if fn.Name.Name != "TableName" || fn.Recv == nil || fn.Body == nil || len(fn.Body.List) != 1 || fn.Type.Params.NumFields() != 0 || fn.Type.Results.NumFields() != 1 {
+	if fn.Name.Name != "TableName" || fn.Recv == nil || fn.Type.Params.NumFields() != 0 || fn.Type.Results.NumFields() != 1 {
 		return "", ""
 	}
 	if result, ok := fn.Type.Results.List[0].Type.(*ast.Ident); !ok || result.Name != "string" {
@@ -283,19 +298,51 @@ func tableMethod(fn *ast.FuncDecl) (string, string) {
 	if !ok {
 		return "", ""
 	}
+	if fn.Body == nil || len(fn.Body.List) != 1 {
+		return name.Name, ""
+	}
 	ret, ok := fn.Body.List[0].(*ast.ReturnStmt)
 	if !ok || len(ret.Results) != 1 {
-		return "", ""
+		return name.Name, ""
 	}
 	value, ok := ret.Results[0].(*ast.BasicLit)
 	if !ok || value.Kind != token.STRING {
-		return "", ""
+		return name.Name, ""
 	}
 	table, err := strconv.Unquote(value.Value)
 	if err != nil || !identifier.MatchString(table) {
-		return "", ""
+		return name.Name, ""
 	}
 	return name.Name, table
+}
+
+// checkTableBindings prevents cleanup when discovery can no longer see a previously bound model.
+func checkTableBindings(dir, pkg, reason string, names ...string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	for _, file := range []string{"queries_gen.go", "store_gen.go"} {
+		data, err := os.ReadFile(filepath.Join(dir, file))
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if !bytes.HasPrefix(data, []byte(syncHeader)) {
+			continue
+		}
+		header, err := parser.ParseFile(token.NewFileSet(), file, data, parser.PackageClauseOnly)
+		if err != nil {
+			return err
+		}
+		if header.Name.Name != pkg {
+			continue
+		}
+		for _, name := range names {
+			if bytes.Contains(data, []byte("func ("+name+") Query(")) || bytes.Contains(data, []byte("type "+name+"Table struct")) {
+				return fmt.Errorf("%s%s", name, reason)
+			}
+		}
+	}
+	return nil
 }
 
 const blockStart = "//orm:begin relationships"
@@ -310,17 +357,106 @@ var fieldBlock = regexp.MustCompile(`(?ms)^[\t ]*//orm:begin relationships[\t ]*
 // readPackage discovers model mappings and removes only previously generated fields from the analysis AST.
 func readPackage(dir string) (*packageSource, error) {
 	fset := token.NewFileSet()
+	var excluded []string
+	var matchErr error
 	packages, err := parser.ParseDir(fset, dir, func(info fs.FileInfo) bool {
 		n := info.Name()
-		if n == "store_gen.go" || n == "queries_gen.go" || strings.HasSuffix(n, "_test.go") {
+		if n == "store_gen.go" || n == "queries_gen.go" || strings.HasPrefix(n, "_") || strings.HasPrefix(n, ".") || matchErr != nil {
 			return false
 		}
-		ok, _ := build.Default.MatchFile(dir, n)
-		return ok
+		if !strings.HasSuffix(n, "_test.go") {
+			var active bool
+			active, matchErr = build.Default.MatchFile(dir, n)
+			if active || matchErr != nil {
+				return active
+			}
+		}
+		excluded = append(excluded, filepath.Join(dir, n))
+		return false
 	}, parser.ParseComments)
+	if matchErr != nil {
+		return nil, matchErr
+	}
 	if err != nil {
 		return nil, err
 	}
+	p, err := activePackage(dir, fset, packages)
+	if err != nil {
+		return nil, err
+	}
+	inactive := make(map[string][]*ast.File)
+	for _, path := range excluded {
+		test := strings.HasSuffix(path, "_test.go")
+		if test && p == nil {
+			continue
+		}
+		file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			if test {
+				continue
+			}
+			return nil, err
+		}
+		if p != nil && file.Name.Name == p.name {
+			p.extraFiles = append(p.extraFiles, file)
+		}
+		if !test {
+			pkg := file.Name.Name
+			inactive[pkg] = append(inactive[pkg], file)
+		}
+	}
+	for pkg, files := range inactive {
+		names := inactiveModels(files, packages[pkg])
+		if p != nil && p.name == pkg {
+			names = slices.DeleteFunc(names, func(name string) bool {
+				_, active := p.sites[name]
+				return active
+			})
+		}
+		if err := checkTableBindings(dir, pkg, " is excluded by build constraints. Sync with the model active to preserve its bindings", names...); err != nil {
+			return nil, err
+		}
+	}
+	return p, nil
+}
+
+// inactiveModels requires a TableName method in the same package. A standalone
+// type in a build tool can share a name with a model removed from the app.
+func inactiveModels(files []*ast.File, active *ast.Package) []string {
+	var names []string
+	types := make(map[string]bool)
+	for _, file := range files {
+		for _, decl := range file.Decls {
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				if name, _ := tableMethod(d); name != "" {
+					names = append(names, name)
+				}
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					if t, ok := spec.(*ast.TypeSpec); ok {
+						types[t.Name.Name] = true
+					}
+				}
+			}
+		}
+	}
+	if active != nil && len(types) != 0 {
+		for _, source := range active.Files {
+			for _, decl := range source.Decls {
+				if fn, ok := decl.(*ast.FuncDecl); ok {
+					if name, _ := tableMethod(fn); types[name] {
+						names = append(names, name)
+					}
+				}
+			}
+		}
+	}
+	return names
+}
+
+// activePackage discovers only declarations compiled together in the current build.
+func activePackage(dir string, fset *token.FileSet, packages map[string]*ast.Package) (*packageSource, error) {
 	if len(packages) == 0 {
 		return nil, nil
 	}
@@ -397,6 +533,12 @@ func readPackage(dir string) (*packageSource, error) {
 	for _, d := range p.file.Decls {
 		if fn, ok := d.(*ast.FuncDecl); ok {
 			if n, t := tableMethod(fn); n != "" {
+				if t == "" {
+					if err := checkTableBindings(dir, pkg.Name, ".TableName must return a string literal to keep its generated bindings", n); err != nil {
+						return nil, err
+					}
+					continue
+				}
 				tables[n] = t
 			}
 		}
@@ -433,6 +575,7 @@ func readPackage(dir string) (*packageSource, error) {
 			path := loc.Name()
 			raw, ok := p.input[path]
 			if !ok {
+				var err error
 				raw, err = os.ReadFile(path)
 				if err != nil {
 					return nil, err
@@ -496,22 +639,6 @@ func planPackage(db *catalog, dir string, p *packageSource, known map[string]str
 		}
 		primary[table] = keys
 	}
-	models, err := inspectCatalog(p.fset, p.file, p.names, p.cols, primary)
-	if err != nil {
-		return nil, err
-	}
-	for i := range models {
-		m := &models[i]
-		if err := resolveDeclaredKeys(db, m); err != nil {
-			return nil, err
-		}
-		if m.AppendOnly {
-			continue
-		}
-		if keys := primary[m.SQL]; len(keys) == 0 || (len(keys) == 1 && keys[0] != m.KeySQL) {
-			return nil, fmt.Errorf("%s needs a single primary key mapped to %s", m.SQL, m.KeySQL)
-		}
-	}
 	storePath := filepath.Join(dir, "store_gen.go")
 	queryPath := filepath.Join(dir, "queries_gen.go")
 	oldQueries, err := os.ReadFile(queryPath)
@@ -533,7 +660,23 @@ func planPackage(db *catalog, dir string, p *packageSource, known map[string]str
 	fresh := !queries && !hasStore && !options.store && !p.legacyImports
 	native := options.native || (hasQueries && !gormQueries) || p.nativeDeclarations || fresh
 	queries = queries || native
-	if !native && slices.ContainsFunc(models, func(m model) bool { return m.AppendOnly }) {
+	models, err := inspectCatalog(p.fset, p.file, p.names, p.cols, primary, native)
+	if err != nil {
+		return nil, err
+	}
+	for i := range models {
+		m := &models[i]
+		if err := resolveDeclaredKeys(db, m); err != nil {
+			return nil, err
+		}
+		if m.Keyless {
+			continue
+		}
+		if keys := primary[m.SQL]; len(keys) == 0 || (len(keys) == 1 && keys[0] != m.KeySQL) {
+			return nil, fmt.Errorf("%s needs a single primary key mapped to %s", m.SQL, m.KeySQL)
+		}
+	}
+	if !native && slices.ContainsFunc(models, func(m model) bool { return m.Keyless }) {
 		return nil, fmt.Errorf("%s: append-only models require native queries", dir)
 	}
 	if !queries && slices.ContainsFunc(models, func(m model) bool { return len(m.KeyParts) > 0 }) {
@@ -542,27 +685,53 @@ func planPackage(db *catalog, dir string, p *packageSource, known map[string]str
 		}
 		queries = true
 	}
+	for i := range models {
+		if !native && models[i].TypedColumns {
+			// A scaffold can also be synced into an existing GORM package.
+			models[i].TypedColumns = false
+			if options.warnings != nil {
+				fmt.Fprintf(options.warnings, "%s: skipping //orm:columns because selectors require native queries\n", models[i].Name)
+			}
+		}
+		if !native && !models[i].Keyless && len(models[i].KeyParts) == 0 {
+			switch models[i].keyBase(models[i].Key) {
+			case "int", "int8", "int16", "int32":
+				return nil, fmt.Errorf("%s.%s.%s (%s) maps to %s.%s and requires underlying type int64 or string for GORM; assigned integer keys require native queries with -native", p.name, models[i].Name, models[i].KeyName(), models[i].Key, models[i].SQL, models[i].KeySQL)
+			}
+		}
+	}
 	if err := inferRelationships(db, models, known, p.declarations); err != nil {
 		return nil, err
 	}
 	for i := range models {
-		if err := mapColumnBehavior(db, &models[i]); err != nil {
+		if err := mapColumnBehavior(db, &models[i], options.warnings); err != nil {
 			return nil, err
 		}
 	}
 	if queries {
+		occupied := make(map[string]bool)
 		for _, m := range models {
 			names := []string{m.Name + "Query", "ormMapping" + m.Name}
 			if native {
+				if !m.Keyless {
+					names = append(names, "ormQuery"+m.Name)
+				}
+				if m.TypedColumns {
+					names = append(names, "orm"+m.Name+"Columns")
+				}
 				for _, link := range m.QueryLinks {
 					names = append(names, nativePathName(m, link))
 				}
 			}
 			for _, name := range names {
+				occupied[name] = true
 				if packageNameUsed(p.file, name) {
 					return nil, fmt.Errorf("%s: %s conflicts with the generated query for %s", dir, name, m.Name)
 				}
 			}
+		}
+		if native && slices.ContainsFunc(models, func(m model) bool { return m.TypedColumns }) {
+			assignSelectors(p.selectorScope(), models, occupied, options.warnings)
 		}
 		method := "ORMColumns"
 		if native {
@@ -814,4 +983,45 @@ func replaceFile(c change) error {
 		return closeErr
 	}
 	return os.Rename(f.Name(), c.path)
+}
+
+// selectorScope reserves names across builds without adopting inactive or test models.
+func (p *packageSource) selectorScope() *ast.File {
+	scope := *p.file
+	for _, file := range p.extraFiles {
+		scope.Decls = append(scope.Decls, file.Decls...)
+		scope.Imports = append(scope.Imports, file.Imports...)
+	}
+	return &scope
+}
+
+// assignSelectors leaves application names and existing Columns methods intact on upgrades.
+func assignSelectors(file *ast.File, models []model, occupied map[string]bool, warnings io.Writer) {
+	for _, imp := range file.Imports {
+		path, _ := strconv.Unquote(imp.Path.Value)
+		occupied[importName(imp, path)] = true
+	}
+	counts := make(map[string]int)
+	for _, m := range models {
+		if len(m.KeyParts) != 0 {
+			occupied[m.Key] = true
+		}
+		if m.TypedColumns {
+			counts[inflection.Plural(m.Name)]++
+		}
+	}
+	for i, m := range models {
+		if !m.TypedColumns {
+			continue
+		}
+		name := inflection.Plural(m.Name)
+		binding := "orm" + m.Name + "Table"
+		if counts[name] > 1 || occupied[name] || occupied[binding] || packageNameUsed(file, name) || packageNameUsed(file, binding) {
+			if warnings != nil {
+				fmt.Fprintf(warnings, "%s: selector name is taken, use %s{}.Columns()\n", name, m.Name)
+			}
+			continue
+		}
+		models[i].Selectors = name
+	}
 }

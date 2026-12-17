@@ -130,54 +130,62 @@ func TestPages(t *testing.T) {
 
 // TestGuardedExpressions checks policy injection at each derived source, not only the root.
 func TestGuardedExpressions(t *testing.T) {
-	ctx := t.Context()
-	pool, db := catalogDB(t)
-	_, err := pool.Exec("INSERT INTO accounts(id,tenant_id,name,version) VALUES (1,1,'ok',0),(2,2,'secret',0); INSERT INTO tags VALUES ('ok',1,'ok'),('hidden',2,'bad');INSERT INTO memberships VALUES (1,'ok'),(1,'hidden'),(2,'ok');INSERT INTO profiles(account_id,tenant_id) VALUES (1,2),(2,1)")
-	if err != nil {
-		t.Fatal(err)
-	}
-	a := catalog.Account{}
-	q := a.Query(db)
-	if rows, err := q.Where("id = ? OR id = ?", 2, 1).All(ctx); err != nil || len(rows) != 1 || rows[0].ID != 1 {
-		t.Fatal(rows, err)
-	}
-	if n, err := q.Where("id = ? OR id = ?", 2, 1).Update(ctx, catalog.AccountNameUpdate{Name: "safe"}); err != nil || n != 1 {
-		t.Fatal(n, err)
-	}
-	if n, err := q.WhereHas(a.WithTags().Where("label = ?", "bad")).Count(ctx); err != nil || n != 0 {
-		t.Fatal(n, err)
-	}
-	if n, err := q.WhereHas(a.WithTags()).Count(ctx); err != nil || n != 1 {
-		t.Fatal(n, err)
-	}
-	profiles := catalog.Profile{}.Query(db)
-	type accountName struct{ Name string }
-	type profileTenant struct{ TenantID int64 }
-	if pairs, err := orm.JoinAs[accountName, profileTenant](ctx, q, "id", profiles, "account_id"); err != nil || len(pairs) != 0 {
-		t.Fatal(pairs, err)
-	}
-	if pairs, err := orm.Join(ctx, q, "id", profiles, "account_id"); err != nil || len(pairs) != 0 {
-		t.Fatal(pairs, err)
-	}
-	if n, err := profiles.WhereHas(catalog.Profile{}.WithAccount()).Count(ctx); err != nil || n != 0 {
-		t.Fatal(n, err)
-	}
-	if err := db.Raw(ctx, "SELECT 1", nil); !errors.Is(err, orm.ErrScope) {
-		t.Fatal(err)
-	}
-	if _, err := orm.Join(ctx, q, "id", catalog.Profile{}.Query(db.Shard("2")), "account_id"); err == nil {
-		t.Fatal("cross-shard join")
-	}
-	if err := q.WithTags().Load(ctx, []catalog.Account{{ID: 2}}); !errors.Is(err, orm.ErrScope) {
-		t.Fatal("unauthorized page", err)
-	}
-	page := []catalog.Account{{ID: 1}, {ID: 1}}
-	if err := q.WithTags().Load(ctx, page); err != nil || len(page[0].Tags) != 1 || len(page[1].Tags) != 1 {
-		t.Fatal(page, err)
-	}
-	if err := q.WhereID(1).WithTags().Load(ctx, nil); err == nil {
-		t.Fatal("discarded filter")
-	}
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		pool, db := catalogFor(t, dialect)
+		for _, stmt := range []string{
+			"INSERT INTO accounts(id,tenant_id,name,version) VALUES (1,1,'ok',0),(2,2,'secret',0)",
+			"INSERT INTO tags VALUES ('ok',1,'ok'),('hidden',2,'bad')",
+			"INSERT INTO memberships VALUES (1,'ok'),(1,'hidden'),(2,'ok')",
+			"INSERT INTO profiles(account_id,tenant_id) VALUES (1,2),(2,1)",
+		} {
+			if _, err := pool.Exec(stmt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a := catalog.Account{}
+		q := a.Query(db)
+		if rows, err := q.Where("id = ? OR id = ?", 2, 1).All(ctx); err != nil || len(rows) != 1 || rows[0].ID != 1 {
+			t.Fatal(rows, err)
+		}
+		if n, err := q.Where("id = ? OR id = ?", 2, 1).Update(ctx, catalog.AccountNameUpdate{Name: "safe"}); err != nil || n != 1 {
+			t.Fatal(n, err)
+		}
+		if n, err := q.WhereHas(a.WithTags().Where("label = ?", "bad")).Count(ctx); err != nil || n != 0 {
+			t.Fatal(n, err)
+		}
+		if n, err := q.WhereHas(a.WithTags()).Count(ctx); err != nil || n != 1 {
+			t.Fatal(n, err)
+		}
+		profiles := catalog.Profile{}.Query(db)
+		type accountName struct{ Name string }
+		type profileTenant struct{ TenantID int64 }
+		if pairs, err := orm.JoinAs[accountName, profileTenant](ctx, q, "id", profiles, "account_id"); err != nil || len(pairs) != 0 {
+			t.Fatal(pairs, err)
+		}
+		if pairs, err := orm.Join(ctx, q, "id", profiles, "account_id"); err != nil || len(pairs) != 0 {
+			t.Fatal(pairs, err)
+		}
+		if n, err := profiles.WhereHas(catalog.Profile{}.WithAccount()).Count(ctx); err != nil || n != 0 {
+			t.Fatal(n, err)
+		}
+		if err := db.Raw(ctx, "SELECT 1", nil); !errors.Is(err, orm.ErrScope) {
+			t.Fatal(err)
+		}
+		if _, err := orm.Join(ctx, q, "id", catalog.Profile{}.Query(db.Shard("2")), "account_id"); err == nil {
+			t.Fatal("cross-shard join")
+		}
+		if err := q.WithTags().Load(ctx, []catalog.Account{{ID: 2}}); !errors.Is(err, orm.ErrScope) {
+			t.Fatal("unauthorized page", err)
+		}
+		page := []catalog.Account{{ID: 1}, {ID: 1}}
+		if err := q.WithTags().Load(ctx, page); err != nil || len(page[0].Tags) != 1 || len(page[1].Tags) != 1 {
+			t.Fatal(page, err)
+		}
+		if err := q.WhereID(1).WithTags().Load(ctx, nil); err == nil {
+			t.Fatal("discarded filter")
+		}
+	})
 }
 
 // TestChildOrder verifies grouped and interleaved child scans own disjoint attachment ranges.
@@ -221,18 +229,20 @@ func TestChildOrder(t *testing.T) {
 
 // TestEachBindingOwnership checks that a custom binding can refer to its own scanned fields.
 func TestEachBindingOwnership(t *testing.T) {
-	type record struct {
-		ID  int64
-		Ref *int64
-	}
-	pool := poolFor(t, orm.SQLite)
-	if _, err := pool.Exec("INSERT INTO monitors (name,enabled) VALUES ('a',1),('b',1)"); err != nil {
-		t.Fatal(err)
-	}
-	m := orm.Model[record]{Name: "monitors", Columns: []string{"id"}, Bind: func(row *record, dest []any) { row.Ref = &row.ID; dest[0] = &row.ID }}
-	var saved []record
-	err := m.Query(orm.Open(pool, orm.Config{Dialect: orm.SQLite})).OrderBy("id").Each(t.Context(), func(row record) error { saved = append(saved, row); return nil })
-	if err != nil || len(saved) != 2 || *saved[0].Ref != saved[0].ID || *saved[1].Ref != saved[1].ID {
-		t.Fatalf("retained rows changed: %+v, %v", saved, err)
-	}
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		type record struct {
+			ID  int64
+			Ref *int64
+		}
+		pool := poolFor(t, dialect)
+		if _, err := pool.Exec("INSERT INTO monitors (name,enabled) VALUES ('a',true),('b',true)"); err != nil {
+			t.Fatal(err)
+		}
+		m := orm.Model[record]{Name: "monitors", Columns: []string{"id"}, Bind: func(row *record, dest []any) { row.Ref = &row.ID; dest[0] = &row.ID }}
+		var saved []record
+		err := m.Query(orm.Open(pool, orm.Config{Dialect: dialect})).OrderBy("id").Each(t.Context(), func(row record) error { saved = append(saved, row); return nil })
+		if err != nil || len(saved) != 2 || *saved[0].Ref != saved[0].ID || *saved[1].Ref != saved[1].ID {
+			t.Fatalf("retained rows changed: %+v, %v", saved, err)
+		}
+	})
 }

@@ -1,6 +1,8 @@
 package catalog
 
 // Profile has an optional unique parent inferred from the database.
+//
+//orm:columns
 type Profile struct {
 	ID          int64
 	AccountID   *int64

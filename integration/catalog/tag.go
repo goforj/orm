@@ -1,6 +1,8 @@
 package catalog
 
 // Tag has an application-assigned string key.
+//
+//orm:columns
 type Tag struct {
 	ID       string
 	TenantID int64

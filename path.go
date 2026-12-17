@@ -3,14 +3,19 @@ package orm
 import (
 	"context"
 	"errors"
+	"fmt"
+	"reflect"
 	"slices"
+	"strings"
 )
 
 // Load allows paths with different child types on a single parent query.
 type Load[P any] interface {
-	attach(context.Context, DB, []P) error
+	attach(context.Context, DB, *Model[P], []P) error
 	filter(Query[P], int) Query[P]
-	loadError() error
+	loadScope() (*DB, error)
+	retainPath(Load[P]) Load[P]
+	mergeLoad(Load[P]) (Load[P], error)
 }
 
 // Path keeps child predicates and per-parent limits independent of the root.
@@ -24,32 +29,117 @@ type pathState[P, C any] struct {
 }
 
 // pathData holds the mapping and scoped options shared by copies of a path.
-// The session and nested loads are attached only to a local query at execution.
+// Only paths with membership subqueries require a particular session.
 type pathData[P, C any] struct {
-	child            Query[C]
-	match            func(Query[P], Query[C], int) Query[P]
-	parentKind, kind string
-	local, remote    string
-	through          func(context.Context, DB, string, []any) (string, []any, error)
-	link             func(context.Context, DB, []P, Query[C], int) error
+	origin              *pathData[P, C]
+	child               Query[C]
+	unchanged           func() bool
+	match               func(Query[P], Query[C], int) Query[P]
+	parentKind, kind    string
+	name, local, remote string
+	through             func(context.Context, DB, string, []any) (string, []any, error)
+	link                func(context.Context, DB, *Model[P], string, []P, Query[C], int) error
 }
 
 // newPath builds a session-free template shared by generated helpers.
 func newPath[P, C any](target *Model[C], remote string) Path[P, C] {
 	data := &pathData[P, C]{remote: remote, child: target.Query(DB{})}
+	data.origin = data
 	return Path[P, C]{&pathState[P, C]{pathData: data, limit: -1}}
 }
 
 // scoped isolates edits from the generated path and from other callers using it.
 func (p Path[P, C]) scoped() Path[P, C] {
-	var data pathData[P, C]
-	var state pathState[P, C]
-	if p.pathState != nil {
-		state = *p.pathState
-		data = *p.pathData
+	// Keep the two copies together. Simple limits and nested loads still share the original data.
+	var scope struct {
+		state pathState[P, C]
+		data  pathData[P, C]
 	}
-	state.pathData = &data
-	return Path[P, C]{&state}
+	if p.pathState != nil {
+		scope.state = *p.pathState
+		scope.data = *p.pathData
+	}
+	scope.state.pathData = &scope.data
+	return Path[P, C]{&scope.state}
+}
+
+// retainPath stores the concrete value even when a caller passes an embedded Load.
+// Reject a reassigned *Path before its replacement can widen a load or a write.
+func (p Path[P, C]) retainPath(source Load[P]) Load[P] {
+	ref, ok := source.(*Path[P, C])
+	if !ok {
+		return p
+	}
+	saved := p.scoped()
+	saved.unchanged = func() bool { return *ref == p }
+	return saved
+}
+
+// appendLoads combines shared branches without editing the parent query's load list.
+func appendLoads[P any](base, paths []Load[P]) ([]Load[P], error) {
+	loads := slices.Grow(slices.Clip(base), len(paths))
+next:
+	for _, path := range paths {
+		path = path.retainPath(path)
+		for i, existing := range loads {
+			combined, err := existing.mergeLoad(path)
+			if err != nil {
+				return nil, err
+			}
+			if combined != nil {
+				loads[i] = combined
+				continue next
+			}
+		}
+		loads = append(loads, path)
+	}
+	return loads, nil
+}
+
+// sameLoadFilters compares independently built scopes only when two loads share a destination.
+// A compiled predicate contains a closure, so compare its SQL and bindings using logical
+// table names and numbered parameters. Planning must never invoke routing or policy callbacks.
+func sameLoadFilters(a, b []predicate) bool {
+	if reflect.DeepEqual(a, b) {
+		return true
+	}
+	if len(a) != len(b) {
+		return false
+	}
+	d := DB{cfg: &Config{Dialect: Postgres}}
+	var left, right strings.Builder
+	x, err := writeFilters(context.Background(), d, &left, a, nil)
+	if err != nil {
+		return false
+	}
+	y, err := writeFilters(context.Background(), d, &right, b, nil)
+	return err == nil && left.String() == right.String() && reflect.DeepEqual(x, y)
+}
+
+// mergeLoad identifies a destination by its original binding. Different fields can target the same table.
+func (p Path[P, C]) mergeLoad(other Load[P]) (Load[P], error) {
+	next, ok := other.(Path[P, C])
+	if !ok || p.origin != next.origin {
+		return nil, nil
+	}
+	if p.limit != next.limit || p.child.order != next.child.order || p.child.appendOnly != next.child.appendOnly ||
+		p.pathData != next.pathData && !sameLoadFilters(predicates(p.child), predicates(next.child)) {
+		return nil, fmt.Errorf("conflicting loads for %s: set filters, order and limit on one path", p.name)
+	}
+	p = p.With(next.children...)
+	if next.unchanged != nil {
+		before, after := p.unchanged, next.unchanged
+		p = p.scoped()
+		p.unchanged = func() bool { return (before == nil || before()) && after() }
+	}
+	return p, p.loadError()
+}
+
+// Named records the relationship field once so reports can infer destination names.
+func (p Path[P, C]) Named(name string) Path[P, C] {
+	p = p.scoped()
+	p.name = name
+	return p
 }
 
 // With appends nested relationships without retaining the caller's slice.
@@ -57,20 +147,53 @@ func (p Path[P, C]) With(children ...Load[C]) Path[P, C] {
 	if len(children) == 0 || p.pathState == nil {
 		return p
 	}
-	if err := validateLoads(children); err != nil {
+	db, err := validateLoads(&p.child.db, children)
+	if err != nil {
 		p = p.scoped()
 		p.child.err = err
 		return p
 	}
+	if p.child.db.cfg == nil && db.cfg != nil {
+		p = p.scoped()
+		p.child.db = *db
+	}
+	if len(p.children) == 0 && len(children) == 1 {
+		// The common single branch needs one owned slot, even when the caller reuses its slice.
+		branch := struct {
+			state pathState[P, C]
+			child [1]Load[C]
+		}{state: *p.pathState, child: [1]Load[C]{children[0].retainPath(children[0])}}
+		branch.state.children = branch.child[:]
+		return Path[P, C]{&branch.state}
+	}
 	state := *p.pathState
-	state.children = append(slices.Clip(p.children), children...)
+	state.children, err = appendLoads(p.children, children)
+	if err != nil {
+		p = p.scoped()
+		p.child.err = err
+		return p
+	}
 	return Path[P, C]{&state}
+}
+
+// loadScope exposes the session requirement before routing pins a pool or opens a transaction.
+func (p Path[P, C]) loadScope() (*DB, error) {
+	if err := p.loadError(); err != nil {
+		return nil, err
+	}
+	if p.child.db.cfg == nil {
+		return nil, nil
+	}
+	return &p.child.db, nil
 }
 
 // loadError catches incomplete paths before even an empty root query executes.
 func (p Path[P, C]) loadError() error {
 	if p.pathState == nil || p.link == nil {
 		return errors.New("uninitialized relationship path")
+	}
+	if p.unchanged != nil && !p.unchanged() {
+		return errors.New("relationship path changed after With")
 	}
 	if p.child.appendOnly && p.limit > 0 && p.child.order == "" {
 		return errors.New("keyless relationship limit requires explicit ordering")
@@ -115,14 +238,14 @@ func (p Path[P, C]) Limit(n int) Path[P, C] {
 }
 
 // attach pins the target query to the parent's resolved session.
-func (p Path[P, C]) attach(ctx context.Context, d DB, parents []P) error {
+func (p Path[P, C]) attach(ctx context.Context, d DB, model *Model[P], parents []P) error {
 	if err := p.loadError(); err != nil {
 		return err
 	}
 	child := p.child
 	child.db = d
 	child.loads = p.children
-	return p.link(ctx, d, parents, child, p.limit)
+	return p.link(ctx, d, model, p.local, parents, child, p.limit)
 }
 
 // Load checks scoped parent IDs before attaching paths to a projected page.
@@ -140,12 +263,12 @@ func (q Query[T]) Load(ctx context.Context, rows []T) error {
 	if err != nil {
 		return err
 	}
-	if err := q.authorizePage(ctx, d, rows); err != nil {
+	if err := authorizePage(ctx, q, d, rows); err != nil {
 		return err
 	}
 	pending := slices.Clone(rows)
 	for _, load := range q.loads {
-		if err := load.attach(ctx, d, pending); err != nil {
+		if err := load.attach(ctx, d, q.model, pending); err != nil {
 			return err
 		}
 	}
@@ -157,15 +280,24 @@ func (q Query[T]) Load(ctx context.Context, rows []T) error {
 func Related[P, C any, K comparable](target *Model[C], column string, local func(*P) *K, remote func(*C) *K, set func(*P, []C), children ...Load[C]) Path[P, C] {
 	path := newPath[P](target, column).With(children...)
 
-	path.link = func(ctx context.Context, d DB, parents []P, q Query[C], limit int) error {
+	path.link = func(ctx context.Context, d DB, model *Model[P], inverse string, parents []P, q Query[C], limit int) error {
+		parentKey := local
+		if inverse != "" {
+			var err error
+			parentKey, err = referenceKeys(model, inverse, parents, local)
+			if err != nil {
+				return err
+			}
+		}
 		for group := range slices.Chunk(parents, 500) {
 			ids := make([]any, 0, len(group))
 			for i := range group {
-				if id := local(&group[i]); id != nil {
-					ids = append(ids, *id)
+				if id := parentKey(&group[i]); id != nil {
+					ids = append(ids, scannedArgument(*id))
 				}
 			}
 			var rows []C
+			var dest []any
 			if len(ids) > 0 && limit != 0 {
 				q.hint = len(group) * 2
 				if limit > 0 {
@@ -173,15 +305,19 @@ func Related[P, C any, K comparable](target *Model[C], column string, local func
 					q.perParent = limit
 				}
 				var err error
-				rows, err = q.ownedSet(column, ids, false).All(ctx)
+				rows, dest, err = readModelBindings(ctx, ownedSet(q, column, ids, false), nil, column)
 				if err != nil {
 					return err
 				}
 			}
-			rows, spans := groupRelated(rows, remote, len(group))
+			childKey, err := scannedReferenceKeys(target, column, rows, remote, dest)
+			if err != nil {
+				return err
+			}
+			rows, spans := groupRelated(rows, childKey, len(group))
 			for i := range group {
 				var out []C
-				if id := local(&group[i]); id != nil {
+				if id := parentKey(&group[i]); id != nil {
 					if span, ok := spans[*id]; ok {
 						out = rows[span.start:span.end:span.end]
 					}
@@ -264,7 +400,7 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 	_, joinHook := any((*J)(nil)).(AfterFinder)
 	_, targetHook := any((*C)(nil)).(AfterFinder)
 	unique := len(join.Keys) == 2 && left != joinRight && slices.Contains(join.Keys, left) && slices.Contains(join.Keys, joinRight)
-	p.link = func(ctx context.Context, d DB, parents []P, q Query[C], limit int) error {
+	p.link = func(ctx context.Context, d DB, _ *Model[P], _ string, parents []P, q Query[C], limit int) error {
 		hooks := d.cfg.Hooks
 		direct := unique && !joinHook && !targetHook && hooks.Before == nil && hooks.After == nil
 		if direct && limit == 0 {
@@ -274,9 +410,9 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 			return nil
 		}
 		if len(parents) == 1 && direct {
-			linked := join.Query(d).Where(left+" = ?", parent(&parents[0]))
+			linked := join.Query(d).Where(left+" = ?", scannedArgument(parent(&parents[0])))
 			if limit > 0 {
-				q = q.stableOrder().Limit(limit)
+				q = stableOrder(q).Limit(limit)
 			}
 			rows, err := membership(q, right, linked, joinRight).All(ctx)
 			if err != nil {
@@ -288,33 +424,42 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 			set(&parents[0], rows)
 			return nil
 		}
+		readOwner := linkKey(join, left, source)
+		readTarget := linkKey(join, joinRight, dest)
 		for group := range slices.Chunk(parents, 500) {
 			ids := make([]any, len(group))
 			for i := range group {
-				ids[i] = parent(&group[i])
+				ids[i] = scannedArgument(parent(&group[i]))
 			}
-			linked := join.Query(d).ownedSet(left, ids, false)
+			linked := ownedSet(join.Query(d), left, ids, false)
 			owners := make(map[B][]A)
 			var rows []C
 			var err error
 			targets := q
 			if limit > 0 {
-				targets = q.stableOrder()
+				targets = stableOrder(q)
 			}
 			targets = membership(targets, right, linked, joinRight)
 			if direct && limit > 0 {
-				rows, err = limitedTargets(ctx, linked, targets, owners, limit, source, dest, key)
+				rows, err = limitedTargets(ctx, linked, targets, owners, limit, readOwner, readTarget, key)
 			} else {
-				links, linkErr := linked.All(ctx)
+				links, linkErr := readModels(ctx, linked, nil, left, joinRight)
 				if linkErr != nil {
 					return linkErr
 				}
 				for i := range links {
-					k := dest(&links[i])
-					owners[k] = append(owners[k], source(&links[i]))
+					k, err := readTarget(&links[i])
+					if err != nil {
+						return err
+					}
+					owner, err := readOwner(&links[i])
+					if err != nil {
+						return err
+					}
+					owners[k] = append(owners[k], owner)
 				}
 				if len(links) > 0 && limit != 0 {
-					rows, err = targets.All(ctx)
+					rows, err = readModels(ctx, targets, nil, right)
 				}
 			}
 			if err != nil {
@@ -340,10 +485,17 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 // limitedTargets retains each visible target once, even when several owners need it.
 // Scanning stops only when every linked owner has a full page. A hidden target can
 // leave its owner under the limit, in which case the cursor runs to exhaustion.
-func limitedTargets[J, C any, A, B comparable](ctx context.Context, linked Query[J], q Query[C], owners map[B][]A, limit int, source func(*J) A, dest func(*J) B, key func(*C) B) ([]C, error) {
+func limitedTargets[J, C any, A, B comparable](ctx context.Context, linked Query[J], q Query[C], owners map[B][]A, limit int, source func(*J) (A, error), dest func(*J) (B, error), key func(*C) B) ([]C, error) {
 	remaining := make(map[A]int)
-	err := linked.each(ctx, new(J), func(link *J) (bool, error) {
-		id, owner := dest(link), source(link)
+	err := eachRow(ctx, linked, new(J), func(link *J) (bool, error) {
+		id, err := dest(link)
+		if err != nil {
+			return false, err
+		}
+		owner, err := source(link)
+		if err != nil {
+			return false, err
+		}
 		owners[id] = append(owners[id], owner)
 		remaining[owner] = limit
 		return true, nil
@@ -352,7 +504,7 @@ func limitedTargets[J, C any, A, B comparable](ctx context.Context, linked Query
 		return nil, err
 	}
 	var selected []C
-	err = q.each(ctx, nil, func(row *C) (bool, error) {
+	err = eachRow(ctx, q, nil, func(row *C) (bool, error) {
 		keep := false
 		for _, owner := range owners[key(row)] {
 			if n := remaining[owner]; n > 0 {

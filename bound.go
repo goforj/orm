@@ -19,10 +19,20 @@ func Bind[T any, K comparable, Q any](db DB, m *Model[T], parts func(K) []any, w
 	return wrap(Bound[T, K, Q]{m.Query(db), wrap, parts})
 }
 
+// PrepareQuery builds a session-free constructor for generated query types.
+// Keep the adapter on the mapping so starting a query never allocates a closure.
+func (m *Model[T]) PrepareQuery[K comparable, Q ~struct{ Bound[T, K, Q] }](parts func(K) []any) func(DB) Q {
+	wrap := func(b Bound[T, K, Q]) Q { return Q{b} }
+	return func(db DB) Q {
+		return Q{Bound[T, K, Q]{m.Query(db), wrap, parts}}
+	}
+}
+
 // next preserves model-specific methods when a generic operation returns a new query.
 func (b Bound[T, K, Q]) next(q Query[T]) Q { b.Query = q; return b.wrap(b) }
 
 // Where retains typed paths on a filtered query.
+// Prefer Filter with typed columns for new predicates.
 func (b Bound[T, K, Q]) Where(s string, a ...any) Q { return b.next(b.Query.Where(s, a...)) }
 
 // With retains typed paths when several loads share a root.
@@ -32,6 +42,7 @@ func (b Bound[T, K, Q]) With(paths ...Load[T]) Q { return b.next(b.Query.With(pa
 func (b Bound[T, K, Q]) Limit(n int) Q { return b.next(b.Query.Limit(n)) }
 
 // OrderByDesc keeps typed paths after sorting.
+// Use Sort with a column's Desc method for a typed key.
 func (b Bound[T, K, Q]) OrderByDesc(col string) Q { return b.next(b.Query.OrderByDesc(col)) }
 
 // ByID filters on every part of the generated key.
@@ -50,9 +61,9 @@ func (b Bound[T, K, Q]) byKey(id K) Query[T] {
 			return q
 		}
 		if len(q.model.Keys) == 0 {
-			return q.add(predicate{column: keys[0], op: "= ?", args: cloneArgs([]any{id})})
+			return addFilter(q, predicate{column: keys[0], op: "= ?", args: cloneArgs([]any{scannedArgument(id)})})
 		}
-		return q.Where(keys[0]+" = ?", id)
+		return q.Where(keys[0]+" = ?", scannedArgument(id))
 	}
 	values := b.parts(id)
 	if len(keys) != len(values) {
@@ -60,7 +71,7 @@ func (b Bound[T, K, Q]) byKey(id K) Query[T] {
 		return q
 	}
 	for i, k := range keys {
-		q = q.Where(k+" = ?", values[i])
+		q = q.Where(k+" = ?", scannedArgument(values[i]))
 	}
 	return q
 }
@@ -73,10 +84,37 @@ func (m *Model[T]) keys() []string {
 	return m.Columns[:1]
 }
 
+// generatedColumn identifies the one compound key component omitted from
+// insert bindings. An ambiguous mapping cannot safely publish a generated ID.
+func (m *Model[T]) generatedColumn() string {
+	if len(m.Keys) == 1 {
+		return m.Keys[0]
+	}
+	if len(m.Keys) == 0 {
+		return m.Columns[0]
+	}
+	var generated string
+	cols := m.insertColumns()
+	for _, key := range m.Keys {
+		if !slices.Contains(cols, key) {
+			if generated != "" {
+				return ""
+			}
+			generated = key
+		}
+	}
+	return generated
+}
+
 // insertColumns excludes generated fields and includes caller-assigned keys.
 func (m *Model[T]) insertColumns() []string {
 	if m.InsertColumns != nil {
 		return m.InsertColumns
+	}
+	if m.ID != nil && len(m.Keys) == 1 {
+		if i := slices.Index(m.Columns, m.Keys[0]); i > 0 {
+			return slices.Concat(m.Columns[:i], m.Columns[i+1:])
+		}
 	}
 	return m.Columns[1:]
 }

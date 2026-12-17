@@ -24,6 +24,7 @@ type Model[T any] struct {
 type Query[T any] struct {
 	db          DB
 	model       *Model[T]
+	prefix      *filterBlock
 	filters     []predicate
 	loads       []Load[T]
 	order       string
@@ -55,43 +56,10 @@ func (q Query[T]) Limit(n int) Query[T] {
 }
 
 // OrderByDesc appends a descending key, preserving previous tie breakers.
-func (q Query[T]) OrderByDesc(col string) Query[T] { return q.sort(col, true) }
+func (q Query[T]) OrderByDesc(col string) Query[T] { return sortQuery(q, col, true) }
 
 // OrderBy appends an ascending mapped column.
-func (q Query[T]) OrderBy(col string) Query[T] { return q.sort(col, false) }
-
-// sort quotes a mapped sort key before keeping it in the immutable order clause.
-func (q Query[T]) sort(col string, desc bool) Query[T] {
-	if q.model == nil || !slices.Contains(q.model.Columns, col) || !validIdentifier(col) {
-		q.err = errors.New("unknown sort key")
-		return q
-	}
-	if q.order != "" {
-		q.order += ","
-	}
-	q.order += col
-	if desc {
-		q.order += " DESC"
-	}
-	return q
-}
-
-// writeOrder quotes previously validated sort keys after selecting the session dialect.
-func (q Query[T]) writeOrder(b *strings.Builder, d DB) {
-	order := q.order
-	for order != "" {
-		item, rest, _ := strings.Cut(order, ",")
-		name, _, desc := strings.Cut(item, " ")
-		_ = d.writeIdentifier(b, name)
-		if desc {
-			b.WriteString(" DESC")
-		}
-		if rest != "" {
-			b.WriteByte(',')
-		}
-		order = rest
-	}
-}
+func (q Query[T]) OrderBy(col string) Query[T] { return sortQuery(q, col, false) }
 
 // ForUpdate requires a writer transaction so locks survive the read.
 func (q Query[T]) ForUpdate() Query[T] {
@@ -105,25 +73,34 @@ func (q Query[T]) ForUpdate() Query[T] {
 
 // With appends typed child loaders without mutating a shared base query.
 func (q Query[T]) With(paths ...Load[T]) Query[T] {
-	if err := validateLoads(paths); err != nil {
+	if _, err := validateLoads(&q.db, paths); err != nil {
 		q.err = err
 		return q
 	}
-	q.loads = append(slices.Clip(q.loads), paths...)
+	if q.err == nil {
+		q.loads, q.err = appendLoads(q.loads, paths)
+	}
 	return q
 }
 
 // validateLoads rejects malformed descendants before the root statement is issued.
-func validateLoads[P any](paths []Load[P]) error {
+func validateLoads[P any](required *DB, paths []Load[P]) (*DB, error) {
 	for _, path := range paths {
 		if missingInput(path) {
-			return errors.New("missing relationship path")
+			return nil, errors.New("missing relationship path")
 		}
-		if err := path.loadError(); err != nil {
-			return err
+		db, err := path.loadScope()
+		if err != nil {
+			return nil, err
+		}
+		if db != nil {
+			if required.cfg != nil && *required != *db {
+				return nil, errSession
+			}
+			required = db
 		}
 	}
-	return nil
+	return required, nil
 }
 
 // columns quotes each field from the static model mapping.
@@ -157,12 +134,12 @@ func (d DB) writeColumns(b *strings.Builder, names []string) error {
 }
 
 // selectSQL keeps row windows separate from scalar aggregates.
-func (q Query[T]) selectSQL(ctx context.Context, d DB, projection string, aggregate bool) (string, []any, error) {
-	return q.selectFields(ctx, d, projection, aggregate, nil, nil)
+func selectSQL[T any](ctx context.Context, q Query[T], d DB, projection string, aggregate bool) (string, []any, error) {
+	return selectFields(ctx, q, d, projection, aggregate, nil, nil)
 }
 
 // selectFields binds related expressions before root filters so numbered parameters follow SQL order.
-func (q Query[T]) selectFields(ctx context.Context, d DB, projection string, aggregate bool, cols []string, calculations []Calculation[T]) (string, []any, error) {
+func selectFields[T any](ctx context.Context, q Query[T], d DB, projection string, aggregate bool, cols []string, calculations []Calculation[T]) (string, []any, error) {
 	table, err := d.table(q.model.Name)
 	if err != nil {
 		return "", nil, err
@@ -204,15 +181,15 @@ func (q Query[T]) selectFields(ctx context.Context, d DB, projection string, agg
 			return "", nil, err
 		}
 		if !q.appendOnly {
-			q = q.stableOrder()
+			q = stableOrder(q)
 		}
 		b.WriteString(",ROW_NUMBER() OVER (PARTITION BY " + col + " ORDER BY ")
-		q.writeOrder(&b, d)
+		writeOrder(&b, d, q.order)
 		b.WriteString(") AS __orm_position")
 	}
 	b.WriteString(" FROM ")
 	b.WriteString(table)
-	args, err = q.filtersSQL(ctx, &b, args)
+	args, err = writeWhere(ctx, q.db, &b, predicates(q), args)
 	if err != nil {
 		return "", nil, err
 	}
@@ -223,22 +200,9 @@ func (q Query[T]) selectFields(ctx context.Context, d DB, projection string, agg
 	if !aggregate {
 		if q.order != "" {
 			b.WriteString(" ORDER BY ")
-			q.writeOrder(&b, d)
+			writeOrder(&b, d, q.order)
 		}
-		if q.limit >= 0 {
-			b.WriteString(" LIMIT " + strconv.Itoa(q.limit))
-		}
-		if q.offset > 0 {
-			if q.limit < 0 {
-				switch d.cfg.Dialect {
-				case SQLite:
-					b.WriteString(" LIMIT -1")
-				case MySQL:
-					b.WriteString(" LIMIT 18446744073709551615")
-				}
-			}
-			b.WriteString(" OFFSET " + strconv.Itoa(q.offset))
-		}
+		writePage(&b, d, q.limit, q.offset)
 		if q.lock {
 			if d.tx == nil || d.cfg.Dialect == SQLite {
 				return "", nil, errors.New("locking requires a server transaction")
@@ -255,6 +219,24 @@ func (q Query[T]) selectFields(ctx context.Context, d DB, projection string, agg
 	return b.String(), args, nil
 }
 
+// writePage shares dialect-specific unlimited offsets between model reads and grouped reports.
+func writePage(b *strings.Builder, d DB, limit, offset int) {
+	if limit >= 0 {
+		b.WriteString(" LIMIT " + strconv.Itoa(limit))
+	}
+	if offset > 0 {
+		if limit < 0 {
+			switch d.cfg.Dialect {
+			case SQLite:
+				b.WriteString(" LIMIT -1")
+			case MySQL:
+				b.WriteString(" LIMIT 18446744073709551615")
+			}
+		}
+		b.WriteString(" OFFSET " + strconv.Itoa(offset))
+	}
+}
+
 type querySource[T any] interface{ queryHandle() Query[T] }
 
 // queryHandle lets model wrappers participate in projections without unwrapping.
@@ -262,6 +244,9 @@ func (q Query[T]) queryHandle() Query[T] { return q }
 
 // Project scans a narrow list before releasing the cursor to nested queries.
 func Project[R, T any](ctx context.Context, source querySource[T], cols []string, bind func(*R, []any)) ([]R, error) {
+	if bind == nil {
+		return nil, errors.New("missing projection binding")
+	}
 	q := source.queryHandle()
 	if len(cols) == 0 {
 		return nil, errors.New("empty projection")
@@ -277,18 +262,64 @@ func Project[R, T any](ctx context.Context, source querySource[T], cols []string
 	return read(ctx, q, cols, bind, nil, nil, nil)
 }
 
+// modelRead keeps the original mapping for nested loads separate from the
+// columns a hook must preserve before the caller can group the rows.
+type modelRead[T any] struct {
+	model, identity *Model[T]
+	loads           []Load[T]
+	dest            []any
+}
+
+// readModels protects the keys used to identify and attach complete rows.
+// Projections can use the same Go type while omitting its key.
+func readModels[T any](ctx context.Context, q Query[T], page *readWindow[T], links ...string) ([]T, error) {
+	rows, _, err := readModelBindings(ctx, q, page, links...)
+	return rows, err
+}
+
+// readModelBindings exposes the completed scan destinations to the relationship
+// loader so it can recognize matching key types without binding a second model.
+func readModelBindings[T any](ctx context.Context, q Query[T], page *readWindow[T], links ...string) ([]T, []any, error) {
+	source := modelRead[T]{model: q.model, loads: q.loads}
+	if _, hooked := any((*T)(nil)).(AfterFinder); hooked && q.err == nil && (!q.appendOnly || len(links) > 0) {
+		source.identity = hookIdentity(q, links)
+	}
+	rows, err := read(ctx, q, q.model.Columns, q.model.Bind, &source, nil, page)
+	return rows, source.dest, err
+}
+
+// hookIdentity includes relationship columns only for the current load. Even
+// a keyless child needs a stable owner until attachment is complete.
+func hookIdentity[T any](q Query[T], links []string) *Model[T] {
+	if len(links) == 0 {
+		return q.model
+	}
+	var keys []string
+	if !q.appendOnly {
+		keys = q.model.keys()
+	}
+	for _, col := range links {
+		if !slices.Contains(keys, col) {
+			keys = append(slices.Clip(keys), col)
+		}
+	}
+	m := *q.model
+	m.Keys = keys
+	return &m
+}
+
 // read closes the cursor before invoking child loaders on a single connection.
-func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R, []any), loads []Load[R], calculations []Calculation[T], page *readWindow[R]) ([]R, error) {
+func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R, []any), source *modelRead[R], calculations []Calculation[T], page *readWindow[R]) ([]R, error) {
 	if q.err != nil {
 		return nil, q.err
 	}
 	var result []R
 	err := q.db.run(ctx, q.model.Name, "select", q.lock, false, func(ctx context.Context, d DB, e *Event) error {
-		q, err := q.secure(ctx, d, false)
+		q, err := secureQuery(ctx, q, d, false)
 		if err != nil {
 			return err
 		}
-		query, args, err := q.selectFields(ctx, d, "", false, cols, calculations)
+		query, args, err := selectFields(ctx, q, d, "", false, cols, calculations)
 		if err != nil {
 			return err
 		}
@@ -299,6 +330,7 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 		defer rows.Close()
 		result = make([]R, 0, max(q.hint, min(256, q.limit)))
 		dest := make([]any, len(cols)+len(calculations))
+		var binary binaryColumns
 		for rows.Next() {
 			if page != nil && page.detectMore && len(result) == q.limit-1 {
 				page.more = true
@@ -309,7 +341,13 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 			}
 			var zero R
 			result = append(result, zero)
+			// A projection callback may choose different destinations on each row.
+			if source == nil {
+				clear(dest)
+				binary.plain = false
+			}
 			bind(&result[len(result)-1], dest)
+			binary.bind(dest)
 			if err := rows.Scan(dest...); err != nil {
 				return err
 			}
@@ -317,27 +355,29 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		if page != nil && page.advance != nil && len(result) > 0 && len(result) == q.limit {
+		if page != nil && page.advance != nil && len(result) > 0 && (page.more || len(result) == q.limit) {
 			if err := page.advance(&result[len(result)-1]); err != nil {
 				return err
 			}
 		}
 		e.Rows = int64(len(result))
-		if len(result) > 0 {
-			for _, load := range loads {
-				if err := load.attach(ctx, d, result); err != nil {
+		if source != nil && len(result) > 0 {
+			source.dest = dest
+			for _, load := range source.loads {
+				if err := load.attach(ctx, d, source.model, result); err != nil {
 					return err
 				}
 			}
-		}
-		if _, ok := any((*R)(nil)).(AfterFinder); ok {
-			for i := range result {
-				if err := any(&result[i]).(AfterFinder).AfterFind(ctx, d.callback(*e)); err != nil {
-					return err
+			if source.identity != nil {
+				for i := range result {
+					if err := afterFindRow(ctx, d, e, source.identity, &result[i]); err != nil {
+						return err
+					}
 				}
+				return nil
 			}
 		}
-		return nil
+		return afterFind(ctx, d, e, result)
 	})
 	if err != nil {
 		return nil, err
@@ -347,7 +387,7 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 
 // All returns a fully attached page or a single error.
 func (q Query[T]) All(ctx context.Context) ([]T, error) {
-	return read(ctx, q, q.model.Columns, q.model.Bind, q.loads, nil, nil)
+	return readModels(ctx, q, nil)
 }
 
 // First preserves an explicit zero limit.
@@ -355,57 +395,107 @@ func (q Query[T]) First(ctx context.Context) (T, error) {
 	if q.limit != 0 {
 		q.limit = 1
 	}
-	rows, err := q.All(ctx)
-	if len(rows) == 0 {
-		var zero T
-		if err == nil {
-			err = sql.ErrNoRows
-		}
-		return zero, err
+	return firstRow(q.All(ctx))
+}
+
+// firstRow preserves execution errors and distinguishes an empty page from a zero value.
+func firstRow[R any](rows []R, err error) (R, error) {
+	if len(rows) > 0 {
+		return rows[0], err
 	}
-	return rows[0], err
+	var zero R
+	if err == nil {
+		err = sql.ErrNoRows
+	}
+	return zero, err
 }
 
 // ByID keeps all caller predicates on a key lookup.
 func (q Query[T]) ByID(ctx context.Context, id int64) (T, error) {
-	return q.Where(q.model.Columns[0]+" = ?", id).First(ctx)
+	if q.err != nil {
+		var zero T
+		return zero, q.err
+	}
+	if len(q.model.keys()) != 1 {
+		var zero T
+		return zero, errors.New("incomplete key")
+	}
+	return q.Where(q.model.keys()[0]+" = ?", id).First(ctx)
 }
 
 // Count counts the entire filtered set.
-func (q Query[T]) Count(ctx context.Context) (int64, error) { return q.scalar(ctx, false) }
+func (q Query[T]) Count(ctx context.Context) (int64, error) { return readScalar(ctx, q, countAll, "") }
 
 // Exists stops after the first matching row.
 func (q Query[T]) Exists(ctx context.Context) (bool, error) {
-	n, err := q.scalar(ctx, true)
+	n, err := readScalar(ctx, q, checkExists, "")
 	return n != 0, err
 }
 
-// scalar rejects options that would silently change a count or a lock.
-func (q Query[T]) scalar(ctx context.Context, exists bool) (int64, error) {
+// scalarMode distinguishes counting rows from counting a nullable expression.
+type scalarMode uint8
+
+const (
+	countAll scalarMode = iota
+	countNonNull
+	countDistinct
+	checkExists
+)
+
+// aggregateScope identifies the modifier to move after a count or grouping.
+func aggregateScope[T any](q Query[T]) error {
+	switch {
+	case q.order != "":
+		return errors.New("aggregate requires an unordered query. Apply Sort only to the page")
+	case q.offset != 0 || q.limit >= 0:
+		return errors.New("aggregate before applying Limit or Offset")
+	case len(q.loads) > 0:
+		return errors.New("aggregate before loading relationships with With")
+	case q.lock:
+		return errors.New("aggregate cannot lock rows")
+	}
+	return nil
+}
+
+// readScalar rejects options that would silently change a count or a lock.
+func readScalar[T any](ctx context.Context, q Query[T], mode scalarMode, column string) (int64, error) {
+	if (mode == countNonNull || mode == countDistinct) && (q.model == nil || !mappedScalar(column, q.model.Columns)) {
+		return 0, errColumn
+	}
+	exists := mode == checkExists
 	if q.err != nil {
 		return 0, q.err
 	}
-	if q.lock || q.offset != 0 || q.limit >= 0 || q.order != "" || len(q.loads) > 0 {
-		return 0, errors.New("aggregate requires a filtered query without a page")
+	if err := aggregateScope(q); err != nil {
+		return 0, err
 	}
 	var n int64
 	err := q.db.run(ctx, q.model.Name, "aggregate", false, false, func(ctx context.Context, d DB, e *Event) error {
-		q, err := q.secure(ctx, d, false)
+		q, err := secureQuery(ctx, q, d, false)
 		if err != nil {
 			return err
 		}
 		projection := "COUNT(*)"
 		if exists {
 			projection = "1"
+		} else if column != "" {
+			var b strings.Builder
+			b.WriteString("COUNT(")
+			if mode == countDistinct {
+				b.WriteString("DISTINCT ")
+			}
+			d.writeScalar(&b, column)
+			b.WriteByte(')')
+			projection = b.String()
 		}
-		query, args, err := q.selectSQL(ctx, d, projection, true)
+		query, args, err := selectSQL(ctx, q, d, projection, true)
 		if err != nil {
 			return err
 		}
 		if exists {
 			query += " LIMIT 1"
 		}
-		err = d.scanRow(ctx, &n, query, args...)
+		err = d.scanRow(ctx, query, args, &n)
 		if exists && errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -424,12 +514,56 @@ func Pluck[R, T any](ctx context.Context, q querySource[T], column string) ([]R,
 }
 
 // stableOrder breaks ties across page boundaries without reversing explicit key directions.
-func (q Query[T]) stableOrder() Query[T] {
-	parts := strings.Split(q.order, ",")
-	for _, k := range q.model.keys() {
-		if !slices.Contains(parts, k) && !slices.Contains(parts, k+" DESC") {
-			q = q.OrderBy(k)
+func stableOrder[T any](q Query[T]) Query[T] {
+keys:
+	for _, key := range q.model.keys() {
+		for item := range orderTerms(q.order) {
+			col, _, _ := strings.Cut(item, " ")
+			if col == key {
+				continue keys
+			}
 		}
+		q = q.OrderBy(key)
 	}
 	return q
+}
+
+// afterFind publishes complete results to callbacks only after the cursor succeeds.
+func afterFind[R any](ctx context.Context, d DB, e *Event, result []R) error {
+	if _, ok := any((*R)(nil)).(AfterFinder); ok {
+		for i := range result {
+			if err := any(&result[i]).(AfterFinder).AfterFind(ctx, d.callback(*e)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// afterFindRow protects model identities on reads and write readbacks.
+// Projections and keyless rows have no model identity to preserve.
+func afterFindRow[T any](ctx context.Context, d DB, e *Event, model *Model[T], row *T) error {
+	hook, ok := any(row).(AfterFinder)
+	if !ok {
+		return nil
+	}
+	// Generated integer keys need no scan destinations or argument slices.
+	if model.ID != nil && len(model.Keys) == 0 {
+		id := *model.ID(row)
+		if err := hook.AfterFind(ctx, d.callback(*e)); err != nil {
+			return err
+		}
+		if *model.ID(row) != id {
+			return errors.New("hook changed record identity")
+		}
+		return nil
+	}
+	keys, err := model.identity(row)
+	if err != nil {
+		return err
+	}
+	if err := hook.AfterFind(ctx, d.callback(*e)); err != nil {
+		return err
+	}
+	return model.checkIdentity(row, keys)
 }

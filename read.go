@@ -9,6 +9,7 @@ import (
 )
 
 // OrderBy keeps the generated path methods after applying an ascending order.
+// Use Sort with a column's Asc method for a typed key.
 func (b Bound[T, K, Q]) OrderBy(col string) Q { return b.next(b.Query.OrderBy(col)) }
 
 // Offset skips root rows before loading children.
@@ -24,6 +25,7 @@ func (b Bound[T, K, Q]) Offset(n int) Q {
 func (b Bound[T, K, Q]) ForUpdate() Q { return b.next(b.Query.ForUpdate()) }
 
 // OrderBy keeps a stable child order across parent groups.
+// Use Sort with a column's Asc method for a typed key.
 func (p Path[P, C]) OrderBy(col string) Path[P, C] {
 	p = p.scoped()
 	p.child = p.child.OrderBy(col)
@@ -58,29 +60,46 @@ func (q Query[T]) AllWithCount(ctx context.Context) ([]T, int64, error) {
 
 // Inspect returns parameterized SQL and argument count, without exposing bound values.
 func (q Query[T]) Inspect(ctx context.Context) (string, int, error) {
+	return inspectFields(ctx, q, nil, nil)
+}
+
+// inspectFields follows the execution path through routing, visibility and projection.
+func inspectFields[T any](ctx context.Context, q Query[T], columns []string, calculations []Calculation[T]) (string, int, error) {
 	if q.err != nil {
 		return "", 0, q.err
+	}
+	if q.model == nil {
+		return "", 0, errColumn
+	}
+	if columns == nil && len(calculations) == 0 {
+		columns = q.model.Columns
 	}
 	d, err := q.db.pin(ctx, q.model.Name, q.lock)
 	if err != nil {
 		return "", 0, err
 	}
-	q, err = q.secure(ctx, d, false)
+	q, err = secureQuery(ctx, q, d, false)
 	if err != nil {
 		return "", 0, err
 	}
-	text, args, err := q.selectFields(ctx, d, "", false, q.model.Columns, nil)
+	text, args, err := selectFields(ctx, q, d, "", false, columns, calculations)
 	return text, len(args), err
 }
 
 // Each streams scalar models on one connection. Returning an error closes the cursor.
 func (q Query[T]) Each(ctx context.Context, visit func(T) error) error {
-	return q.each(ctx, nil, func(row *T) (bool, error) { return true, visit(*row) }, nil)
+	if visit == nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return errors.New("missing Each callback")
+	}
+	return eachRow(ctx, q, nil, func(row *T) (bool, error) { return true, visit(*row) }, nil)
 }
 
-// each lets the loader release a cursor once all requested pages are full.
+// eachRow lets the loader release a cursor once all requested pages are full.
 // Only internal link scans can reuse a scratch row. A binding may retain pointers to its own fields.
-func (q Query[T]) each(ctx context.Context, scratch *T, visit func(*T) (bool, error), selected *[]T) error {
+func eachRow[T any](ctx context.Context, q Query[T], scratch *T, visit func(*T) (bool, error), selected *[]T) error {
 	if q.err != nil {
 		return q.err
 	}
@@ -88,11 +107,11 @@ func (q Query[T]) each(ctx context.Context, scratch *T, visit func(*T) (bool, er
 		return errors.New("streaming does not load relationships")
 	}
 	return q.db.run(ctx, q.model.Name, "select", q.lock, false, func(ctx context.Context, d DB, e *Event) error {
-		q, err := q.secure(ctx, d, false)
+		q, err := secureQuery(ctx, q, d, false)
 		if err != nil {
 			return err
 		}
-		query, args, err := q.selectFields(ctx, d, "", false, q.model.Columns, nil)
+		query, args, err := selectFields(ctx, q, d, "", false, q.model.Columns, nil)
 		if err != nil {
 			return err
 		}
@@ -102,6 +121,7 @@ func (q Query[T]) each(ctx context.Context, scratch *T, visit func(*T) (bool, er
 		}
 		defer rows.Close()
 		dest := make([]any, len(q.model.Columns))
+		var binary binaryColumns
 		for rows.Next() {
 			row := scratch
 			if row == nil {
@@ -111,6 +131,7 @@ func (q Query[T]) each(ctx context.Context, scratch *T, visit func(*T) (bool, er
 				*row = zero
 			}
 			q.model.Bind(row, dest)
+			binary.bind(dest)
 			if err := rows.Scan(dest...); err != nil {
 				return err
 			}
@@ -134,7 +155,7 @@ func (q Query[T]) each(ctx context.Context, scratch *T, visit func(*T) (bool, er
 		}
 		if selected != nil && len(*selected) > 0 {
 			for _, load := range q.loads {
-				if err := load.attach(ctx, d, *selected); err != nil {
+				if err := load.attach(ctx, d, q.model, *selected); err != nil {
 					return err
 				}
 			}
@@ -149,8 +170,22 @@ func Aggregate[R, T any](ctx context.Context, source querySource[T], function, c
 	if q.err != nil {
 		return nil, q.err
 	}
-	if !slices.Contains(q.model.Columns, column) || q.limit >= 0 || q.offset != 0 || q.order != "" || q.lock || len(q.loads) > 0 {
-		return nil, errors.New("invalid aggregate source")
+	if q.model == nil || !slices.Contains(q.model.Columns, column) {
+		return nil, errColumn
+	}
+	return aggregateValue[R](ctx, q, function, column)
+}
+
+// aggregateValue accepts mapped scalar expressions from typed selectors.
+func aggregateValue[R, T any](ctx context.Context, q Query[T], function, column string) (*R, error) {
+	if q.err != nil {
+		return nil, q.err
+	}
+	if !mappedScalar(column, q.model.Columns) {
+		return nil, errColumn
+	}
+	if err := aggregateScope(q); err != nil {
+		return nil, err
 	}
 	function = strings.ToUpper(function)
 	switch function {
@@ -160,19 +195,20 @@ func Aggregate[R, T any](ctx context.Context, source querySource[T], function, c
 	}
 	var value *R
 	err := q.db.run(ctx, q.model.Name, "aggregate", false, false, func(ctx context.Context, d DB, e *Event) error {
-		q, err := q.secure(ctx, d, false)
+		q, err := secureQuery(ctx, q, d, false)
 		if err != nil {
 			return err
 		}
-		name, err := d.quote(column)
+		var name strings.Builder
+		d.writeScalar(&name, column)
+		query, args, err := selectSQL(ctx, q, d, function+"("+name.String()+")", true)
 		if err != nil {
 			return err
 		}
-		query, args, err := q.selectSQL(ctx, d, function+"("+name+")", true)
-		if err != nil {
-			return err
-		}
-		if err := d.scanRow(ctx, &value, query, args...); err != nil {
+		dest := []any{&value}
+		var binary binaryColumns
+		binary.bind(dest)
+		if err := d.scanRow(ctx, query, args, dest...); err != nil {
 			return err
 		}
 		e.Rows = 1
@@ -222,25 +258,27 @@ func Value[R, T any](ctx context.Context, source querySource[T], column string) 
 	if q.limit != 0 {
 		q.limit = 1
 	}
-	var zero R
-	rows, err := Pluck[R](ctx, q, column)
-	if err != nil {
-		return zero, err
-	}
-	if len(rows) == 0 {
-		return zero, sql.ErrNoRows
-	}
-	return rows[0], nil
+	return firstRow(Pluck[R](ctx, q, column))
 }
 
 // DistinctValues applies the page after deduplication. Only the selected column can order it.
 func DistinctValues[R, T any](ctx context.Context, source querySource[T], column string) ([]R, error) {
 	q := source.queryHandle()
-	if q.lock || q.order != "" && q.order != column && q.order != column+" DESC" {
-		return nil, errors.New("distinct values require an unlocked query ordered by the selected column")
+	if err := checkDistinct(q, column); err != nil {
+		return nil, err
 	}
 	q.distinct = true
 	return Pluck[R](ctx, q, column)
+}
+
+// checkDistinct keeps a distinct page ordered only by its selected expression.
+func checkDistinct[T any](q Query[T], column string) error {
+	order := strings.TrimSuffix(q.order, " NULLS FIRST")
+	order = strings.TrimSuffix(order, " NULLS LAST")
+	if q.lock || order != "" && order != column && order != column+" DESC" {
+		return errors.New("distinct values require an unlocked query ordered by the selected column")
+	}
+	return nil
 }
 
 type lockWait uint8

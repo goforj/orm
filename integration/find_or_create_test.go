@@ -95,23 +95,29 @@ func TestFindOrCreate(t *testing.T) {
 
 // TestFindOrCreateDeleted keeps a tombstone from being returned or silently restored.
 func TestFindOrCreateDeleted(t *testing.T) {
-	ctx := t.Context()
-	_, db := catalogDB(t)
-	a := catalog.Account{TenantID: 1, Name: "edge"}
-	q := a.Query(db)
-	row, err := q.FindOrCreate(ctx, a, "tenant_id", "name")
-	if err != nil || row.ID == 0 {
-		t.Fatal(row, err)
-	}
-	if _, err := q.WhereID(row.ID).Delete(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := q.FindOrCreate(ctx, a, "tenant_id", "name"); !errors.Is(err, orm.ErrScope) || got.ID != 0 {
-		t.Fatal(got, err)
-	}
-	if n, err := q.Count(ctx); err != nil || n != 0 {
-		t.Fatal(n, err)
-	}
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		_, db := catalogFor(t, dialect)
+		a := catalog.Account{TenantID: 1, Name: "edge"}
+		q := a.Query(db)
+		row, err := q.FindOrCreate(ctx, a, "tenant_id", "name")
+		if err != nil || row.ID == 0 {
+			t.Fatal(row, err)
+		}
+		if _, err := q.WhereID(row.ID).Delete(ctx); err != nil {
+			t.Fatal(err)
+		}
+		a.Version++
+		if got, err := q.FindOrCreate(ctx, a, "tenant_id", "name"); !hiddenConflict(dialect, err) || got.ID != 0 {
+			t.Fatal(got, err)
+		}
+		if stored, err := q.OnlyDeleted().ByID(ctx, row.ID); err != nil || stored.Version != row.Version {
+			t.Fatal(stored, err)
+		}
+		if n, err := q.Count(ctx); err != nil || n != 0 {
+			t.Fatal(n, err)
+		}
+	})
 }
 
 // TestConflictBindings checks binary keys, model callbacks and single-table resolution.

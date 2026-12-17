@@ -6,6 +6,8 @@ db=$(mktemp)
 trap 'rm -f "$db"' EXIT
 sqlite3 "$db" < gorm/examples/dashboard/schema.sql
 ORM_DATABASE="$db" go -C cmd/ormgen run . sync -model-queries -dir ../../gorm/examples/dashboard
+: > "$db"
+sqlite3 "$db" < dashboard/schema.sql
 ORM_DATABASE="$db" go -C cmd/ormgen run . sync -native -dir ../../dashboard
 : > "$db"
 sqlite3 "$db" < integration/catalog/schema.sql

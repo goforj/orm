@@ -66,7 +66,13 @@ func importName(spec *ast.ImportSpec, pkg string) string {
 	if pkg == compatImport {
 		return "orm"
 	}
-	return path.Base(pkg)
+	base := path.Base(pkg)
+	if len(base) > 1 && base[0] == 'v' {
+		if _, err := strconv.Atoi(base[1:]); err == nil {
+			return path.Base(path.Dir(pkg))
+		}
+	}
+	return base
 }
 
 // removeInlineQueries migrates only the declarations owned by the previous model-file generator.

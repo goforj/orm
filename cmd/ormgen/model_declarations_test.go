@@ -15,6 +15,10 @@ func TestDeclarationSyntax(t *testing.T) {
 		{"r.HasMany(Check{}.MonitorID, other.Checks)", "model receiver"},
 		{"r.MorphMany(Note{}.OwnerID, Check{}.OwnerKind, \"monitor\")", "kind field on Note"},
 		{"r.MorphMany(Note{}.OwnerID, Note{}.OwnerKind, \"\")", "nonempty stored kind"},
+		{"r.MorphMany(Note{}.OwnerID, Note{}.OwnerKind, \"monitor\", m.Notes, Check{}.Monitor)", "inverse must be an exported field on Note"},
+		{"r.MorphMany(Note{}.OwnerID, Note{}.OwnerKind, \"monitor\", m.Notes, Note{}.hidden)", "inverse must be an exported field on Note"},
+		{"r.MorphMany(Note{}.OwnerID, Note{}.OwnerKind, \"monitor\", m.Notes, \"Monitor\")", "inverse must be an exported field on Note"},
+		{"r.MorphMany(Note{}.OwnerID, Note{}.OwnerKind, \"monitor\", m.Notes, Note{}.Monitor, 42)", "optional child inverse field"},
 		{"r.ManyToMany(User{})", "expects a target model"},
 		{"r.ManyToMany(u, Follow{}.SourceID, Follow{}.TargetID)", "empty target model literal"},
 		{"r.ManyToMany(ext.User{}, Follow{}.SourceID, Follow{}.TargetID)", "in this package"},
@@ -91,7 +95,7 @@ func TestJoinDiagnostics(t *testing.T) {
 // TestPivotMethodCollision preserves an application's existing field or method during sync.
 func TestPivotMethodCollision(t *testing.T) {
 	for _, m := range []model{
-		{Name: "User", Methods: map[string]bool{"EditPeers": true}},
+		{Name: "User", reserved: map[string]bool{"EditPeers": true}},
 		{Name: "User", Fields: []field{{Name: "EditPeers", Kind: "scalar"}}},
 	} {
 		m.QueryLinks = []queryLink{{Collection: "Peers", Pivot: "Edge"}}

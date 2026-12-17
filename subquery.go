@@ -3,28 +3,32 @@ package orm
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 )
+
+// errSession prevents a membership filter from crossing pools, shards or transactions.
+var errSession = errors.New("different subquery session")
 
 // WhereHas requires a child that satisfies every nested path without loading any rows.
 func (b Bound[T, K, Q]) WhereHas(path Load[T]) Q { return b.WhereHasAtLeast(path, 1) }
 
 // WhereMissing includes parents with null references or no visible matching child.
-func (b Bound[T, K, Q]) WhereMissing(path Load[T]) Q { return b.next(b.related(path, 0)) }
+func (b Bound[T, K, Q]) WhereMissing(path Load[T]) Q { return b.next(relatedRows(b.Query, path, 0)) }
 
 // WhereHasAtLeast counts matching immediate children, regardless of their descendant counts.
 func (b Bound[T, K, Q]) WhereHasAtLeast(path Load[T], minimum int) Q {
-	return b.next(b.matching(path, minimum))
+	return b.next(matchingRows(b.Query, path, minimum))
 }
 
-// matching reserves zero for explicit missing queries.
-func (q Query[T]) matching(path Load[T], minimum int) Query[T] {
+// matchingRows reserves zero for explicit missing queries.
+func matchingRows[T any](q Query[T], path Load[T], minimum int) Query[T] {
 	if minimum < 1 {
 		q.err = errors.New("relationship minimum must be positive")
 		return q
 	}
-	return q.related(path, minimum)
+	return relatedRows(q, path, minimum)
 }
 
 // WhereHas restricts the children themselves, independently of which descendants are loaded.
@@ -34,20 +38,31 @@ func (p Path[P, C]) WhereHas(path Load[C]) Path[P, C] {
 
 // WhereHasAtLeast keeps children with the requested number of matching descendants.
 func (p Path[P, C]) WhereHasAtLeast(path Load[C], minimum int) Path[P, C] {
-	p = p.scoped()
-	p.child = p.child.matching(path, minimum)
+	p = p.constrained(path)
+	p.child = matchingRows(p.child, path, minimum)
 	return p
 }
 
 // WhereMissing keeps children that have no visible matching descendant.
 func (p Path[P, C]) WhereMissing(path Load[C]) Path[P, C] {
-	p = p.scoped()
-	p.child = p.child.related(path, 0)
+	p = p.constrained(path)
+	p.child = relatedRows(p.child, path, 0)
 	return p
 }
 
-// related keeps an invalid relationship from authorizing an unfiltered write.
-func (q Query[T]) related(path Load[T], minimum int) Query[T] {
+// constrained propagates a descendant's session even when only its existence is queried.
+func (p Path[P, C]) constrained(path Load[C]) Path[P, C] {
+	p = p.scoped()
+	if p.child.db.cfg == nil && !missingInput(path) {
+		if db, err := path.loadScope(); err == nil && db != nil {
+			p.child.db = *db
+		}
+	}
+	return p
+}
+
+// relatedRows keeps an invalid relationship from authorizing an unfiltered write.
+func relatedRows[T any](q Query[T], path Load[T], minimum int) Query[T] {
 	if q.model == nil || missingInput(path) {
 		q.err = errors.New("missing relationship path")
 		return q
@@ -62,13 +77,17 @@ func (p Path[P, C]) filter(q Query[P], minimum int) Query[P] {
 		return q
 	}
 	child := p.child
+	if child.db.cfg != nil && child.db != q.db {
+		q.err = errSession
+		return q
+	}
 	if p.limit >= 0 || child.order != "" || child.model == nil {
 		q.err = errors.New("membership requires a relationship without ordering or limits")
 		return q
 	}
 
 	for _, path := range p.children {
-		child = child.related(path, 1)
+		child = relatedRows(child, path, 1)
 	}
 	if p.match != nil {
 		return p.match(q, child, minimum)
@@ -87,7 +106,7 @@ func (p Path[P, C]) filter(q Query[P], minimum int) Query[P] {
 		q.err = errors.Join(other.err, absent.err)
 		return q
 	}
-	return q.add(disjunction([][]predicate{other.filters, absent.filters}))
+	return addFilter(q, disjunction([][]predicate{predicates(other), predicates(absent)}))
 }
 
 // ownerColumn follows a local foreign key for inverses and the owner identity otherwise.
@@ -110,8 +129,13 @@ func (p Path[P, C]) OnOwner(column, kindColumn, kind string) Path[P, C] {
 // WhereSubquery matches a column against a separately scoped single-column subquery.
 func WhereSubquery[P, C any](parent querySource[P], local string, child querySource[C], column string) Query[P] {
 	q, c := parent.queryHandle(), child.queryHandle()
+	// The return type exposes mutations unavailable to an append-only caller.
+	if q.appendOnly {
+		q.err = ErrScope
+		return q
+	}
 	if c.db != q.db {
-		q.err = errors.New("different subquery session")
+		q.err = errSession
 		return q
 	}
 	return membership(q, local, c, column)
@@ -124,20 +148,32 @@ func membership[P, C any](q Query[P], local string, c Query[C], column string) Q
 
 // matchCount groups only for thresholds above one. A pivot counts distinct target keys.
 func matchCount[P, C any](q Query[P], local string, c Query[C], column string, minimum int, distinct string) Query[P] {
+	if c.model == nil || !slices.Contains(q.model.Columns, local) || !slices.Contains(c.model.Columns, column) {
+		q.err = errColumn
+		return q
+	}
+	test, err := membershipPredicate(q.model.Columns, local, c, column, minimum, distinct)
+	if err != nil {
+		q.err = err
+		return q
+	}
+	return addFilter(q, test)
+}
+
+// membershipPredicate shares the same scope and shape checks for independent and related queries.
+func membershipPredicate[C any](columns []string, local string, c Query[C], column string, minimum int, distinct string) (predicate, error) {
 	if minimum == 0 {
 		// A single null in a NOT IN subquery would hide every unmatched parent.
 		c = c.Where(column + " IS NOT NULL")
 	}
 	if c.err != nil {
-		q.err = c.err
-		return q
+		return predicate{}, c.err
 	}
-	if !slices.Contains(q.model.Columns, local) || !slices.Contains(c.model.Columns, column) || c.limit >= 0 || c.offset != 0 || c.lock || len(c.loads) > 0 || c.order != "" {
-		q.err = errors.New("invalid membership subquery")
-		return q
+	if !mappedScalar(local, columns) || !mappedScalar(column, c.model.Columns) || c.limit >= 0 || c.offset != 0 || c.lock || len(c.loads) > 0 || c.order != "" {
+		return predicate{}, errors.New("invalid membership subquery")
 	}
 	test := predicate{compile: func(ctx context.Context, d DB, b *strings.Builder, args []any) ([]any, error) {
-		inner, err := c.secure(ctx, d, false)
+		inner, err := secureQuery(ctx, c, d, false)
 		if err != nil {
 			return nil, err
 		}
@@ -145,18 +181,14 @@ func matchCount[P, C any](q Query[P], local string, c Query[C], column string, m
 		if err != nil {
 			return nil, err
 		}
-		col, err := d.quote(column)
-		if err != nil {
-			return nil, err
-		}
-		if err := d.writeIdentifier(b, local); err != nil {
-			return nil, err
-		}
+		d.writeScalar(b, local)
 		if minimum == 0 {
 			b.WriteString(" NOT")
 		}
-		b.WriteString(" IN (SELECT " + col + " FROM " + table)
-		args, err = inner.filtersSQL(ctx, b, args)
+		b.WriteString(" IN (SELECT ")
+		d.writeScalar(b, column)
+		b.WriteString(" FROM " + table)
+		args, err = writeWhere(ctx, inner.db, b, predicates(inner), args)
 		if err != nil {
 			return nil, err
 		}
@@ -169,20 +201,29 @@ func matchCount[P, C any](q Query[P], local string, c Query[C], column string, m
 				}
 				count = "DISTINCT " + name
 			}
-			b.WriteString(" GROUP BY " + col + " HAVING COUNT(" + count + ") >= ")
+			b.WriteString(" GROUP BY ")
+			d.writeScalar(b, column)
+			b.WriteString(" HAVING COUNT(" + count + ") >= ")
 			d.writeParam(b, len(args)+1)
 			args = append(args, minimum)
 		}
 		b.WriteByte(')')
 		return args, nil
 	}}
+	// Preserve the subquery for policy checks, even when its ID list is explicitly empty.
+	if filterScope(predicates(c)) == "empty" {
+		test.op = "empty"
+		if minimum == 0 {
+			test.op = "all"
+		}
+	}
 	if minimum == 0 {
 		test = disjunction([][]predicate{{{column: local, op: "IS NULL"}}, {test}})
 	}
-	return q.add(test)
+	return test, nil
 }
 
-// Joined contains the two complete model projections for a matching pair.
+// Joined contains the left and right projections returned by a join.
 type Joined[L, R any] struct {
 	Left  L
 	Right R
@@ -190,29 +231,45 @@ type Joined[L, R any] struct {
 
 // Join returns all pairs from two filtered models, applying policy within each derived table.
 func Join[L, R any](ctx context.Context, left querySource[L], local string, right querySource[R], foreign string) ([]Joined[L, R], error) {
-	l, r := left.queryHandle(), right.queryHandle()
+	return joinModels(ctx, left.queryHandle(), local, right.queryHandle(), foreign)
+}
+
+// joinModels binds complete pairs directly with the generated scanners.
+func joinModels[L, R any](ctx context.Context, l Query[L], local string, r Query[R], foreign string) ([]Joined[L, R], error) {
+	if l.model == nil || r.model == nil || local == "" || foreign == "" {
+		return nil, errColumn
+	}
 	if l.err != nil {
 		return nil, l.err
 	}
 	if r.err != nil {
 		return nil, r.err
 	}
-	return joinRows(ctx, l, local, r, foreign, projection[L]{l.model.Columns, l.model.Bind}, projection[R]{r.model.Columns, r.model.Bind})
+	return joinRows(ctx, l, local, r, foreign, projection[L]{l.model.Columns, l.model.Bind}, projection[R]{r.model.Columns, r.model.Bind}, false)
 }
 
 // JoinAs selects two report structs using the same column rules as ProjectWith.
 // Join keys may be omitted from either result. Model callbacks do not run on reports.
 func JoinAs[A, B, L, R any](ctx context.Context, left querySource[L], local string, right querySource[R], foreign string) ([]Joined[A, B], error) {
-	l, r := left.queryHandle(), right.queryHandle()
-	a, err := reportFields[A](l, nil)
+	return joinReports[A, B](ctx, left.queryHandle(), local, right.queryHandle(), foreign, false, reflect.StructField.IsExported)
+}
+
+// joinReports validates only the right side of a left join for unmatched rows.
+func joinReports[A, B, L, R any](ctx context.Context, l Query[L], local string, r Query[R], foreign string, outer bool, include func(reflect.StructField) bool) ([]Joined[A, B], error) {
+	a, err := reportFields[A](l, nil, include)
 	if err != nil {
 		return nil, err
 	}
-	b, err := reportFields[B](r, nil)
+	b, err := reportFields[B](r, nil, include)
 	if err != nil {
 		return nil, err
 	}
-	return joinRows(ctx, l, local, r, foreign, a, b)
+	if outer {
+		if err := nullableReport[B](); err != nil {
+			return nil, err
+		}
+	}
+	return joinRows(ctx, l, local, r, foreign, a, b, outer)
 }
 
 // joinColumns qualifies each field so the join keys remain private to the derived tables.
@@ -235,7 +292,7 @@ func (d DB) joinColumns(b *strings.Builder, alias string, columns []string, key 
 }
 
 // joinRows keeps each side's mandatory predicates inside its own derived table.
-func joinRows[A, B, L, R any](ctx context.Context, l Query[L], local string, r Query[R], foreign string, left projection[A], right projection[B]) ([]Joined[A, B], error) {
+func joinRows[A, B, L, R any](ctx context.Context, l Query[L], local string, r Query[R], foreign string, left projection[A], right projection[B], outer bool) ([]Joined[A, B], error) {
 	if l.db != r.db || !slices.Contains(l.model.Columns, local) || !slices.Contains(r.model.Columns, foreign) {
 		return nil, errors.New("invalid join")
 	}
@@ -255,7 +312,11 @@ func joinRows[A, B, L, R any](ctx context.Context, l Query[L], local string, r Q
 		if err != nil {
 			return err
 		}
-		b.WriteString(") AS a JOIN (")
+		b.WriteString(") AS a ")
+		if outer {
+			b.WriteString("LEFT ")
+		}
+		b.WriteString("JOIN (")
 		args, err = derived(ctx, d, &b, r, right.columns, foreign, args)
 		if err != nil {
 			return err
@@ -276,11 +337,13 @@ func joinRows[A, B, L, R any](ctx context.Context, l Query[L], local string, r Q
 		defer rows.Close()
 		n := len(left.columns)
 		dest := make([]any, n+len(right.columns))
+		var binary binaryColumns
 		for rows.Next() {
 			out = append(out, Joined[A, B]{})
 			v := &out[len(out)-1]
 			left.bind(&v.Left, dest[:n])
 			right.bind(&v.Right, dest[n:])
+			binary.bind(dest)
 			if err := rows.Scan(dest...); err != nil {
 				return err
 			}
@@ -299,7 +362,7 @@ func derived[T any](ctx context.Context, d DB, b *strings.Builder, q Query[T], s
 	if q.limit >= 0 || q.offset != 0 || q.lock || q.order != "" || len(q.loads) > 0 {
 		return nil, errors.New("join needs filtered sources without windows")
 	}
-	q, err := q.secure(ctx, d, false)
+	q, err := secureQuery(ctx, q, d, false)
 	if err != nil {
 		return nil, err
 	}
@@ -315,7 +378,7 @@ func derived[T any](ctx context.Context, d DB, b *strings.Builder, q Query[T], s
 		return nil, err
 	}
 	b.WriteString(" FROM " + table)
-	return q.filtersSQL(ctx, b, args)
+	return writeWhere(ctx, q.db, b, predicates(q), args)
 }
 
 // RelatedAggregate groups a filtered child query by its foreign key, restricting it to visible parents.
@@ -337,7 +400,7 @@ func RelatedAggregate[V any, K comparable, P, C any](ctx context.Context, parent
 	}
 	out := make(map[K]*V)
 	err := p.db.run(ctx, p.model.Name, "related", false, false, func(ctx context.Context, d DB, e *Event) error {
-		c, err := c.secure(ctx, d, false)
+		c, err := secureQuery(ctx, c, d, false)
 		if err != nil {
 			return err
 		}
@@ -349,7 +412,7 @@ func RelatedAggregate[V any, K comparable, P, C any](ctx context.Context, parent
 		if err != nil {
 			return err
 		}
-		text, args, err := c.selectSQL(ctx, d, key+","+function+"("+field+")", true)
+		text, args, err := selectSQL(ctx, c, d, key+","+function+"("+field+")", true)
 		if err != nil {
 			return err
 		}
@@ -358,10 +421,13 @@ func RelatedAggregate[V any, K comparable, P, C any](ctx context.Context, parent
 			return err
 		}
 		defer rows.Close()
+		var binary binaryColumns
 		for rows.Next() {
 			var id K
 			var value *V
-			if err := rows.Scan(&id, &value); err != nil {
+			dest := []any{&id, &value}
+			binary.bind(dest)
+			if err := rows.Scan(dest...); err != nil {
 				return err
 			}
 			out[id] = value

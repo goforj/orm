@@ -14,7 +14,7 @@ defer tx.Rollback()
 models := db.BindTx(tx)
 report := queries.WithTx(tx)
 a := catalog.Account{TenantID: 1, Name: "edge"}
-if err := a.Query(models).Insert(ctx, &a); err != nil {
+if err := models.Query[catalog.Account]().Insert(ctx, &a); err != nil {
     return err
 }
 summary, err := report.AccountSummary(ctx, reports.AccountSummaryParams{
@@ -43,8 +43,8 @@ return legacy.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
     if err != nil {
         return err
     }
-    monitors := dashboard.Monitor{}.Query(db)
-    if _, err := monitors.WhereID(id).UpdateColumn(ctx, "enabled", false); err != nil {
+    monitors := db.Query[dashboard.Monitor]()
+    if err := monitors.UpdateOne(ctx, id, dashboard.Monitors().Enabled.Set(false)); err != nil {
         return err
     }
     return tx.Exec("DELETE FROM checks WHERE monitor_id = ?", id).Error
@@ -64,7 +64,7 @@ return db.TransactionWith(ctx, &sql.TxOptions{
     Isolation: sql.LevelSerializable,
 }, func(tx orm.DB) error {
     return tx.Prepared(8, func(session orm.DB) error {
-        q := dashboard.Monitor{}.Query(session)
+        q := session.Query[dashboard.Monitor]()
         m, err := q.ForUpdate().ByID(ctx, monitorID)
         if err != nil {
             return err
@@ -76,6 +76,10 @@ return db.TransactionWith(ctx, &sql.TxOptions{
 ```
 
 `Transaction` uses driver defaults. A nested call creates a savepoint. Nested options are rejected. On failure or panic the runtime rolls back the savepoint and attempts release with a bounded cleanup context. The outer transaction still decides durability. Discard any in-memory IDs after outer rollback. Treat cleanup failures as transaction failures. The caller retains ownership of pools and borrowed transactions.
+
+Membership edits lock the owner on PostgreSQL and MySQL. When a MySQL membership edit opens its own transaction and a `Before` hook is configured, it uses `READ COMMITTED`. A hook can read other tables before the owner lock. The subsequent link read needs to see changes committed while it waited.
+
+Inside an existing MySQL transaction, the edit retains the caller’s isolation level and locks the matching links to see changes committed since an earlier snapshot. Keep these transactions short and index the owner and target columns together. If the database reports a deadlock, roll back the outer transaction. Retry the entire operation only when its side effects are safe to repeat.
 
 On PostgreSQL and MySQL, chain `ForUpdate().SkipLocked()` to skip claimed rows or `ForUpdate().NoWait()` to fail immediately on contention. Both require a caller transaction. Use `dberrors.Classify(err)` from the optional `plugins/dberrors` module to distinguish lock contention, deadlocks, duplicate keys, foreign key violations and stale revisions. Keep the original error for `errors.Is` and `errors.As`. The application decides whether a retry is safe.
 
@@ -113,7 +117,7 @@ db := orm.Open(nil, orm.Config{
     },
     Policy: tenantPolicy,
 })
-a, err := catalog.Account{}.Query(db.Shard("1").Primary()).ByID(ctx, id)
+a, err := db.Shard("1").Primary().Query[catalog.Account]().ByID(ctx, id)
 ```
 
 Choose a shard from authenticated application state before running the query. The application owns key placement. Use the pair of shard and local ID when IDs can overlap. A route alone does not authorize rows. For table partitioning, set `Config.Table` to return the physical table from a trusted mapping. The compiler accepts single identifiers. [Routing tests](integration/db_test.go) exercise both dimensions. [Endpoint tests](integration/session_test.go) use separate PostgreSQL servers with deliberately divergent data.
@@ -140,7 +144,7 @@ Provide a rule for every permitted table. The [catalog fixture](integration/cata
 Use `DeletedAt orm.DeletedAt` on a nullable timestamp column to enable soft deletion. A normal timestamp field alone does not opt in. Ordinary queries exclude deleted rows. Restore keeps the tenant predicate.
 
 ```go
-q := catalog.Account{}.Query(db.Shard("1")).WhereID(id)
+q := db.Shard("1").Query[catalog.Account]().WhereID(id)
 deleted, err := q.DeleteWhere(ctx)
 restored, err := q.Restore(ctx)
 ```

@@ -4,6 +4,8 @@ package catalog
 import "goforj.dev/orm"
 
 // Account records a tenant's versioned resource.
+//
+//orm:columns
 type Account struct {
 	ID        int64
 	TenantID  int64

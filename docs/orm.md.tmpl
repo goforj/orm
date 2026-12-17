@@ -10,11 +10,12 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License MIT"></a>
   <a href="https://github.com/goforj/orm/actions/workflows/ci.yml"><img src="https://github.com/goforj/orm/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/goforj/orm/actions/workflows/security.yml"><img src="https://github.com/goforj/orm/actions/workflows/security.yml/badge.svg" alt="Security"></a>
-  <a href="https://go.dev"><img src="https://img.shields.io/badge/core-1.25%2B-blue?logo=go" alt="Core requires Go 1.25 or newer"></a>
+  <a href="https://go.dev"><img src="https://img.shields.io/badge/core-1.27%2B-blue?logo=go" alt="Core requires Go 1.27 or newer"></a>
 </p>
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
+  <a href="#query-index">Query index</a> ·
   <a href="#load-nested-relationships">Relationships</a> ·
   <a href="#generate-a-model-package">Model generation</a> ·
   <a href="#write-in-a-transaction">Writes</a> ·
@@ -24,6 +25,8 @@
 
 ## Quick start
 
+**These examples use the unreleased checkout and Go 1.27.** For the published API, see [v0.1.0](https://github.com/goforj/orm/tree/v0.1.0). Go 1.27 lets a query infer its report type without a generated method for every result.
+
 Load up to 50 enabled monitors in descending ID order, along with their check histories. The query returns a `[]dashboard.Monitor`. Each monitor carries its checks in a Go slice.
 
 With an open SQLite pool and a request context, use the [dashboard models](dashboard) to build the query.
@@ -32,9 +35,11 @@ With an open SQLite pool and a request context, use the [dashboard models](dashb
 {{read}}
 ```
 
+Use the singular type `dashboard.Monitor` for rows and the plural `dashboard.Monitors()` for typed columns. Inside a transaction, start the same query with `tx.Query[dashboard.Monitor]()`.
+
 For a nonempty page, the ORM runs **two queries**. The first selects the monitors. The second fetches checks for all their IDs. The limit applies to monitors, so a monitor with 100 checks still occupies one place on the page. Reading `monitor.Checks` makes no database calls.
 
-Run the [complete example](integration/examples/quickstart/main.go) from the repository root with Go 1.26 or newer. It creates an in-memory [SQLite](https://github.com/goforj/sqlite) database, records a check, then loads the notes below.
+Run the [complete example](integration/examples/quickstart/main.go) from the repository root with Go 1.27 or newer. It creates an in-memory [SQLite](https://github.com/goforj/sqlite) database, records a check, then loads the notes below.
 
 ```sh
 go -C integration run ./examples/quickstart
@@ -43,11 +48,25 @@ go -C integration run ./examples/quickstart
 # up HTTP 200
 ```
 
+## Query index
+
+Use the [query method reference](docs/query-methods.md) to look up a method by name or find the typed alternative to a call that takes mapped names.
+
+| Task | Start here |
+| --- | --- |
+| Find records | [Lookups](#find-one-or-many), [filters](#combine-predicates), [pagination and streaming](#page-and-stream) |
+| Follow relationships | [Nested loads and child filters](#load-relationships), [joins and subqueries](#subqueries-and-joins) |
+| Build reports | [Projections and distinct values](#select-fields-and-values), [grouping and aggregates](#aggregate-and-rank) |
+| Write rows | [Inserts](#insert-rows-and-children), [selected updates](#update-selected-fields), [conflict handling](#handle-conflicts) |
+| Coordinate changes | [Defaults and revisions](#defaults-and-concurrent-edits), [relationship edits](#edit-relationships-and-composite-keys), [deletion](#delete-and-restore) |
+| Control execution | [Transactions and locks](#transactions-and-locks), [tables without keys](#tables-without-keys), [routing](#route-a-read) |
+| Go beyond the builder | [Windows](#use-explicit-sql), [derived tables and unions](#queries-that-need-sql), [GORM query comparison](docs/gorm-queries.md), [performance](#measure-query-cost) |
+
 ## Load nested relationships
 
 The operations team labels the Checkout monitor "Production". A single check records "HTTP 200". Both notes live in the same table, and both owners have ID 1.
 
-Reuse the `active` query above. Pass `dashboard.Check{}.WithNotes()` inside `WithChecks` for the check notes. Chain `WithNotes()` on the monitor query for the monitor notes.
+Pass `dashboard.Check{}.WithNotes()` inside `WithChecks` for the check notes. Chain `WithNotes()` on the monitor query for the monitor notes.
 
 ```go
 {{nested}}
@@ -57,18 +76,21 @@ This example runs four queries, one each for monitors, checks, check notes, and 
 
 ## Generate a model package
 
-The core uses only the Go standard library and supports Go 1.25. Keep your existing `database/sql` pool and driver. The generator requires Go 1.26 or newer.
+The native runtime uses only the standard library. Keep your existing `database/sql` pool and driver. Use the same checkout for the generator and the runtime so the generated bindings match the available selectors.
 
-Run these commands from your app module to add the runtime and install the CLI. If you used the preview imports, follow the [migration guide](GUIDE.md#existing-applications).
+From your app module, set `repo` to the path of this checkout and run the following commands. For an older app, see the [migration guide](GUIDE.md#existing-applications).
 
 ```sh
-go get goforj.dev/orm@v0.1.0
-go install goforj.dev/orm/cmd/ormgen@v0.1.0
+repo=/path/to/orm
+go mod edit -require=goforj.dev/orm@v0.0.0 -replace="goforj.dev/orm=$repo"
+go -C "$repo/cmd/ormgen" install .
 ```
+
+For the published version, follow the [v0.1.0 instructions](https://github.com/goforj/orm/tree/v0.1.0#generate-a-model-package). Remove the local replacement before switching to a published version.
 
 ### Start with your tables
 
-These commands assume `ormgen` is on your path and your SQLite database has the [example tables](gorm/examples/dashboard/schema.sql). Skip `make:model` for models that already define a literal `TableName` method. See the [generator guide](GUIDE.md#generate-a-model-package) for PostgreSQL and MySQL connections.
+These commands assume `ormgen` is on your path and your SQLite database has the [example tables](dashboard/schema.sql). Skip `make:model` for models that already define a literal `TableName` method. See the [generator guide](GUIDE.md#generate-a-model-package) for PostgreSQL and MySQL connections.
 
 ```sh
 export ORM_DATABASE=/path/to/app.sqlite
@@ -93,7 +115,11 @@ In `internal/uptime/check.go`, use the same note fields with the owner kind `"ch
 {{check_notes}}
 ```
 
+When two kinds point to the same owner type, give the second relationship its own [inverse field](GUIDE.md#relationships).
+
 ### Preview and apply the changes
+
+New models already include `//orm:columns`. For an existing model, place the directive above the struct and run sync to generate the plural selectors and `Columns()`. Sync identifies the model by its literal `TableName()` method. Ordinary result structs need neither.
 
 Run these commands from the app's module root. Review the diff before you apply it.
 
@@ -122,17 +148,7 @@ The quick start inserts the monitor before it reads the page. With the same `db`
 {{insert}}
 ```
 
-Each check adds a history row and changes the monitor's last status. Add this [update type](dashboard/monitor.go) to `internal/uptime/monitor.go` to change only the status column. An empty string clears the status. Other fields keep their values.
-
-```go
-{{change}}
-```
-
-Run sync again after you add the type. The generator writes the `Assignments` method that `UpdateOne` needs.
-
-```sh
-ormgen sync -dir internal/uptime
-```
+Each check adds a history row and changes only the monitor's last status. Use the generated `LastStatus` selector to assign the new value directly. An empty string clears the status.
 
 Add [RecordCheck](dashboard/check.go) to `internal/uptime/check.go` and import `context`. The function uses `tx` for both writes. If the monitor is missing, `UpdateOne` returns `sql.ErrNoRows` and the transaction rolls back the new check.
 
@@ -141,6 +157,619 @@ Add [RecordCheck](dashboard/check.go) to `internal/uptime/check.go` and import `
 ```
 
 For multiple rows, see [bulk inserts, upserts, and updates](GUIDE.md#write-records).
+
+## Query cookbook
+
+Check the [capability report](docs/coverage.md) for examples, tests, and gaps. The [GORM comparison](docs/gorm-queries.md) explains differences in results and write behavior.
+
+The examples use the [generated selectors](dashboard/queries_gen.go) from the dashboard models. The selectors share the model mapping. Selecting a column from the wrong model [fails to compile](testdata/nativeapp/invalid.go.txt).
+
+The examples share query variables within each section. Each snippet shows the operation and its result variables. Check `err` before using a result or continuing to the next operation. The linked tests include the setup, error checks, and expected rows.
+
+<a id="start-with-the-model"></a>
+
+### Start with the database session
+
+Run the [cookbook tests](integration/cookbook_test.go) from this checkout with `go -C integration test -run Cookbook -count=1 .`. The default run uses in-memory SQLite. To run the portable reads and writes plus the server-only lock example, use `./scripts/test-postgres ./integration -run TestCookbook` or `./scripts/test-mysql ./integration -run TestCookbook` with Docker.
+
+Start with `ctx`, an open `db`, and two [dashboard models](dashboard). The fixture has two enabled monitors and one disabled monitor. Checkout has three checks, Search has one, and Worker has none.
+
+```go
+{{models}}
+```
+
+Start each query on the session that should run it. Use the plural selectors inline to filter or sort by a column. Existing `dashboard.Monitor{}.Query(db)` and `dashboard.Monitor{}.Columns()` calls still work. If your package already defines `Monitors`, sync keeps that name available to your code and reports the conflict. Use `dashboard.Monitor{}.Columns()` in that case.
+
+Each query is reusable. Adding a filter to `active` leaves `monitors` unchanged. Pass a query through a Go function to reuse a scope.
+
+```go
+{{scope}}
+```
+
+### Find one or many
+
+Look up a primary key within a filter. A missing or hidden row returns `sql.ErrNoRows`.
+
+```go
+{{key}}
+```
+
+Choose the first or last row with an explicit order. Without an order, the database can return any match.
+
+```go
+{{first}}
+```
+
+Fetch a set of keys in a predictable order. An empty ID slice matches nothing.
+
+```go
+{{ids}}
+```
+
+Check whether any row matches without loading the model.
+
+```go
+{{exists}}
+```
+
+Count all matching rows before adding an order, limit, offset, or preload.
+
+```go
+{{count}}
+```
+
+### Combine predicates
+
+Use `And` and `Or` to group conditions. Here the enabled and status filters apply to both alternatives. Keep `WhereAny` for branches built from separate queries.
+
+```go
+{{predicates}}
+```
+
+Match each monitor with a specific status. Two independent `In` filters would also return the other combinations. The ORM compiles matching groups of equality checks into a single row comparison with `IN`.
+
+```go
+{{paired}}
+```
+
+Compare a nullable ID with ordinary numbers. Use `IsNull()` for monitors without an owner and `IsNotNull()` for monitors with one.
+
+```go
+{{ownerids}}
+```
+
+Nullable strings support `Like`, `NotLike`, `Matches`, `Trim`, `Upper`, and `Lower`. The result of a text transformation stays nullable.
+
+Compare two columns, normalize a name, and set the placement of nulls.
+
+```go
+{{expressions}}
+```
+
+Use `Eq`, `Ne`, `Gt`, `Gte`, `Lt`, `Lte`, `Between`, `In`, `NotIn`, `IsNull`, and `IsNotNull` on mapped columns. An empty `NotIn` adds no restriction. It cannot authorize a write on its own.
+
+Order by the owner ID when present and fall back to the monitor ID when it is NULL.
+
+```go
+{{nullorder}}
+```
+
+Inspect a parameterized statement before execution. The second result counts arguments and keeps values private.
+
+```go
+{{inspect}}
+```
+
+Call `Inspect` on a report or a grouped count to review its projection, filters, and grouping without fetching rows.
+
+```go
+{{inspectgroups}}
+```
+
+### Page and stream
+
+Return one page and the matching total. The count and page are separate reads. Use a transaction with the isolation your snapshot needs.
+
+```go
+{{page}}
+```
+
+For a continuation, keep the same filters and order. Pass the last row back only when another page exists.
+
+```go
+{{cursor}}
+```
+
+Use `AllAfter(ctx, last)` when you only need the next rows. Cursors use mapped ordering columns. See [compound and nullable cursors](integration/cursor_test.go).
+
+Stream one model at a time. Return an error from the callback to stop. This example appends to a `[]string` named `names`.
+
+```go
+{{each}}
+```
+
+Process bounded batches after the page cursor closes. This is useful when each batch needs more queries.
+
+```go
+{{batches}}
+```
+
+### Load relationships
+
+Load sibling paths and a nested path. Notes on a monitor and notes on a check share a table and use different owner kinds.
+
+```go
+{{graph}}
+```
+
+Repeated loads of the same path share a query and retain nested children. If filters, order, or limits conflict, build one path with the intended scope.
+
+Load the newest matching child **per parent**. The order and limit belong to the relationship. A parent with no match stays in the result.
+
+```go
+{{preload}}
+```
+
+Filter parents by the number of matching children. Load the same path explicitly when the response also needs those children.
+
+```go
+{{has}}
+```
+
+Find monitors without any checks. A filtered path would test only the matching children.
+
+```go
+{{missing}}
+```
+
+To show all checks for public monitors with a failure, reuse `active` and the `down` path. The relationship supplies the join keys. Only the parent filter uses `down`.
+
+```go
+{{public}}
+```
+
+Require a matching grandchild without loading the graph.
+
+```go
+{{hasnested}}
+```
+
+### Subqueries and joins
+
+Prefer `WhereHas` for a declared relationship. For independent queries on the same session, use a single-column membership subquery. The inner and outer columns must have compatible Go types.
+
+```go
+{{membership}}
+```
+
+Use `Join` for complete models. Each failing check produces a pair with a monitor in `Left` and a check in `Right`. A monitor with two failures appears twice. Use `WithChecks` to get one monitor with a slice of checks.
+
+```go
+{{joinmodels}}
+```
+
+When you only need the monitor name and check status, use `InnerJoinAs` to select those fields. The join keys can stay out of both results.
+
+```go
+{{inner}}
+```
+
+Both join keys must belong to their source models and share an underlying value type. A null key never matches another row.
+
+Keep unmatched parents with a left join. A nil child ID distinguishes an absent row from a nullable value on an existing row.
+
+```go
+{{left}}
+```
+
+### Select fields and values
+
+Choose the result type with `Report[Card]()`. The database reads the columns that match the exported fields. Mark application-only fields with `db:"-"` to skip them. This query returns a `[]Card` containing just the IDs and names.
+
+```go
+{{project}}
+```
+
+For one card, call `active.Report[Card]().First(ctx)`. An empty result returns `sql.ErrNoRows` from `First` and an empty slice from `All`. A scan or callback error discards partial results. Use `active.All(ctx)` for full models and eager loads.
+
+Uppercase each name and substitute zero for a missing owner. Each expression keeps its source field name.
+
+```go
+{{transformed}}
+```
+
+The result contains `CHECKOUT` with owner 9 and `SEARCH` with owner 0. The stored values stay unchanged. To rename a field, pass its address as shown in the [projection guide](GUIDE.md#filter-and-sort-with-go-fields).
+
+Read a single value from one matching row.
+
+```go
+{{value}}
+```
+
+Read one column from many rows. The column supplies the Go result type.
+
+```go
+{{pluck}}
+```
+
+Get the distinct statuses for this set of checks.
+
+```go
+{{distinct}}
+```
+
+### Aggregate and rank
+
+For a single aggregate, choose the column and pass the filtered query to `From`. Use `Min` or `Max` for the lowest or highest value. A nil result means no non-null values contributed.
+
+```go
+{{scalar}}
+```
+
+Count distinct owners without transferring their IDs. `active.Count(ctx)` counts monitors, `dashboard.Monitors().OwnerID.From(active).Count(ctx)` counts assigned monitors, and `CountDistinct` counts different owners. Both column counts skip NULL.
+
+```go
+{{nullagg}}
+```
+
+Use `Sum` or `Avg` on a numeric column. For example, `dashboard.Checks().ID.From(failed).Avg(ctx)` returns a `*float64`. For several aggregates in one statement, use a [grouped report](#defaults-and-concurrent-edits).
+
+Count failed checks without loading any checks. The database selects `Name` and counts matching checks in one statement. `Failures` is the only field outside the monitor model and has the exact count type, `int64`. Search stays in the result with a count of zero.
+
+```go
+{{countpath}}
+```
+
+The ORM looks for `ChecksCount` first. If the report has two custom fields like `Failures` and `Successes`, bind each count to its destination. The addresses identify the fields. `All` returns a `[]Health` and leaves `h` untouched.
+
+```go
+{{parent}}
+```
+
+On MySQL, use a regular child table for two counts on the same path. MySQL rejects repeated references to a temporary table in one statement.
+
+If the page only needs a yes or no answer, use an existence check instead of counting every failure.
+
+```go
+{{presence}}
+```
+
+Rank all matching groups before limiting the result. This returns one row per monitor with at least two failures.
+
+```go
+{{rank}}
+```
+
+Read `row.Key.MonitorID` and `row.Count`. Ties sort by the grouping keys. Each key occupies the size of the model in Go, with unselected fields set to zero. A narrow projection can save memory for wide models.
+
+Group by several columns. Here the database returns three combinations across the two monitored services.
+
+```go
+{{multiple}}
+```
+
+To get just the distinct pairs, use a report with one field per grouping key. Two failed checks on the same monitor produce a single row for that status.
+
+```go
+{{pairs}}
+```
+
+Add the highest failing check ID to each count. The result type names the grouping key and the two measures.
+
+```go
+{{summary}}
+```
+
+`Count()` fills `Count`. For other measures, combine the operation and the mapped column name. For example, `Max(dashboard.Checks().ID)` fills `MaxID`. The ORM checks names and measure types before running the query. A missing or ambiguous field returns an error. Ties sort by the grouping keys in report order.
+
+For [custom field names](GUIDE.md#combine-several-measures), bind aliases explicitly. The [report tests](integration/inferred_test.go) exercise both forms against the same data.
+
+Get the largest matching check ID for each monitor. The relationship, operation and column give the result its name, `ChecksMaxID`. A monitor without failures has a nil `ChecksMaxID`. The same pattern works for `WithMin`, `WithSum` and `WithAvg`. Use a pointer to the child field type for sums and extrema, and `*float64` for averages. Sums and averages accept only numeric columns.
+
+```go
+{{relatedagg}}
+```
+
+The generated path supplies the field name. If your bindings predate this feature, run `ormgen sync -native` with the matching generator, or use an explicit alias such as `Report(&h).WithCount(down, &h.Failures)`. The compiler checks that the child selector belongs to the path’s child type. The query checks the mapping and inferred output field before reading rows.
+
+### Insert rows and children
+
+The write examples start with empty tables and the same query bindings. The monitor name has a unique index. The [single insert](#write-in-a-transaction) writes its generated key back to the model.
+
+Keep generated IDs when later writes need them. Here `owner` is an `int64`.
+
+```go
+{{many}}
+```
+
+Insert a check through a visible owner. The relationship supplies the foreign key.
+
+```go
+{{child}}
+```
+
+Skip ID readback for an import that only needs success or failure.
+
+```go
+{{noids}}
+```
+
+The ORM splits large writes at driver parameter limits. Hooks can require extra statements. On MySQL and MariaDB, `InsertMany` writes one row at a time when it cannot verify which generated ID belongs to each row. See [when the writer can batch inserts](GUIDE.md#mysql-batches-with-generated-ids) and the [batch tests](integration/conflict_batch_test.go).
+
+### Update selected fields
+
+Disable two monitors and clear their owners in one statement. An omitted selected field writes its Go zero value. Leave a field out of `Select` to keep its stored value.
+
+```go
+{{selected}}
+```
+
+Assign an owner by ID. `Set` takes the value directly, even though the model stores `OwnerID` as `*int64`. `UpdateOne` returns `sql.ErrNoRows` when the row is missing or hidden.
+
+```go
+{{one}}
+```
+
+To remove the owner, use `SetNull()`. It writes SQL NULL. `Set(0)` stores the number zero.
+
+```go
+{{unassign}}
+```
+
+Apply different changes to different keys in one transaction. A failure rolls back the batch.
+
+```go
+{{eachupdate}}
+```
+
+Use a complete record for lifecycle callbacks. `Save` inserts when a generated ID is unset. An existing key must match a visible row.
+
+```go
+{{save}}
+```
+
+For different values per key, use `UpdateEach`. For the same change across many keys, use `WhereIDs` and one `Update`. For a replacement and an increment in the same statement, [combine typed assignments](#defaults-and-concurrent-edits).
+
+Filtered updates require a predicate. They return the driver's affected count. MySQL can report zero when a write leaves the value unchanged.
+
+### Handle conflicts
+
+The [example schema](dashboard/schema.sql) declares `monitors.name` unique. Check the unique constraint in your own schema before using that field as a conflict target.
+
+Find a monitor by a unique name. Defaults apply only when creating the row.
+
+```go
+{{findcreate}}
+```
+
+Ignore a duplicate on the named key and insert the missing monitor.
+
+```go
+{{ignore}}
+```
+
+Replace only the named fields on a conflict. For a compound unique index, include every key column in index order.
+
+```go
+{{upsert}}
+```
+
+Read the stored row on the same writer before commit. The typed conflict target binds both the key and the replacement fields.
+
+```go
+{{readback}}
+```
+
+Bulk upserts skip per-record create hooks. See [competing indexes and concurrent writers](integration/contention_test.go) before relying on a particular statement count.
+
+On a model without a soft-delete column, a filtered delete removes matching rows. Use `DeleteRecord` when per-record callbacks must run.
+
+```go
+{{harddelete}}
+```
+
+### Defaults and concurrent edits
+
+These examples use the [catalog schema](integration/catalog/schema.sql). The session applies [tenant policy](integration/catalog_test.go) for tenant 1. The database supplies a default version of 1.
+
+Ask the database to supply a default and return the stored value. Use `accounts.Defaults(catalog.Accounts().Version).Insert(ctx, &account)` when you only need the generated identity.
+
+```go
+{{defaults}}
+```
+
+Increment a counter in the same statement as a replacement. Floating-point fields also accept fractional increments such as `reading.Temperature.Add(0.25)`. This avoids a read followed by a stale write.
+
+```go
+{{increment}}
+```
+
+Require a known revision. A stale revision returns `orm.ErrConflict`. A successful edit increments the revision.
+
+```go
+{{cas}}
+```
+
+For a single total, use the numeric column directly. `Sum` returns a pointer to the column's value type. `versions.Avg(ctx)` returns a `*float64`. Both return nil if every value is NULL or no row matches.
+
+```go
+{{numeric}}
+```
+
+For several aggregates in one statement, put the sum in `SumVersion` and the average in `AvgVersion`. Use a pointer or `sql.Null[T]` for a grouped measure that can return SQL NULL. The [catalog](integration/catalog) session exposes only the authorized tenant.
+
+```go
+{{averages}}
+```
+
+### Edit relationships and composite keys
+
+Insert two tags with assigned string keys and attach both to the account.
+
+```go
+{{attach}}
+```
+
+Use the generated key to look up a single join row. `WhereIDs` also accepts a slice of these keys and preserves the pairs.
+
+```go
+{{composite}}
+```
+
+Create a one-to-one child and load the inverse relationship alongside the tag collection.
+
+```go
+{{profile}}
+```
+
+The profile is a pointer. The many-to-many tags are a slice.
+
+```go
+{{inverse}}
+```
+
+Replace the visible links. Detaching a tag leaves the tag itself in place.
+
+```go
+{{pivot}}
+```
+
+Remove one link or use `links.Clear(ctx)` to remove all visible links.
+
+```go
+{{detach}}
+```
+
+### Delete and restore
+
+On a soft-deletable model, ordinary reads exclude deleted rows. Tenant restrictions still apply.
+
+```go
+{{delete}}
+```
+
+Read the deleted record through the same tenant scope.
+
+```go
+{{trash}}
+```
+
+Restore the row by key.
+
+```go
+{{restore}}
+```
+
+### Transactions and locks
+
+Keep prepared statements inside a transaction. A nested transaction uses a savepoint. Return an error to roll back its work.
+
+```go
+{{prepared}}
+```
+
+Roll back a trial edit while letting the outer transaction continue. Propagate unexpected errors to roll back the outer transaction too.
+
+```go
+{{savepoint}}
+```
+
+Share a caller-owned transaction with `database/sql` or [sqlc](integration/sqlc_test.go). The caller controls commit and rollback.
+
+```go
+{{bind}}
+```
+
+On PostgreSQL or MySQL, acquire row locks in a writer transaction. Process the rows before the callback returns. SQLite rejects this query.
+
+```go
+{{lock}}
+```
+
+Use `NoWait()` in place of `SkipLocked()` to fail on contention. See [competing writers](integration/contention_test.go) and [transaction isolation](SESSIONS.md).
+
+### Tables without keys
+
+A generated append-only model exposes reads and inserts without inventing an ID. This example uses the same [mapping](integration/cookbook_test.go) directly. Both identical events survive.
+
+Append duplicate events without assigning a primary key.
+
+```go
+{{appendonly}}
+```
+
+Count duplicates by their mapped source column.
+
+```go
+{{duplicates}}
+```
+
+Opt into filtered cleanup with `//orm:keyless` on a generated model. The equivalent explicit binding below deletes **both** matches.
+
+```go
+{{cleanup}}
+```
+
+### Route a read
+
+Configure your resolver or tenant policy before choosing a shard. A shard key alone does not add a tenant predicate. See the [tenant policy](integration/catalog_test.go) and [table routing tests](integration/db_test.go).
+
+With two open pools, send a read to the primary when it must observe the last write.
+
+```go
+{{route}}
+```
+
+### Use explicit SQL
+
+Use SQL for a derived table, a window, a union, an arbitrary join predicate, or a count over distinct pairs. Keep values in parameters. This SQLite example uses a common table expression and a window to select the last failure per monitor.
+
+Use `Raw` only on an unscoped writer. It rejects policies, table routing, resolvers, and shard sessions. For scoped SQL, own the tenant predicates and connection choice explicitly.
+
+```go
+{{window}}
+```
+
+### Queries that need SQL
+
+These SQLite examples use the application's `*sql.DB` directly. They bypass ORM policies, hooks, and routing. For a shared transaction, run the statements on the same `*sql.Tx` you pass to `BindTx`. Adapt placeholders to your driver.
+
+Count qualifying groups in the database when you only need a scalar count.
+
+```go
+{{derived}}
+```
+
+Count distinct monitor and status pairs in one statement. The outer count avoids loading each pair into Go.
+
+```go
+{{tuples}}
+```
+
+Join the same table twice to count ordered pairs of checks with the same status. The second join needs several predicates.
+
+```go
+{{compound}}
+```
+
+Combine disabled monitors with monitors that have failed. UNION removes duplicates.
+
+```go
+{{union}}
+```
+
+## Measure query cost
+
+Use `Inspect` to check the root statement. Count relationship queries separately. For a nonempty page, `WithChecks()` batches the child lookup across parents. Large key sets can require several batches. Use `WhereHas` for a parent filter, a count projection for a number, and `With` for the child records themselves.
+
+Run the [side-by-side checks](benchmarks/shapes_test.go) and [report benchmarks](benchmarks/report_test.go) on SQLite. The first command compares returned values. The second records elapsed time, bytes, and allocations for a 32-group report and a 32-row update.
+
+```sh
+go -C benchmarks test -run 'TestQueryShapes|TestQuerySemantics|TestWindowReport' -count=1 .
+go -C benchmarks test -run '^$' -bench '^Benchmark(GroupedReport|SelectedUpdate)$' -benchmem -count=6 .
+```
+
+The report benchmark compares raw SQL, GORM, a narrow GoForj projection, and a GoForj model key. The update benchmark compares GoForj and GORM. Use [the benchmark guide](benchmarks/README.md) to separate client overhead from server execution. Fewer allocations can still come with similar or higher execution time.
 
 ## Use an existing database stack
 
@@ -159,13 +788,13 @@ The [isolated benchmarks](benchmarks/isolated/RESULTS.md) use a fixed in-memory 
 | Read 1,000 rows | 89.79 µs | 407.14 µs | 92.24 µs | 6,040 / 28 |
 | Register a nested preload | N/A | 186 ns | 136 ns | 6 / 3 |
 
-The [database benchmarks](RESULTS.md) include execution on SQLite, PostgreSQL, and MySQL. In that run, GoForj had lower median latency than GORM in 25 of 30 cases. GORM was faster for 32-row bulk inserts on all three engines. GoForj retrieves each generated key.
+The [database benchmarks](RESULTS.md) include execution on SQLite, PostgreSQL, and MySQL. In that run, GoForj had lower median latency than GORM in 25 of 30 cases. That run predates multi-row key readback. [Compare batch inserts](benchmarks/README.md#compare-batch-inserts) with and without generated IDs.
 
 Run `make bench` in the checkout for a local browser report. The [benchmark guide](benchmarks/README.md) covers repeat runs and comparisons between revisions.
 
 ## Development
 
-Run the example and repository checks from the checkout with Go 1.26 or newer.
+Run the example and repository checks from the checkout with Go 1.27 or newer.
 
 ```sh
 make example

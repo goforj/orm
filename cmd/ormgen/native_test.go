@@ -222,7 +222,7 @@ func TestSQLiteRowID(t *testing.T) {
 			t.Fatal(err)
 		}
 		m := model{Name: "Item", SQL: tc.table, KeySQL: "id", Fields: []field{{Name: "ID", Kind: "scalar", SQL: "id"}}}
-		if err := mapColumnBehavior(cat, &m); err != nil || m.AssignedID != tc.assigned {
+		if err := mapColumnBehavior(cat, &m, nil); err != nil || m.AssignedID != tc.assigned {
 			t.Errorf("%s assigned=%v: %v", tc.table, m.AssignedID, err)
 		}
 	}
@@ -245,5 +245,64 @@ func TestNativeLayout(t *testing.T) {
 	}
 	if !bytes.Contains(src, []byte("return &m.ID")) {
 		t.Fatalf("unexpected identity binding: %s", src)
+	}
+}
+
+// TestColumnBinding restricts text and numeric methods to known underlying types.
+func TestColumnBinding(t *testing.T) {
+	m := model{keyBases: map[string]string{"State": "string", "Alias": "State", "Counter": "uint32"}}
+	for _, test := range []struct{ input, kind, value string }{
+		{"string", "TextColumn", "string"},
+		{"Alias", "TextColumn", "Alias"},
+		{"*State", "NullableTextColumn", "State"},
+		{"*int64", "NullableNumberColumn", "int64"},
+		{"Counter", "NumberColumn", "Counter"},
+		{"*Counter", "NullableNumberColumn", "Counter"},
+		{"float64", "FloatColumn", "float64"},
+		{"*float32", "NullableFloatColumn", "float32"},
+		{"sql.NullString", "Column", "sql.NullString"},
+		{"bool", "Column", "bool"},
+	} {
+		kind, value := m.columnBinding(field{Type: test.input})
+		if kind != test.kind || value != test.value {
+			t.Errorf("%s bound as %s[%s], want %s[%s]", test.input, kind, value, test.kind, test.value)
+		}
+	}
+}
+
+// TestRequiredPointerColumns checks the selector against the schema while preserving the model.
+func TestRequiredPointerColumns(t *testing.T) {
+	m := model{keyBases: map[string]string{"Code": "string", "Label": "string", "Count": "int64", "Rate": "float32"}}
+	for _, tc := range []struct{ typ, kind, value string }{
+		{"*string", "TextColumn", "string"},
+		{"*int64", "NumberColumn", "int64"},
+		{"*float64", "FloatColumn", "float64"},
+		{"*bool", "Column", "bool"},
+		{"*time.Time", "Column", "time.Time"},
+		{"*Label", "TextColumn", "Label"},
+		{"*Count", "NumberColumn", "Count"},
+		{"*Rate", "FloatColumn", "Rate"},
+		{"*Code", "PointerColumn", "Code"},
+		{"*custom.ID", "PointerColumn", "custom.ID"},
+	} {
+		kind, value := m.columnBinding(field{Type: tc.typ, NotNull: true, PointerEncoder: tc.typ == "*Code"})
+		if kind != tc.kind || value != tc.value {
+			t.Errorf("%s bound as %s[%s], want %s[%s]", tc.typ, kind, value, tc.kind, tc.value)
+		}
+	}
+}
+
+// TestEncodedNumberColumns keeps arithmetic off fields whose stored units can differ.
+func TestEncodedNumberColumns(t *testing.T) {
+	m := model{keyBases: map[string]string{"Units": "int64", "Rate": "float32"}}
+	for _, typ := range []string{"Units", "Rate"} {
+		for _, f := range []field{{Type: "*" + typ, PointerEncoder: true}, {Type: "*" + typ, ValueEncoder: true}} {
+			if kind, value := m.columnBinding(f); kind != "NullableColumn" || value != typ {
+				t.Fatal(kind, value)
+			}
+		}
+		if kind, value := m.columnBinding(field{Type: typ, ValueEncoder: true}); kind != "Column" || value != typ {
+			t.Fatal(kind, value)
+		}
 	}
 }

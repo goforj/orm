@@ -9,7 +9,7 @@ root = Path(__file__).resolve().parents[1]
 def snippet(source, name):
     """Read a single marked block from a runnable example."""
     start = f"// readme:begin {name}\n"
-    end = f"// readme:end {name}"
+    end = f"// readme:end {name}\n"
     if source.count(start) != 1 or source.count(end) != 1:
         raise ValueError(f"Missing or duplicate example markers for {name}")
     block, found, _ = source.split(start)[1].partition(end)
@@ -39,15 +39,17 @@ def render(template, destination, **blocks):
     (root / destination).write_text(text)
 
 
+cookbook = (root / "integration/cookbook_test.go").read_text()
+recipes = {name: snippet(cookbook, name) for name in re.findall(r"// readme:begin (\w+)", cookbook)}
 example = (root / "integration/examples/quickstart/main.go").read_text()
 session = snippet(example, "open") + "\n"
 render(
     "docs/orm.md.tmpl", "README.md",
+    **recipes,
     read=session + snippet(example, "read"),
     nested=snippet(example, "nested"),
     insert=snippet(example, "insert"),
     model=declaration("dashboard/monitor.go", "type Monitor struct"),
-    change=declaration("dashboard/monitor.go", "type MonitorStatusUpdate "),
     check_notes=declaration("dashboard/check.go", "func (Check) Relationships("),
     record=declaration("dashboard/check.go", "func RecordCheck("),
     relationships=declaration("dashboard/monitor.go", "func (Monitor) Relationships("),

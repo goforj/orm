@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/go-sql-driver/mysql"
 	"goforj.dev/orm"
 	"goforj.dev/orm/dashboard"
 	"goforj.dev/orm/integration/catalog"
@@ -104,23 +105,52 @@ func TestConflictBatches(t *testing.T) {
 	}
 }
 
+// hiddenConflict distinguishes a rejected conflict target from an unrelated failure.
+// MySQL cannot see the hidden key in its locked lookup, so the insert hits the unique index.
+func hiddenConflict(dialect orm.Dialect, err error) bool {
+	if dialect != orm.MySQL {
+		return errors.Is(err, orm.ErrScope)
+	}
+	var duplicate *mysql.MySQLError
+	return errors.As(err, &duplicate) && duplicate.Number == 1062
+}
+
 // TestIgnoreVisibility ensures an existing hidden key cannot authorize a batch.
 func TestIgnoreVisibility(t *testing.T) {
-	pool, db := catalogDB(t)
-	ctx := t.Context()
-	if _, err := pool.Exec("INSERT INTO tags VALUES('hidden',2,'x'); INSERT INTO accounts(tenant_id,name,deleted_at) VALUES(1,'gone',CURRENT_TIMESTAMP)"); err != nil {
-		t.Fatal(err)
-	}
-	tags := catalog.Tag{}.Query(db)
-	for _, row := range []catalog.Tag{{ID: "hidden", TenantID: 1}, {ID: "foreign", TenantID: 2}} {
-		if err := tags.MySQLBatchConflicts().InsertOrIgnore(ctx, []catalog.Tag{{ID: "first", TenantID: 1}, row}); !errors.Is(err, orm.ErrScope) {
-			t.Fatal(row.ID, err)
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		pool, db := catalogFor(t, dialect)
+		ctx := t.Context()
+		for _, stmt := range []string{
+			"INSERT INTO tags VALUES('hidden',2,'x')",
+			"INSERT INTO accounts(tenant_id,name,deleted_at) VALUES(1,'gone',CURRENT_TIMESTAMP)",
+		} {
+			if _, err := pool.Exec(stmt); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if n, err := tags.Count(ctx); err != nil || n != 0 {
-			t.Fatal(n, err)
+		tags := catalog.Tag{}.Query(db)
+		for _, row := range []catalog.Tag{{ID: "hidden", TenantID: 1}, {ID: "foreign", TenantID: 2}} {
+			err := tags.MySQLBatchConflicts().InsertOrIgnore(ctx, []catalog.Tag{{ID: "first", TenantID: 1}, row})
+			if row.ID == "hidden" {
+				if !hiddenConflict(dialect, err) {
+					t.Fatal(row.ID, err)
+				}
+			} else if !errors.Is(err, orm.ErrScope) {
+				t.Fatal(row.ID, err)
+			}
+			var name string
+			if err := pool.QueryRow("SELECT label FROM tags WHERE tenant_id=2 AND id='hidden'").Scan(&name); err != nil || name != "x" {
+				t.Fatal(name, err)
+			}
+			if n, err := tags.Count(ctx); err != nil || n != 0 {
+				t.Fatal(n, err)
+			}
 		}
-	}
-	if err := (catalog.Account{}).Query(db).InsertOrIgnore(ctx, []catalog.Account{{Name: "gone", TenantID: 1}}, "tenant_id", "name"); !errors.Is(err, orm.ErrScope) {
-		t.Fatal(err)
-	}
+		if err := (catalog.Account{}).Query(db).InsertOrIgnore(ctx, []catalog.Account{{Name: "gone", TenantID: 1}}, "tenant_id", "name"); !hiddenConflict(dialect, err) {
+			t.Fatal(err)
+		}
+		if got, err := db.Query[catalog.Account]().OnlyDeleted().First(ctx); err != nil || got.Name != "gone" || got.Version != 1 {
+			t.Fatal(got, err)
+		}
+	})
 }

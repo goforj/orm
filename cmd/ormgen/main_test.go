@@ -93,7 +93,7 @@ func TestModelQueryConflicts(t *testing.T) {
 		{model{HasTableMethods: true}, "store-based hooks"},
 		{model{Fields: []field{{Name: "Checks", Kind: "many"}}}, "HasMany declaration"},
 		{model{HasRelationships: true}, "store-based hooks"},
-		{model{Methods: map[string]bool{"Query": true}}, "Query already exists"},
+		{model{reserved: map[string]bool{"Query": true}}, "Query already exists"},
 		{model{Fields: []field{{Name: "Query"}}}, "Query already exists"},
 		{model{Fields: []field{{Name: "WithChecks"}}, QueryLinks: []queryLink{{Collection: "Checks"}}}, "WithChecks conflicts"},
 	} {
@@ -141,7 +141,8 @@ func TestLifecycleMarker(t *testing.T) {
 		{"goforj.dev/orm/gorm", "Retired db.DeletedAt", ""},
 		{"goforj.dev/orm/gorm", "A db.DeletedAt; B db.DeletedAt", "multiple soft deletion timestamps"},
 		{"other/orm", "Retired db.DeletedAt", "unsupported"},
-		{"goforj.dev/orm/gorm", "Retired *db.DeletedAt", "unsupported"},
+		{"goforj.dev/orm/gorm", "Retired *db.DeletedAt", "extra pointer"},
+		{"goforj.dev/orm", "Retired *db.DeletedAt `db:\"retired\"`", "extra pointer"},
 	} {
 		set := token.NewFileSet()
 		src := "package example\nimport db \"" + tc.pkg + "\"\ntype Item struct{ ID int64; " + tc.fields + " }"
@@ -202,6 +203,7 @@ func TestKeyDeclarations(t *testing.T) {
 		{"type Key = External[int64]", true},
 		{"type Key = (string)", true},
 		{"type Key = Other;type Other Key", false},
+		{"type Key = Other;type Other = Key", false},
 		{"type Key []int64", false},
 	} {
 		fset := token.NewFileSet()
@@ -212,6 +214,45 @@ func TestKeyDeclarations(t *testing.T) {
 		_, err = inspect(fset, file, optionList{"Device=devices"}, nil)
 		if (err == nil) != tc.valid {
 			t.Errorf("%s: %v", tc.source, err)
+		}
+	}
+}
+
+// TestPointerEncoderDiscovery keeps ordinary Value methods out of database conversion.
+func TestPointerEncoderDiscovery(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		want   bool
+	}{
+		{"func (*Code) Value() (d.Value, error)", true},
+		{"func (*Alias) Value() (Stored, Err)", true},
+		{"func (*Code) Value() (int64, bool)", false},
+		{"func (*Code) Value() (d.Value, bool)", false},
+		{"func (*Code) Value() (*d.Value, error)", false},
+		{"func (*Code) Value() (d.Value, *Err)", false},
+		{"func (*Code) Value(x int) (d.Value, error)", false},
+		{"func (Code) Value() (d.Value, error)", false},
+	} {
+		src := `package domain
+import d "database/sql/driver"
+type Code int64
+type Alias = Code
+type Stored = d.Value
+type Err = error
+type Item struct { ID int64; Count *Alias }
+` + tc.method
+		fs := token.NewFileSet()
+		file, err := parser.ParseFile(fs, "item.go", src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		models, err := inspectCatalog(fs, file, optionList{"Item=items"}, nil, nil, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		count, ok := models[0].fieldNamed("Count")
+		if !ok || count.PointerEncoder != tc.want || count.ValueEncoder != strings.HasPrefix(tc.method, "func (Code)") {
+			t.Errorf("%s: pointer encoder=%v, want %v", tc.method, count.PointerEncoder, tc.want)
 		}
 	}
 }

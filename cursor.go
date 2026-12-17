@@ -2,7 +2,6 @@ package orm
 
 import (
 	"context"
-	"database/sql/driver"
 	"errors"
 	"math"
 	"slices"
@@ -21,9 +20,9 @@ func (q Query[T]) PageAfter(ctx context.Context, last *T) ([]T, bool, error) {
 	if q.limit <= 0 || q.limit == math.MaxInt {
 		return nil, false, errors.New("PageAfter requires a positive limit with room for one more row")
 	}
-	q = q.cursorPage(last)
+	q = cursorPage(ctx, q, last)
 	page := readWindow[T]{detectMore: true}
-	rows, err := read(ctx, q.Limit(q.limit+1), q.model.Columns, q.model.Bind, q.loads, nil, &page)
+	rows, err := readModels(ctx, q.Limit(q.limit+1), &page)
 	if err != nil {
 		return nil, false, err
 	}
@@ -32,20 +31,69 @@ func (q Query[T]) PageAfter(ctx context.Context, last *T) ([]T, bool, error) {
 
 // AllAfter reads records following last, preserving filters, ordering, limits and eager loads.
 func (q Query[T]) AllAfter(ctx context.Context, last T) ([]T, error) {
-	return q.cursorPage(&last).All(ctx)
+	return cursorPage(ctx, q, &last).All(ctx)
 }
 
 // cursorPage keeps the initial page and all continuations on a stable ordering.
-func (q Query[T]) cursorPage(last *T) Query[T] {
+func cursorPage[T any](ctx context.Context, q Query[T], last *T) Query[T] {
 	if q.offset != 0 {
 		q.err = errors.New("cursor cannot be combined with an offset")
 		return q
 	}
-	q = q.stableOrder()
+	q = cursorSort(stableOrder(q))
 	if last == nil || q.err != nil {
 		return q
 	}
-	return q.afterRow(last)
+	if _, hooked := any(last).(AfterFinder); hooked {
+		for term := range orderTerms(q.order) {
+			col, _, _ := strings.Cut(term, " ")
+			if !slices.Contains(q.model.keys(), col) {
+				return resumeStored(ctx, q, last)
+			}
+		}
+	}
+	return afterRow(q, last)
+}
+
+// resumeStored recovers the original sort fields when AfterFind can change
+// the public row. A projection keeps the lookup scoped without running the hook twice.
+func resumeStored[T any](ctx context.Context, q Query[T], last *T) Query[T] {
+	keys, err := q.model.identity(last)
+	if err != nil {
+		q.err = err
+		return q
+	}
+	q.db, err = q.db.pin(ctx, q.model.Name, q.lock)
+	if err != nil {
+		q.err = err
+		return q
+	}
+	anchor := q.Limit(1)
+	anchor.loads = nil
+	anchor.order = ""
+	anchor.lock = false
+	anchor.wait = 0
+	for i, col := range q.model.keys() {
+		anchor = anchor.Where(col+" = ?", keys[i])
+	}
+	var row T
+	fields := make([]any, len(q.model.Columns))
+	q.model.Bind(&row, fields)
+	var cols []string
+	for term := range orderTerms(q.order) {
+		col, _, _ := strings.Cut(term, " ")
+		cols = append(cols, col)
+	}
+	_, err = firstRow(Project(ctx, anchor, cols, func(_ *struct{}, d []any) {
+		for i, col := range cols {
+			d[i] = fields[slices.Index(q.model.Columns, col)]
+		}
+	}))
+	if err != nil {
+		q.err = err
+		return q
+	}
+	return afterRow(q, &row)
 }
 
 // Batches releases each page's connection before calling visit. It applies Offset once,
@@ -58,7 +106,16 @@ func (q Query[T]) Batches(ctx context.Context, size int, visit func([]T) error) 
 	if q.err != nil {
 		return q.err
 	}
-	q = q.stableOrder()
+	if visit == nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return errors.New("missing Batches callback")
+	}
+	q = cursorSort(stableOrder(q))
+	if q.err != nil {
+		return q.err
+	}
 	d, err := q.db.pin(ctx, q.model.Name, q.lock)
 	if err != nil {
 		return err
@@ -75,11 +132,11 @@ func (q Query[T]) Batches(ctx context.Context, size int, visit func([]T) error) 
 		window := readWindow[T]{}
 		if remaining != n {
 			window.advance = func(last *T) error {
-				next = q.afterRow(last)
+				next = afterRow(q, last)
 				return next.err
 			}
 		}
-		rows, err := read(ctx, next.Limit(n), q.model.Columns, q.model.Bind, q.loads, nil, &window)
+		rows, err := readModels(ctx, next.Limit(n), &window)
 		if err != nil || len(rows) == 0 {
 			return err
 		}
@@ -101,47 +158,51 @@ func (q Query[T]) Batches(ctx context.Context, size int, visit func([]T) error) 
 
 // afterRow builds a lexicographic comparison ending in the primary key.
 // For example, ORDER BY score DESC,id seeks lower scores or a higher ID at the same score.
-func (q Query[T]) afterRow(last *T) Query[T] {
+func afterRow[T any](q Query[T], last *T) Query[T] {
 	keys := q.model.keys()
-	if q.model.ID != nil && len(keys) == 1 && q.order == keys[0] {
-		return q.add(predicate{column: keys[0], op: "> ?", args: []any{*q.model.ID(last)}})
-	}
 	dest := make([]any, len(q.model.Columns))
 	q.model.Bind(last, dest)
 	var prefix []predicate
 	var branches [][]predicate
 	for item := range strings.SplitSeq(q.order, ",") {
-		col, _, desc := strings.Cut(item, " ")
+		col, suffix, _ := strings.Cut(item, " ")
 		idx := slices.Index(q.model.Columns, col)
 		if idx < 0 {
 			q.err = errors.New("unknown cursor column")
 			return q
 		}
-		value, err := driver.DefaultParameterConverter.ConvertValue(dest[idx])
+		value, err := boundFieldValue(dest[idx])
 		if err != nil {
 			q.err = err
 			return q
 		}
 		primary := slices.Contains(keys, col)
-		if primary && value == nil {
-			q.err = errors.New("missing cursor key")
-			return q
+		desc := strings.HasPrefix(suffix, "DESC")
+		nullsLast := (q.db.cfg.Dialect == Postgres) != desc
+		if _, placement, explicit := strings.Cut(suffix, "NULLS "); explicit {
+			nullsLast = placement == "LAST"
 		}
-		nullsLast := !primary && ((q.db.cfg.Dialect == Postgres) != desc)
-		if value == nil {
+		if nullValue(value) {
+			if primary {
+				q.err = errors.New("missing cursor key")
+				return q
+			}
 			if !nullsLast {
 				branches = append(branches, append(slices.Clip(prefix), predicate{column: col, op: "IS NOT NULL"}))
 			}
 			prefix = append(prefix, predicate{column: col, op: "IS NULL"})
 			continue
 		}
-		args := ownBuffers([]any{value})
+		args := captureArgs([]any{value})
+		if len(keys) == 1 && q.order == keys[0] {
+			return addFilter(q, predicate{column: col, op: "> ?", args: args})
+		}
 		op := "> ?"
 		if desc {
 			op = "< ?"
 		}
 		branches = append(branches, append(slices.Clip(prefix), predicate{column: col, op: op, args: args}))
-		if nullsLast {
+		if nullsLast && !primary {
 			branches = append(branches, append(slices.Clip(prefix), predicate{column: col, op: "IS NULL"}))
 		}
 		if primary && len(keys) == 1 {
@@ -149,5 +210,5 @@ func (q Query[T]) afterRow(last *T) Query[T] {
 		}
 		prefix = append(prefix, predicate{column: col, op: "= ?", args: args})
 	}
-	return q.add(disjunction(branches))
+	return addFilter(q, disjunction(branches))
 }

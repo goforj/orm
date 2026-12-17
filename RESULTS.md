@@ -139,7 +139,7 @@ The next pass used `c1d6d97` as the baseline. The same machine ran the two nativ
 | PostgreSQL exact insert of 32 | 559.7 µs | 556.6 µs | 230 / 163 |
 | PostgreSQL ingestion with exact IDs | 18.06 ms | 14.89 ms | 5,796 / 5,478 |
 
-PostgreSQL batches of up to 32 rows still use a short union. Larger chunks collect the generated keys in an array with one position per input and read them with ordinality. A suppressed insert leaves a null slot and fails the operation. The ingestion workload writes 2,048 checks and updates 128 monitors. The small timing difference for 32 rows is inconclusive. SQLite still reads each generated ID individually. Preparing that insert once per batch increased allocation counts with the tested driver, so the runtime keeps individual calls.
+At this checkpoint, PostgreSQL batches of up to 32 rows used a short union. Larger chunks collect the generated keys in an array with one position per input and read them with ordinality. A suppressed insert leaves a null slot and fails the operation. The ingestion workload writes 2,048 checks and updates 128 monitors. The small timing difference for 32 rows is inconclusive. That SQLite implementation read each generated ID individually. Preparing that insert once per batch increased allocation counts with the tested driver, so the runtime keeps individual calls.
 
 ### Exact SQLite keys and relationship loading
 
@@ -154,7 +154,7 @@ The following measurements compare native at `91eb065` with the next revision on
 | PostgreSQL nested page | 531.28 µs | 524.04 µs | 111,019 | 102,381 |
 | MySQL nested page | 923.52 µs | 983.02 µs | 112,269 | 90,034 |
 
-SQLite still performs one insert per row. For eligible batches, one schema check lets the runtime read each subsequent key from the insert result. The first row and tables without a verified [rowid alias](https://www.sqlite.org/lang_createtable.html#rowid) use `RETURNING`. The ingestion fixture writes 2,048 checks and updates 128 monitor statuses. Single inserts stayed near 5.9 µs.
+This earlier SQLite implementation performed one insert per row. For eligible batches, one schema check lets the runtime read each subsequent key from the insert result. The first row and tables without a verified [rowid alias](https://www.sqlite.org/lang_createtable.html#rowid) use `RETURNING`. The ingestion fixture writes 2,048 checks and updates 128 monitor statuses. Single inserts stayed near 5.9 µs.
 
 For relationship loads, adjacent child rows can share the scan buffer. Interleaved children use a separate buffer that preserves their order for each parent. The clearest gain was fewer allocated bytes. Eight longer MySQL samples per binary at 1,536 iterations reversed the timing difference, from 1.148 ms to 1.126 ms, with the same reduction in memory. Treat the latency result as inconclusive.
 
@@ -209,7 +209,7 @@ The [ingestion fixture](benchmarks/ingestion_test.go) writes 2,048 checks and up
 
 ### MySQL exact IDs on a dedicated writer
 
-[BenchmarkMySQLKeys](benchmarks/mysql_test.go) compares the same native calls on three pools. The ordinary pool prepares one insert and executes it per row. The second pool enables `multiStatements` and `interpolateParams` alone. The third adds [MySQLBatchConnector](mysql.go), which sends up to 128 statements per command and reads every result. All three return exact keys.
+[BenchmarkMySQLKeys](benchmarks/mysql_test.go) compares the same native calls on three pools. At this checkpoint, the ordinary pool prepared one insert and executed it per row. The second pool enables `multiStatements` and `interpolateParams` alone. The third adds [MySQLBatchConnector](mysql.go), which sends up to 128 statements per command and reads every result. All three return exact keys.
 
 | Workload | Ordinary | Flags only | Connector | Allocations/op, ordinary to connector | Bytes/op, ordinary to connector |
 |---|---:|---:|---:|---:|---:|

@@ -2,6 +2,7 @@ package orm
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"reflect"
@@ -11,8 +12,11 @@ import (
 
 // Calculation maps a typed relationship to an exported field on a report row.
 type Calculation[P any] struct {
-	field   string
-	compile func(context.Context, DB, *Model[P], []any) (string, []any, error)
+	field       string
+	session     *DB
+	allowMapped bool
+	expected    reflect.Type
+	compile     func(context.Context, DB, *Model[P], []any) (string, []any, error)
 }
 
 // Count includes parents with zero visible matches.
@@ -41,11 +45,20 @@ func (p Path[P, C]) Max(column, field string) Calculation[P] {
 	return p.calculation("MAX", column, field)
 }
 
-// calculation preserves relationship metadata without adding report fields to stored models.
+// calculation keeps the string API limited to individual column names.
 func (p Path[P, C]) calculation(fn, column, field string) Calculation[P] {
-	return Calculation[P]{field: field, compile: func(ctx context.Context, d DB, m *Model[P], args []any) (string, []any, error) {
-		if err := p.loadError(); err != nil {
-			return "", nil, err
+	if column != "" && !validIdentifier(column) {
+		return Calculation[P]{field: field}
+	}
+	return p.relatedCalculation(fn, column, field)
+}
+
+// relatedCalculation shares typed aggregate expressions with grouped reports.
+func (p Path[P, C]) relatedCalculation(fn, column, field string) Calculation[P] {
+	session, pathErr := p.loadScope()
+	return Calculation[P]{field: field, session: session, compile: func(ctx context.Context, d DB, m *Model[P], args []any) (string, []any, error) {
+		if pathErr != nil {
+			return "", nil, pathErr
 		}
 		c := p.child
 		if c.model == nil || p.limit >= 0 || c.order != "" || len(p.children) > 0 || len(m.keys()) != 1 {
@@ -64,14 +77,10 @@ func (p Path[P, C]) calculation(fn, column, field string) Calculation[P] {
 		if fn == "EXISTS" {
 			expr = "1"
 		} else if fn != "COUNT" {
-			if !slices.Contains(c.model.Columns, column) {
-				return "", nil, fmt.Errorf("unknown aggregate column %q", column)
-			}
-			col, err := d.quote(column)
+			expr, err = (measure{function: fn, column: column}).expression(d, c.model.Columns)
 			if err != nil {
 				return "", nil, err
 			}
-			expr = fn + "(" + col + ")"
 		}
 		if p.through != nil {
 			var links string
@@ -117,7 +126,7 @@ func correlated[T any](ctx context.Context, d DB, q Query[T], expr, remote, cond
 	if err != nil {
 		return "", nil, err
 	}
-	q, err = q.secure(ctx, d, false)
+	q, err = secureQuery(ctx, q, d, false)
 	if err != nil {
 		return "", nil, err
 	}
@@ -130,7 +139,7 @@ func correlated[T any](ctx context.Context, d DB, q Query[T], expr, remote, cond
 	b.WriteString(condition)
 	if len(q.filters) > 0 {
 		b.WriteString(" AND ")
-		args, err = writeFilters(ctx, d, &b, q.filters, args)
+		args, err = writeFilters(ctx, d, &b, predicates(q), args)
 	}
 	return b.String(), args, err
 }
@@ -138,8 +147,12 @@ func correlated[T any](ctx context.Context, d DB, q Query[T], expr, remote, cond
 // ProjectWith selects only the named scalar fields and related calculations in one statement.
 // Root fields match mapped columns ignoring case and underscores. Calculations name Go fields.
 func ProjectWith[R, T any](ctx context.Context, source querySource[T], calculations ...Calculation[T]) ([]R, error) {
-	q := source.queryHandle()
-	fields, err := reportFields[R](q, calculations)
+	return projectRows[R](ctx, source.queryHandle(), calculations, reflect.StructField.IsExported)
+}
+
+// projectRows keeps legacy projections and typed reports on the same scan path.
+func projectRows[R, T any](ctx context.Context, q Query[T], calculations []Calculation[T], include func(reflect.StructField) bool) ([]R, error) {
+	fields, err := reportFields[R](q, calculations, include)
 	if err != nil {
 		return nil, err
 	}
@@ -152,76 +165,124 @@ type projection[R any] struct {
 	bind    func(*R, []any)
 }
 
+// reportField omits application state from typed projections, joins and aggregates.
+func reportField(f reflect.StructField) bool {
+	return f.IsExported() && f.Tag.Get("db") != "-"
+}
+
 // reportFields resolves names once for a projection or one side of a join.
-func reportFields[R, T any](q Query[T], calculations []Calculation[T]) (projection[R], error) {
-	var empty projection[R]
-	if q.err != nil {
-		return empty, q.err
+func reportFields[R, T any](q Query[T], calculations []Calculation[T], include func(reflect.StructField) bool) (projection[R], error) {
+	cols, indexes, err := reportLayout(q, reflect.TypeFor[R](), calculations, include)
+	if err != nil {
+		return projection[R]{}, err
 	}
-	typ := reflect.TypeFor[R]()
-	if typ.Kind() != reflect.Struct || len(q.loads) > 0 {
-		return empty, errors.New("expected a report struct and a query without eager loads")
+	return projection[R]{cols, func(r *R, dest []any) {
+		bindReport(reflect.ValueOf(r).Elem(), indexes, dest)
+	}}, nil
+}
+
+// bindReport uses SQL order even when computed fields appear first in the struct.
+func bindReport(row reflect.Value, indexes []int, dest []any) {
+	for i, field := range indexes {
+		dest[i] = row.Field(field).Addr().Interface()
+	}
+}
+
+// reportLayout shares column resolution between named projections, joins and receiver scans.
+func reportLayout[T any](q Query[T], typ reflect.Type, calculations []Calculation[T], include func(reflect.StructField) bool) ([]string, []int, error) {
+	if q.err != nil {
+		return nil, nil, q.err
+	}
+	if typ.Kind() != reflect.Struct || q.model == nil || len(q.loads) > 0 {
+		return nil, nil, errors.New("expected a report struct and a query without eager loads")
 	}
 	cols := make([]string, 0, typ.NumField())
 	indexes := make([]int, 0, typ.NumField())
 	targets := make([]int, len(calculations))
 	for i, c := range calculations {
+		if c.session != nil && *c.session != q.db {
+			return nil, nil, errSession
+		}
 		f, ok := typ.FieldByName(c.field)
-		if !ok || !f.IsExported() || len(f.Index) != 1 || c.compile == nil || slices.Contains(targets[:i], f.Index[0]) {
-			return empty, fmt.Errorf("invalid calculation field %q", c.field)
+		if !ok || !include(f) || len(f.Index) != 1 || c.compile == nil || slices.Contains(targets[:i], f.Index[0]) {
+			return nil, nil, fmt.Errorf("invalid calculation field %q", c.field)
+		}
+		if c.expected != nil && f.Type != c.expected && !reflect.PointerTo(f.Type).Implements(reflect.TypeFor[sql.Scanner]()) {
+			return nil, nil, fmt.Errorf("expected %s for %s, got %s", c.expected, f.Name, f.Type)
 		}
 		targets[i] = f.Index[0]
 	}
 	for i := range typ.NumField() {
 		f := typ.Field(i)
-		if !f.IsExported() {
+		if !include(f) {
 			continue
 		}
-		name := strings.ReplaceAll(f.Name, "_", "")
-		var column string
-		for _, col := range q.model.Columns {
-			if reportColumn(name, col) {
-				if column != "" {
-					return empty, fmt.Errorf("ambiguous report field %q", f.Name)
-				}
-				column = col
-			}
+		column, err := mappedReportColumn(f.Name, q.model.Columns)
+		if err != nil {
+			return nil, nil, err
 		}
-		if slices.Contains(targets, i) {
-			if column != "" {
-				return empty, fmt.Errorf("calculation would replace %q", column)
+		if pos := slices.Index(targets, i); pos >= 0 {
+			if column != "" && !calculations[pos].allowMapped {
+				return nil, nil, fmt.Errorf("calculation would replace %q", column)
 			}
 			continue
 		}
 		if column == "" {
-			return empty, fmt.Errorf("unknown report field %q", f.Name)
+			return nil, nil, fmt.Errorf("unknown report field %q", f.Name)
 		}
 		cols = append(cols, column)
 		indexes = append(indexes, i)
 	}
 	indexes = append(indexes, targets...)
 	if len(indexes) == 0 {
-		return empty, errors.New("empty report")
+		return nil, nil, errors.New("empty report")
 	}
-	return projection[R]{cols, func(r *R, dest []any) {
-		v := reflect.ValueOf(r).Elem()
-		for i, field := range indexes {
-			dest[i] = v.Field(field).Addr().Interface()
-		}
-	}}, nil
+	return cols, indexes, nil
 }
 
 // reportColumn compares a field stripped of underscores to a mapped column without
 // allocating a normalized copy of every column in a wide table.
 func reportColumn(name, column string) bool {
-	if strings.IndexFunc(name, func(r rune) bool { return r > 127 }) >= 0 {
-		return strings.EqualFold(name, strings.ReplaceAll(column, "_", ""))
-	}
-	for part := range strings.SplitSeq(column, "_") {
-		if len(name) < len(part) || !strings.EqualFold(name[:len(part)], part) {
+	i := 0
+	for j := 0; j < len(column); j++ {
+		c := column[j]
+		if c == '_' {
+			continue
+		}
+		if i == len(name) {
 			return false
 		}
-		name = name[len(part):]
+		n := name[i]
+		if n != c {
+			if n >= 128 || c >= 128 {
+				return strings.EqualFold(name, strings.ReplaceAll(column, "_", ""))
+			}
+			if 'A' <= n && n <= 'Z' {
+				n += 'a' - 'A'
+			}
+			if 'A' <= c && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if n != c {
+				return false
+			}
+		}
+		i++
 	}
-	return name == ""
+	return i == len(name)
+}
+
+// mappedReportColumn rejects names that normalize to more than one stored column.
+func mappedReportColumn(field string, columns []string) (string, error) {
+	name := strings.ReplaceAll(field, "_", "")
+	var column string
+	for _, col := range columns {
+		if reportColumn(name, col) {
+			if column != "" {
+				return "", fmt.Errorf("ambiguous report field %q", field)
+			}
+			column = col
+		}
+	}
+	return column, nil
 }

@@ -23,29 +23,38 @@ func nativeSession(tx *gorm.DB) orm.DB {
 	return orm.Open(pool, orm.Config{Dialect: orm.Dialect(tx.Name())}).BindTx(raw)
 }
 
+// nativeMonitors keeps input construction identical with and without generated keys.
+func nativeMonitors() []dashboard.Monitor {
+	rows := make([]dashboard.Monitor, batchSize)
+	for i := range rows {
+		rows[i] = dashboard.Monitor{Name: "new", Enabled: true, LastStatus: "ready"}
+	}
+	return rows
+}
+
 // nativeClient includes model binding in every measured operation.
 func nativeClient(ctx context.Context, tx *gorm.DB) client {
 	db := nativeSession(tx)
 	return client{
 		insert: func() (int64, error) {
 			m := dashboard.Monitor{Name: "new", Enabled: true, LastStatus: "ready"}
-			err := m.Query(db).Insert(ctx, &m)
+			err := db.Query[dashboard.Monitor]().Insert(ctx, &m)
 			return m.ID, err
 		},
 		bulkInsert: func() (int64, error) {
-			rows := make([]dashboard.Monitor, batchSize)
-			for i := range rows {
-				rows[i] = dashboard.Monitor{Name: "new", Enabled: true, LastStatus: "ready"}
-			}
-			err := rows[0].Query(db).InsertMany(ctx, rows)
+			rows := nativeMonitors()
+			err := db.Query[dashboard.Monitor]().InsertMany(ctx, rows)
 			return rows[len(rows)-1].ID, err
 		},
-		update: func(n int, s string) (int64, error) {
-			return dashboard.Monitor{}.Query(db).Where("id BETWEEN ? AND ?", 1, n).Update(ctx, dashboard.Status{LastStatus: s})
+		withoutIDs: func() error {
+			return db.Query[dashboard.Monitor]().InsertManyWithoutIDs(ctx, nativeMonitors())
 		},
-		byID: func() (int64, error) { m, err := dashboard.Monitor{}.Query(db).ByID(ctx, 1); return m.ID, err },
+		update: func(n int, s string) (int64, error) {
+			return db.Query[dashboard.Monitor]().Filter(dashboard.Monitors().ID.Between(1, int64(n))).Update(ctx, dashboard.Status{LastStatus: s})
+		},
+		byID: func() (int64, error) { m, err := db.Query[dashboard.Monitor]().ByID(ctx, 1); return m.ID, err },
 		page: func(children bool) (int64, error) {
-			q := dashboard.Monitor{}.Query(db)
+			q := db.Query[dashboard.Monitor]()
 			if children {
 				q = q.WithChecks()
 			}
@@ -63,11 +72,11 @@ func nativeClient(ctx context.Context, tx *gorm.DB) client {
 func nativePage(ctx context.Context, tx *gorm.DB, nested bool) func() ([]dashboard.Monitor, error) {
 	db := nativeSession(tx)
 	return func() ([]dashboard.Monitor, error) {
-		q := dashboard.Monitor{}.Query(db)
+		q := db.Query[dashboard.Monitor]()
 		if nested {
 			q = q.WithChecks(dashboard.Check{}.WithNotes())
 		}
-		return q.Where("enabled = ?", true).OrderByDesc("id").Limit(batchSize).All(ctx)
+		return q.Filter(dashboard.Monitors().Enabled.Eq(true)).Sort(dashboard.Monitors().ID.Desc()).Limit(batchSize).All(ctx)
 	}
 }
 

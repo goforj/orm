@@ -16,11 +16,11 @@ import (
 type Dialect string
 
 const (
-	// SQLite uses RETURNING unless the mapped key is a verified rowid alias.
+	// SQLite reads generated keys with RETURNING.
 	SQLite Dialect = "sqlite"
 	// Postgres uses numbered parameters.
 	Postgres Dialect = "postgres"
-	// MySQL uses LastInsertId on individual inserts.
+	// MySQL reads generated keys from insert results or a verified batch lookup.
 	MySQL Dialect = "mysql"
 )
 
@@ -79,6 +79,13 @@ func Open(pool *sql.DB, config Config) DB {
 	}
 	config.Observers = append([]Observer(nil), config.Observers...)
 	return DB{cfg: &config, pool: pool}
+}
+
+// Query binds a generated model to this session, preserving its key and relationship methods.
+// Use the value type, as in db.Query[Monitor](), including inside a transaction.
+func (d DB) Query[M interface{ Query(DB) Q }, Q querySource[M]]() Q {
+	var model M
+	return model.Query(d)
 }
 
 // Shard selects an application-defined partition before resolving a connection.
@@ -165,12 +172,12 @@ func (d DB) conn() executor {
 var sequence atomic.Uint64
 
 // writeTransaction routes multi-step model writes by their root before opening a transaction.
-func (d DB) writeTransaction(ctx context.Context, table string, fn func(DB) error) error {
+func (d DB) writeTransaction(ctx context.Context, table string, opts *sql.TxOptions, fn func(DB) error) error {
 	pinned, err := d.pin(ctx, table, true)
 	if err != nil {
 		return err
 	}
-	return pinned.Transaction(ctx, fn)
+	return pinned.TransactionWith(ctx, opts, fn)
 }
 
 // Transaction isolates nested failures with savepoints and never retries caller code.
@@ -182,6 +189,9 @@ func (d DB) Transaction(ctx context.Context, fn func(DB) error) error {
 func (d DB) TransactionWith(ctx context.Context, opts *sql.TxOptions, fn func(DB) error) error {
 	if d.tx != nil && opts != nil {
 		return errors.New("cannot change transaction options in a savepoint")
+	}
+	if fn == nil {
+		return errors.New("orm: missing transaction callback")
 	}
 	d, err := d.pin(ctx, "", !d.readOnly)
 	if err != nil {

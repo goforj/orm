@@ -9,6 +9,27 @@ type CheckQuery struct {
 	orm.Bound[Check, int64, CheckQuery]
 }
 
+var ormCheckTable = Check{}.Columns()
+
+// Checks returns an independent set of typed columns for Check.
+func Checks() ormCheckColumns { return ormCheckTable }
+
+// ormCheckColumns names scalar fields in scan order.
+type ormCheckColumns struct {
+	ID        orm.NumberColumn[Check, int64]
+	MonitorID orm.NumberColumn[Check, int64]
+	Status    orm.TextColumn[Check, string]
+}
+
+// Columns returns typed selectors for Check without opening a session.
+func (Check) Columns() ormCheckColumns {
+	return ormCheckColumns{
+		ID:        orm.BindNumberColumn[Check, int64](&ormMappingCheck, 0),
+		MonitorID: orm.BindNumberColumn[Check, int64](&ormMappingCheck, 1),
+		Status:    orm.BindTextColumn[Check, string](&ormMappingCheck, 2),
+	}
+}
+
 var ormMappingCheck = orm.Model[Check]{
 	Name:    "checks",
 	Columns: []string{"id", "monitor_id", "status"},
@@ -24,14 +45,11 @@ var ormMappingCheck = orm.Model[Check]{
 	},
 }
 
+// ormQueryCheck shares the model binding across sessions.
+var ormQueryCheck = ormMappingCheck.PrepareQuery[int64, CheckQuery](nil)
+
 // Query binds Check to the supplied pool or transaction.
-func (Check) Query(db orm.DB) CheckQuery {
-	return orm.Bind(db, &ormMappingCheck, nil,
-		func(q orm.Bound[Check, int64, CheckQuery]) CheckQuery {
-			return CheckQuery{q}
-		},
-	)
-}
+func (Check) Query(db orm.DB) CheckQuery { return ormQueryCheck(db) }
 
 var ormPathCheck_Monitor = orm.Related(
 	&ormMappingMonitor, ormMappingMonitor.Columns[0],
@@ -43,7 +61,7 @@ var ormPathCheck_Monitor = orm.Related(
 			p.Monitor = &v[0]
 		}
 	},
-).OnOwner("monitor_id", "", "")
+).Named("Monitor").OnOwner("monitor_id", "", "")
 
 // WithMonitor describes the Check.Monitor path for nested loads.
 func (Check) WithMonitor(paths ...orm.Load[Monitor]) orm.Path[Check, Monitor] {
@@ -60,7 +78,7 @@ var ormPathCheck_Notes = orm.Related(
 	func(p *Check) *int64 { return &p.ID },
 	func(c *Note) *int64 { return &c.OwnerID },
 	func(p *Check, v []Note) { p.Notes = v },
-).Where("owner_kind = ?", "check")
+).Named("Notes").Where("owner_kind = ?", "check")
 
 // WithNotes describes the Check.Notes path for nested loads.
 func (Check) WithNotes(paths ...orm.Load[Note]) orm.Path[Check, Note] {
@@ -75,6 +93,31 @@ func (q CheckQuery) WithNotes(paths ...orm.Load[Note]) CheckQuery {
 // MonitorQuery builds queries for monitors.
 type MonitorQuery struct {
 	orm.Bound[Monitor, int64, MonitorQuery]
+}
+
+var ormMonitorTable = Monitor{}.Columns()
+
+// Monitors returns an independent set of typed columns for Monitor.
+func Monitors() ormMonitorColumns { return ormMonitorTable }
+
+// ormMonitorColumns names scalar fields in scan order.
+type ormMonitorColumns struct {
+	ID         orm.NumberColumn[Monitor, int64]
+	Name       orm.TextColumn[Monitor, string]
+	Enabled    orm.Column[Monitor, bool]
+	LastStatus orm.TextColumn[Monitor, string]
+	OwnerID    orm.NullableNumberColumn[Monitor, int64]
+}
+
+// Columns returns typed selectors for Monitor without opening a session.
+func (Monitor) Columns() ormMonitorColumns {
+	return ormMonitorColumns{
+		ID:         orm.BindNumberColumn[Monitor, int64](&ormMappingMonitor, 0),
+		Name:       orm.BindTextColumn[Monitor, string](&ormMappingMonitor, 1),
+		Enabled:    orm.BindColumn[Monitor, bool](&ormMappingMonitor, 2),
+		LastStatus: orm.BindTextColumn[Monitor, string](&ormMappingMonitor, 3),
+		OwnerID:    orm.BindNullableNumberColumn[Monitor, int64](&ormMappingMonitor, 4),
+	}
 }
 
 var ormMappingMonitor = orm.Model[Monitor]{
@@ -97,14 +140,11 @@ var ormMappingMonitor = orm.Model[Monitor]{
 	},
 }
 
+// ormQueryMonitor shares the model binding across sessions.
+var ormQueryMonitor = ormMappingMonitor.PrepareQuery[int64, MonitorQuery](nil)
+
 // Query binds Monitor to the supplied pool or transaction.
-func (Monitor) Query(db orm.DB) MonitorQuery {
-	return orm.Bind(db, &ormMappingMonitor, nil,
-		func(q orm.Bound[Monitor, int64, MonitorQuery]) MonitorQuery {
-			return MonitorQuery{q}
-		},
-	)
-}
+func (Monitor) Query(db orm.DB) MonitorQuery { return ormQueryMonitor(db) }
 
 // Assignments includes explicit zero values when updating Monitor.
 func (v MonitorEditUpdate) Assignments(_ *Monitor) (cols []string, values []any) {
@@ -136,7 +176,7 @@ var ormPathMonitor_Checks = orm.Related(
 	func(p *Monitor) *int64 { return &p.ID },
 	func(c *Check) *int64 { return &c.MonitorID },
 	func(p *Monitor, v []Check) { p.Checks = v },
-)
+).Named("Checks")
 
 // WithChecks describes the Monitor.Checks path for nested loads.
 func (Monitor) WithChecks(paths ...orm.Load[Check]) orm.Path[Monitor, Check] {
@@ -153,7 +193,7 @@ var ormPathMonitor_Notes = orm.Related(
 	func(p *Monitor) *int64 { return &p.ID },
 	func(c *Note) *int64 { return &c.OwnerID },
 	func(p *Monitor, v []Note) { p.Notes = v },
-).Where("owner_kind = ?", "monitor")
+).Named("Notes").Where("owner_kind = ?", "monitor")
 
 // WithNotes describes the Monitor.Notes path for nested loads.
 func (Monitor) WithNotes(paths ...orm.Load[Note]) orm.Path[Monitor, Note] {
@@ -187,14 +227,11 @@ var ormMappingNote = orm.Model[Note]{
 	},
 }
 
+// ormQueryNote shares the model binding across sessions.
+var ormQueryNote = ormMappingNote.PrepareQuery[int64, NoteQuery](nil)
+
 // Query binds Note to the supplied pool or transaction.
-func (Note) Query(db orm.DB) NoteQuery {
-	return orm.Bind(db, &ormMappingNote, nil,
-		func(q orm.Bound[Note, int64, NoteQuery]) NoteQuery {
-			return NoteQuery{q}
-		},
-	)
-}
+func (Note) Query(db orm.DB) NoteQuery { return ormQueryNote(db) }
 
 var ormPathNote_Check = orm.Related(
 	&ormMappingCheck, ormMappingCheck.Columns[0],
@@ -211,7 +248,7 @@ var ormPathNote_Check = orm.Related(
 			p.Check = &v[0]
 		}
 	},
-).OnOwner("owner_id", "owner_kind", "check")
+).Named("Check").OnOwner("owner_id", "owner_kind", "check")
 
 // WithCheck describes the Note.Check path for nested loads.
 func (Note) WithCheck(paths ...orm.Load[Check]) orm.Path[Note, Check] {
@@ -238,7 +275,7 @@ var ormPathNote_Monitor = orm.Related(
 			p.Monitor = &v[0]
 		}
 	},
-).OnOwner("owner_id", "owner_kind", "monitor")
+).Named("Monitor").OnOwner("owner_id", "owner_kind", "monitor")
 
 // WithMonitor describes the Note.Monitor path for nested loads.
 func (Note) WithMonitor(paths ...orm.Load[Monitor]) orm.Path[Note, Monitor] {

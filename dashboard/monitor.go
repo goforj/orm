@@ -4,6 +4,8 @@ package dashboard
 import "goforj.dev/orm"
 
 // Monitor describes an endpoint and its optional owner.
+//
+//orm:columns
 type Monitor struct {
 	ID         int64
 	Name       string

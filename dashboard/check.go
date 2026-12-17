@@ -7,6 +7,8 @@ import (
 )
 
 // Check records a monitor observation.
+//
+//orm:columns
 type Check struct {
 	ID        int64
 	MonitorID int64
@@ -29,9 +31,9 @@ func (Check) Relationships(r orm.Relationships) {
 func RecordCheck(ctx context.Context, db orm.DB, monitorID int64, status string) error {
 	return db.Transaction(ctx, func(tx orm.DB) error {
 		check := Check{MonitorID: monitorID, Status: status}
-		if err := check.Query(tx).Insert(ctx, &check); err != nil {
+		if err := tx.Query[Check]().Insert(ctx, &check); err != nil {
 			return err
 		}
-		return Monitor{}.Query(tx).UpdateOne(ctx, monitorID, MonitorStatusUpdate{LastStatus: status})
+		return tx.Query[Monitor]().UpdateOne(ctx, monitorID, Monitors().LastStatus.Set(status))
 	})
 }

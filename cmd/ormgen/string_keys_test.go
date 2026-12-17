@@ -259,7 +259,7 @@ func TestLifecycleColumn(t *testing.T) {
 			t.Fatal(err)
 		}
 		m := model{Name: "Item", SQL: "items", Fields: []field{{Name: "Retired", SQL: "retired", Kind: "scalar", Mapper: "SoftDeleteField"}}}
-		err := mapColumnBehavior(testCatalogDB(db), &m)
+		err := mapColumnBehavior(testCatalogDB(db), &m, nil)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Fatal(tc, err)
 		}
@@ -310,7 +310,7 @@ func TestAppendOnlySchema(t *testing.T) {
 	if err := schemaCommand("sync", []string{"-dir", dir}); err == nil || !strings.Contains(err.Error(), "without a primary key") {
 		t.Fatal(err)
 	}
-	if err := scaffoldModel(testCatalogDB(db), dir, "entries", "Other", true); err == nil || !strings.Contains(err.Error(), "omit -append-only") {
+	if err := scaffoldModel(testCatalogDB(db), dir, "entries", "Other", "append-only"); err == nil || !strings.Contains(err.Error(), "omit -append-only") {
 		t.Fatal(err)
 	}
 	after, err := os.ReadFile(path)
@@ -321,7 +321,7 @@ func TestAppendOnlySchema(t *testing.T) {
 
 // TestAppendOnlyRelationships prevents generated edits from identifying rows by non-unique values.
 func TestAppendOnlyRelationships(t *testing.T) {
-	models := []model{{Name: "Entry", AppendOnly: true}, {Name: "Owner"}, {Name: "Link"}}
+	models := []model{{Name: "Entry", Keyless: true}, {Name: "Owner"}, {Name: "Link"}}
 	for _, d := range []modelDeclaration{
 		{parent: "Entry", child: "Owner"},
 		{parent: "Owner", child: "Entry", pivot: "Link"},
@@ -331,8 +331,66 @@ func TestAppendOnlyRelationships(t *testing.T) {
 			t.Fatal(d, err)
 		}
 	}
+	models[0].AllowCleanup = true
+	for _, d := range []modelDeclaration{
+		{parent: "Entry", child: "Owner"},
+		{parent: "Owner", child: "Entry", pivot: "Link"},
+	} {
+		if err := inferRelationships(nil, models, nil, []modelDeclaration{d}); err == nil || !strings.Contains(err.Error(), "append-only") {
+			t.Fatal("keyless endpoint", d, err)
+		}
+	}
 	models[0].Updates = []updateShape{{Name: "EntryMessageUpdate"}}
 	if _, err := renderNative("records", models); err == nil || !strings.Contains(err.Error(), "cannot declare updates") {
+		t.Fatal(err)
+	}
+}
+
+// TestKeylessSchema keeps filtered cleanup opt-in and fails closed on conflicting declarations.
+func TestKeylessSchema(t *testing.T) {
+	root := t.TempDir()
+	dsn := filepath.Join(root, "keyless.db")
+	t.Setenv("ORM_DATABASE", dsn)
+	db, err := gorm.Open(sqlite.Open(dsn))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if _, err := pool.Exec("CREATE TABLE entries(device_id INTEGER, message TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "records")
+	args := []string{"-dir", dir, "-table", "entries", "-keyless"}
+	if err := schemaCommand("make:model", append(args, "-append-only")); err == nil {
+		t.Fatal("conflicting modes")
+	}
+	if err := schemaCommand("make:model", args); err != nil {
+		t.Fatal(err)
+	}
+	if err := schemaCommand("sync", []string{"-dir", dir}); err != nil {
+		t.Fatal(err)
+	}
+	if err := schemaCommand("sync", []string{"-dir", dir, "-check"}); err != nil {
+		t.Fatal(err)
+	}
+	generated, err := os.ReadFile(filepath.Join(dir, "queries_gen.go"))
+	if err != nil || !bytes.Contains(generated, []byte("orm.KeylessQuery[Entry]")) || bytes.Contains(generated, []byte("orm.Bound[")) {
+		t.Fatal(string(generated), err)
+	}
+	path := filepath.Join(dir, "entry.go")
+	src, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	both := bytes.Replace(src, []byte("//orm:keyless"), []byte("//orm:keyless\n//orm:append-only"), 1)
+	if err := os.WriteFile(path, both, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := schemaCommand("sync", []string{"-dir", dir}); err == nil || !strings.Contains(err.Error(), "choose either") {
 		t.Fatal(err)
 	}
 }

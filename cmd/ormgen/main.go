@@ -11,6 +11,7 @@ import (
 	"go/token"
 	"io"
 	"os"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -31,12 +32,21 @@ func (o *optionList) Set(value string) error { *o = append(*o, value); return ni
 type field struct {
 	Name, Type, SQL, Kind string
 	Mapper                string
+	PointerElements       bool
+	NotNull               bool
+	PointerEncoder        bool
+	ValueEncoder          bool
+	Imports               map[string]scalarPackage
 }
 
 // model describes a generated table and its key type.
 type model struct {
 	AssignedID             bool
-	AppendOnly             bool
+	Native                 bool
+	Keyless                bool
+	AllowCleanup           bool
+	TypedColumns           bool
+	Selectors              string // Package selector name, when the application leaves it available.
 	KeyParts               []field
 	keyBases               map[string]string
 	HasRelationships       bool
@@ -48,8 +58,9 @@ type model struct {
 	Inferred               []string
 	ExplicitKeys           map[string]string
 	StoreKeyPositions      map[string]token.Position
-	Methods                map[string]bool
+	reserved               map[string]bool // Methods and ignored fields still occupy Go names.
 	Name, SQL, Key, KeySQL string
+	KeyField               string
 	Fields                 []field
 }
 
@@ -71,39 +82,120 @@ func (p bindingPackage) UsesTime() bool {
 	return false
 }
 
-// timestampField recognizes supported timestamp types in the field's own import scope.
-func timestampField(fset *token.FileSet, file *ast.File, expr ast.Expr) string {
-	prefix := ""
-	if ptr, ok := expr.(*ast.StarExpr); ok {
-		prefix = "*"
-		expr = ptr.X
+// scalarBase follows aliases without loading the package while its bindings are incomplete.
+// A type argument belongs to the caller's scope, even if it shares a name with a parameter.
+func scalarBase(expr ast.Expr, aliases map[string]*ast.TypeSpec) (ast.Expr, int, bool) {
+	type scope struct {
+		params map[string]ast.Expr
+		depth  int
 	}
-	sel, ok := expr.(*ast.SelectorExpr)
-	if !ok || (sel.Sel.Name != "Time" && sel.Sel.Name != "DeletedAt") {
-		return ""
-	}
-	id, ok := sel.X.(*ast.Ident)
-	if !ok {
-		return ""
-	}
-	for _, d := range file.Decls {
-		imp, ok := d.(*ast.GenDecl)
-		if !ok || imp.Tok != token.IMPORT || fset.File(imp.Pos()) != fset.File(id.Pos()) {
+	var scopes []scope
+	var aliased bool
+	pointers, depth := 0, 0
+	for {
+		expr = ast.Unparen(expr)
+		var args []ast.Expr
+		switch t := expr.(type) {
+		case *ast.StarExpr:
+			pointers++
+			expr = t.X
 			continue
+		case *ast.IndexExpr:
+			expr, args = t.X, []ast.Expr{t.Index}
+		case *ast.IndexListExpr:
+			expr, args = t.X, t.Indices
 		}
-		for _, sp := range imp.Specs {
-			item := sp.(*ast.ImportSpec)
-			path, _ := strconv.Unquote(item.Path.Value)
-			if id.Name != importName(item, path) {
+		id, ok := expr.(*ast.Ident)
+		if !ok {
+			break
+		}
+		if n := len(scopes); n > 0 {
+			if arg := scopes[n-1].params[id.Name]; arg != nil {
+				expr, depth, scopes = arg, scopes[n-1].depth, scopes[:n-1]
 				continue
 			}
-			if path == "time" && sel.Sel.Name == "Time" {
-				return prefix + "time.Time"
-			}
-			if (path == compatImport || path == ormImport) && sel.Sel.Name == "DeletedAt" && prefix == "" {
-				return "orm.DeletedAt"
-			}
 		}
+		spec := aliases[id.Name]
+		if spec == nil {
+			break
+		}
+		// Bound recursive declarations without counting nested uses of the same alias twice.
+		if depth == len(aliases) || spec.TypeParams.NumFields() != len(args) {
+			return nil, 0, false
+		}
+		if len(args) > 0 {
+			params := make(map[string]ast.Expr, len(args))
+			for _, field := range spec.TypeParams.List {
+				for _, param := range field.Names {
+					params[param.Name], args = args[0], args[1:]
+				}
+			}
+			scopes = append(scopes, scope{params, depth})
+		} else {
+			scopes = nil
+		}
+		aliased = true
+		depth++
+		expr = spec.Type
+	}
+	return expr, pointers, aliased
+}
+
+// scalarImport checks a type in its own source file, including renamed and dot imports.
+func scalarImport(fset *token.FileSet, file *ast.File, expr ast.Expr, name string, paths ...string) string {
+	qualifier := "."
+	if sel, ok := expr.(*ast.SelectorExpr); ok {
+		id, ok := sel.X.(*ast.Ident)
+		if !ok {
+			return ""
+		}
+		qualifier, expr = id.Name, sel.Sel
+	}
+	id, ok := expr.(*ast.Ident)
+	if !ok || id.Name != name {
+		return ""
+	}
+	for _, item := range file.Imports {
+		if fset.File(item.Pos()) != fset.File(expr.Pos()) {
+			continue
+		}
+		path, _ := strconv.Unquote(item.Path.Value)
+		if slices.Contains(paths, path) && qualifier == importName(item, path) {
+			return path
+		}
+	}
+	return ""
+}
+
+// driverValueMethod distinguishes a pointer encoder from application methods such as Value() (int, bool).
+func driverValueMethod(fset *token.FileSet, file *ast.File, fn *ast.FuncDecl, aliases map[string]*ast.TypeSpec) bool {
+	if fn.Name.Name != "Value" || fn.Type.Params.NumFields() != 0 || fn.Type.Results.NumFields() != 2 || len(fn.Type.Results.List) != 2 {
+		return false
+	}
+	value, ptrs, _ := scalarBase(fn.Type.Results.List[0].Type, aliases)
+	if ptrs != 0 || scalarImport(fset, file, value, "Value", "database/sql/driver") == "" {
+		return false
+	}
+	result, ptrs, _ := scalarBase(fn.Type.Results.List[1].Type, aliases)
+	id, ok := result.(*ast.Ident)
+	return ptrs == 0 && ok && id.Name == "error"
+}
+
+// timestampField checks the marker's declaring import and preserves ordinary time aliases.
+func timestampField(fset *token.FileSet, file *ast.File, expr ast.Expr, aliases map[string]*ast.TypeSpec, native bool) string {
+	expr, pointers, aliased := scalarBase(expr, aliases)
+	if !aliased && pointers <= 1 && scalarImport(fset, file, expr, "Time", "time") != "" {
+		return strings.Repeat("*", pointers) + "time.Time"
+	}
+	path := scalarImport(fset, file, expr, "DeletedAt", gormImport, compatImport, ormImport)
+	if native && path == gormImport {
+		return "gorm.DeletedAt"
+	}
+	if path == compatImport || path == ormImport {
+		if pointers != 0 {
+			return "*orm.DeletedAt"
+		}
+		return "orm.DeletedAt"
 	}
 	return ""
 }
@@ -125,11 +217,12 @@ var identifier = regexp.MustCompile("^[A-Za-z_][A-Za-z_0-9]*$")
 var wordBoundary = regexp.MustCompile("([a-z0-9])([A-Z])")
 
 // parseOptions rejects ambiguous or malformed overrides.
-func parseOptions(options optionList) (map[string]string, error) {
+func parseOptions(options optionList, allowIgnore bool) (map[string]string, error) {
 	result := map[string]string{}
 	for _, o := range options {
 		k, v, ok := strings.Cut(o, "=")
-		if !ok || k == "" || !identifier.MatchString(v) || result[k] != "" {
+		valid := identifier.MatchString(v) || (allowIgnore && v == "-")
+		if !ok || k == "" || !valid || result[k] != "" {
 			return nil, fmt.Errorf("invalid or duplicate mapping %q", o)
 		}
 		result[k] = v
@@ -152,38 +245,71 @@ func relationshipMethod(fn *ast.FuncDecl) bool {
 
 // inspect extracts supported fields; unsupported shapes require an explicit design decision.
 func inspect(fset *token.FileSet, file *ast.File, names optionList, overrides optionList) ([]model, error) {
-	return inspectCatalog(fset, file, names, overrides, nil)
+	return inspectCatalog(fset, file, names, overrides, nil, false)
 }
 
-// appendOnlyDeclaration reads the directive on an individual type without affecting siblings.
-func appendOnlyDeclaration(group *ast.GenDecl, spec *ast.TypeSpec) bool {
+// modelDirective reads a directive on an individual type without affecting siblings.
+func modelDirective(group *ast.GenDecl, spec *ast.TypeSpec, directive string) bool {
 	doc := spec.Doc
 	if doc == nil && len(group.Specs) == 1 {
 		doc = group.Doc
 	}
-	return doc != nil && slices.ContainsFunc(doc.List, func(c *ast.Comment) bool { return c.Text == "//orm:append-only" })
+	return doc != nil && slices.ContainsFunc(doc.List, func(c *ast.Comment) bool { return c.Text == directive })
 }
 
 // inspectCatalog resolves composite identity fields against mapped Go names after applying overrides.
-func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides optionList, primary map[string][]string) ([]model, error) {
-	tables, err := parseOptions(names)
+func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides optionList, primary map[string][]string, native bool) ([]model, error) {
+	tables, err := parseOptions(names, false)
 	if err != nil {
 		return nil, err
 	}
-	cols, err := parseOptions(overrides)
+	cols, err := parseOptions(overrides, true)
 	if err != nil {
 		return nil, err
+	}
+	appendOnly := map[string]bool{}
+	cleanup := map[string]bool{}
+	typedColumns := map[string]bool{}
+	aliases := map[string]*ast.TypeSpec{}
+	structs := map[string]*ast.StructType{}
+	for _, decl := range file.Decls {
+		group, ok := decl.(*ast.GenDecl)
+		if !ok || group.Tok != token.TYPE {
+			continue
+		}
+		for _, item := range group.Specs {
+			spec := item.(*ast.TypeSpec)
+			if spec.Assign.IsValid() {
+				aliases[spec.Name.Name] = spec
+			}
+			if st, ok := spec.Type.(*ast.StructType); ok {
+				structs[spec.Name.Name] = st
+				appendOnly[spec.Name.Name] = modelDirective(group, spec, "//orm:append-only")
+				typedColumns[spec.Name.Name] = modelDirective(group, spec, "//orm:columns")
+				cleanup[spec.Name.Name] = modelDirective(group, spec, "//orm:keyless")
+			}
+		}
 	}
 	declares := map[string]bool{}
 	methods := map[string]map[string]bool{}
+	pointerEncoders := map[string]bool{}
+	valueEncoders := map[string]bool{}
 	for _, d := range file.Decls {
 		fn, ok := d.(*ast.FuncDecl)
 		if !ok || fn.Recv == nil {
 			continue
 		}
-		rt := fn.Recv.List[0].Type
+		rt := ast.Unparen(fn.Recv.List[0].Type)
+		encoders := valueEncoders
 		if ptr, ok := rt.(*ast.StarExpr); ok {
-			rt = ptr.X
+			rt = ast.Unparen(ptr.X)
+			encoders = pointerEncoders
+		}
+		if driverValueMethod(fset, file, fn, aliases) {
+			base, _, _ := scalarBase(rt, aliases)
+			if id, ok := base.(*ast.Ident); ok {
+				encoders[id.Name] = true
+			}
 		}
 		if name, ok := rt.(*ast.Ident); ok {
 			if methods[name.Name] == nil {
@@ -195,29 +321,17 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 			}
 		}
 	}
-	appendOnly := map[string]bool{}
-	structs := map[string]*ast.StructType{}
-	for _, decl := range file.Decls {
-		group, ok := decl.(*ast.GenDecl)
-		if !ok || group.Tok != token.TYPE {
-			continue
-		}
-		for _, item := range group.Specs {
-			spec := item.(*ast.TypeSpec)
-			if st, ok := spec.Type.(*ast.StructType); ok {
-				structs[spec.Name.Name] = st
-				appendOnly[spec.Name.Name] = appendOnlyDeclaration(group, spec)
-			}
-		}
-	}
 	bases := keyBases(file)
 	var out []model
 	for _, mapping := range names {
 		name, _, _ := strings.Cut(mapping, "=")
-		m := model{keyBases: bases, Name: name, SQL: tables[name], HasRelationships: declares[name], HasTableMethods: len(methods[name+"Table"]) > 0, Methods: methods[name]}
+		m := model{Native: native, TypedColumns: typedColumns[name] || cleanup[name], keyBases: bases, Name: name, SQL: tables[name], HasRelationships: declares[name], HasTableMethods: len(methods[name+"Table"]) > 0, reserved: methods[name]}
 		st := structs[name]
 		if st == nil {
 			return nil, fmt.Errorf("no struct %s", name)
+		}
+		if m.reserved == nil {
+			m.reserved = make(map[string]bool)
 		}
 		for _, f := range st.Fields.List {
 			if len(f.Names) == 0 {
@@ -230,17 +344,47 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 				return nil, fmt.Errorf("%s requires individually named fields", name)
 			}
 			n := f.Names[0].Name
+			if m.TypedColumns && n == "Columns" {
+				return nil, fmt.Errorf("%s.Columns conflicts with //orm:columns", name)
+			}
+			tag := ""
+			if f.Tag != nil {
+				raw, err := strconv.Unquote(f.Tag.Value)
+				if err != nil {
+					return nil, err
+				}
+				tag = reflect.StructTag(raw).Get("db")
+			}
+			taggedColumn, _, _ := strings.Cut(tag, ",")
 			if !ast.IsExported(n) {
+				m.reserved[n] = true
 				continue
 			}
 			col := field{Name: n, SQL: strings.ToLower(wordBoundary.ReplaceAllString(n, "${1}_${2}")), Kind: "scalar"}
+			if taggedColumn != "" && taggedColumn != "-" {
+				col.SQL = taggedColumn
+			}
 			if v, ok := cols[name+"."+n]; ok {
-				col.SQL = v
+				if v == "-" {
+					// A joined projection can still need its db tag for a separate SQL reader.
+					taggedColumn = "-"
+				} else {
+					col.SQL = v
+				}
 				delete(cols, name+"."+n)
 			}
-			if typ := timestampField(fset, file, f.Type); typ != "" {
+			if typ := timestampField(fset, file, f.Type, aliases, native); typ != "" {
+				if typ == "gorm.DeletedAt" {
+					return nil, fmt.Errorf("%s.%s: replace gorm.DeletedAt with orm.DeletedAt from %s to preserve soft deletion", name, n, ormImport)
+				}
+				if typ == "*orm.DeletedAt" {
+					return nil, fmt.Errorf("%s.%s: use orm.DeletedAt without an extra pointer because it is already nullable", name, n)
+				}
 				col.Type = typ
 				if typ == "orm.DeletedAt" {
+					if taggedColumn == "-" {
+						return nil, fmt.Errorf("%s.%s: cannot ignore the soft deletion timestamp", name, n)
+					}
 					for _, existing := range m.Fields {
 						if existing.Type == typ {
 							return nil, fmt.Errorf("%s has multiple soft deletion timestamps", name)
@@ -249,49 +393,72 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 					col.Mapper = "SoftDeleteField"
 				}
 			} else {
+				base, _, _ := scalarBase(f.Type, aliases)
+				if id, ok := base.(*ast.Ident); ok {
+					col.ValueEncoder = valueEncoders[id.Name]
+					col.PointerEncoder = pointerEncoders[id.Name]
+				}
 				switch t := f.Type.(type) {
 				case *ast.Ident:
 					col.Type = t.Name
 				case *ast.StarExpr:
-					el, ok := t.X.(*ast.Ident)
-					if !ok {
-						return nil, fmt.Errorf("unsupported %s.%s", name, n)
-					}
-					if tables[el.Name] != "" {
-						col.Kind = "one"
-						col.Type = el.Name
-					} else {
+					if el, ok := t.X.(*ast.Ident); ok {
 						col.Type = "*" + el.Name
+						if tables[el.Name] != "" {
+							col.Kind, col.Type = "one", el.Name
+						}
 					}
 				case *ast.ArrayType:
-					el, ok := t.Elt.(*ast.Ident)
-					if ok && t.Len == nil && (el.Name == "byte" || el.Name == "uint8") {
-						col.Type = "[]" + el.Name
-						break
+					element := t.Elt
+					if ptr, ok := element.(*ast.StarExpr); ok {
+						element = ptr.X
+						col.PointerElements = true
 					}
-					if !ok || t.Len != nil || tables[el.Name] == "" {
-						return nil, fmt.Errorf("unsupported collection %s.%s", name, n)
+					if el, ok := element.(*ast.Ident); ok && t.Len == nil {
+						if !col.PointerElements && (el.Name == "byte" || el.Name == "uint8") {
+							col.Type = "[]" + el.Name
+						} else if tables[el.Name] != "" {
+							col.Kind, col.Type = "many", el.Name
+						}
 					}
-					col.Kind = "many"
-					col.Type = el.Name
-				default:
-					return nil, fmt.Errorf("unsupported %s.%s", name, n)
+				}
+				if col.Type == "" && taggedColumn != "-" {
+					if taggedColumn == "" {
+						return nil, fmt.Errorf("unsupported %s.%s: custom scalar types require a db tag", name, n)
+					}
+					col.Type, col.Imports, err = scalarExpression(fset, file, f.Type)
+					if err != nil {
+						return nil, fmt.Errorf("%s.%s: %w", name, n, err)
+					}
 				}
 			}
-			if n == "ID" {
+
+			if col.Kind == "scalar" && taggedColumn == "-" {
+				m.reserved[n] = true
+				continue
+			}
+			if !identifier.MatchString(col.SQL) {
+				return nil, fmt.Errorf("%s.%s: invalid db column %q", name, n, col.SQL)
+			}
+			if (primary == nil && n == "ID") || (len(primary[m.SQL]) == 1 && primary[m.SQL][0] == col.SQL) {
+				m.KeyField = n
 				if col.Kind != "scalar" {
-					return nil, fmt.Errorf("invalid %s.ID", name)
+					return nil, fmt.Errorf("invalid %s.%s", name, n)
 				}
 				m.Key = col.Type
 				m.KeySQL = col.SQL
 			}
 			m.Fields = append(m.Fields, col)
 		}
-		if appendOnly[name] {
+		if appendOnly[name] && cleanup[name] {
+			return nil, fmt.Errorf("%s: choose either //orm:append-only or //orm:keyless", name)
+		}
+		if appendOnly[name] || cleanup[name] {
 			if keys, known := primary[m.SQL]; !known || len(keys) != 0 {
-				return nil, fmt.Errorf("%s: //orm:append-only requires a table without a primary key", name)
+				return nil, fmt.Errorf("%s: keyless binding requires a table without a primary key", name)
 			}
-			m.AppendOnly = true
+			m.Keyless = true
+			m.AllowCleanup = cleanup[name]
 			m.Key, m.KeySQL = "", ""
 			out = append(out, m)
 			continue
@@ -315,8 +482,12 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 		if len(m.KeyParts) == 0 {
 			switch m.keyBase(m.Key) {
 			case "int64", "string", "":
+			case "int", "int8", "int16", "int32":
+				if primary == nil {
+					return nil, fmt.Errorf("%s.%s: assigned integer keys require schema sync", m.Name, m.KeyName())
+				}
 			default:
-				return nil, fmt.Errorf("%s.%s.ID (%s) maps to %s.%s and requires underlying type int64 or string", file.Name.Name, name, m.Key, m.SQL, m.KeySQL)
+				return nil, fmt.Errorf("%s.%s.%s (%s) maps to %s.%s and requires underlying type int64 or string", file.Name.Name, name, m.KeyName(), m.Key, m.SQL, m.KeySQL)
 			}
 		}
 		out = append(out, m)
@@ -330,7 +501,7 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 // source emits only mapping glue; query and write implementations live in orm.
 const source = `// Code generated by ormgen. DO NOT EDIT.
 package {{.Package}}
-import ({{if .UsesTime}}"time";{{end}}"context"; "goforj.dev/orm/gorm"; "gorm.io/gorm")
+import ({{if .UsesTime}}"time";{{end}}{{range .Imports}}{{.}};{{end}}"context"; "goforj.dev/orm/gorm"; "gorm.io/gorm")
 
 // Store provides the application's typed tables on one connection source.
 type Store struct { scope *orm.Source
@@ -355,8 +526,8 @@ func NewStore(db *gorm.DB)*Store{return OpenStore(orm.Bind(db))}
 func OpenStore(resolve orm.Source,within orm.Transaction)*Store{
 s:=&Store{within:within,scope:&resolve}
 {{range .Models}}{{$m:=.}}
-s.{{.Name}}s.Table=orm.DefineInStore(&resolve,{{printf "%q" .SQL}},{{printf "%q" .KeySQL}},func(m *{{.Name}})*{{.Key}}{return &m.ID})
-{{range .Fields}}s.{{$m.Name}}s.{{.Name}}={{if eq .Name "ID"}}s.{{$m.Name}}s.Primary(){{else if eq .Kind "one"}}orm.Reference(s.{{$m.Name}}s.Table,func(m *{{$m.Name}},v *{{.Type}}){m.{{.Name}}=v}){{else if eq .Kind "many"}}orm.Collection(s.{{$m.Name}}s.Table,func(m *{{$m.Name}},v []{{.Type}}){m.{{.Name}}=v}){{else}}orm.{{or .Mapper "Field"}}(s.{{$m.Name}}s.Table,{{printf "%q" .SQL}},func(m *{{$m.Name}})*{{.Type}}{return &m.{{.Name}}}){{end}}
+s.{{.Name}}s.Table=orm.DefineInStore(&resolve,{{printf "%q" .SQL}},{{printf "%q" .KeySQL}},func(m *{{.Name}})*{{.Key}}{return &m.{{.KeyName}}})
+{{range .Fields}}s.{{$m.Name}}s.{{.Name}}={{if eq .Name $m.KeyName}}s.{{$m.Name}}s.Primary(){{else if eq .Kind "one"}}orm.Reference(s.{{$m.Name}}s.Table,func(m *{{$m.Name}},v *{{.Type}}){m.{{.Name}}=v}){{else if eq .Kind "many"}}orm.Collection(s.{{$m.Name}}s.Table,func(m *{{$m.Name}},v []{{.Type}}){ {{.CollectionAssignment "m"}}}){{else}}orm.{{or .Mapper "Field"}}(s.{{$m.Name}}s.Table,{{printf "%q" .SQL}},func(m *{{$m.Name}})*{{.Type}}{return &m.{{.Name}}}){{end}}
 {{end}}{{end}}{{range .Models}}{{if .HasTableMethods}}s.{{.Name}}s.store = s
 {{end}}{{range .Inferred}}{{.}}
 {{end}}{{if .HasRelationships}}new({{.Name}}).Relationships(s)

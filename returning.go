@@ -12,41 +12,25 @@ import (
 // InsertReturning returns the stored row with database defaults and trigger changes.
 // Name only the defaulted columns that the database should supply.
 func (q Query[T]) InsertReturning(ctx context.Context, row T, defaults ...string) (T, error) {
-	return q.omitDefaults(defaults).createReturning(ctx, row, nil)
+	return createReturning(ctx, omitDefaults(q, defaults), row, nil)
 }
 
 // createReturning withholds generated values until hooks and transaction cleanup succeed.
-func (q Query[T]) createReturning(ctx context.Context, row T, required []Constraint) (T, error) {
+func createReturning[T any](ctx context.Context, q Query[T], row T, required []Constraint) (T, error) {
 	rows := []T{row}
-	if err := q.insertRows(ctx, rows, true, required); err != nil {
+	if err := insertRows(ctx, q, rows, true, required); err != nil {
 		var zero T
 		return zero, err
 	}
 	return rows[0], nil
 }
 
-// freezeKeys evaluates each component once before a compound identity is used twice.
-func (q Query[T]) freezeKeys(args []any) error {
-	for _, key := range q.model.keys() {
-		i := slices.Index(q.model.insertColumns(), key)
-		if i < 0 {
-			return errors.New("missing inserted key")
-		}
-		v, err := driver.DefaultParameterConverter.ConvertValue(args[i])
-		if err != nil || nullValue(v) {
-			return errors.New("invalid inserted key")
-		}
-		args[i] = v
-	}
-	return nil
-}
-
 // reloadInserted uses the actual bound key instead of re-evaluating application valuers.
-func (q Query[T]) reloadInserted(ctx context.Context, table string, row *T, args []any, e *Event) error {
+func reloadInserted[T any](ctx context.Context, q Query[T], table string, row *T, args []any, generated int64, e *Event, required []Constraint) error {
 	for _, key := range q.model.keys() {
 		var value any
-		if q.model.ID != nil {
-			value = *q.model.ID(row)
+		if q.model.ID != nil && key == q.model.generatedColumn() {
+			value = generated
 		} else {
 			i := slices.Index(q.model.insertColumns(), key)
 			if i < 0 {
@@ -56,8 +40,18 @@ func (q Query[T]) reloadInserted(ctx context.Context, table string, row *T, args
 		}
 		q = q.Where(key+" = ?", value)
 	}
+	// InsertRelated puts the owner first. Other path predicates can describe
+	// presentation fields that AfterFind is free to format.
+	if len(required) > 0 {
+		return reloadStored(ctx, q, table, row, e, &generated, required[0].Column)
+	}
+	return reloadStored(ctx, q, table, row, e, &generated)
+}
+
+// reloadStored checks read visibility before exposing database defaults or running AfterFind.
+func reloadStored[T any](ctx context.Context, q Query[T], table string, row *T, e *Event, generated *int64, links ...string) error {
 	var stored T
-	lookup, err := q.storedRow(ctx, table, &stored)
+	lookup, err := storedRow(ctx, q, table, &stored, generated)
 	if err != nil {
 		return err
 	}
@@ -67,10 +61,8 @@ func (q Query[T]) reloadInserted(ctx context.Context, table string, row *T, args
 		}
 		return err
 	}
-	if hook, ok := any(&stored).(AfterFinder); ok {
-		if err := hook.AfterFind(ctx, q.db.callback(*e)); err != nil {
-			return err
-		}
+	if err := afterFindRow(ctx, q.db, e, hookIdentity(q, links), &stored); err != nil {
+		return err
 	}
 	*row = stored
 	return nil
@@ -86,7 +78,7 @@ func InsertRelated[P, C any, K comparable](ctx context.Context, source ownerSour
 		return zero, errors.New("missing owner query")
 	}
 	owner := source.byKey(id)
-	if err := owner.writable(true); err != nil {
+	if err := checkWrite(owner, true); err != nil {
 		return zero, err
 	}
 	if err := path.loadError(); err != nil {
@@ -99,7 +91,7 @@ func InsertRelated[P, C any, K comparable](ctx context.Context, source ownerSour
 		return zero, errors.New("expected a direct child relationship")
 	}
 	required := []Constraint{{Column: path.remote, Value: id}}
-	for _, f := range path.child.filters {
+	for _, f := range predicates(path.child) {
 		if f.op != "= ?" || len(f.args) != 1 {
 			return zero, errors.New("related create requires equality conditions")
 		}
@@ -108,9 +100,12 @@ func InsertRelated[P, C any, K comparable](ctx context.Context, source ownerSour
 	if err := path.child.model.assignRequired(&child, required); err != nil {
 		return zero, err
 	}
+	// byKey added one private scalar predicate. Use the same frozen argument
+	// as the foreign key even when Value depends on mutable application state.
+	owner.filters[len(owner.filters)-1].args[0] = required[0].Value
 	var saved C
 	err := owner.db.run(ctx, owner.model.Name, "create_related", true, true, func(ctx context.Context, tx DB, e *Event) error {
-		owner, err := owner.secure(ctx, tx, true)
+		owner, err := secureQuery(ctx, owner, tx, true)
 		if err != nil {
 			return err
 		}
@@ -120,7 +115,7 @@ func InsertRelated[P, C any, K comparable](ctx context.Context, source ownerSour
 		if _, err := Value[K](ctx, owner, owner.model.keys()[0]); err != nil {
 			return err
 		}
-		saved, err = path.child.model.Query(tx).createReturning(ctx, child, required)
+		saved, err = createReturning(ctx, path.child.model.Query(tx), child, required)
 		if err == nil {
 			e.Rows = 1
 		}
@@ -147,21 +142,81 @@ func (m *Model[T]) assignRequired(row *T, required []Constraint) error {
 			return errors.New("invalid relationship binding")
 		}
 		field := slot.Elem()
-		value := reflect.ValueOf(r.Value)
-		if field.Kind() == reflect.Pointer && value.IsValid() && value.Type() == field.Type().Elem() {
-			ptr := reflect.New(value.Type())
-			ptr.Elem().Set(value)
-			value = ptr
-		}
-		if !value.IsValid() || !value.Type().AssignableTo(field.Type()) || !field.IsZero() && !reflect.DeepEqual(field.Interface(), value.Interface()) {
+		// A failed hook must not mutate a reusable path's predicate.
+		input := typedArgument(r.Value)
+		bound, err := relationshipKey(input)
+		if err != nil {
 			return ErrScope
 		}
-		bound, err := driver.DefaultParameterConverter.ConvertValue(value.Interface())
-		if err != nil || nullValue(bound) {
+		// typedArgument leaves opaque pointers intact. Rehydrate those codecs
+		// through Scan so the hook owns the destination without copying internal state.
+		if _, ok := input.(fieldCodec); ok && reflect.TypeOf(input).Kind() == reflect.Pointer && input == r.Value {
+			input = bound
+		}
+		value, err := requiredValue(field.Type(), reflect.ValueOf(input), bound)
+		if err != nil || !field.IsZero() && !reflect.DeepEqual(field.Interface(), value.Interface()) {
 			return ErrScope
 		}
 		required[i].Value = bound
 		field.Set(value)
 	}
 	return nil
+}
+
+// requiredValue converts a parent identity only when the child can store it losslessly.
+// The original driver value remains the constraint checked after BeforeCreate.
+func requiredValue(target reflect.Type, value reflect.Value, bound driver.Value) (reflect.Value, error) {
+	if value.Type().AssignableTo(target) {
+		return value, nil
+	}
+	if target.Kind() == reflect.Pointer {
+		if value.Kind() == reflect.Pointer || target.Elem().Kind() == reflect.Pointer {
+			return reflect.Value{}, ErrScope
+		}
+		item, err := requiredValue(target.Elem(), value, bound)
+		if err != nil {
+			return reflect.Value{}, err
+		}
+		ptr := reflect.New(target.Elem())
+		ptr.Elem().Set(item)
+		return ptr, nil
+	}
+	dst := reflect.New(target)
+	if scanner, ok := dst.Interface().(sql.Scanner); ok {
+		if err := scanner.Scan(bound); err != nil {
+			return reflect.Value{}, ErrScope
+		}
+		actual, err := relationshipKey(dst.Elem().Interface())
+		if err != nil || !reflect.DeepEqual(actual, bound) {
+			return reflect.Value{}, ErrScope
+		}
+		return dst.Elem(), nil
+	}
+	if text, ok := bound.(string); ok && target.Kind() == reflect.String {
+		dst.Elem().SetString(text)
+		return dst.Elem(), nil
+	}
+	if n, ok := bound.(int64); ok && target.Kind() >= reflect.Int && target.Kind() <= reflect.Int64 && !target.OverflowInt(n) {
+		dst.Elem().SetInt(n)
+		return dst.Elem(), nil
+	}
+	return reflect.Value{}, ErrScope
+}
+
+// DefaultInsert limits omitted fields to a single insert operation.
+type DefaultInsert[T any] struct{ source Query[T] }
+
+// Defaults asks the database to supply selected fields declared with defaults.
+func (q Query[T]) Defaults(first column[T], more ...column[T]) DefaultInsert[T] {
+	return DefaultInsert[T]{omitDefaults(q, columnNames(q, first, more))}
+}
+
+// InsertReturning reads the stored row after database defaults and triggers run.
+func (i DefaultInsert[T]) InsertReturning(ctx context.Context, row T) (T, error) {
+	return i.source.InsertReturning(ctx, row)
+}
+
+// Insert writes back the generated identity only after the insert succeeds.
+func (i DefaultInsert[T]) Insert(ctx context.Context, row *T) error {
+	return i.source.Insert(ctx, row)
 }

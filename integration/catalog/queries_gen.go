@@ -9,6 +9,31 @@ type AccountQuery struct {
 	orm.Bound[Account, int64, AccountQuery]
 }
 
+var ormAccountTable = Account{}.Columns()
+
+// Accounts returns an independent set of typed columns for Account.
+func Accounts() ormAccountColumns { return ormAccountTable }
+
+// ormAccountColumns names scalar fields in scan order.
+type ormAccountColumns struct {
+	ID        orm.NumberColumn[Account, int64]
+	TenantID  orm.NumberColumn[Account, int64]
+	Name      orm.TextColumn[Account, string]
+	Version   orm.NumberColumn[Account, int64]
+	DeletedAt orm.Column[Account, orm.DeletedAt]
+}
+
+// Columns returns typed selectors for Account without opening a session.
+func (Account) Columns() ormAccountColumns {
+	return ormAccountColumns{
+		ID:        orm.BindNumberColumn[Account, int64](&ormMappingAccount, 0),
+		TenantID:  orm.BindNumberColumn[Account, int64](&ormMappingAccount, 1),
+		Name:      orm.BindTextColumn[Account, string](&ormMappingAccount, 2),
+		Version:   orm.BindNumberColumn[Account, int64](&ormMappingAccount, 3),
+		DeletedAt: orm.BindColumn[Account, orm.DeletedAt](&ormMappingAccount, 4),
+	}
+}
+
 var ormMappingAccount = orm.Model[Account]{
 	Name:     "accounts",
 	Columns:  []string{"id", "tenant_id", "name", "version", "deleted_at"},
@@ -30,14 +55,11 @@ var ormMappingAccount = orm.Model[Account]{
 	},
 }
 
+// ormQueryAccount shares the model binding across sessions.
+var ormQueryAccount = ormMappingAccount.PrepareQuery[int64, AccountQuery](nil)
+
 // Query binds Account to the supplied pool or transaction.
-func (Account) Query(db orm.DB) AccountQuery {
-	return orm.Bind(db, &ormMappingAccount, nil,
-		func(q orm.Bound[Account, int64, AccountQuery]) AccountQuery {
-			return AccountQuery{q}
-		},
-	)
-}
+func (Account) Query(db orm.DB) AccountQuery { return ormQueryAccount(db) }
 
 // Assignments includes explicit zero values when updating Account.
 func (v AccountNameUpdate) Assignments(_ *Account) ([]string, []any) {
@@ -55,7 +77,7 @@ var ormPathAccount_Profile = orm.Related(
 			p.Profile = &v[0]
 		}
 	},
-)
+).Named("Profile")
 
 // WithProfile describes the Account.Profile path for nested loads.
 func (Account) WithProfile(paths ...orm.Load[Profile]) orm.Path[Account, Profile] {
@@ -75,7 +97,7 @@ var ormPathAccount_Tags = orm.Through(
 	func(j *Membership) string { return j.TagID },
 	func(c *Tag) string { return c.ID },
 	func(p *Account, v []Tag) { p.Tags = v },
-)
+).Named("Tags")
 
 // WithTags describes the Account.Tags path for nested loads.
 func (Account) WithTags(paths ...orm.Load[Tag]) orm.Path[Account, Tag] {
@@ -122,21 +144,40 @@ var ormMappingMembership = orm.Model[Membership]{
 	},
 }
 
+// ormQueryMembership shares the model binding across sessions.
+var ormQueryMembership = ormMappingMembership.PrepareQuery[MembershipKey, MembershipQuery](func(k MembershipKey) []any {
+	return []any{k.AccountID, k.TagID}
+})
+
 // Query binds Membership to the supplied pool or transaction.
-func (Membership) Query(db orm.DB) MembershipQuery {
-	return orm.Bind(db, &ormMappingMembership,
-		func(k MembershipKey) []any {
-			return []any{k.AccountID, k.TagID}
-		},
-		func(q orm.Bound[Membership, MembershipKey, MembershipQuery]) MembershipQuery {
-			return MembershipQuery{q}
-		},
-	)
-}
+func (Membership) Query(db orm.DB) MembershipQuery { return ormQueryMembership(db) }
 
 // ProfileQuery builds queries for profiles.
 type ProfileQuery struct {
 	orm.Bound[Profile, int64, ProfileQuery]
+}
+
+var ormProfileTable = Profile{}.Columns()
+
+// Profiles returns an independent set of typed columns for Profile.
+func Profiles() ormProfileColumns { return ormProfileTable }
+
+// ormProfileColumns names scalar fields in scan order.
+type ormProfileColumns struct {
+	ID          orm.NumberColumn[Profile, int64]
+	AccountID   orm.NullableNumberColumn[Profile, int64]
+	TenantID    orm.NumberColumn[Profile, int64]
+	Description orm.NullableTextColumn[Profile, string]
+}
+
+// Columns returns typed selectors for Profile without opening a session.
+func (Profile) Columns() ormProfileColumns {
+	return ormProfileColumns{
+		ID:          orm.BindNumberColumn[Profile, int64](&ormMappingProfile, 0),
+		AccountID:   orm.BindNullableNumberColumn[Profile, int64](&ormMappingProfile, 1),
+		TenantID:    orm.BindNumberColumn[Profile, int64](&ormMappingProfile, 2),
+		Description: orm.BindNullableTextColumn[Profile, string](&ormMappingProfile, 3),
+	}
 }
 
 var ormMappingProfile = orm.Model[Profile]{
@@ -156,14 +197,11 @@ var ormMappingProfile = orm.Model[Profile]{
 	},
 }
 
+// ormQueryProfile shares the model binding across sessions.
+var ormQueryProfile = ormMappingProfile.PrepareQuery[int64, ProfileQuery](nil)
+
 // Query binds Profile to the supplied pool or transaction.
-func (Profile) Query(db orm.DB) ProfileQuery {
-	return orm.Bind(db, &ormMappingProfile, nil,
-		func(q orm.Bound[Profile, int64, ProfileQuery]) ProfileQuery {
-			return ProfileQuery{q}
-		},
-	)
-}
+func (Profile) Query(db orm.DB) ProfileQuery { return ormQueryProfile(db) }
 
 var ormPathProfile_Account = orm.Related(
 	&ormMappingAccount, ormMappingAccount.Columns[0],
@@ -175,7 +213,7 @@ var ormPathProfile_Account = orm.Related(
 			p.Account = &v[0]
 		}
 	},
-).OnOwner("account_id", "", "")
+).Named("Account").OnOwner("account_id", "", "")
 
 // WithAccount describes the Profile.Account path for nested loads.
 func (Profile) WithAccount(paths ...orm.Load[Account]) orm.Path[Profile, Account] {
@@ -190,6 +228,27 @@ func (q ProfileQuery) WithAccount(paths ...orm.Load[Account]) ProfileQuery {
 // TagQuery builds queries for tags.
 type TagQuery struct {
 	orm.Bound[Tag, string, TagQuery]
+}
+
+var ormTagTable = Tag{}.Columns()
+
+// Tags returns an independent set of typed columns for Tag.
+func Tags() ormTagColumns { return ormTagTable }
+
+// ormTagColumns names scalar fields in scan order.
+type ormTagColumns struct {
+	ID       orm.TextColumn[Tag, string]
+	TenantID orm.NumberColumn[Tag, int64]
+	Label    orm.TextColumn[Tag, string]
+}
+
+// Columns returns typed selectors for Tag without opening a session.
+func (Tag) Columns() ormTagColumns {
+	return ormTagColumns{
+		ID:       orm.BindTextColumn[Tag, string](&ormMappingTag, 0),
+		TenantID: orm.BindNumberColumn[Tag, int64](&ormMappingTag, 1),
+		Label:    orm.BindTextColumn[Tag, string](&ormMappingTag, 2),
+	}
 }
 
 var ormMappingTag = orm.Model[Tag]{
@@ -208,11 +267,8 @@ var ormMappingTag = orm.Model[Tag]{
 	},
 }
 
+// ormQueryTag shares the model binding across sessions.
+var ormQueryTag = ormMappingTag.PrepareQuery[string, TagQuery](nil)
+
 // Query binds Tag to the supplied pool or transaction.
-func (Tag) Query(db orm.DB) TagQuery {
-	return orm.Bind(db, &ormMappingTag, nil,
-		func(q orm.Bound[Tag, string, TagQuery]) TagQuery {
-			return TagQuery{q}
-		},
-	)
-}
+func (Tag) Query(db orm.DB) TagQuery { return ormQueryTag(db) }

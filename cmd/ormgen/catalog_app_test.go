@@ -265,7 +265,11 @@ func TestNativeKeys(t *testing.T) {
 					t.Error(err)
 				}
 			})
-			if err := scaffoldModel(testCatalogDB(db), dir, table, spec.name, spec.name == "Entry"); err != nil {
+			mode := ""
+			if spec.name == "Entry" {
+				mode = "append-only"
+			}
+			if err := scaffoldModel(testCatalogDB(db), dir, table, spec.name, mode); err != nil {
 				t.Fatal(err)
 			}
 		}

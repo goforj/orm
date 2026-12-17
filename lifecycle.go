@@ -3,7 +3,6 @@ package orm
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"errors"
 	"reflect"
 	"slices"
@@ -110,6 +109,41 @@ func createHooks(row any) bool {
 	return a || b || c || d
 }
 
+// recordHooks limits field copies to callbacks that can edit the pending record.
+func recordHooks(row any, op string) bool {
+	if op == "delete" {
+		_, before := row.(BeforeDeleter)
+		_, after := row.(AfterDeleter)
+		return before || after
+	}
+	_, a := row.(BeforeSaver)
+	_, b := row.(AfterSaver)
+	_, c := row.(BeforeUpdater)
+	_, d := row.(AfterUpdater)
+	return a || b || c || d
+}
+
+// isolateHookFields gives pending writes their own mapped buffers and scalar
+// pointers. A rejected hook must not change the key or input of a later retry.
+func isolateHookFields[T any](m *Model[T], row *T, dest []any) {
+	if m.Bind == nil {
+		// Write-only mappings do not expose addressable scan destinations.
+		return
+	}
+	m.Bind(row, dest)
+	for _, slot := range dest {
+		v := reflect.ValueOf(slot)
+		if v.Kind() != reflect.Pointer || v.IsNil() {
+			continue
+		}
+		field := v.Elem()
+		kind := field.Kind()
+		if kind == reflect.Pointer || kind == reflect.Slice || kind == reflect.Struct && sqlNullable(field.Type()) {
+			field.Set(reflect.ValueOf(typedArgument(field.Interface())))
+		}
+	}
+}
+
 // beforeWrite permits normalization before binding the row.
 func beforeWrite(ctx context.Context, d DB, row any, op string) error {
 	if op == "delete" {
@@ -163,20 +197,20 @@ func (q Query[T]) Save(ctx context.Context, row *T) error {
 	if row != nil && q.model.ID != nil && *q.model.ID(row) == 0 {
 		return q.Insert(ctx, row)
 	}
-	return q.record(ctx, row, "update")
+	return writeRecord(ctx, q, row, "update")
 }
 
 // DeleteRecord invokes record callbacks for an existing identity within the current scope.
 func (q Query[T]) DeleteRecord(ctx context.Context, row *T) error {
-	return q.record(ctx, row, "delete")
+	return writeRecord(ctx, q, row, "delete")
 }
 
-// record locks and validates the original key before callbacks can produce side effects.
-func (q Query[T]) record(ctx context.Context, row *T, op string) error {
+// writeRecord locks and validates the original key before callbacks can produce side effects.
+func writeRecord[T any](ctx context.Context, q Query[T], row *T, op string) error {
 	if row == nil {
 		return errors.New("missing record")
 	}
-	if err := q.writable(len(q.filters) > 0); err != nil {
+	if err := checkWrite(q, len(q.filters) > 0); err != nil {
 		return err
 	}
 	pending := *row
@@ -188,12 +222,19 @@ func (q Query[T]) record(ctx context.Context, row *T, op string) error {
 		q = q.Where(col+" = ?", keys[i])
 	}
 	err = q.db.run(ctx, q.model.Name, op, true, true, func(ctx context.Context, d DB, e *Event) error {
-		scoped, err := q.secure(ctx, d, true)
+		scoped, err := secureQuery(ctx, q, d, true)
 		if err != nil {
 			return err
 		}
-		if err := scoped.lockRow(ctx, d); err != nil {
+		table, err := d.table(scoped.model.Name)
+		if err != nil {
 			return err
+		}
+		if err := lockRow(ctx, scoped, table); err != nil {
+			return err
+		}
+		if recordHooks(&pending, op) {
+			isolateHookFields(q.model, &pending, make([]any, len(q.model.Columns)))
 		}
 		hook := d.callback(*e)
 		if err := beforeWrite(ctx, hook, &pending, op); err != nil {
@@ -204,15 +245,15 @@ func (q Query[T]) record(ctx context.Context, row *T, op string) error {
 		}
 		fields := q.model.insertColumns()
 		args := make([]any, len(fields))
-		q.model.Values(&pending, args)
-		if err := scoped.validateValues(args); err != nil {
+		q.model.logicalValues(&pending, args)
+		if err := validateValues(scoped, args); err != nil {
 			return err
 		}
 		var cols []string
 		var values []any
 		if op == "update" {
 			for i, col := range fields {
-				if q.model.writable(col) && !scoped.protected(col) {
+				if q.model.writable(col) && !protectedColumn(scoped, col) {
 					cols = append(cols, col)
 					values = append(values, args[i])
 				}
@@ -224,7 +265,7 @@ func (q Query[T]) record(ctx context.Context, row *T, op string) error {
 			cols = []string{col}
 			values = []any{time.Now().UTC()}
 		}
-		if err := scoped.executeChange(ctx, d, e, op, cols, values); err != nil {
+		if err := changeTable(ctx, scoped, e, table, op, cols, values); err != nil {
 			return err
 		}
 		if e.Rows != 1 && !(d.cfg.Dialect == MySQL && op == "update" && e.Rows == 0) {
@@ -251,7 +292,7 @@ func (m *Model[T]) identity(row *T) ([]any, error) {
 		if idx < 0 {
 			return nil, errors.New("unmapped key")
 		}
-		v, err := driver.DefaultParameterConverter.ConvertValue(dest[idx])
+		v, err := boundFieldValue(dest[idx])
 		if err != nil || nullValue(v) {
 			return nil, errors.New("invalid key")
 		}
@@ -272,13 +313,12 @@ func (m *Model[T]) checkIdentity(row *T, want []any) error {
 	return nil
 }
 
-// lockRow checks visibility under the same transaction as the subsequent write.
-func (q Query[T]) lockRow(ctx context.Context, d DB) error {
-	q.lock = d.cfg.Dialect != SQLite
-	text, args, err := q.selectSQL(ctx, d, "1", false)
+// lockRow checks visibility on the exact physical table selected for the write.
+func lockRow[T any](ctx context.Context, q Query[T], table string) error {
+	text, args, err := lockedLookup(ctx, q, table, "1")
 	if err != nil {
 		return err
 	}
 	var found int
-	return d.scanRow(ctx, &found, text, args...)
+	return q.db.scanRow(ctx, text, args, &found)
 }

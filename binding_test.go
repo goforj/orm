@@ -2,6 +2,8 @@ package orm
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"reflect"
 	"strings"
 	"testing"
@@ -24,7 +26,7 @@ func TestCapturedArguments(t *testing.T) {
 	for _, source := range []Query[int]{direct, set} {
 		for _, item := range []Query[int]{source, source.Where("id <> ?", 1), source} {
 			var sql strings.Builder
-			values, err := item.filtersSQL(t.Context(), &sql, nil)
+			values, err := writeWhere(t.Context(), item.db, &sql, item.filters, nil)
 			if err != nil || !reflect.DeepEqual(values[0], []byte("abc")) || len(values) != len(item.filters) {
 				t.Fatal(values, err)
 			}
@@ -103,15 +105,15 @@ func TestFrozenPolicy(t *testing.T) {
 		return []Constraint{{Column: "tenant", Value: key}}, nil
 	}}}
 	model := Model[int64]{Columns: []string{"id", "tenant"}, ID: func(id *int64) *int64 { return id }}
-	q, err := model.Query(db).secure(t.Context(), db, true)
+	q, err := secureQuery(t.Context(), model.Query(db), db, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	copy(key, "west")
-	if err := q.validateValues([]any{key}); err != ErrScope {
+	if err := validateValues(q, []any{key}); err != ErrScope {
 		t.Fatal(err)
 	}
-	if err := q.validateValues([]any{[]byte("east")}); err != nil {
+	if err := validateValues(q, []any{[]byte("east")}); err != nil {
 		t.Fatal(err)
 	}
 	if string(q.filters[0].args[0].([]byte)) != "east" {
@@ -122,11 +124,11 @@ func TestFrozenPolicy(t *testing.T) {
 // TestIncompleteBindings rejects missing or null key components before inserting.
 func TestIncompleteBindings(t *testing.T) {
 	model := Model[int]{Columns: []string{"a", "b"}, Keys: []string{"a", "b"}, InsertColumns: []string{"a", "b"}}
-	if err := model.Query(DB{}).freezeKeys([]any{1, []byte(nil)}); err == nil {
+	if err := freezeKeys(model.Query(DB{}), []any{1, []byte(nil)}); err == nil {
 		t.Fatal("null component")
 	}
 	model.InsertColumns = []string{"a"}
-	if err := model.Query(DB{}).freezeKeys([]any{1}); err == nil {
+	if err := freezeKeys(model.Query(DB{}), []any{1}); err == nil {
 		t.Fatal("missing component")
 	}
 	model.Keys = nil
@@ -168,5 +170,125 @@ func TestReportColumn(t *testing.T) {
 		}
 	}); n != 0 {
 		t.Fatal(n)
+	}
+}
+
+// storedLabel requires its address to encode the database representation.
+type storedLabel string
+
+// Value exposes the difference between a driver value and the plain string.
+func (label *storedLabel) Value() (driver.Value, error) {
+	return "stored-" + string(*label), nil
+}
+
+// TestNullableAssignment preserves pointer-only encoders and bypasses them for SQL NULL.
+func TestNullableAssignment(t *testing.T) {
+	m := Model[int]{Columns: []string{"label"}}
+	c := BindNullableColumn[int, storedLabel](&m, 0)
+	got, err := driver.DefaultParameterConverter.ConvertValue(c.Set("west").value)
+	if err != nil || got != "stored-west" {
+		t.Fatal(got, err)
+	}
+	if c.SetNull().value != nil {
+		t.Fatal("expected a SQL NULL argument")
+	}
+}
+
+// TestBoundFieldValue distinguishes scanner addresses from stored pointers.
+func TestBoundFieldValue(t *testing.T) {
+	label := storedLabel("west")
+	ptr := &label
+	var absent *storedLabel
+	for _, tc := range []struct{ dest, want any }{
+		{&label, "west"}, {&ptr, "stored-west"}, {&absent, nil},
+	} {
+		if got, err := boundFieldValue(tc.dest); err != nil || got != tc.want {
+			t.Fatal(got, err)
+		}
+	}
+	for _, dest := range []any{nil, (*string)(nil), "west"} {
+		if _, err := boundFieldValue(dest); err == nil {
+			t.Fatalf("accepted invalid scan destination %T", dest)
+		}
+	}
+}
+
+// TestHavingArgument keeps the aggregate's encoding across nullable report shapes.
+func TestHavingArgument(t *testing.T) {
+	column := Column[int, storedLabel]{pointer: true}
+	label := storedLabel("west")
+	for _, v := range []any{label, &label, sql.Null[storedLabel]{V: label, Valid: true}} {
+		got, err := driver.DefaultParameterConverter.ConvertValue(column.havingArgument(v))
+		if err != nil || got != "stored-west" {
+			t.Fatal(got, err)
+		}
+	}
+	for _, v := range []any{(*storedLabel)(nil), sql.Null[storedLabel]{}} {
+		if got := column.havingArgument(v); got != nil {
+			t.Fatal(got)
+		}
+	}
+	column.pointer = false
+	if got := column.havingArgument(&label); got != label {
+		t.Fatal(got)
+	}
+}
+
+// TestNullableArguments preserves named codecs and the validity state of retained SQL inputs.
+func TestNullableArguments(t *testing.T) {
+	data := binaryCode("old")
+	nullable := sql.Null[binaryCode]{V: data, Valid: true}
+	id := int64(7)
+	optional := sql.Null[*int64]{V: &id, Valid: true}
+	name := sql.NullString{String: "first", Valid: true}
+	var absent *sql.NullString
+	args := cloneArgs([]any{nullable, &nullable, optional, &name, absent, sql.Null[[]byte]{}})
+	data[0] = 'x'
+	id = 8
+	nullable.Valid = false
+	name.String = "second"
+	want := sql.Null[binaryCode]{V: binaryCode("old"), Valid: true}
+	if !reflect.DeepEqual(args, []any{want, &want, sql.Null[*int64]{V: new(int64(7)), Valid: true}, &sql.NullString{String: "first", Valid: true}, absent, sql.Null[[]byte]{}}) {
+		t.Fatal(args)
+	}
+}
+
+// TestHookFieldOwnership covers optional bindings and SQL wrappers without
+// treating an unrelated pointer on the record as a mapped scalar.
+func TestHookFieldOwnership(t *testing.T) {
+	type record struct {
+		Data     sql.Null[[]byte]
+		Optional *int64
+		State    *int64
+	}
+	row := record{Data: sql.Null[[]byte]{V: []byte("a"), Valid: true}, State: new(int64(1))}
+	pending := row
+	m := Model[record]{Columns: []string{"data", "optional", "custom"}}
+	dest := make([]any, len(m.Columns))
+	isolateHookFields(&m, &pending, dest)
+	m.Bind = func(r *record, d []any) { d[0], d[1], d[2] = &r.Data, &r.Optional, nil }
+	isolateHookFields(&m, &pending, dest)
+	pending.Data.V[0] = 'b'
+	if string(row.Data.V) != "a" || !pending.Data.Valid || pending.Optional != nil || pending.State != row.State {
+		t.Fatal(row, pending)
+	}
+}
+
+// TestGeneratedComponent refuses to guess which key a database allocated.
+func TestGeneratedComponent(t *testing.T) {
+	type row struct{ ID int64 }
+	m := Model[row]{Columns: []string{"owner", "id", "label"}, Keys: []string{"owner", "id"}, ID: func(r *row) *int64 { return &r.ID }}
+	for _, cols := range [][]string{{"label"}, {"owner", "id", "label"}} {
+		m.InsertColumns = cols
+		if err := validateValues(m.Query(DB{}), make([]any, len(cols))); err == nil || !strings.Contains(err.Error(), "expected one generated key component") {
+			t.Fatal(cols, err)
+		}
+	}
+	m.InsertColumns = []string{"owner", "label"}
+	if err := validateValues(m.Query(DB{}), []any{nil, "item"}); err == nil {
+		t.Fatal("missing owner")
+	}
+	if err := validateValues(m.Query(DB{}), []any{int64(7), "item"}); err != nil {
+		t.Fatal(err)
 	}
 }
