@@ -14,6 +14,7 @@ Start with `db.Query[dashboard.Monitor]()`. Use `dashboard.Monitors().Name` for 
 | `Report`, `GroupBy` | Choose a result struct for a projection or several aggregates. For counts per key, start with `q.GroupBy(dashboard.Checks().MonitorID).Count(ctx)`. |
 | `AllWithCount`, `PageAfter`, `AllAfter` | Return a page with a total, a cursor page with a continuation flag, or just the next rows. |
 | `Each`, `Batches` | Stream individual rows or close the cursor before processing each batch. |
+| `Debug` | [Log SQL and timing](../SESSIONS.md#log-sql-statements) for this query and its eager loads. |
 | `Inspect` | Examine SQL and parameter count without fetching rows. |
 
 ## Load and combine models

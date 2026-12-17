@@ -77,7 +77,7 @@ func (p Path[P, C]) filter(q Query[P], minimum int) Query[P] {
 		return q
 	}
 	child := p.child
-	if child.db.cfg != nil && child.db != q.db {
+	if child.db.cfg != nil && !child.db.sameSession(q.db) {
 		q.err = errSession
 		return q
 	}
@@ -134,7 +134,7 @@ func WhereSubquery[P, C any](parent querySource[P], local string, child querySou
 		q.err = ErrScope
 		return q
 	}
-	if c.db != q.db {
+	if !c.db.sameSession(q.db) {
 		q.err = errSession
 		return q
 	}
@@ -293,7 +293,7 @@ func (d DB) joinColumns(b *strings.Builder, alias string, columns []string, key 
 
 // joinRows keeps each side's mandatory predicates inside its own derived table.
 func joinRows[A, B, L, R any](ctx context.Context, l Query[L], local string, r Query[R], foreign string, left projection[A], right projection[B], outer bool) ([]Joined[A, B], error) {
-	if l.db != r.db || !slices.Contains(l.model.Columns, local) || !slices.Contains(r.model.Columns, foreign) {
+	if !l.db.sameSession(r.db) || !slices.Contains(l.model.Columns, local) || !slices.Contains(r.model.Columns, foreign) {
 		return nil, errors.New("invalid join")
 	}
 	var out []Joined[A, B]
@@ -330,7 +330,7 @@ func joinRows[A, B, L, R any](ctx context.Context, l Query[L], local string, r Q
 			return err
 		}
 		b.WriteString(") AS b ON a." + a + "=b." + c)
-		rows, err := d.conn().QueryContext(ctx, b.String(), args...)
+		rows, err := d.querySQL(ctx, d.conn(), b.String(), args...)
 		if err != nil {
 			return err
 		}
@@ -385,7 +385,7 @@ func derived[T any](ctx context.Context, d DB, b *strings.Builder, q Query[T], s
 // Missing groups have no map entry. A nil value denotes an all-null group.
 func RelatedAggregate[V any, K comparable, P, C any](ctx context.Context, parent querySource[P], local string, child querySource[C], foreign, function, column string) (map[K]*V, error) {
 	p, c := parent.queryHandle(), child.queryHandle()
-	if p.db != c.db || !slices.Contains(c.model.Columns, column) || c.offset != 0 || c.limit >= 0 || c.order != "" || c.lock || len(c.loads) > 0 {
+	if !p.db.sameSession(c.db) || !slices.Contains(c.model.Columns, column) || c.offset != 0 || c.limit >= 0 || c.order != "" || c.lock || len(c.loads) > 0 {
 		return nil, errors.New("invalid aggregate source")
 	}
 	function = strings.ToUpper(function)
@@ -416,7 +416,7 @@ func RelatedAggregate[V any, K comparable, P, C any](ctx context.Context, parent
 		if err != nil {
 			return err
 		}
-		rows, err := d.conn().QueryContext(ctx, text+" GROUP BY "+key, args...)
+		rows, err := d.querySQL(ctx, d.conn(), text+" GROUP BY "+key, args...)
 		if err != nil {
 			return err
 		}

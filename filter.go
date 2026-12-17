@@ -447,7 +447,7 @@ func filterBranches[T any](q Query[T], negate bool, branches []querySource[T]) Q
 			q.err = part.err
 			return q
 		}
-		if part.model != q.model || part.db != q.db || part.deletedOnly != q.deletedOnly || len(part.filters) == 0 || part.limit >= 0 || part.offset != 0 || part.order != "" || part.lock || len(part.loads) > 0 {
+		if part.model != q.model || !part.db.sameSession(q.db) || part.deletedOnly != q.deletedOnly || len(part.filters) == 0 || part.limit >= 0 || part.offset != 0 || part.order != "" || part.lock || len(part.loads) > 0 {
 			q.err = errors.New("expected filtered branches from the same unpaged root")
 			return q
 		}

@@ -71,7 +71,7 @@ func insertGenerated[T any](ctx context.Context, q Query[T], d DB, table string,
 			if err != nil {
 				return true, err
 			}
-			ok = sqlitePreserves(ctx, d.tx, table, name, values[col])
+			ok = sqlitePreserves(ctx, d, table, name, values[col])
 			if ok {
 				suffix += ", " + name
 			}
@@ -86,7 +86,7 @@ func insertGenerated[T any](ctx context.Context, q Query[T], d DB, table string,
 		if err != nil {
 			return true, err
 		}
-		result, err := d.conn().QueryContext(ctx, text, values...)
+		result, err := d.querySQL(ctx, d.conn(), text, values...)
 		if err != nil {
 			return true, err
 		}
@@ -151,7 +151,7 @@ func batchIndex(args []any, col, width int) map[any]int {
 var errExtraBatchKey = errors.New("unexpected generated key")
 
 // batchResults validates the whole result before the caller can see any keys.
-func batchResults[T any](result *sql.Rows, positions map[any]int, id func(*T) *int64, group []T) error {
+func batchResults[T any](result statementRows, positions map[any]int, id func(*T) *int64, group []T) error {
 	defer result.Close()
 	var key int64
 	var field any
@@ -212,15 +212,22 @@ func insertSingles[T any](ctx context.Context, model *Model[T], d DB, table, suf
 			id = model.ID(&group[i])
 		}
 		if suffix == "" {
-			result, err := stmt.ExecContext(ctx, values...)
+			result, err := d.execSQL(ctx, func(ctx context.Context, _ string, args ...any) (sql.Result, error) {
+				return stmt.ExecContext(ctx, args...)
+			}, text, values...)
 			if err != nil {
 				return err
 			}
 			if err := insertResult(result, id); err != nil {
 				return err
 			}
-		} else if err := stmt.QueryRowContext(ctx, values...).Scan(id); err != nil {
-			return err
+		} else {
+			trace := d.traceSQL(ctx, text, values)
+			err := stmt.QueryRowContext(ctx, values...).Scan(id)
+			trace.single(err)
+			if err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -229,8 +236,8 @@ func insertSingles[T any](ctx context.Context, model *Model[T], d DB, table, suf
 // sqlitePreserves avoids correlating by values that SQLite can coerce, such
 // as a numeric string written to an integer column. Inspect the resolved
 // table on the writer connection so temporary tables shadow the main schema.
-func sqlitePreserves(ctx context.Context, tx *sql.Tx, table, column string, value any) bool {
-	rows, err := tx.QueryContext(ctx, "SELECT "+column+" FROM "+table+" LIMIT 0")
+func sqlitePreserves(ctx context.Context, d DB, table, column string, value any) bool {
+	rows, err := d.querySQL(ctx, d.tx, "SELECT "+column+" FROM "+table+" LIMIT 0")
 	if err != nil {
 		return false
 	}

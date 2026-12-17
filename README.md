@@ -1081,6 +1081,7 @@ The report benchmark compares raw SQL, GORM, a narrow GoForj projection, and a G
 - [Share a transaction with sqlc](SESSIONS.md#share-a-transaction-with-sqlc) with `db.BindTx(tx)` and `queries.WithTx(tx)` so a report can read uncommitted changes.
 - [Migrate one GORM operation](SESSIONS.md#migrate-one-gorm-operation) on the same pool or transaction. The [compatibility module](gorm/README.md) accepts a `*gorm.DB`.
 - [Route tenant requests](SESSIONS.md#route-before-querying) to a database and [scope visible rows](SESSIONS.md#enforce-visibility) within it.
+- [Log SQL statements](SESSIONS.md#log-sql-statements) with `Debug()` or a session logger.
 - [Trace operations and collect metrics](SESSIONS.md#add-telemetry) with optional OpenTelemetry and Prometheus modules.
 
 ## Performance

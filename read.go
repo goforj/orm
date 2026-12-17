@@ -115,7 +115,7 @@ func eachRow[T any](ctx context.Context, q Query[T], scratch *T, visit func(*T) 
 		if err != nil {
 			return err
 		}
-		rows, err := d.conn().QueryContext(ctx, query, args...)
+		rows, err := d.querySQL(ctx, d.conn(), query, args...)
 		if err != nil {
 			return err
 		}
@@ -227,12 +227,16 @@ func (d DB) Raw(ctx context.Context, text string, scan func(*sql.Rows) error, ar
 		return ErrScope
 	}
 	return d.run(ctx, "", "raw", true, true, func(ctx context.Context, db DB, e *Event) error {
-		rows, err := db.conn().QueryContext(ctx, text, args...)
+		rows, err := db.querySQL(ctx, db.conn(), text, args...)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
-		if err := scan(rows); err != nil {
+		if rows.trace != nil {
+			rows.trace.rows = -1
+		}
+		if err := scan(rows.Rows); err != nil {
+			rows.finish(err)
 			return err
 		}
 		if err := rows.Close(); err != nil {

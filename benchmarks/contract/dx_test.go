@@ -21,7 +21,7 @@ import (
 func TestPackageFunctions(t *testing.T) {
 	classes := []string{
 		// Session construction and generated bindings.
-		"Open Bind AppendOnly Keyless BindColumn BindTextColumn BindPointerColumn BindNullableColumn BindNumberColumn BindNullableNumberColumn BindNullableTextColumn BindFloatColumn BindNullableFloatColumn Chain Logging Replicas MySQLBatchConnector",
+		"Open Bind AppendOnly Keyless BindColumn BindTextColumn BindPointerColumn BindNullableColumn BindNumberColumn BindNullableNumberColumn BindNullableTextColumn BindFloatColumn BindNullableFloatColumn Chain Logging NewLogger NewConsoleLogger Replicas MySQLBatchConnector",
 		// Changes accepts a runtime slice of heterogeneous assignments.
 		"Changes",
 		// Released functions retained for existing callers and generated models.
@@ -209,7 +209,7 @@ func TestQuerySurface(t *testing.T) {
 	}
 	slices.Sort(documented)
 	slices.Sort(exported)
-	if len(exported) > 68 || !slices.Equal(documented, exported) {
+	if len(exported) > 69 || !slices.Equal(documented, exported) {
 		t.Fatalf("review MonitorQuery's %d methods against docs/query-methods.md\nexported: %v\ndocumented: %v", len(exported), exported, documented)
 	}
 }

@@ -82,7 +82,7 @@ func insertVisible[T any](ctx context.Context, q Query[T], e *Event, table strin
 				continue
 			}
 		}
-		result, err := d.conn().ExecContext(ctx, stmt, args...)
+		result, err := d.execSQL(ctx, d.conn().ExecContext, stmt, args...)
 		if err != nil {
 			return err
 		}
