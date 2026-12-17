@@ -4,23 +4,18 @@
 
 ## Generate a model package
 
-The native examples use this checkout and Go 1.27. The [published guide](https://github.com/goforj/orm/blob/v0.1.0/GUIDE.md) covers v0.1.0.
-
-To try local changes, build the generator from your ORM checkout. Run these commands in your application module and set `repo` to the absolute checkout path. Use the matching generator for the version you import.
+Use Go 1.27 or newer for native models. In your application module, install the runtime and generator at the same version. Put the Go binary directory on your path and set `ORM_DATABASE` to a SQLite database with the [dashboard tables](dashboard/schema.sql).
 
 ```sh
-repo=/path/to/orm
-bin=$(mktemp -d)
-go -C "$repo/cmd/ormgen" build -o "$bin/ormgen" .
-go mod edit -require=goforj.dev/orm@v0.0.0 \
-  -replace="goforj.dev/orm=$repo"
+go get goforj.dev/orm@v0.2.0
+go install goforj.dev/orm/cmd/ormgen@v0.2.0
 export ORM_DATABASE=/path/to/app.sqlite
-"$bin/ormgen" make:model -dir internal/uptime -table monitors
-"$bin/ormgen" make:model -dir internal/uptime -table checks
-"$bin/ormgen" sync -diff -dir internal/uptime
-"$bin/ormgen" sync -dir internal/uptime
+ormgen make:model -dir internal/uptime -table monitors
+ormgen make:model -dir internal/uptime -table checks
+ormgen sync -diff -dir internal/uptime
+ormgen sync -dir internal/uptime
 go mod tidy
-"$bin/ormgen" sync -check -dir internal/uptime
+ormgen sync -check -dir internal/uptime
 ```
 
 Run `ormgen -h` for the workflow or `ormgen sync -h` for sync options. For PostgreSQL or MySQL, pass `-driver postgres` or `-driver mysql` on each command with a matching DSN. Skip `make:model` if your models already have literal `TableName` methods. Sync recognizes value and pointer receivers. Return the table name as a string literal. A constant or helper call cannot identify the table. Sync stops before removing existing bindings if the method becomes dynamic.
@@ -43,15 +38,15 @@ For GORM, import `goforj.dev/sqlite/gorm` and keep calling `gorm.Open(sqlite.Ope
 
 The native runtime now requires Go 1.27 for generic methods. v0.1.0 required Go 1.25. The standalone generator still builds with Go 1.26. No database migration is needed.
 
-For this unreleased version, follow the [local checkout steps](#generate-a-model-package) and skip `make:model` for existing tables. The core and generator have separate tags, such as `v0.1.0` and `cmd/ormgen/v0.1.0`. Use the generator from the same revision as the runtime. Upgrade any [optional modules](MODULES.md) separately.
+Install the [runtime and generator](#generate-a-model-package) at v0.2.0. Skip `make:model` for existing tables. Upgrade any [optional modules](MODULES.md) separately.
 
 Your existing `Monitor{}.Query(db)` and `Monitor{}.Columns()` calls still work. If you used the preview plural selectors, change `Monitors.Name` to `Monitors().Name` when you regenerate the bindings. To use `Monitors().Name`, add `//orm:columns` above the model if it is missing. With `ORM_DATABASE` set, preview the changes and regenerate the package.
 
 ```sh
-"$bin/ormgen" sync -native -diff -dir internal/uptime
-"$bin/ormgen" sync -native -dir internal/uptime
+ormgen sync -native -diff -dir internal/uptime
+ormgen sync -native -dir internal/uptime
 go mod tidy
-"$bin/ormgen" sync -native -check -dir internal/uptime
+ormgen sync -native -check -dir internal/uptime
 go test ./...
 ```
 
@@ -77,7 +72,7 @@ If your code predates v0.1.0, replace the prefix `github.com/goforj/orm` with `g
 | GoForj queries on `*gorm.DB` | Use `goforj.dev/orm/gorm` for the compatibility package. Keep `orm.` calls. Run `sync -model-queries` for query packages or `sync -store` for schema-generated stores. Rerun `go generate` for stores created with `-model`. |
 | Preview queries on `*sql.DB` | Replace `github.com/goforj/orm/native` with `goforj.dev/orm` and `native.` with `orm.`. Move provider imports from `/native/plugins/` to `/plugins/`. Run `sync`. |
 
-During local development, require and replace the compatibility module separately with `go mod edit -require=goforj.dev/orm/gorm@v0.0.0 -replace="goforj.dev/orm/gorm=$repo/gorm"`. Remove obsolete module pins and replacements after migrating their callers. Run `go mod tidy` and test the application. No schema or data change is required.
+During local development, set `repo` to the absolute path of your ORM checkout. Require and replace the compatibility module separately with `go mod edit -require=goforj.dev/orm/gorm@v0.0.0 -replace="goforj.dev/orm/gorm=$repo/gorm"`. Remove obsolete module pins and replacements after migrating their callers. Run `go mod tidy` and test the application. No schema or data change is required.
 
 Plain `sync` remembers an existing generated backend. If your build discards generated files, pin the mode in the generation command. To switch a GORM package to SQL, preview `ormgen sync -native -diff -dir internal/uptime`, then repeat without `-diff`. Move callers, relationship declarations and hooks together. Pass an ORM session to `Query` and check for `sql.ErrNoRows`. Restore the package and its callers together to roll back.
 

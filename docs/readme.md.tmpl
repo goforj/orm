@@ -701,8 +701,8 @@ Use `errors.Is(err, gorm.ErrRecordNotFound)` for missing records. Open GORM with
 The GORM adapter requires Go 1.26 or later. CI exercises Go 1.26.x and the current stable Go release. From your application module, install the adapter and generator, then sync your models.
 
 ```sh
-go get goforj.dev/orm/gorm@v0.1.0
-go install goforj.dev/orm/cmd/ormgen@v0.1.0
+go get goforj.dev/orm/gorm@v0.2.0
+go install goforj.dev/orm/cmd/ormgen@v0.2.0
 ormgen sync -model-queries -dir ./internal
 ```
 

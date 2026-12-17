@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://pkg.go.dev/goforj.dev/orm"><img src="https://pkg.go.dev/badge/goforj.dev/orm.svg" alt="Go Reference"></a>
-  <a href="https://github.com/goforj/orm/releases/tag/v0.1.0"><img src="https://img.shields.io/badge/version-v0.1.0-blue" alt="Version v0.1.0"></a>
+  <a href="https://github.com/goforj/orm/releases/tag/v0.2.0"><img src="https://img.shields.io/badge/version-v0.2.0-blue" alt="Version v0.2.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License MIT"></a>
   <a href="https://github.com/goforj/orm/actions/workflows/ci.yml"><img src="https://github.com/goforj/orm/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/goforj/orm/actions/workflows/security.yml"><img src="https://github.com/goforj/orm/actions/workflows/security.yml/badge.svg" alt="Security"></a>
@@ -25,7 +25,7 @@
 
 ## Quick start
 
-**These examples use the unreleased checkout and Go 1.27.** For the published API, see [v0.1.0](https://github.com/goforj/orm/tree/v0.1.0). Go 1.27 lets a query infer its report type without a generated method for every result.
+**GoForj ORM v0.2.0 requires Go 1.27 or newer.** See the [upgrade guide](GUIDE.md#upgrade-from-v010) for existing applications. Go 1.27 lets a query infer its report type without a generated method for every result.
 
 Load up to 50 enabled monitors in descending ID order, along with their check histories. The query returns a `[]dashboard.Monitor`. Each monitor carries its checks in a Go slice.
 
@@ -114,17 +114,14 @@ This example runs four queries, one each for monitors, checks, check notes, and 
 
 ## Generate a model package
 
-The native runtime uses only the standard library. Keep your existing `database/sql` pool and driver. Use the same checkout for the generator and the runtime so the generated bindings match the available selectors.
-
-From your app module, set `repo` to the path of this checkout and run the following commands. For an older app, see the [migration guide](GUIDE.md#existing-applications).
+The native runtime uses only the standard library. Keep your existing `database/sql` pool and driver. If you previously used a local checkout, remove its `replace` directive. Install the runtime and generator from your application module with Go 1.27 or newer.
 
 ```sh
-repo=/path/to/orm
-go mod edit -require=goforj.dev/orm@v0.0.0 -replace="goforj.dev/orm=$repo"
-go -C "$repo/cmd/ormgen" install .
+go get goforj.dev/orm@v0.2.0
+go install goforj.dev/orm/cmd/ormgen@v0.2.0
 ```
 
-For the published version, follow the [v0.1.0 instructions](https://github.com/goforj/orm/tree/v0.1.0#generate-a-model-package). Remove the local replacement before switching to a published version.
+For an older app, see the [migration guide](GUIDE.md#existing-applications).
 
 ### Start with your tables
 
