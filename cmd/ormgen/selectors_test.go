@@ -72,7 +72,7 @@ func (Item) TableName() string { return "items" }
 import "testing"
 type TestHelper struct{}
 func (TestHelper) TableName() string { return "not_a_real_table" }
-func TestCases(t *testing.T) { _ = TestCase{}.Columns().ID; _ = Items.ID }
+func TestCases(t *testing.T) { _ = TestCase{}.Columns().ID; _ = Items().ID }
 `,
 		"external_test.go": "package rows_test\nvar Items int\n",
 	} {

@@ -19,11 +19,11 @@ func typedFilter(ctx context.Context, db orm.DB) (string, int, error) {
 	return dashboard.Monitor{}.Query(db).Filter(m.Enabled.Eq(true), m.ID.Gt(1)).Sort(m.Name.Asc()).Inspect(ctx)
 }
 
-// pluralFilter compiles the same predicate with stateless package selectors.
+// pluralFilter compiles the same predicate with generated column functions.
 func pluralFilter(ctx context.Context, db orm.DB) (string, int, error) {
 	return db.Query[dashboard.Monitor]().
-		Filter(dashboard.Monitors.Enabled.Eq(true), dashboard.Monitors.ID.Gt(1)).
-		Sort(dashboard.Monitors.Name.Asc()).Inspect(ctx)
+		Filter(dashboard.Monitors().Enabled.Eq(true), dashboard.Monitors().ID.Gt(1)).
+		Sort(dashboard.Monitors().Name.Asc()).Inspect(ctx)
 }
 
 // TestTypedFilter checks the generated query against the released filter path and its allocation budget.
@@ -139,7 +139,7 @@ func TestRelationshipAllocations(t *testing.T) {
 
 // TestNullableAssignmentAllocations catches taking the address of every scalar for a custom encoder.
 func TestNullableAssignmentAllocations(t *testing.T) {
-	field := dashboard.Monitors.OwnerID
+	field := dashboard.Monitors().OwnerID
 	var set, clear orm.Assignment[dashboard.Monitor]
 	n := testing.AllocsPerRun(100, func() {
 		set = field.Set(42)
@@ -155,7 +155,7 @@ func TestNullableAssignmentAllocations(t *testing.T) {
 // TestNullableFilterAllocations allows one retained argument slice per condition.
 // Small scalar values should not need individual pointer allocations.
 func TestNullableFilterAllocations(t *testing.T) {
-	field := dashboard.Monitors.OwnerID
+	field := dashboard.Monitors().OwnerID
 	var one, list orm.Condition[dashboard.Monitor]
 	n := testing.AllocsPerRun(100, func() {
 		one = field.Eq(42)
@@ -175,7 +175,7 @@ func BenchmarkDynamicFilters(b *testing.B) {
 	for _, n := range []int{2, 8, 32, 128} {
 		conditions := make([]orm.Condition[dashboard.Monitor], n)
 		for i := range conditions {
-			conditions[i] = dashboard.Monitors.ID.Gt(int64(i))
+			conditions[i] = dashboard.Monitors().ID.Gt(int64(i))
 		}
 		for _, mode := range []string{"chain", "together"} {
 			b.Run(fmt.Sprintf("%s/%d", mode, n), func(b *testing.B) {

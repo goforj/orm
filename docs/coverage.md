@@ -13,7 +13,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
 | Start a typed model query | native | [models](../integration/cookbook_test.go#L40) | [ColumnOptIn](../cmd/ormgen/existing_test.go#L387) | | |
-| Use stateless selectors with a session or transaction | native | | [SelectorSession](../integration/selectors_test.go#L13) | | [FilterSyntax](../benchmarks/columns_test.go#L52) |
+| Use typed columns with a session or transaction | native | | [SelectorSession](../integration/selectors_test.go#L12) | | [FilterSyntax](../benchmarks/columns_test.go#L52) |
 | Resolve a table through the session | native | | [Routes](../integration/db_test.go#L61) | | |
 | Generate integer identities from schema metadata | native | | [NativeKeys](../cmd/ormgen/catalog_app_test.go#L239) | | |
 | Retain caller assigned keys | native | | [AssignedKeys](../integration/catalog_test.go#L277) | | |

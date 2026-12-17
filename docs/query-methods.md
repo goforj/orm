@@ -1,6 +1,6 @@
 # Choosing a query method
 
-Start with `db.Query[dashboard.Monitor]()`. Use `dashboard.Monitors.Name` for a typed column. The model-first call `dashboard.Monitor{}.Query(db)` returns the same query type. Each filter returns a new query. Reuse the original to build another branch. The [cookbook](../README.md#query-index) shows complete calls.
+Start with `db.Query[dashboard.Monitor]()`. Use `dashboard.Monitors().Name` for a typed column. The model-first call `dashboard.Monitor{}.Query(db)` returns the same query type. Each filter returns a new query. Reuse the original to build another branch. The [cookbook](../README.md#query-index) shows complete calls.
 
 ## Read and filter
 
@@ -10,8 +10,8 @@ Start with `db.Query[dashboard.Monitor]()`. Use `dashboard.Monitors.Name` for a 
 | `WhereID`, `WhereIDs` | Keep a key filter in the chain for later reads or writes. An empty slice matches no rows. |
 | `Filter`, `WhereAny`, `WhereNot` | Combine typed predicates, allow alternative branches, or exclude a whole branch. |
 | `Sort`, `Limit`, `Offset` | Order by typed fields and bound a page. Include a unique key to break ties. |
-| `Count`, `Exists` | Count matching rows or stop at the first match. For a nullable field, use `dashboard.Monitors.OwnerID.From(q).Count(ctx)` to skip NULL. |
-| `Report`, `GroupBy` | Choose a result struct for a projection or several aggregates. For counts per key, start with `q.GroupBy(dashboard.Checks.MonitorID).Count(ctx)`. |
+| `Count`, `Exists` | Count matching rows or stop at the first match. For a nullable field, use `dashboard.Monitors().OwnerID.From(q).Count(ctx)` to skip NULL. |
+| `Report`, `GroupBy` | Choose a result struct for a projection or several aggregates. For counts per key, start with `q.GroupBy(dashboard.Checks().MonitorID).Count(ctx)`. |
 | `AllWithCount`, `PageAfter`, `AllAfter` | Return a page with a total, a cursor page with a continuation flag, or just the next rows. |
 | `Each`, `Batches` | Stream individual rows or close the cursor before processing each batch. |
 | `Inspect` | Examine SQL and parameter count without fetching rows. |
@@ -50,7 +50,7 @@ The following methods remain available to applications that use mapped names or 
 | `Where`, `WhereIn`, `WhereNotIn` | Use `Filter` with column comparisons, `In`, or `NotIn`. Keep `Where` for supported expressions that need mapped names. |
 | `OrderBy`, `OrderByDesc` | Use `Sort` with `Asc()` or `Desc()`. |
 | `Add`, `UpdateColumn`, `UpdateByID` | Use a numeric column's `Add`, a column's `Set`, or a selected model update. Check affected-row requirements before switching to `UpdateOne`. |
-| `CompareAndSwap` | Use `AtVersion(catalog.Accounts.Version, expected).UpdateOne(ctx, id, change)`. |
-| `InsertWithDefaults` | Use `Defaults(catalog.Accounts.Version).Insert(ctx, &row)`. |
+| `CompareAndSwap` | Use `AtVersion(catalog.Accounts().Version, expected).UpdateOne(ctx, id, change)`. |
+| `InsertWithDefaults` | Use `Defaults(catalog.Accounts().Version).Insert(ctx, &row)`. |
 | `FindOrCreate`, `InsertOrIgnore`, `Upsert`, `UpsertMany` | Put the unique key on `OnConflict`. Use `Replace` to choose the columns an upsert can change. |
 | `DeleteWhere` | Use `Delete` on the same filtered query. Both enforce the same scope. |

@@ -44,7 +44,7 @@ func TestMonitorStateSequence(t *testing.T) {
 		pool := poolFor(t, dialect)
 		db := orm.Open(pool, orm.Config{Dialect: dialect})
 		q := db.Query[dashboard.Monitor]()
-		m := dashboard.Monitors
+		m := dashboard.Monitors()
 		want := make(map[string]dashboard.Monitor)
 		rollback := errors.New("cancel update")
 		for step := range 64 {

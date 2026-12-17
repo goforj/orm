@@ -4,7 +4,7 @@ Start with a [cookbook example](README.md#query-cookbook) that expresses the ope
 
 ## Choosing an API
 
-Start with `db.Query[Monitor]()` and use `Monitors.Name` to select a column. The session calls the existing `Monitor{}.Query(db)` constructor. A query carries its database session, visibility rules, and filters. Derive a new query when adding a predicate. Reusing the parent must leave its results unchanged.
+Start with `db.Query[Monitor]()` and use `Monitors().Name` to select a column. The session calls the existing `Monitor{}.Query(db)` constructor. A query carries its database session, visibility rules, and filters. Derive a new query when adding a predicate. Reusing the parent must leave its results unchanged.
 
 Put each operation where a caller would look for it in autocomplete.
 

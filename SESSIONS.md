@@ -44,7 +44,7 @@ return legacy.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
         return err
     }
     monitors := db.Query[dashboard.Monitor]()
-    if err := monitors.UpdateOne(ctx, id, dashboard.Monitors.Enabled.Set(false)); err != nil {
+    if err := monitors.UpdateOne(ctx, id, dashboard.Monitors().Enabled.Set(false)); err != nil {
         return err
     }
     return tx.Exec("DELETE FROM checks WHERE monitor_id = ?", id).Error

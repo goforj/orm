@@ -347,7 +347,7 @@ go -C integration test -run '^$' -bench '^BenchmarkUpsert$' -benchmem -count=6 -
 
 ### Typed filters
 
-Compile two predicates and a sort key for PostgreSQL without executing the query. The `typed` case includes `Columns()`, `plural` uses `db.Query[dashboard.Monitor]()` and `dashboard.Monitors`, and `original` uses string predicates. The test checks that these three forms produce identical SQL and enforces the allocation budget for both typed forms. The `gorm` case uses GORM's `DryRun` mode.
+Compile two predicates and a sort key for PostgreSQL without executing the query. The `typed` case includes `Columns()`, `plural` uses `db.Query[dashboard.Monitor]()` and `dashboard.Monitors()`, and `original` uses string predicates. The test checks that these three forms produce identical SQL and enforces the allocation budget for both typed forms. The `gorm` case uses GORM's `DryRun` mode.
 
 ```sh
 go -C benchmarks test -run '^TestTypedFilter$' -bench '^BenchmarkFilterSyntax$' -benchmem -benchtime=250ms -count=6 -cpu=4 .

@@ -219,28 +219,29 @@ func TestGeneratedBudget(t *testing.T) {
 	for _, fixture := range []struct {
 		path           string
 		methods, lines int
-		tables, fields int
+		tables         int
 	}{
-		{"dashboard/queries_gen.go", 20, 278, 2, 8},
-		{"integration/catalog/queries_gen.go", 15, 259, 3, 12},
+		{"dashboard/queries_gen.go", 20, 278, 2},
+		{"integration/catalog/queries_gen.go", 15, 259, 3},
 	} {
 		fs, file := parse(t, filepath.Join(root, fixture.path))
 		methods, tables := 0, 0
 		for _, decl := range file.Decls {
-			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv != nil {
-				if fn.Name.Name == "ORMFields" {
-					tables++
-					continue
-				}
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			if fn.Recv != nil {
 				methods++
+			} else if fn.Name.IsExported() {
+				tables++
 			}
 		}
-		// Allow one private binding per selector group and one declaration per field.
-		// Keep the original budgets on query methods and the rest of the generated file.
+		// Each plural function reuses the model's existing column type.
 		if tables != fixture.tables {
 			t.Errorf("%s has %d selector bindings, want %d", fixture.path, tables, fixture.tables)
 		}
-		if lines := fs.File(file.Pos()).LineCount(); methods > fixture.methods || lines > fixture.lines+9*fixture.tables+fixture.fields {
+		if lines := fs.File(file.Pos()).LineCount(); methods > fixture.methods || lines > fixture.lines+5*fixture.tables {
 			t.Errorf("%s grew to %d methods and %d lines, review generator output", fixture.path, methods, lines)
 		}
 	}

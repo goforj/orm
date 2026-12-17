@@ -65,7 +65,7 @@ func TestUpdatesExplicitValues(t *testing.T) {
 			if err != nil || !got.Enabled || got.OwnerID == nil || *got.OwnerID != 0 {
 				t.Fatal(got, err)
 			}
-			if err := q.UpdateOne(t.Context(), rows[0].ID, dashboard.Monitors.OwnerID.SetNull()); err != nil {
+			if err := q.UpdateOne(t.Context(), rows[0].ID, dashboard.Monitors().OwnerID.SetNull()); err != nil {
 				t.Fatal(err)
 			}
 			got, err = q.ByID(t.Context(), rows[0].ID)

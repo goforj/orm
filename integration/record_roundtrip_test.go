@@ -198,7 +198,7 @@ func TestDynamicFilterBranches(t *testing.T) {
 		if err := q.InsertMany(ctx, []dashboard.Monitor{{Name: "first"}, {Name: "second"}}); err != nil {
 			t.Fatal(err)
 		}
-		m := dashboard.Monitors
+		m := dashboard.Monitors()
 		base := q.Filter(m.Name.Eq("first"))
 		for i := 1; i < 32; i++ {
 			base = base.Filter(m.ID.Gt(-int64(i)))

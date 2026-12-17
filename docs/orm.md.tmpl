@@ -35,7 +35,7 @@ With an open SQLite pool and a request context, use the [dashboard models](dashb
 {{read}}
 ```
 
-Use the singular type `dashboard.Monitor` for rows and the plural `dashboard.Monitors` for typed columns. Inside a transaction, start the same query with `tx.Query[dashboard.Monitor]()`.
+Use the singular type `dashboard.Monitor` for rows and the plural `dashboard.Monitors()` for typed columns. Inside a transaction, start the same query with `tx.Query[dashboard.Monitor]()`.
 
 For a nonempty page, the ORM runs **two queries**. The first selects the monitors. The second fetches checks for all their IDs. The limit applies to monitors, so a monitor with 100 checks still occupies one place on the page. Reading `monitor.Checks` makes no database calls.
 
@@ -406,13 +406,13 @@ For a single aggregate, choose the column and pass the filtered query to `From`.
 {{scalar}}
 ```
 
-Count distinct owners without transferring their IDs. `active.Count(ctx)` counts monitors, `dashboard.Monitors.OwnerID.From(active).Count(ctx)` counts assigned monitors, and `CountDistinct` counts different owners. Both column counts skip NULL.
+Count distinct owners without transferring their IDs. `active.Count(ctx)` counts monitors, `dashboard.Monitors().OwnerID.From(active).Count(ctx)` counts assigned monitors, and `CountDistinct` counts different owners. Both column counts skip NULL.
 
 ```go
 {{nullagg}}
 ```
 
-Use `Sum` or `Avg` on a numeric column. For example, `dashboard.Checks.ID.From(failed).Avg(ctx)` returns a `*float64`. For several aggregates in one statement, use a [grouped report](#defaults-and-concurrent-edits).
+Use `Sum` or `Avg` on a numeric column. For example, `dashboard.Checks().ID.From(failed).Avg(ctx)` returns a `*float64`. For several aggregates in one statement, use a [grouped report](#defaults-and-concurrent-edits).
 
 Count failed checks without loading any checks. The database selects `Name` and counts matching checks in one statement. `Failures` is the only field outside the monitor model and has the exact count type, `int64`. Search stays in the result with a count of zero.
 
@@ -460,7 +460,7 @@ Add the highest failing check ID to each count. The result type names the groupi
 {{summary}}
 ```
 
-`Count()` fills `Count`. For other measures, combine the operation and the mapped column name. For example, `Max(dashboard.Checks.ID)` fills `MaxID`. The ORM checks names and measure types before running the query. A missing or ambiguous field returns an error. Ties sort by the grouping keys in report order.
+`Count()` fills `Count`. For other measures, combine the operation and the mapped column name. For example, `Max(dashboard.Checks().ID)` fills `MaxID`. The ORM checks names and measure types before running the query. A missing or ambiguous field returns an error. Ties sort by the grouping keys in report order.
 
 For [custom field names](GUIDE.md#combine-several-measures), bind aliases explicitly. The [report tests](integration/inferred_test.go) exercise both forms against the same data.
 
@@ -572,7 +572,7 @@ On a model without a soft-delete column, a filtered delete removes matching rows
 
 These examples use the [catalog schema](integration/catalog/schema.sql). The session applies [tenant policy](integration/catalog_test.go) for tenant 1. The database supplies a default version of 1.
 
-Ask the database to supply a default and return the stored value. Use `accounts.Defaults(catalog.Accounts.Version).Insert(ctx, &account)` when you only need the generated identity.
+Ask the database to supply a default and return the stored value. Use `accounts.Defaults(catalog.Accounts().Version).Insert(ctx, &account)` when you only need the generated identity.
 
 ```go
 {{defaults}}

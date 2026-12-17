@@ -32,7 +32,7 @@ func TestMembership(t *testing.T) {
 	if err := owner.EditTags(db).Attach(ctx, 10, 20, 20); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := db.Query[Link]().Filter(Links.OwnerID.Eq(1)).Count(ctx); err != nil || n != 3 {
+	if n, err := db.Query[Link]().Filter(Links().OwnerID.Eq(1)).Count(ctx); err != nil || n != 3 {
 		t.Fatal("existing duplicates or deduplicated insert", n, err)
 	}
 	cols := Link{}.Columns()

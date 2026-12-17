@@ -9,19 +9,10 @@ type AccountQuery struct {
 	orm.Bound[Account, int64, AccountQuery]
 }
 
-// Accounts groups stateless selectors for Account.
-var Accounts struct {
-	ID        orm.NumberField[Account, int64, ormAccountTable, [0]byte]
-	TenantID  orm.NumberField[Account, int64, ormAccountTable, [1]byte]
-	Name      orm.TextField[Account, string, ormAccountTable, [2]byte]
-	Version   orm.NumberField[Account, int64, ormAccountTable, [3]byte]
-	DeletedAt orm.Field[Account, orm.DeletedAt, ormAccountTable, [4]byte]
-}
+var ormAccountTable = Account{}.Columns()
 
-type ormAccountTable struct{}
-
-// ORMFields connects selectors to the same mapping as Query.
-func (ormAccountTable) ORMFields() orm.FieldTable[Account] { return ormMappingAccount.Fields() }
+// Accounts returns an independent set of typed columns for Account.
+func Accounts() ormAccountColumns { return ormAccountTable }
 
 // ormAccountColumns names scalar fields in scan order.
 type ormAccountColumns struct {
@@ -166,18 +157,10 @@ type ProfileQuery struct {
 	orm.Bound[Profile, int64, ProfileQuery]
 }
 
-// Profiles groups stateless selectors for Profile.
-var Profiles struct {
-	ID          orm.NumberField[Profile, int64, ormProfileTable, [0]byte]
-	AccountID   orm.NullableNumberField[Profile, int64, ormProfileTable, [1]byte]
-	TenantID    orm.NumberField[Profile, int64, ormProfileTable, [2]byte]
-	Description orm.NullableTextField[Profile, string, ormProfileTable, [3]byte]
-}
+var ormProfileTable = Profile{}.Columns()
 
-type ormProfileTable struct{}
-
-// ORMFields connects selectors to the same mapping as Query.
-func (ormProfileTable) ORMFields() orm.FieldTable[Profile] { return ormMappingProfile.Fields() }
+// Profiles returns an independent set of typed columns for Profile.
+func Profiles() ormProfileColumns { return ormProfileTable }
 
 // ormProfileColumns names scalar fields in scan order.
 type ormProfileColumns struct {
@@ -247,17 +230,10 @@ type TagQuery struct {
 	orm.Bound[Tag, string, TagQuery]
 }
 
-// Tags groups stateless selectors for Tag.
-var Tags struct {
-	ID       orm.TextField[Tag, string, ormTagTable, [0]byte]
-	TenantID orm.NumberField[Tag, int64, ormTagTable, [1]byte]
-	Label    orm.TextField[Tag, string, ormTagTable, [2]byte]
-}
+var ormTagTable = Tag{}.Columns()
 
-type ormTagTable struct{}
-
-// ORMFields connects selectors to the same mapping as Query.
-func (ormTagTable) ORMFields() orm.FieldTable[Tag] { return ormMappingTag.Fields() }
+// Tags returns an independent set of typed columns for Tag.
+func Tags() ormTagColumns { return ormTagTable }
 
 // ormTagColumns names scalar fields in scan order.
 type ormTagColumns struct {

@@ -9,17 +9,10 @@ type CheckQuery struct {
 	orm.Bound[Check, int64, CheckQuery]
 }
 
-// Checks groups stateless selectors for Check.
-var Checks struct {
-	ID        orm.NumberField[Check, int64, ormCheckTable, [0]byte]
-	MonitorID orm.NumberField[Check, int64, ormCheckTable, [1]byte]
-	Status    orm.TextField[Check, string, ormCheckTable, [2]byte]
-}
+var ormCheckTable = Check{}.Columns()
 
-type ormCheckTable struct{}
-
-// ORMFields connects selectors to the same mapping as Query.
-func (ormCheckTable) ORMFields() orm.FieldTable[Check] { return ormMappingCheck.Fields() }
+// Checks returns an independent set of typed columns for Check.
+func Checks() ormCheckColumns { return ormCheckTable }
 
 // ormCheckColumns names scalar fields in scan order.
 type ormCheckColumns struct {
@@ -102,19 +95,10 @@ type MonitorQuery struct {
 	orm.Bound[Monitor, int64, MonitorQuery]
 }
 
-// Monitors groups stateless selectors for Monitor.
-var Monitors struct {
-	ID         orm.NumberField[Monitor, int64, ormMonitorTable, [0]byte]
-	Name       orm.TextField[Monitor, string, ormMonitorTable, [1]byte]
-	Enabled    orm.Field[Monitor, bool, ormMonitorTable, [2]byte]
-	LastStatus orm.TextField[Monitor, string, ormMonitorTable, [3]byte]
-	OwnerID    orm.NullableNumberField[Monitor, int64, ormMonitorTable, [4]byte]
-}
+var ormMonitorTable = Monitor{}.Columns()
 
-type ormMonitorTable struct{}
-
-// ORMFields connects selectors to the same mapping as Query.
-func (ormMonitorTable) ORMFields() orm.FieldTable[Monitor] { return ormMappingMonitor.Fields() }
+// Monitors returns an independent set of typed columns for Monitor.
+func Monitors() ormMonitorColumns { return ormMonitorTable }
 
 // ormMonitorColumns names scalar fields in scan order.
 type ormMonitorColumns struct {

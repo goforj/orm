@@ -52,7 +52,7 @@ func TestDomains(t *testing.T) {
 		t.Fatal(err)
 	}
 	events := db.Query[audit.Event]()
-	fields := audit.Events
+	fields := audit.Events()
 	if n, err := events.Filter(fields.ID.Eq(e.ID)).Update(ctx, fields.Delta.Add(0.25).And(fields.Temperature.Add(1.5))); err != nil || n != 1 {
 		t.Fatal(n, err)
 	}
@@ -60,7 +60,7 @@ func TestDomains(t *testing.T) {
 	if err != nil || fresh.Temperature != nil || fresh.Delta != 0.25 {
 		t.Fatal(fresh, err)
 	}
-	pairs, err := accounts.Join(ctx, catalog.Accounts.ID, events, fields.AccountID)
+	pairs, err := accounts.Join(ctx, catalog.Accounts().ID, events, fields.AccountID)
 	if err != nil || len(pairs) != 1 || !pairs[0].Right.Custom() || pairs[0].Left.ID != a.ID || pairs[0].Left.Name != "renamed" {
 		t.Fatal(pairs, err)
 	}
@@ -93,7 +93,7 @@ func TestNullableFields(t *testing.T) {
 	if err != nil || stored.Temperature == nil || *stored.Temperature != 0 || stored.SeenAt == nil || !stored.SeenAt.Equal(at) {
 		t.Fatal(stored, err)
 	}
-	f := audit.Events
+	f := audit.Events()
 	if n, err := events.WhereID(event.ID).Select(f.Temperature, f.SeenAt).Update(ctx, audit.Event{}); err != nil || n != 1 {
 		t.Fatal(n, err)
 	}
@@ -174,7 +174,7 @@ func TestMonitorHistory(t *testing.T) {
 		if err := dashboard.RecordCheck(ctx, db, m.ID, "down"); err != nil {
 			t.Fatal(err)
 		}
-		check, err := db.Query[dashboard.Check]().Filter(dashboard.Checks.MonitorID.Eq(m.ID)).First(ctx)
+		check, err := db.Query[dashboard.Check]().Filter(dashboard.Checks().MonitorID.Eq(m.ID)).First(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -183,7 +183,7 @@ func TestMonitorHistory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	c, m := dashboard.Checks, dashboard.Monitors
+	c, m := dashboard.Checks(), dashboard.Monitors()
 	if err := q.OnConflict(m.Name).Replace(m.Enabled).Upsert(ctx, []dashboard.Monitor{{Name: "api", Enabled: true}}); err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +240,7 @@ func TestEncodedColumns(t *testing.T) {
 	if err := q.Insert(ctx, &row); err != nil {
 		t.Fatal(err)
 	}
-	f := audit.Items
+	f := audit.Items()
 	c := row.Columns()
 	if row.Literal != "direct" {
 		t.Fatal(row.Literal)
@@ -324,7 +324,7 @@ func TestAssignedValueKey(t *testing.T) {
 	if err != nil || row.Name != "first" {
 		t.Fatal(row, err)
 	}
-	next, err := q.Sort(audit.Widgets.ID.Asc()).AllAfter(ctx, row)
+	next, err := q.Sort(audit.Widgets().ID.Asc()).AllAfter(ctx, row)
 	if err != nil || len(next) != 2 || next[0].ID != "b" || next[1].ID != "stored-a" {
 		t.Fatal(next, err)
 	}
@@ -359,8 +359,8 @@ func TestEncodedPages(t *testing.T) {
  (NULL,'pages',0,'stored-a','stored-a'),('stored-b','pages',0,'stored-b','stored-b'),('stored-c','pages',0,'stored-c','stored-c')`); err != nil {
 		t.Fatal(err)
 	}
-	q := base.BindTx(tx).Query[audit.Item]().Filter(audit.Items.Label.Eq("pages"))
-	sorted := q.Sort(audit.Items.Code.Asc().NullsFirst())
+	q := base.BindTx(tx).Query[audit.Item]().Filter(audit.Items().Label.Eq("pages"))
+	sorted := q.Sort(audit.Items().Code.Asc().NullsFirst())
 	var last *audit.Item
 	for i, want := range []audit.Code{"a", "b", "c"} {
 		rows, more, err := sorted.Limit(1).PageAfter(ctx, last)
@@ -378,11 +378,11 @@ func TestEncodedPages(t *testing.T) {
 	}
 	var result struct{ Top audit.Code }
 	report := q.Report(&result)
-	maximum := report.MaxAs(audit.Items.Code, &result.Top)
+	maximum := report.MaxAs(audit.Items().Code, &result.Top)
 	for _, r := range []orm.Report[audit.Item, struct{ Top audit.Code }]{
 		maximum.Having(&result.Top, orm.EQ, "c"),
 		report.Having(&result.Top, orm.EQ, "c").MaxAs(audit.Item{}.Columns().Required, &result.Top),
-		report.MaxAs(audit.Items.Literal, &result.Top).Having(&result.Top, orm.EQ, "c"),
+		report.MaxAs(audit.Items().Literal, &result.Top).Having(&result.Top, orm.EQ, "c"),
 	} {
 		if rows, err := r.All(ctx); err != nil || len(rows) != 1 || rows[0].Top != "c" {
 			t.Fatal(rows, err)
@@ -426,17 +426,17 @@ func TestEncodedRecord(t *testing.T) {
 	if err := q.InsertMany(ctx, stock); err != nil || stock[0].ID != "a" || stock[1].ID != "stored-a" {
 		t.Fatal(stock, err)
 	}
-	row, err := q.Filter(audit.Stocks.Quantity.Eq(3)).First(ctx)
+	row, err := q.Filter(audit.Stocks().Quantity.Eq(3)).First(ctx)
 	if err != nil || row.ID != "stored-a" {
 		t.Fatal(row, err)
 	}
 	if found, err := q.ByID(ctx, row.ID); err != nil || found.Quantity == nil || *found.Quantity != 3 {
 		t.Fatal(found, err)
 	}
-	if found, err := q.WhereIDs([]audit.Code{row.ID}).Filter(audit.Stocks.ID.Eq(row.ID)).First(ctx); err != nil || found.ID != row.ID {
+	if found, err := q.WhereIDs([]audit.Code{row.ID}).Filter(audit.Stocks().ID.Eq(row.ID)).First(ctx); err != nil || found.ID != row.ID {
 		t.Fatal(found, err)
 	}
-	if _, err := q.Filter(audit.Stocks.Quantity.Eq(3)).Add(ctx, "quantity", 1); err == nil {
+	if _, err := q.Filter(audit.Stocks().Quantity.Eq(3)).Add(ctx, "quantity", 1); err == nil {
 		t.Fatal("accepted arithmetic on encoded units")
 	}
 	*row.Quantity = 4

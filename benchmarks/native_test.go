@@ -50,7 +50,7 @@ func nativeClient(ctx context.Context, tx *gorm.DB) client {
 			return db.Query[dashboard.Monitor]().InsertManyWithoutIDs(ctx, nativeMonitors())
 		},
 		update: func(n int, s string) (int64, error) {
-			return db.Query[dashboard.Monitor]().Filter(dashboard.Monitors.ID.Between(1, int64(n))).Update(ctx, dashboard.Status{LastStatus: s})
+			return db.Query[dashboard.Monitor]().Filter(dashboard.Monitors().ID.Between(1, int64(n))).Update(ctx, dashboard.Status{LastStatus: s})
 		},
 		byID: func() (int64, error) { m, err := db.Query[dashboard.Monitor]().ByID(ctx, 1); return m.ID, err },
 		page: func(children bool) (int64, error) {
@@ -76,7 +76,7 @@ func nativePage(ctx context.Context, tx *gorm.DB, nested bool) func() ([]dashboa
 		if nested {
 			q = q.WithChecks(dashboard.Check{}.WithNotes())
 		}
-		return q.Filter(dashboard.Monitors.Enabled.Eq(true)).Sort(dashboard.Monitors.ID.Desc()).Limit(batchSize).All(ctx)
+		return q.Filter(dashboard.Monitors().Enabled.Eq(true)).Sort(dashboard.Monitors().ID.Desc()).Limit(batchSize).All(ctx)
 	}
 }
 

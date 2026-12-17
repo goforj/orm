@@ -322,7 +322,7 @@ func TestLoadFilterPlanning(t *testing.T) {
 		},
 	})
 	q := db.Query[dashboard.Monitor]()
-	condition := dashboard.Checks.MonitorID.InQuery(q, dashboard.Monitors.ID)
+	condition := dashboard.Checks().MonitorID.InQuery(q, dashboard.Monitors().ID)
 	m := dashboard.Monitor{}
 	query := q.With(m.WithChecks().Filter(condition), m.WithChecks().Filter(condition))
 	if calls != 0 {

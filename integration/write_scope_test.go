@@ -46,7 +46,7 @@ func TestRecordTable(t *testing.T) {
 				t.Fatal(err)
 			}
 			check("saved")
-			if err := q.UpdateOne(ctx, row.ID, dashboard.Checks.Status.Set("updated")); err != nil {
+			if err := q.UpdateOne(ctx, row.ID, dashboard.Checks().Status.Set("updated")); err != nil {
 				t.Fatal(err)
 			}
 			check("updated")
@@ -80,7 +80,7 @@ func TestRetainedChange(t *testing.T) {
 		if err := q.Insert(ctx, &row); err != nil {
 			t.Fatal(err)
 		}
-		names, values := dashboard.Checks.Status.Set("done").And(dashboard.Checks.MonitorID.Add(2)).Assignments(nil)
+		names, values := dashboard.Checks().Status.Set("done").And(dashboard.Checks().MonitorID.Add(2)).Assignments(nil)
 		change := retainedChange{names, values}
 		for _, want := range []int64{12, 14} {
 			if err := q.UpdateOne(ctx, row.ID, change); err != nil {

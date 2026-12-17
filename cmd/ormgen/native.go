@@ -170,13 +170,9 @@ func emitNativeModel(b *bytes.Buffer, m model) {
 		}
 	}
 	if m.Selectors != "" {
-		fmt.Fprintf(b, "\n// %s groups stateless selectors for %s.\nvar %s struct {\n", m.Selectors, m.Name, m.Selectors)
-		for i, f := range fields {
-			kind, typ := m.columnBinding(f)
-			fmt.Fprintf(b, "%s orm.%sField[%s,%s,orm%sTable,[%d]byte]\n", f.Name, strings.TrimSuffix(kind, "Column"), m.Name, typ, m.Name, i)
-		}
-		fmt.Fprintf(b, "}\n\ntype orm%sTable struct{}\n", m.Name)
-		fmt.Fprintf(b, "// ORMFields connects selectors to the same mapping as Query.\nfunc(orm%sTable) ORMFields() orm.FieldTable[%s]{return ormMapping%s.Fields()}\n", m.Name, m.Name, m.Name)
+		fmt.Fprintf(b, "\nvar orm%sTable = %s{}.Columns()\n", m.Name, m.Name)
+		fmt.Fprintf(b, "\n// %s returns an independent set of typed columns for %s.\n", m.Selectors, m.Name)
+		fmt.Fprintf(b, "func %s() orm%sColumns { return orm%sTable }\n", m.Selectors, m.Name, m.Name)
 	}
 	if m.TypedColumns {
 		fmt.Fprintf(b, "\n// orm%sColumns names scalar fields in scan order.\ntype orm%sColumns struct{\n", m.Name, m.Name)

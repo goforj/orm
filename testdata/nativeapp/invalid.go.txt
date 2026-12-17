@@ -12,30 +12,30 @@ import (
 func invalidQueries(ctx context.Context, db orm.DB) {
 	db.Query[struct{ ID int64 }]()                                          // reject
 	db.Query[*dashboard.Monitor]()                                          // reject
-	db.Query[dashboard.Monitor]().Filter(dashboard.Checks.Status.Eq("bad")) // reject
-	dashboard.Monitors.Name = dashboard.Monitors.LastStatus                 // reject
-	dashboard.Monitors.Enabled.Eq("yes")                                    // reject
-	dashboard.Monitors.ID.Like("bad")                                       // reject
-	dashboard.Monitors.Name.Set(1)                                          // reject
-	db.Query[dashboard.Monitor]().Select(dashboard.Checks.ID)               // reject
+	db.Query[dashboard.Monitor]().Filter(dashboard.Checks().Status.Eq("bad")) // reject
+	dashboard.Monitors().Name = dashboard.Monitors().LastStatus                 // reject
+	dashboard.Monitors().Enabled.Eq("yes")                                    // reject
+	dashboard.Monitors().ID.Like("bad")                                       // reject
+	dashboard.Monitors().Name.Set(1)                                          // reject
+	db.Query[dashboard.Monitor]().Select(dashboard.Checks().ID)               // reject
 	m := dashboard.Monitor{}.Columns()
 	c := dashboard.Check{}.Columns()
 	q := dashboard.Monitor{}.Query(db)
 	q.Filter(m.Enabled.Eq(true).Or(c.Status.Eq("down")))                                                    // reject
-	audit.Stocks.Quantity.Add(1) // reject
+	audit.Stocks().Quantity.Add(1) // reject
  audit.Stock{}.Columns().Quantity.Add(1) // reject
- audit.Items.Required.SetNull()                                                                          // reject
+ audit.Items().Required.SetNull()                                                                          // reject
 	audit.Item{}.Columns().Required.Set(nil)                                                                // reject
-	audit.Items.Label.SetNull()                                                                             // reject
+	audit.Items().Label.SetNull()                                                                             // reject
 	audit.Item{}.Columns().Label.SetNull()                                                                  // reject
 	m.OwnerID.Eq(new(int64))                                                                                // reject
-	dashboard.Monitors.OwnerID.Eq(nil)                                                                      // reject
+	dashboard.Monitors().OwnerID.Eq(nil)                                                                      // reject
 	m.OwnerID.In("bad")                                                                                     // reject
 	m.OwnerID.Set(nil)                                                                                      // reject
 	m.OwnerID.Set(new(int64))                                                                               // reject
 	m.Name.SetNull()                                                                                        // reject
-	dashboard.Monitors.Enabled.SetNull()                                                                    // reject
-	dashboard.Monitors.OwnerID.Set(false)                                                                   // reject
+	dashboard.Monitors().Enabled.SetNull()                                                                    // reject
+	dashboard.Monitors().OwnerID.Set(false)                                                                   // reject
 	m.ID.Add(0.25)                                                                                          // reject
 	q.Filter(c.Status.Eq("down"))                                                                           // reject
 	m.Enabled.Eq("yes")                                                                                     // reject

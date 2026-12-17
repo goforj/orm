@@ -60,8 +60,8 @@ func run(ctx context.Context, pool *sql.DB) error {
 
 	// readme:begin read
 	monitors, err := db.Query[dashboard.Monitor]().
-		Filter(dashboard.Monitors.Enabled.Eq(true)).
-		Sort(dashboard.Monitors.ID.Desc()).
+		Filter(dashboard.Monitors().Enabled.Eq(true)).
+		Sort(dashboard.Monitors().ID.Desc()).
 		Limit(50).
 		WithChecks().
 		All(ctx)
@@ -93,8 +93,8 @@ func run(ctx context.Context, pool *sql.DB) error {
 
 	// readme:begin nested
 	page, err := db.Query[dashboard.Monitor]().
-		Filter(dashboard.Monitors.Enabled.Eq(true)).
-		Sort(dashboard.Monitors.ID.Desc()).
+		Filter(dashboard.Monitors().Enabled.Eq(true)).
+		Sort(dashboard.Monitors().ID.Desc()).
 		Limit(50).
 		WithChecks(dashboard.Check{}.WithNotes()).
 		WithNotes().
