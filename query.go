@@ -270,6 +270,26 @@ type modelRead[T any] struct {
 	dest            []any
 }
 
+// finish attaches relationships before hooks run. Keeping model metadata here
+// avoids instantiating the query API for each scalar projection result type.
+func (source *modelRead[T]) finish(ctx context.Context, d DB, e *Event, result []T, dest []any) error {
+	source.dest = dest
+	for _, load := range source.loads {
+		if err := load.attach(ctx, d, source.model, result); err != nil {
+			return err
+		}
+	}
+	if source.identity != nil {
+		for i := range result {
+			if err := afterFindRow(ctx, d, e, source.identity, &result[i]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return afterFind(ctx, d, e, result)
+}
+
 // readModels protects the keys used to identify and attach complete rows.
 // Projections can use the same Go type while omitting its key.
 func readModels[T any](ctx context.Context, q Query[T], page *readWindow[T], links ...string) ([]T, error) {
@@ -284,7 +304,7 @@ func readModelBindings[T any](ctx context.Context, q Query[T], page *readWindow[
 	if _, hooked := any((*T)(nil)).(AfterFinder); hooked && q.err == nil && (!q.appendOnly || len(links) > 0) {
 		source.identity = hookIdentity(q, links)
 	}
-	rows, err := read(ctx, q, q.model.Columns, q.model.Bind, &source, nil, page)
+	rows, err := read(ctx, q, q.model.Columns, q.model.Bind, source.finish, nil, page)
 	return rows, source.dest, err
 }
 
@@ -309,7 +329,7 @@ func hookIdentity[T any](q Query[T], links []string) *Model[T] {
 }
 
 // read closes the cursor before invoking child loaders on a single connection.
-func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R, []any), source *modelRead[R], calculations []Calculation[T], page *readWindow[R]) ([]R, error) {
+func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R, []any), finish func(context.Context, DB, *Event, []R, []any) error, calculations []Calculation[T], page *readWindow[R]) ([]R, error) {
 	if q.err != nil {
 		return nil, q.err
 	}
@@ -342,7 +362,7 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 			var zero R
 			result = append(result, zero)
 			// A projection callback may choose different destinations on each row.
-			if source == nil {
+			if finish == nil {
 				clear(dest)
 				binary.plain = false
 			}
@@ -361,21 +381,8 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 			}
 		}
 		e.Rows = int64(len(result))
-		if source != nil && len(result) > 0 {
-			source.dest = dest
-			for _, load := range source.loads {
-				if err := load.attach(ctx, d, source.model, result); err != nil {
-					return err
-				}
-			}
-			if source.identity != nil {
-				for i := range result {
-					if err := afterFindRow(ctx, d, e, source.identity, &result[i]); err != nil {
-						return err
-					}
-				}
-				return nil
-			}
+		if finish != nil && len(result) > 0 {
+			return finish(ctx, d, e, result, dest)
 		}
 		return afterFind(ctx, d, e, result)
 	})

@@ -7,6 +7,15 @@ from bench import parse, regressions
 class ParseTests(unittest.TestCase):
     row = "BenchmarkDispatch/lookup/gorm-4 100 12.5 ns/op 8 B/op 1 allocs/op"
 
+    def test_consumer_requires_one_timed_compile_and_archive(self):
+        row = "BenchmarkCompileConsumer-4 1 850000000 ns/op 23000000 archive-B"
+        sample = parse(row + "\nPASS")["CompileConsumer"]
+        self.assertEqual(sample, {"iterations": 1, "ns/op": 850000000, "archive-B": 23000000})
+        for invalid in (row.replace("archive-B", "B/op"), row.replace("ns/op", "seconds"),
+                        row.replace(" 1 ", " 2 ")):
+            with self.subTest(row=invalid), self.assertRaises(ValueError):
+                parse(invalid + "\nPASS")
+
     def test_interleaved_slow_query_warning(self):
         log = self.row.replace(" 100", "\r\nSLOW SQL >= 200ms\nSELECT 1\n 100")
         self.assertEqual(parse(log + "\nPASS"), parse(self.row + "\nPASS"))
@@ -38,6 +47,24 @@ class RegressionTests(unittest.TestCase):
             runs = {"base": self.samples([100] * 10, key=key),
                     "current": self.samples([99] * 10, size=128, allocs=5, key=key)}
             self.assertEqual(len(regressions(runs)), count)
+
+    def test_consumer_budgets(self):
+        def samples(time, size):
+            rows = self.samples([100] * 10)
+            for row in rows:
+                row["CompileConsumer"] = {"ns/op": time, "archive-B": size}
+            return rows
+
+        runs = {"base": samples(100, 1000), "current": samples(110, 1020)}
+        self.assertEqual(regressions(runs), [])
+        runs["current"] = samples(111, 1021)
+        failures = regressions(runs)
+        self.assertEqual(len(failures), 2)
+        self.assertIn("10/10", failures[0])
+        self.assertIn("archive-B", failures[1])
+        for time, size in [(0, 1000), (100, 0), (100, float("nan"))]:
+            with self.subTest(time=time, size=size), self.assertRaises(ValueError):
+                regressions({"base": runs["base"], "current": samples(time, size)})
 
     def test_bad_measurements(self):
         for times in ([1], [float("nan")] * 10, [-1] * 10):
