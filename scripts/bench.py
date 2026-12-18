@@ -15,6 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 MODULE = ROOT / "benchmarks"
 PACKAGE = "goforj.dev/orm"
 METRICS = ("ns/op", "B/op", "allocs/op", "ops/s", "GC/Mop", "pause-ns/op")
+CONSUMER = "CompileConsumer"
+COMPILE_METRICS = ("ns/op", "archive-B")
 
 
 def output(*args):
@@ -40,6 +42,14 @@ def build(tmp, label, ref):
             text = text.replace(f'"{PACKAGE}"', f'orm "{module}"')
             text = text.replace(f'"{PACKAGE}/dashboard"', f'"{module}/dashboard"')
         (src / path.name).write_text(text)
+    # Use the same downstream source and compiler harness even on revisions
+    # that predate the consumer benchmark.
+    contract = src / "contract"
+    consumer = contract / "testdata/consumer"
+    consumer.mkdir(parents=True)
+    shutil.copyfile(MODULE / "contract/compile_test.go", contract / "compile_test.go")
+    fixture = (MODULE / "contract/testdata/consumer/id.go").read_text()
+    (consumer / "id.go").write_text(fixture.replace(f'"{PACKAGE}/dashboard"', f'"{module}/dashboard"'))
     # Avoid requiring sibling modules or adopting historical driver versions.
     lines = (MODULE / "go.mod").read_text().splitlines()
     mod = "\n".join(line for line in lines if PACKAGE not in line or line.startswith("module "))
@@ -77,6 +87,10 @@ def parse(log):
         key = re.sub(r"-\d+$", "", name[len("Benchmark"):])
         metrics = dict(zip(values[1::2], map(float, values[::2])))
         required = METRICS if key.startswith("Parallel/") else METRICS[:3]
+        if key == CONSUMER:
+            required = COMPILE_METRICS
+            if int(iterations) != 1:
+                raise ValueError("Expected one compilation per sample")
         if key in rows or not all(k in metrics for k in required):
             raise ValueError(line)
         rows[key] = dict(metrics, iterations=int(iterations))
@@ -94,13 +108,16 @@ def regressions(runs):
     keys = [name for name in base[0] if name.endswith("/native")]
     if not keys:
         raise ValueError("No native measurements")
+    if CONSUMER in base[0]:
+        keys.append(CONSUMER)
     failures = []
     for key in keys:
         old = [sample[key] for sample in base]
         new = [sample[key] for sample in current]
-        for metric in METRICS[:3]:
+        metrics = COMPILE_METRICS if key == CONSUMER else METRICS[:3]
+        for metric in metrics:
             values = [row[metric] for row in old + new]
-            if any(not math.isfinite(v) or v < 0 for v in values):
+            if any(not math.isfinite(v) or v < 0 or (key == CONSUMER and v == 0) for v in values):
                 raise ValueError(f"Invalid {metric} in {key}")
         # A one-sided sign test checks how often the slowdown exceeds 10%.
         # Correct for the number of native cases in the complete suite.
@@ -111,12 +128,22 @@ def regressions(runs):
         # Worker scheduling and GC affect accounting on the parallel cases.
         if key.startswith("Parallel/"):
             continue
-        for metric, allowance in (("allocs/op", 0), ("B/op", 16)):
+        budgets = (("archive-B", 0),) if key == CONSUMER else (("allocs/op", 0), ("B/op", 16))
+        for metric, allowance in budgets:
             a = statistics.median(row[metric] for row in old)
             b = statistics.median(row[metric] for row in new)
             if b > a + max(allowance, a * 0.02):
                 failures.append(f"{key} grew from {a:g} to {b:g} {metric}")
     return failures
+
+
+def compile_consumer(src, path, cpu):
+    """Measure one uncached consumer build with the same CPU limit as the client tests."""
+    with path.open("w") as f:
+        subprocess.run(["go", "test", "-mod=readonly", "-run=^$", f"-bench=^Benchmark{CONSUMER}$",
+                        "-benchtime=1x", "-count=1", "./contract"], cwd=src,
+                       stdout=f, check=True, env=dict(os.environ, GOMAXPROCS=str(cpu)))
+    return parse(path.read_text())[CONSUMER]
 
 
 def main():
@@ -147,7 +174,7 @@ def main():
     if output("git", "status", "--porcelain"):
         head += " (working tree changes)"
     metadata = [f"Current {refs['current'] or head}", *([f"Base {refs['base']}"] if args.base else []),
-                output("go", "version"), f"{count} samples, {duration} each, GOMAXPROCS={cpu}",
+                output("go", "version"), f"{count} samples, {duration} per client case, one consumer compile per sample, GOMAXPROCS={cpu}",
                 output("go", "-C", str(MODULE), "list", "-m", "gorm.io/gorm")]
     if args.current:
         metadata.append(f"Harness {head}")
@@ -165,6 +192,8 @@ def main():
                                    cwd=tmp, stdout=f, check=True,
                                    env=dict(os.environ, ORM_BENCH_REVERSE=str(i % 2)))
                 rows = parse(path.read_text())
+                compile_path = dest / f"{label}-{i+1}-compile.txt"
+                rows[CONSUMER] = compile_consumer(Path(tmp) / label, compile_path, cpu)
                 if keys is not None and rows.keys() != keys:
                     raise ValueError("Workloads differ between runs")
                 keys = rows.keys()
@@ -173,6 +202,10 @@ def main():
         if line.startswith("cpu: "):
             metadata.append(line[5:])
             break
+    for label, samples in runs.items():
+        seconds = statistics.median(row[CONSUMER]["ns/op"] for row in samples) / 1e9
+        size = statistics.median(row[CONSUMER]["archive-B"] for row in samples)
+        metadata.append(f"Field-only consumer ({label}) median {seconds:.3f} s, {size:,.0f} archive bytes")
     (dest / "environment.txt").write_text("\n".join(metadata) + "\n")
     report(dest, metadata, runs)
     print((dest / "index.html").as_uri())
@@ -186,11 +219,12 @@ def main():
 def report(dest, metadata, runs):
     with (dest / "samples.csv").open("w", newline="") as stream:
         writer = csv.writer(stream)
-        writer.writerow(["version", "sample", "workload", "iterations", *METRICS])
+        columns = (*METRICS, "archive-B")
+        writer.writerow(["version", "sample", "workload", "iterations", *columns])
         for label, samples in runs.items():
             for i, sample in enumerate(samples, 1):
                 for key, row in sample.items():
-                    writer.writerow([label, i, key, row["iterations"], *(row.get(m, "") for m in METRICS)])
+                    writer.writerow([label, i, key, row["iterations"], *(row.get(m, "") for m in columns)])
     snapshot(dest, metadata, runs)
     render(dest, metadata, runs)
 

@@ -34,13 +34,15 @@ make bench-compare BASE=HEAD~1 SAMPLES=10 BENCHTIME=1s BENCHCPU=4
 
 ### Measure model compilation
 
-Run this benchmark from the repository root to measure how long Go takes to compile the generated dashboard package.
+Each client sample also compiles a [consumer](contract/testdata/consumer/id.go) that reads only the ID of a dashboard monitor. Look for the median compile time and archive size near the top of the report. Each sample compiles the consumer once, regardless of `BENCHTIME`.
+
+To measure the generated dashboard package and its consumer separately, run this command from the repository root.
 
 ```sh
-go -C benchmarks test ./contract -run '^$' -bench '^BenchmarkCompileDashboard$' -benchtime=3x -count=3
+go -C benchmarks test ./contract -run '^$' -bench '^BenchmarkCompile(Consumer|Dashboard)$' -benchtime=3x -count=3
 ```
 
-The benchmark warms the dependencies, then calls the Go compiler on the same model files for each iteration. Compare `ns/op` and `archive-B` on the same machine and Go version. The archive includes compiler metadata and debugging information. Measure final binary size separately after linking your application.
+The benchmark warms the dependencies, then calls the Go compiler on the same source files for each iteration. Compare `ns/op` and `archive-B` on the same machine and Go version. The archive includes compiler metadata and debugging information. Measure final binary size separately after linking your application.
 
 ### Reproduce the recorded comparison
 
@@ -377,8 +379,9 @@ Run `make bench-regression BASE=origin/main` from the repository root on an idle
 
 The default is ten pairs at 250 ms per benchmark. Use at least ten pairs and a timed duration. For example, run `make bench-regression BASE=v0.1.0 SAMPLES=16 BENCHTIME=500ms` to collect more samples.
 
-- For each native workload, the runner counts pairs where elapsed time grew by more than 10%. It uses a one-sided sign test with a 5% threshold divided by the number of workloads. With 19 workloads and ten pairs, all ten must exceed the threshold to fail that workload.
-- For sequential workloads, median allocations may grow by at most 2%. The byte allowance is the larger of 16 bytes and 2%. Parallel memory measurements remain visible in the report because scheduling affects them.
+- For each native workload, the runner counts pairs where elapsed time grew by more than 10%. It uses a one-sided sign test with a 5% threshold divided by the number of workloads. With 19 client workloads, one consumer compile, and ten pairs, all ten must exceed the threshold to fail that workload.
+- The consumer fails if its median archive size grows by more than 2%. Compare revisions that expose the same model API when you want to isolate compiler costs.
+- For sequential client workloads, median allocations may grow by at most 2%. The byte allowance is the larger of 16 bytes and 2%. Parallel memory measurements remain visible in the report because scheduling affects them.
 - Tests also bound the cost of ordinary filters, a nested preload, and a filtered relationship query. Run `go -C benchmarks test -run '^TestTypedGraphBudget$' -bench '^BenchmarkTypedGraph$' -benchmem -count=6 .` for the complete query construction example.
 
 The isolated driver excludes server execution. Review [real database results](#compare-typed-queries-with-gorm) separately. A passing timing check can miss smaller regressions. Inspect the ranges and repeat on an idle host if results vary widely.
