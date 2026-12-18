@@ -34,7 +34,7 @@ func TestConsoleStyle(t *testing.T) {
 	} {
 		out.Reset()
 		s.printLine(tc.level, 2*time.Millisecond, "db.go:42")
-		want := tc.prefix + "\033[97mSELECT ?\033[0m\033[90m · duration \033[0m" + tc.color + "2ms\033[0m\033[90m · rows \033[0m\033[92m2\033[0m\033[90m #db.go:42\033[0m\n"
+		want := tc.prefix + "\033[95mSELECT\033[97m \033[94m?\033[0m\033[90m · duration \033[0m" + tc.color + "2ms\033[0m\033[90m · rows \033[0m\033[92m2\033[0m\033[90m #db.go:42\033[0m\n"
 		if got := out.String(); got != want {
 			t.Errorf("got %q, want %q", got, want)
 		}
@@ -83,5 +83,28 @@ func TestStatementDefaults(t *testing.T) {
 	d.traceSQL(t.Context(), "SELECT ?", []any{"private"}).single(errors.New("private"))
 	if !strings.Contains(out.String(), "\"level\":\"ERROR\"") || strings.Contains(out.String(), "private") {
 		t.Fatal(out.String())
+	}
+}
+
+// TestConsoleSQL keeps highlighting separate from SQL execution and plain output.
+func TestConsoleSQL(t *testing.T) {
+	for _, tc := range []struct{ text, styled string }{
+		{"select COUNT(*)", "\033[95mselect\033[97m \033[96mCOUNT\033[97m(*)"},
+		{"\"from\" `order` café2", "\033[97m\"from\" `order` café2"},
+		{"'it''s ? SELECT'", "\033[92m'it''s ? SELECT'"},
+		{"$12, ?3", "\033[94m$12\033[97m, \033[94m?3"},
+		{"NULL, 24", "\033[92mNULL\033[97m, \033[92m24"},
+		{"-- ?\nFROM", "\033[90m-- ?\033[97m \033[95mFROM"},
+		{"/* SELECT */$1", "\033[90m/* SELECT */\033[94m$1"},
+		{"/* unfinished", "\033[90m/* unfinished"},
+		{"-- end", "\033[90m-- end"},
+		{"'\033[31m", "\033[92m' [31m"},
+		{"$x", "\033[97m$x"},
+	} {
+		var line strings.Builder
+		writeConsoleSQL(&line, tc.text)
+		if got := line.String(); got != tc.styled+"\033[0m" {
+			t.Errorf("%q gave %q", tc.text, got)
+		}
 	}
 }

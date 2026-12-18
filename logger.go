@@ -170,9 +170,9 @@ func singleLine(text string) string {
 
 // printLine uses the same message, separator and value colors as the GoForj console.
 func (s *statement) printLine(level slog.Level, elapsed time.Duration, caller string) {
-	var white, muted, green, yellow, red, reset string
+	var muted, green, yellow, red, reset string
 	if s.logger.Color {
-		white, muted, green, yellow, red, reset = "\033[97m", "\033[90m", "\033[92m", "\033[33m", "\033[31m", "\033[0m"
+		muted, green, yellow, red, reset = "\033[90m", "\033[92m", "\033[33m", "\033[31m", "\033[0m"
 	}
 	var line strings.Builder
 	color := green
@@ -184,7 +184,11 @@ func (s *statement) printLine(level slog.Level, elapsed time.Duration, caller st
 		color = red
 		line.WriteString(red + "ERROR " + reset)
 	}
-	line.WriteString(white + singleLine(s.text) + reset)
+	if s.logger.Color {
+		writeConsoleSQL(&line, s.text)
+	} else {
+		line.WriteString(singleLine(s.text))
+	}
 	line.WriteString(muted + " · duration " + reset + color + elapsed.Round(time.Microsecond).String() + reset)
 	if s.rows >= 0 {
 		line.WriteString(muted + " · rows " + reset + green + strconv.FormatInt(s.rows, 10) + reset)

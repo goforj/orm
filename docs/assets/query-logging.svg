@@ -1,9 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 150" width="880" height="150" role="img" aria-labelledby="title">
-  <title id="title">SQLite console output for a successful count, a slow query and a missing table</title>
-  <rect width="880" height="150" rx="10" fill="#10151d"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1020 150" width="1020" height="150" role="img" aria-labelledby="title">
+  <title id="title">SQLite statements with syntax highlighting, timing, row counts and caller locations</title>
+  <rect width="1020" height="150" rx="10" fill="#10151d"/>
   <g font-family="Menlo,Consolas,monospace" font-size="17" xml:space="preserve">
-    <text x="22" y="42"><tspan fill="#f8fafc">SELECT COUNT(*) FROM "monitors" WHERE "enabled" = ?</tspan><tspan fill="#94a3b8"> · duration </tspan><tspan fill="#70e39b">21µs</tspan><tspan fill="#94a3b8"> · rows </tspan><tspan fill="#70e39b">1</tspan></text>
-    <text x="22" y="81"><tspan fill="#facc65">SLOW </tspan><tspan fill="#f8fafc">SELECT "name" FROM "monitors"</tspan><tspan fill="#94a3b8"> · duration </tspan><tspan fill="#facc65">7µs</tspan><tspan fill="#94a3b8"> · rows </tspan><tspan fill="#70e39b">2</tspan></text>
-    <text x="22" y="120"><tspan fill="#ff7474">ERROR </tspan><tspan fill="#f8fafc">SELECT COUNT(*) FROM "checks"</tspan><tspan fill="#94a3b8"> · duration </tspan><tspan fill="#ff7474">5µs</tspan><tspan fill="#94a3b8"> · rows </tspan><tspan fill="#70e39b">0</tspan></text>
+    <text x="22" y="42"><tspan fill="#d2a8ff">SELECT</tspan><tspan fill="#f1f5f9"> </tspan><tspan fill="#67e8f9">COUNT</tspan><tspan fill="#f1f5f9">(*) </tspan><tspan fill="#d2a8ff">FROM</tspan><tspan fill="#f1f5f9"> "monitors" </tspan><tspan fill="#d2a8ff">WHERE</tspan><tspan fill="#f1f5f9"> "enabled" = </tspan><tspan fill="#79b8ff">?</tspan><tspan fill="#94a3b8"> · duration </tspan><tspan fill="#70e39b">22µs</tspan><tspan fill="#94a3b8"> · rows </tspan><tspan fill="#70e39b">1</tspan><tspan fill="#94a3b8"> #queries.go:34</tspan></text>
+    <text x="22" y="81"><tspan fill="#facc65">SLOW </tspan><tspan fill="#d2a8ff">SELECT</tspan><tspan fill="#f1f5f9"> "name" </tspan><tspan fill="#d2a8ff">FROM</tspan><tspan fill="#f1f5f9"> "monitors"</tspan><tspan fill="#94a3b8"> · duration </tspan><tspan fill="#facc65">7µs</tspan><tspan fill="#94a3b8"> · rows </tspan><tspan fill="#70e39b">2</tspan><tspan fill="#94a3b8"> #queries.go:41</tspan></text>
+    <text x="22" y="120"><tspan fill="#ff7474">ERROR </tspan><tspan fill="#d2a8ff">SELECT</tspan><tspan fill="#f1f5f9"> </tspan><tspan fill="#67e8f9">COUNT</tspan><tspan fill="#f1f5f9">(*) </tspan><tspan fill="#d2a8ff">FROM</tspan><tspan fill="#f1f5f9"> "checks"</tspan><tspan fill="#94a3b8"> · duration </tspan><tspan fill="#ff7474">5µs</tspan><tspan fill="#94a3b8"> · rows </tspan><tspan fill="#70e39b">0</tspan><tspan fill="#94a3b8"> #queries.go:44</tspan></text>
   </g>
 </svg>
