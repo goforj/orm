@@ -7,8 +7,8 @@
 Use Go 1.27 or newer for native models. In your application module, install the runtime and generator at the same version. Put the Go binary directory on your path and set `ORM_DATABASE` to a SQLite database with the [dashboard tables](dashboard/schema.sql).
 
 ```sh
-go get goforj.dev/orm@v0.2.0
-go install goforj.dev/orm/cmd/ormgen@v0.2.0
+go get goforj.dev/orm@v0.3.0
+go install goforj.dev/orm/cmd/ormgen@v0.3.0
 export ORM_DATABASE=/path/to/app.sqlite
 ormgen make:model -dir internal/uptime -table monitors
 ormgen make:model -dir internal/uptime -table checks
@@ -34,11 +34,19 @@ For GORM, import `goforj.dev/sqlite/gorm` and keep calling `gorm.Open(sqlite.Ope
 
 ### Existing applications
 
+#### Upgrade from v0.2.0
+
+Update the [runtime and generator](#generate-a-model-package) to v0.3.0. The Go minimum stays at 1.27 for native queries. Existing generated bindings still work. No database migration is required.
+
+If you built `orm.Config` with positional values, switch to named fields such as `orm.Config{Dialect: orm.SQLite}` and preserve your existing options. The new `Logger` field changes the number of fields. Keyed configurations work unchanged.
+
+[Statement logging](SESSIONS.md#log-sql-statements) is off by default. Use `Debug()` on one query or configure `Logger` before calling `Open`. Use placeholders for sensitive values because logged SQL includes literal text.
+
 #### Upgrade from v0.1.0
 
 The native runtime now requires Go 1.27 for generic methods. v0.1.0 required Go 1.25. The standalone generator still builds with Go 1.26. No database migration is needed.
 
-Install the [runtime and generator](#generate-a-model-package) at v0.2.0. Skip `make:model` for existing tables. Upgrade any [optional modules](MODULES.md) separately.
+Install the [runtime and generator](#generate-a-model-package) at v0.3.0. Skip `make:model` for existing tables. Upgrade any [optional modules](MODULES.md) separately.
 
 Your existing `Monitor{}.Query(db)` and `Monitor{}.Columns()` calls still work. If you used the preview plural selectors, change `Monitors.Name` to `Monitors().Name` when you regenerate the bindings. To use `Monitors().Name`, add `//orm:columns` above the model if it is missing. With `ORM_DATABASE` set, preview the changes and regenerate the package.
 
