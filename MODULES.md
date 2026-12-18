@@ -14,7 +14,7 @@ The native ORM uses generic methods for typed reports, joins and related inserts
 | `integration` | SQL drivers, catalog and sqlc tests | Test only |
 | `benchmarks` | GORM, GoForj, SQL and native comparisons | Test only |
 
-The CLI remains installable independently. Local relative replacements let sibling modules test this checkout. A consumer ignores replacements inside dependencies. For local plugin development add a replacement for the core and one for the selected plugin in the application. For a released plugin, use `go get goforj.dev/orm/plugins/otel@v0.2.0` without replacements.
+The CLI remains installable independently. Local relative replacements let sibling modules test this checkout. A consumer ignores replacements inside dependencies. For local plugin development add a replacement for the core and one for the selected plugin in the application. For a released plugin, use `go get goforj.dev/orm/plugins/otel@v0.3.0` without replacements.
 
 ```sh
 go mod edit -require=goforj.dev/orm/plugins/otel@v0.0.0 \

@@ -200,7 +200,7 @@ func reportLayout[T any](q Query[T], typ reflect.Type, calculations []Calculatio
 	indexes := make([]int, 0, typ.NumField())
 	targets := make([]int, len(calculations))
 	for i, c := range calculations {
-		if c.session != nil && *c.session != q.db {
+		if c.session != nil && !c.session.sameSession(q.db) {
 			return nil, nil, errSession
 		}
 		f, ok := typ.FieldByName(c.field)

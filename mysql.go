@@ -102,10 +102,18 @@ func mysqlKeys[T any](ctx context.Context, q Query[T], d DB, query string, rows 
 		var result mysqlResult
 		batch := context.WithValue(ctx, mysqlResultKey{}, &result)
 		text := command[:len(group)*(len(query)+1)-1]
-		if _, err := d.tx.ExecContext(batch, text, args[:len(group)*width]...); err != nil {
+		values := args[:len(group)*width]
+		trace := d.traceSQL(ctx, text, values)
+		if _, err := d.tx.ExecContext(batch, text, values...); err != nil {
+			trace.finish(err)
 			return err
 		}
 		ids, err := mysqlIDs(result, len(group))
+		// RowsAffected covers only the last insert. mysqlIDs verifies every statement.
+		if trace != nil {
+			trace.rows = int64(len(ids))
+			trace.finish(err)
+		}
 		if err != nil {
 			return err
 		}
@@ -168,7 +176,7 @@ func mysqlNullableBatch[T any](ctx context.Context, d DB, model *Model[T], table
 	width := len(model.insertColumns())
 	run := func(tx DB) error {
 		var mode string
-		if err := tx.tx.QueryRowContext(ctx, "SELECT @@SESSION.sql_mode").Scan(&mode); err != nil {
+		if err := tx.scanDirect(ctx, "SELECT @@SESSION.sql_mode", &mode); err != nil {
 			return err
 		}
 		if mysqlStrict(mode) {
@@ -202,7 +210,7 @@ func (d DB) mysqlBulkKey(ctx context.Context, table, key string) (mysqlReadback,
  AND BINARY GRANTEE=BINARY CONCAT(QUOTE(SUBSTRING_INDEX(CURRENT_USER(),'@',1)),'@',QUOTE(SUBSTRING_INDEX(CURRENT_USER(),'@',-1)))`
 	var mode string
 	var returning, canRead, canInspectTriggers bool
-	if err := d.tx.QueryRowContext(ctx, session).Scan(&mode, &returning, &canRead, &canInspectTriggers); err != nil {
+	if err := d.scanDirect(ctx, session, &mode, &returning, &canRead, &canInspectTriggers); err != nil {
 		return mysqlIndividual, err
 	}
 	if !mysqlStrict(mode) || !canRead {
@@ -210,7 +218,7 @@ func (d DB) mysqlBulkKey(ctx context.Context, table, key string) (mysqlReadback,
 	}
 	// Retain the metadata lock until the insert completes. LIMIT 0 avoids
 	// taking a shared gap lock even when the index is empty.
-	rows, err := d.tx.QueryContext(ctx, "SELECT "+key+" FROM "+table+" LIMIT 0")
+	rows, err := d.querySQL(ctx, d.tx, "SELECT "+key+" FROM "+table+" LIMIT 0")
 	if err != nil {
 		return mysqlIndividual, err
 	}
@@ -219,7 +227,7 @@ func (d DB) mysqlBulkKey(ctx context.Context, table, key string) (mysqlReadback,
 	}
 	var field, typ, null, index, extra string
 	var def any
-	err = d.tx.QueryRowContext(ctx, "SHOW COLUMNS FROM "+table+" WHERE Field='"+strings.Trim(key, "`")+"'").Scan(&field, &typ, &null, &index, &def, &extra)
+	err = d.scanDirect(ctx, "SHOW COLUMNS FROM "+table+" WHERE Field='"+strings.Trim(key, "`")+"'", &field, &typ, &null, &index, &def, &extra)
 	if err != nil && err != sql.ErrNoRows {
 		return mysqlIndividual, err
 	}
@@ -227,7 +235,7 @@ func (d DB) mysqlBulkKey(ctx context.Context, table, key string) (mysqlReadback,
 		return mysqlIndividual, nil
 	}
 	var name, ddl string
-	if err := d.tx.QueryRowContext(ctx, "SHOW CREATE TABLE "+table).Scan(&name, &ddl); err != nil {
+	if err := d.scanDirect(ctx, "SHOW CREATE TABLE "+table, &name, &ddl); err != nil {
 		return mysqlIndividual, err
 	}
 	if !strings.Contains(ddl, ") ENGINE=InnoDB ") {
@@ -241,7 +249,7 @@ func (d DB) mysqlBulkKey(ctx context.Context, table, key string) (mysqlReadback,
 	if !canInspectTriggers {
 		return mysqlIndividual, nil
 	}
-	triggers, err := d.tx.QueryContext(ctx, "SHOW TRIGGERS WHERE `Table`='"+strings.Trim(table, "`")+"' AND `Event`='INSERT'")
+	triggers, err := d.querySQL(ctx, d.tx, "SHOW TRIGGERS WHERE `Table`='"+strings.Trim(table, "`")+"' AND `Event`='INSERT'")
 	if err != nil {
 		return mysqlIndividual, err
 	}
@@ -287,7 +295,7 @@ func mysqlInsertGroup[T any](ctx context.Context, q Query[T], d DB, table, key s
 		if err != nil {
 			return err
 		}
-		result, err := d.tx.QueryContext(ctx, text, args...)
+		result, err := d.querySQL(ctx, d.tx, text, args...)
 		if err != nil {
 			return err
 		}
@@ -325,7 +333,7 @@ func mysqlInsertKeys[T any](ctx context.Context, q Query[T], d DB, table, key st
 	if err != nil {
 		return err
 	}
-	res, err := d.tx.ExecContext(ctx, text, args...)
+	res, err := d.execSQL(ctx, d.tx.ExecContext, text, args...)
 	if err != nil {
 		return err
 	}
@@ -339,7 +347,7 @@ func mysqlInsertKeys[T any](ctx context.Context, q Query[T], d DB, table, key st
 		return err
 	}
 	lookup := "SELECT " + key + " FROM " + table + " WHERE " + key + ">=? ORDER BY " + key + " LIMIT " + strconv.Itoa(len(group)+1)
-	result, err := d.tx.QueryContext(ctx, lookup, first)
+	result, err := d.querySQL(ctx, d.tx, lookup, first)
 	if err != nil {
 		return err
 	}

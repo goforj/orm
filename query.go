@@ -94,7 +94,7 @@ func validateLoads[P any](required *DB, paths []Load[P]) (*DB, error) {
 			return nil, err
 		}
 		if db != nil {
-			if required.cfg != nil && *required != *db {
+			if required.cfg != nil && !required.sameSession(*db) {
 				return nil, errSession
 			}
 			required = db
@@ -323,7 +323,7 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 		if err != nil {
 			return err
 		}
-		rows, err := d.conn().QueryContext(ctx, query, args...)
+		rows, err := d.querySQL(ctx, d.conn(), query, args...)
 		if err != nil {
 			return err
 		}

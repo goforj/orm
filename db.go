@@ -54,19 +54,20 @@ type Config struct {
 	Table     func(shard, logical string) (string, error)
 	Hooks     Hooks
 	Observers []Observer
+	Logger    *Logger
 	Policy    Policy
 }
 
 // DB is a copyable session. A pinned session never resolves another pool.
 type DB struct {
-	prepared                 *statements
-	cfg                      *Config
-	frame                    *frame
-	readOnly                 bool
-	pool                     *sql.DB
-	tx                       *sql.Tx
-	shard                    string
-	primary, pinned, invalid bool
+	prepared                        *statements
+	cfg                             *Config
+	frame                           *frame
+	readOnly                        bool
+	pool                            *sql.DB
+	tx                              *sql.Tx
+	shard                           string
+	primary, pinned, invalid, debug bool
 }
 
 // Open wraps caller-owned pools without changing their connection settings.
@@ -76,6 +77,10 @@ func Open(pool *sql.DB, config Config) DB {
 	}
 	if pool == nil && config.Resolve == nil {
 		panic("missing pool or resolver")
+	}
+	if config.Logger != nil {
+		logger := *config.Logger
+		config.Logger = &logger
 	}
 	config.Observers = append([]Observer(nil), config.Observers...)
 	return DB{cfg: &config, pool: pool}
@@ -219,7 +224,7 @@ func (d DB) TransactionWith(ctx context.Context, opts *sql.TxOptions, fn func(DB
 // nested keeps cleanup possible if the operation context is canceled.
 func (d DB) nested(ctx context.Context, fn func(DB) error) (err error) {
 	name := "native_" + strconv.FormatUint(sequence.Add(1), 10)
-	if _, err = d.tx.ExecContext(ctx, "SAVEPOINT "+name); err != nil {
+	if _, err = d.execSQL(ctx, d.tx.ExecContext, "SAVEPOINT "+name); err != nil {
 		return err
 	}
 	ok := false
@@ -227,12 +232,12 @@ func (d DB) nested(ctx context.Context, fn func(DB) error) (err error) {
 		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		if !ok {
-			if _, e := d.tx.ExecContext(clean, "ROLLBACK TO SAVEPOINT "+name); e != nil {
+			if _, e := d.execSQL(clean, d.tx.ExecContext, "ROLLBACK TO SAVEPOINT "+name); e != nil {
 				err = errors.Join(err, e)
 				return
 			}
 		}
-		if _, e := d.tx.ExecContext(clean, "RELEASE SAVEPOINT "+name); e != nil {
+		if _, e := d.execSQL(clean, d.tx.ExecContext, "RELEASE SAVEPOINT "+name); e != nil {
 			err = errors.Join(err, e)
 		}
 	}()

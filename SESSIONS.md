@@ -183,7 +183,46 @@ db := orm.Open(pool, orm.Config{
 })
 ```
 
-Each argument to `Chain` is a `orm.Hooks` value. Before callbacks run in declaration order and successful after callbacks run in reverse. `Hooks.Observe` receives raw errors for application handling. Driver errors can contain sensitive data. The built-in logger omits statement text, arguments, shard names and driver messages.
+Each argument to `Chain` is an `orm.Hooks` value. Before callbacks run in declaration order and successful after callbacks run in reverse. `Hooks.Observe` receives raw errors for application handling. Driver errors can contain sensitive data. The `orm.Logging` observer omits statement text, arguments, shard names and driver messages.
+
+## Log SQL statements
+
+Call `Debug()` on a query to see the SQL it executes, including separate queries for eager loads. Without a configured logger, the query writes to standard error. The original session stays quiet.
+
+```go
+monitors, err := db.Query[dashboard.Monitor]().
+	Debug().
+	Filter(dashboard.Monitors().Enabled.Eq(true)).
+	All(ctx)
+```
+
+With two matching monitors on SQLite, the console shows a line like this. The duration varies by run.
+
+```text
+SELECT "id","name","enabled","last_status","owner_id" FROM "monitors" WHERE "enabled" = ? · duration 40µs · rows 2
+```
+
+To log statements across a session, configure the logger before calling `Open`. This example logs errors and statements that take at least 250 ms. Call `Debug()` on a query to include faster statements too.
+
+```go
+logger := orm.NewConsoleLogger(os.Stderr)
+logger.SlowThreshold = 250 * time.Millisecond
+logger.SlowOnly = true
+logger.ShowCaller = true
+db := orm.Open(pool, orm.Config{Dialect: orm.SQLite, Logger: logger})
+```
+
+The console highlights slow statements in yellow and failures in red. This SQLite example uses a one-nanosecond threshold for the second query to demonstrate the warning. The last query targets a missing table.
+
+![Console output showing a successful count, a slow read, and a failed count](docs/assets/query-logging.svg)
+
+Set `NO_COLOR=1` or redirect output to a file for plain text. For structured logs, use `orm.NewLogger(slog.Default())`. The handler controls which levels it accepts.
+
+Use placeholders for sensitive values. Both loggers include SQL text, including any literal values you put in it. They omit driver messages and hide bound arguments unless you enable `ShowArgs`. Use the `orm.Logging` observer above if SQL text must stay out of logs.
+
+Read duration includes scanning and time spent in streaming callbacks. The row count includes rows read from the cursor, even a pagination lookahead row. `Raw` gives the callback control of the cursor, so its log omits the count. A statement can succeed even if the transaction later rolls back.
+
+See the [statement logging tests](integration/logger_test.go) for prepared queries, eager loads, and rollbacks.
 
 ## Add telemetry
 

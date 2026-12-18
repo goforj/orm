@@ -128,7 +128,7 @@ func (v Query[T]) compileCondition(db DB, columns []string, local, foreign strin
 	if v.model == nil {
 		return predicate{}, errColumn
 	}
-	if db.cfg == nil || db != v.db {
+	if db.cfg == nil || !db.sameSession(v.db) {
 		return predicate{}, errSession
 	}
 	return membershipPredicate(columns, local, v, foreign, 1, "")

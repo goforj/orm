@@ -143,7 +143,7 @@ func upsertRows[T any](ctx context.Context, q Query[T], rows []T, c Conflict, sa
 				}
 			}
 			if !updated {
-				result, err := d.conn().ExecContext(ctx, insert, args...)
+				result, err := d.execSQL(ctx, d.conn().ExecContext, insert, args...)
 				if err != nil {
 					return err
 				}
@@ -227,7 +227,7 @@ func batchConflict[T any](ctx context.Context, q Query[T], e *Event, table strin
 		if err != nil {
 			return err
 		}
-		result, err := d.conn().ExecContext(ctx, stmt, args[:len(group)*width]...)
+		result, err := d.execSQL(ctx, d.conn().ExecContext, stmt, args[:len(group)*width]...)
 		if err != nil {
 			return err
 		}
@@ -245,7 +245,7 @@ func batchConflict[T any](ctx context.Context, q Query[T], e *Event, table strin
 
 // uniqueIndex also works on connection-local temporary tables absent from information_schema.
 func (d DB) uniqueIndex(ctx context.Context, table string, keys []string) (bool, error) {
-	rows, err := d.conn().QueryContext(ctx, "SHOW INDEX FROM "+table)
+	rows, err := d.querySQL(ctx, d.conn(), "SHOW INDEX FROM "+table)
 	if err != nil {
 		return false, err
 	}
@@ -410,7 +410,7 @@ func findWinner[T any](ctx context.Context, q Query[T], table, suffix string, ar
 	if err != nil {
 		return err
 	}
-	if _, err := d.conn().ExecContext(ctx, insert, args...); err != nil {
+	if _, err := d.execSQL(ctx, d.conn().ExecContext, insert, args...); err != nil {
 		return err
 	}
 	err = lookup()
@@ -454,7 +454,7 @@ func storedRow[T any](ctx context.Context, q Query[T], table string, saved *T, g
 	var binary binaryColumns
 	binary.bind(dest)
 	return func() error {
-		rows, err := d.conn().QueryContext(ctx, text, params...)
+		rows, err := d.querySQL(ctx, d.conn(), text, params...)
 		if err != nil {
 			return err
 		}

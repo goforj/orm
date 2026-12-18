@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://pkg.go.dev/goforj.dev/orm"><img src="https://pkg.go.dev/badge/goforj.dev/orm.svg" alt="Go Reference"></a>
-  <a href="https://github.com/goforj/orm/releases/tag/v0.2.0"><img src="https://img.shields.io/badge/version-v0.2.0-blue" alt="Version v0.2.0"></a>
+  <a href="https://github.com/goforj/orm/releases/tag/v0.3.0"><img src="https://img.shields.io/badge/version-v0.3.0-blue" alt="Version v0.3.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License MIT"></a>
   <a href="https://github.com/goforj/orm/actions/workflows/ci.yml"><img src="https://github.com/goforj/orm/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/goforj/orm/actions/workflows/security.yml"><img src="https://github.com/goforj/orm/actions/workflows/security.yml/badge.svg" alt="Security"></a>
@@ -25,7 +25,7 @@
 
 ## Quick start
 
-**GoForj ORM v0.2.0 requires Go 1.27 or newer.** See the [upgrade guide](GUIDE.md#upgrade-from-v010) for existing applications. Go 1.27 lets a query infer its report type without a generated method for every result.
+**GoForj ORM v0.3.0 requires Go 1.27 or newer.** See the [upgrade guide](GUIDE.md#existing-applications) for existing applications. Go 1.27 lets a query infer its report type without a generated method for every result.
 
 Load up to 50 enabled monitors in descending ID order, along with their check histories. The query returns a `[]dashboard.Monitor`. Each monitor carries its checks in a Go slice.
 
@@ -117,8 +117,8 @@ This example runs four queries, one each for monitors, checks, check notes, and 
 The native runtime uses only the standard library. Keep your existing `database/sql` pool and driver. If you previously used a local checkout, remove its `replace` directive. Install the runtime and generator from your application module with Go 1.27 or newer.
 
 ```sh
-go get goforj.dev/orm@v0.2.0
-go install goforj.dev/orm/cmd/ormgen@v0.2.0
+go get goforj.dev/orm@v0.3.0
+go install goforj.dev/orm/cmd/ormgen@v0.3.0
 ```
 
 For an older app, see the [migration guide](GUIDE.md#existing-applications).
@@ -1081,6 +1081,7 @@ The report benchmark compares raw SQL, GORM, a narrow GoForj projection, and a G
 - [Share a transaction with sqlc](SESSIONS.md#share-a-transaction-with-sqlc) with `db.BindTx(tx)` and `queries.WithTx(tx)` so a report can read uncommitted changes.
 - [Migrate one GORM operation](SESSIONS.md#migrate-one-gorm-operation) on the same pool or transaction. The [compatibility module](gorm/README.md) accepts a `*gorm.DB`.
 - [Route tenant requests](SESSIONS.md#route-before-querying) to a database and [scope visible rows](SESSIONS.md#enforce-visibility) within it.
+- [Log SQL statements](SESSIONS.md#log-sql-statements) with `Debug()` or a session logger.
 - [Trace operations and collect metrics](SESSIONS.md#add-telemetry) with optional OpenTelemetry and Prometheus modules.
 
 ## Performance

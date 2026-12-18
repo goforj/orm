@@ -259,7 +259,7 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 		args := make([]any, len(q.model.insertColumns()))
 		exec := d.conn().ExecContext
 		if d.cfg.Dialect == MySQL && len(rows) > 1 {
-			stmt, err := d.tx.PrepareContext(ctx, query)
+			stmt, err := d.prepareBatch(ctx, query)
 			if err != nil {
 				return err
 			}
@@ -290,7 +290,7 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 				return err
 			}
 			if returning == "" {
-				result, err := exec(ctx, query, args...)
+				result, err := d.execSQL(ctx, exec, query, args...)
 				if err != nil {
 					return err
 				}
@@ -486,7 +486,7 @@ func insertBatch[T any](ctx context.Context, q Query[T], rows []T) error {
 
 // execBatch rejects statements that silently skip input rows.
 func execBatch(ctx context.Context, d DB, query string, args []any, size int) error {
-	result, err := d.conn().ExecContext(ctx, query, args...)
+	result, err := d.execSQL(ctx, d.conn().ExecContext, query, args...)
 	if err != nil {
 		return err
 	}
@@ -560,7 +560,7 @@ func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op stri
 	if err != nil {
 		return err
 	}
-	result, err := d.conn().ExecContext(ctx, b.String(), args...)
+	result, err := d.execSQL(ctx, d.conn().ExecContext, b.String(), args...)
 	if err != nil {
 		return err
 	}

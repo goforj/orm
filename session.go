@@ -127,6 +127,22 @@ func (s preparedConn) QueryContext(ctx context.Context, text string, args ...any
 
 // scanRow preserves preparation failures before a single-row scan.
 func (d DB) scanRow(ctx context.Context, text string, args []any, dest ...any) error {
+	trace := d.traceSQL(ctx, text, args)
+	err := d.fetchRow(ctx, text, args, dest...)
+	trace.single(err)
+	return err
+}
+
+// scanDirect keeps transaction metadata queries outside the prepared cache.
+func (d DB) scanDirect(ctx context.Context, text string, dest ...any) error {
+	trace := d.traceSQL(ctx, text, nil)
+	err := d.tx.QueryRowContext(ctx, text).Scan(dest...)
+	trace.single(err)
+	return err
+}
+
+// fetchRow binds a single result on the selected pool or transaction.
+func (d DB) fetchRow(ctx context.Context, text string, args []any, dest ...any) error {
 	if c, ok := d.conn().(preparedConn); ok {
 		stmt, err := c.lookup(ctx, text)
 		if err != nil {
