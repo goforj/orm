@@ -4,9 +4,9 @@ go 1.27.0
 
 require (
 	github.com/go-sql-driver/mysql v1.10.2
-	goforj.dev/orm v0.2.0
-	goforj.dev/orm/gorm v0.2.0
-	goforj.dev/orm/plugins/gormbridge v0.2.0
+	goforj.dev/orm v0.3.0
+	goforj.dev/orm/gorm v0.3.0
+	goforj.dev/orm/plugins/gormbridge v0.3.0
 	goforj.dev/sqlite v1.0.0
 	gorm.io/driver/mysql v1.6.0
 	gorm.io/driver/postgres v1.6.3
