@@ -102,10 +102,18 @@ func mysqlKeys[T any](ctx context.Context, q Query[T], d DB, query string, rows 
 		var result mysqlResult
 		batch := context.WithValue(ctx, mysqlResultKey{}, &result)
 		text := command[:len(group)*(len(query)+1)-1]
-		if _, err := d.execSQL(batch, d.tx.ExecContext, text, args[:len(group)*width]...); err != nil {
+		values := args[:len(group)*width]
+		trace := d.traceSQL(ctx, text, values)
+		if _, err := d.tx.ExecContext(batch, text, values...); err != nil {
+			trace.finish(err)
 			return err
 		}
 		ids, err := mysqlIDs(result, len(group))
+		// RowsAffected covers only the last insert. mysqlIDs verifies every statement.
+		if trace != nil {
+			trace.rows = int64(len(ids))
+			trace.finish(err)
+		}
 		if err != nil {
 			return err
 		}

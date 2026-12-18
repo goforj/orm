@@ -200,7 +200,7 @@ func insertSingles[T any](ctx context.Context, model *Model[T], d DB, table, suf
 		return err
 	}
 	width := len(model.insertColumns())
-	stmt, err := d.tx.PrepareContext(ctx, text)
+	stmt, err := d.prepareBatch(ctx, text)
 	if err != nil {
 		return err
 	}

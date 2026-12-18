@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -127,7 +128,8 @@ func (s *statement) finish(err error) {
 		attrs = append(attrs, slog.Int64("rows", s.rows))
 	}
 	if len(s.args) > 0 {
-		attrs = append(attrs, slog.Any("args", s.args))
+		// Batch writes reuse the argument slice after the handler returns.
+		attrs = append(attrs, slog.Any("args", slices.Clone(s.args)))
 	}
 	if caller != "" {
 		attrs = append(attrs, slog.String("caller", caller))
@@ -200,6 +202,17 @@ func (s *statement) printLine(level slog.Level, elapsed time.Duration, caller st
 		line.WriteString(muted + " #" + singleLine(caller) + reset)
 	}
 	s.logger.console.Print(line.String())
+}
+
+// prepareBatch logs failed prepares here because no execution will follow.
+// Successful statements are timed separately for each set of arguments.
+func (d DB) prepareBatch(ctx context.Context, text string) (*sql.Stmt, error) {
+	trace := d.traceSQL(ctx, text, nil)
+	stmt, err := d.tx.PrepareContext(ctx, text)
+	if err != nil {
+		trace.finish(err)
+	}
+	return stmt, err
 }
 
 // execSQL covers direct, cached and batch-prepared writes without changing their executor.

@@ -156,3 +156,36 @@ func TestStatementStream(t *testing.T) {
 		t.Fatal(err, out.String())
 	}
 }
+
+// TestStatementMySQLBatch checks the entire command because RowsAffected reports only the last insert.
+func TestStatementMySQLBatch(t *testing.T) {
+	pool, table := mysqlWriter(t, true, true)
+	cfg := mysqlConfig(table)
+	var out bytes.Buffer
+	cfg.Logger = orm.NewConsoleLogger(&out)
+	q := orm.Open(pool, cfg).Query[dashboard.Monitor]()
+	if err := q.InsertMany(t.Context(), []dashboard.Monitor{{Name: "first"}, {Name: "second"}}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(out.String(), "\n") != 1 || !strings.HasSuffix(out.String(), " · rows 2\n") {
+		t.Fatal(out.String())
+	}
+	out.Reset()
+	if err := q.InsertMany(t.Context(), []dashboard.Monitor{{Name: "third"}, {Name: "second"}}); err == nil || !strings.HasPrefix(out.String(), "ERROR INSERT") {
+		t.Fatal(err, out.String())
+	}
+}
+
+// TestStatementPrepareFailure covers the uncached prepare used for repeated MySQL inserts.
+func TestStatementPrepareFailure(t *testing.T) {
+	pool := poolFor(t, orm.MySQL)
+	var out bytes.Buffer
+	cfg := mysqlConfig("missing_log_test_table")
+	cfg.Logger = orm.NewConsoleLogger(&out)
+	cfg.Logger.SlowOnly = true
+	q := orm.Open(pool, cfg).Query[dashboard.Monitor]()
+	err := q.InsertMany(t.Context(), []dashboard.Monitor{{Name: "first"}, {Name: "second"}})
+	if err == nil || !strings.HasPrefix(out.String(), "ERROR INSERT") || strings.Count(out.String(), "\n") != 1 {
+		t.Fatal(err, out.String())
+	}
+}

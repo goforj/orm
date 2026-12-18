@@ -259,7 +259,7 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 		args := make([]any, len(q.model.insertColumns()))
 		exec := d.conn().ExecContext
 		if d.cfg.Dialect == MySQL && len(rows) > 1 {
-			stmt, err := d.tx.PrepareContext(ctx, query)
+			stmt, err := d.prepareBatch(ctx, query)
 			if err != nil {
 				return err
 			}

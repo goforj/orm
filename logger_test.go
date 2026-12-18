@@ -108,3 +108,23 @@ func TestConsoleSQL(t *testing.T) {
 		}
 	}
 }
+
+// TestLoggedArguments keeps earlier records stable when a batch reuses its argument slice.
+func TestLoggedArguments(t *testing.T) {
+	var captured []any
+	handler := slog.NewTextHandler(&bytes.Buffer{}, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+		if a.Key == "args" {
+			captured = a.Value.Any().([]any)
+		}
+		return a
+	}})
+	l := NewLogger(slog.New(handler))
+	l.ShowArgs = true
+	d := DB{cfg: &Config{Logger: l}}
+	args := []any{"first"}
+	d.traceSQL(t.Context(), "SELECT ?", args).single(nil)
+	args[0] = "second"
+	if len(captured) != 1 || captured[0] != "first" {
+		t.Fatal(captured)
+	}
+}
