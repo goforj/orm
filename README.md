@@ -219,6 +219,24 @@ func RecordCheck(ctx context.Context, db orm.DB, monitorID int64, status string)
 
 For multiple rows, see [bulk inserts, upserts, and updates](GUIDE.md#write-records).
 
+## Test a query
+
+Import `goforj.dev/orm/ormtest` in your test file. With an empty test database and the monitors table in place, insert a fixture and look it up by its generated key.
+
+```go
+row := ormtest.Insert(t, db, dashboard.Monitor{Name: "edge", Enabled: true})
+q := db.Query[dashboard.Monitor]()
+ormtest.RequireExists(t, q.WhereID(row.ID))
+got := ormtest.First(t, q.WhereID(row.ID))
+if got.Name != row.Name {
+	t.Fatalf("name = %q, want %q", got.Name, row.Name)
+}
+```
+
+`First` fails the test if no row matches. Use `All` when an empty result is valid. To check a query without loading rows, use `RequireExists`, `RequireMissing` or `RequireCount`. A query error fails all three checks.
+
+Inside a transaction, pass `tx` to `Insert` and build queries from `tx` to see uncommitted writes. The [transaction test](integration/ormtest_test.go) checks that the inserted row disappears after rollback.
+
 ## Query cookbook
 
 Check the [capability report](docs/coverage.md) for examples, tests, and gaps. The [GORM comparison](docs/gorm-queries.md) explains differences in results and write behavior.
