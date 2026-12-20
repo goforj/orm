@@ -120,10 +120,23 @@ func scannedArgument(value any) any {
 	if value == nil || nilWriteValue(value) {
 		return nil
 	}
+	candidate := value
 	if _, ok := value.(driver.Valuer); ok {
-		return value
+		// sql.Null[T] scans into *T but passes T to the driver. Look for a
+		// pointer-only codec on its payload without unwrapping other valuers.
+		v := reflect.Indirect(reflect.ValueOf(value))
+		if v.Kind() != reflect.Struct || !sqlNullable(v.Type()) || !v.Field(1).Bool() {
+			return value
+		}
+		candidate = v.Field(0).Interface()
+		if candidate == nil || nilWriteValue(candidate) {
+			return nil
+		}
+		if _, ok := candidate.(driver.Valuer); ok {
+			return value
+		}
 	}
-	typ := reflect.TypeOf(value)
+	typ := reflect.TypeOf(candidate)
 	if typ.Kind() == reflect.Pointer || typ.PkgPath() == "" {
 		return value
 	}
@@ -132,7 +145,7 @@ func scannedArgument(value any) any {
 		return value
 	}
 	copyValue := reflect.New(typ)
-	copyValue.Elem().Set(reflect.ValueOf(value))
+	copyValue.Elem().Set(reflect.ValueOf(candidate))
 	return copyValue.Interface()
 }
 

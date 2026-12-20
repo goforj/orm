@@ -12,7 +12,8 @@ import (
 // DeletedAt identifies a nullable deletion timestamp during generation.
 type DeletedAt = *time.Time
 
-// Constraint restricts the rows an application can see or write. A nil value fails closed.
+// Constraint restricts the rows an application can see or write. Value follows
+// the same encoding rules as Where. A nil value fails closed.
 type Constraint struct {
 	Column string
 	Value  any
@@ -41,7 +42,7 @@ func secureQuery[T any](ctx context.Context, q Query[T], d DB, write bool) (Quer
 		}
 		q.rules = slices.Clone(rules)
 		for i, r := range q.rules {
-			val, err := driver.DefaultParameterConverter.ConvertValue(r.Value)
+			val, err := driver.DefaultParameterConverter.ConvertValue(scannedArgument(r.Value))
 			if err != nil || nullValue(val) || !slices.Contains(q.model.Columns, r.Column) {
 				return q, ErrScope
 			}

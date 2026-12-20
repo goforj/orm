@@ -116,6 +116,8 @@ If only `*T` implements both `sql.Scanner` and `driver.Valuer` and the model fie
 
 Use the decoded value `a` in typed filters, assignments, `Having`, key lookups and conflict operations such as `Upsert` and `FindOrCreate`. If you previously added the prefix yourself in those calls, remove it. You can reuse a loaded record in `Save` or a selected update without encoding its fields first. Conflict operations still require an unset generated ID.
 
+The same rule applies to `Where`, `WhereIn`, `WhereNotIn` and `orm.Constraint.Value`. If `*Code` adds the prefix in `Value`, pass `Code("a")` to match `stored-a`. If you already have the stored key, pass the plain string `"stored-a"`. Passing `Code("stored-a")` adds the prefix again and can [select a different row](integration/encoded_predicate_test.go).
+
 When you migrate a custom `driver.Valuer`, check how it treats a nil receiver. Model writes and updates bind nil pointers as SQL NULL without calling `Value`. If you need to store a sentinel, pass a present value that encodes it.
 
 Run `ormgen sync -native -diff` before regenerating. If a nullable column maps to a plain value such as `string`, sync warns that reading NULL can fail. Use a pointer to distinguish a missing value from an empty one, or use a type that implements `sql.Scanner` and `driver.Valuer`. Add a `db` tag for imported scanner types. The [round-trip test](cmd/ormgen/testdata/existing/models_test.go) reads and writes both nullable values and a custom scanner. Test how your own scanners handle NULL, since sync cannot infer that behavior.

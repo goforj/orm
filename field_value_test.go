@@ -1,9 +1,12 @@
 package orm
 
 import (
+	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 )
 
@@ -103,5 +106,41 @@ func TestInsertBufferOwnership(t *testing.T) {
 	rows := []binaryCode{binaryCode(":first"), binaryCode("!bad")}
 	if err := m.Query(DB{}).InsertMany(t.Context(), rows); err == nil || string(rows[0]) != ":first" || string(rows[1]) != "!bad" {
 		t.Fatal(rows, err)
+	}
+}
+
+// TestPredicateCodecs checks deferred errors, missing values and ownership of binary operands.
+func TestPredicateCodecs(t *testing.T) {
+	data := binaryCode("key")
+	var absent *roundTripKey
+	key := roundTripKey("key")
+	args := predicateArgs([]any{
+		data, sql.Null[binaryCode]{V: data, Valid: true}, sql.Null[*roundTripKey]{V: &key, Valid: true},
+		absent, sql.Null[roundTripKey]{}, sql.Null[*roundTripKey]{Valid: true}, sql.Null[any]{Valid: true},
+		roundTripKey("error"),
+	})
+	data[0] = 'X'
+	key = "other"
+	for i, want := range []driver.Value{[]byte(":key"), []byte(":key"), ":key", nil, nil, nil, nil} {
+		got, err := driver.DefaultParameterConverter.ConvertValue(args[i])
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("argument %d = %v, %v, want %v", i, got, err, want)
+		}
+	}
+	if _, err := driver.DefaultParameterConverter.ConvertValue(args[len(args)-1]); err == nil {
+		t.Fatal("lost encoder failure")
+	}
+}
+
+// TestInvalidPolicyCodec rejects absent or unencodable keys before a query can target a row.
+func TestInvalidPolicyCodec(t *testing.T) {
+	m := Model[int]{Name: "items", Columns: []string{"id"}}
+	for _, value := range []any{(*roundTripKey)(nil), roundTripKey("error"), sql.Null[roundTripKey]{}, sql.Null[roundTripKey]{V: "error", Valid: true}} {
+		d := DB{cfg: &Config{Dialect: SQLite, Policy: func(context.Context, Route) ([]Constraint, error) {
+			return []Constraint{{Column: "id", Value: value}}, nil
+		}}}
+		if _, err := secureQuery(t.Context(), m.Query(d), d, true); !errors.Is(err, ErrScope) {
+			t.Fatalf("policy value %T returned %v", value, err)
+		}
 	}
 }
