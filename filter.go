@@ -16,7 +16,9 @@ type predicate struct {
 	compile    func(context.Context, DB, *strings.Builder, []any) ([]any, error)
 }
 
-// Where accepts mapped comparisons. Disjunctions are grouped before adding mandatory filters.
+// Where accepts mapped comparisons. Pass decoded model values as in Filter.
+// Pass a plain driver value (for example, a string) for an already encoded argument.
+// Disjunctions are grouped before adding mandatory filters.
 func (q Query[T]) Where(expr string, args ...any) Query[T] {
 	if q.model == nil {
 		q.err = errors.New("missing query model")
@@ -47,7 +49,7 @@ func (q Query[T]) Where(expr string, args ...any) Query[T] {
 		q.err = fmt.Errorf("unsupported predicate %q", expr)
 		return q
 	}
-	return addFilter(q, predicate{column: col, op: op, args: cloneArgs(args)})
+	return addFilter(q, predicate{column: col, op: op, args: predicateArgs(slices.Clone(args))})
 }
 
 // cloneArgs keeps caller-owned argument lists independent from the query.
@@ -55,10 +57,19 @@ func cloneArgs(args []any) []any {
 	return captureArgs(slices.Clone(args))
 }
 
-// captureArgs gives string predicates the same scalar and buffer ownership as typed filters.
+// captureArgs snapshots stored arguments without changing their type.
 func captureArgs(out []any) []any {
 	for i, v := range out {
 		out[i] = typedArgument(v)
+	}
+	return out
+}
+
+// predicateArgs restores pointer-only codecs and snapshots their operands
+// before database/sql invokes the encoder, just like a typed comparison.
+func predicateArgs(out []any) []any {
+	for i, v := range out {
+		out[i] = typedArgument(scannedArgument(v))
 	}
 	return out
 }
@@ -156,7 +167,7 @@ func ownedSet[T any](q Query[T], column string, args []any, exclude bool) Query[
 	if exclude {
 		op = "NOT IN ?"
 	}
-	return addFilter(q, predicate{column: column, op: op, args: captureArgs(args)})
+	return addFilter(q, predicate{column: column, op: op, args: predicateArgs(args)})
 }
 
 // WhereIn accepts typed slices without forcing callers to box each element.
@@ -184,7 +195,7 @@ func (b Bound[T, K, Q]) WhereIDs(ids []K) Q {
 	if len(keys) == 1 {
 		args := make([]any, len(ids))
 		for i, id := range ids {
-			args[i] = scannedArgument(id)
+			args[i] = id
 		}
 		return b.next(ownedSet(b.Query, keys[0], args, false))
 	}
@@ -205,11 +216,9 @@ func (b Bound[T, K, Q]) WhereIDs(ids []K) Q {
 			b.err = errors.New("incomplete key")
 			return b.next(b.Query)
 		}
-		for _, part := range parts {
-			values = append(values, scannedArgument(part))
-		}
+		values = append(values, parts...)
 	}
-	return b.next(addFilter(b.Query, keyTuples(keys, captureArgs(values))))
+	return b.next(addFilter(b.Query, keyTuples(keys, predicateArgs(values))))
 }
 
 // keyTuples avoids rebuilding a query per identity and keeps SQL expression depth constant.
