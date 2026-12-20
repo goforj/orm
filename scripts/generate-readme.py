@@ -46,6 +46,7 @@ session = snippet(example, "open") + "\n"
 render(
     "docs/orm.md.tmpl", "README.md",
     **recipes,
+    fixtures=snippet((root / "integration/ormtest_test.go").read_text(), "fixtures"),
     read=session + snippet(example, "read"),
     nested=snippet(example, "nested"),
     insert=snippet(example, "insert"),
