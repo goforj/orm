@@ -77,6 +77,10 @@ return db.TransactionWith(ctx, &sql.TxOptions{
 
 `Transaction` uses driver defaults. A nested call creates a savepoint. Nested options are rejected. On failure or panic the runtime rolls back the savepoint and attempts release with a bounded cleanup context. The outer transaction still decides durability. Discard any in-memory IDs after outer rollback. Treat cleanup failures as transaction failures. The caller retains ownership of pools and borrowed transactions.
 
+Run one operation at a time on a transaction handle. Inside a nested transaction or hook, use the handle passed to that callback. An overlapping call on the parent returns `orm.ErrTxBusy` so a rollback cannot undo a parent write that reported success. Resume using the parent after the callback returns. The child handle then returns `sql.ErrTxDone`. Finish all work before returning from the callback.
+
+For a borrowed `*sql.Tx`, call `BindTx` once and share the result. The guard also covers separate bindings of the same transaction. Sequence direct SQL calls yourself and roll back the borrowed transaction if a callback returns with unfinished work.
+
 Membership edits lock the owner on PostgreSQL and MySQL. When a MySQL membership edit opens its own transaction and a `Before` hook is configured, it uses `READ COMMITTED`. A hook can read other tables before the owner lock. The subsequent link read needs to see changes committed while it waited.
 
 Inside an existing MySQL transaction, the edit retains the caller’s isolation level and locks the matching links to see changes committed since an earlier snapshot. Keep these transactions short and index the owner and target columns together. If the database reports a deadlock, roll back the outer transaction. Retry the entire operation only when its side effects are safe to repeat.

@@ -66,6 +66,7 @@ type DB struct {
 	readOnly                        bool
 	pool                            *sql.DB
 	tx                              *sql.Tx
+	scope                           *txScope
 	shard                           string
 	primary, pinned, invalid, debug bool
 }
@@ -117,6 +118,7 @@ func (d DB) BindTx(tx *sql.Tx) DB {
 		panic("invalid borrowed transaction")
 	}
 	d.tx = tx
+	d.scope = &txScope{borrowed: tx}
 	d.primary = true
 	d.pinned = true
 	return d
@@ -210,7 +212,7 @@ func (d DB) TransactionWith(ctx context.Context, opts *sql.TxOptions, fn func(DB
 		defer tx.Rollback()
 		d.tx = tx
 		d.readOnly = opts != nil && opts.ReadOnly
-		if err = fn(d); err != nil {
+		if err = d.scoped(fn); err != nil {
 			return err
 		}
 		if err = ctx.Err(); err != nil {
@@ -223,6 +225,10 @@ func (d DB) TransactionWith(ctx context.Context, opts *sql.TxOptions, fn func(DB
 
 // nested keeps cleanup possible if the operation context is canceled.
 func (d DB) nested(ctx context.Context, fn func(DB) error) (err error) {
+	if err := d.scope.enter(); err != nil {
+		return err
+	}
+	defer d.scope.leave()
 	name := "native_" + strconv.FormatUint(sequence.Add(1), 10)
 	if _, err = d.execSQL(ctx, d.tx.ExecContext, "SAVEPOINT "+name); err != nil {
 		return err
@@ -241,7 +247,7 @@ func (d DB) nested(ctx context.Context, fn func(DB) error) (err error) {
 			err = errors.Join(err, e)
 		}
 	}()
-	if err = fn(d); err == nil {
+	if err = d.scoped(fn); err == nil {
 		err = ctx.Err()
 	}
 	ok = err == nil
@@ -302,6 +308,13 @@ func (d DB) run(ctx context.Context, table, op string, write, atomic bool, fn fu
 	}
 	if write && (atomic || h.Before != nil || h.After != nil) {
 		return d.Transaction(ctx, work)
+	}
+	if d.tx != nil {
+		if err := d.scope.enter(); err != nil {
+			return err
+		}
+		defer d.scope.leave()
+		return d.scoped(work)
 	}
 	return work(d)
 }
