@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/goforj/orm/main/docs/assets/logo.png" width="300" alt="GoForj ORM">
+  <img src="https://raw.githubusercontent.com/goforj/orm/main/docs/assets/logo.png" width="210" alt="GoForj ORM">
 </p>
 
-<p align="center">Query Go models and load related records in batches with your existing database/sql pool.</p>
+<p align="center">Typed queries, batched relationships and plain Go results on your existing <code>database/sql</code> pool.</p>
 
 <p align="center">
   <a href="https://pkg.go.dev/goforj.dev/orm"><img src="https://pkg.go.dev/badge/goforj.dev/orm.svg" alt="Go Reference"></a>
@@ -16,7 +16,7 @@
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
   <a href="#query-index">Query index</a> ·
-  <a href="#load-nested-relationships">Relationships</a> ·
+  <a href="#use-explicit-sql">Custom SQL</a> ·
   <a href="#generate-a-model-package">Model generation</a> ·
   <a href="#write-in-a-transaction">Writes</a> ·
   <a href="#performance">Performance</a> ·
@@ -25,37 +25,43 @@
 
 ## Quick start
 
-**GoForj ORM v0.4.1 requires Go 1.27 or newer.** See the [upgrade guide](GUIDE.md#existing-applications) for existing applications. Go 1.27 lets a query infer its report type without a generated method for every result.
-
-Load up to 50 enabled monitors in descending ID order, along with their check histories. The query returns a `[]dashboard.Monitor`. Each monitor carries its checks in a Go slice.
-
-With an open SQLite pool and a request context, use the [dashboard models](dashboard) to build the query.
+Load the 50 enabled monitors with the highest IDs and their checks. Start with your SQLite pool, a request context and the [dashboard models](dashboard).
 
 ```go
 db := orm.Open(pool, orm.Config{Dialect: orm.SQLite})
-monitors, err := db.Query[dashboard.Monitor]().
-	Filter(dashboard.Monitors().Enabled.Eq(true)).
-	Sort(dashboard.Monitors().ID.Desc()).
-	Limit(50).
-	WithChecks().
-	All(ctx)
-if err != nil {
-	return err
-}
+m := dashboard.Monitors()
+active := db.Query[dashboard.Monitor]().
+	Filter(m.Enabled.Eq(true)).
+	Sort(m.ID.Desc()).
+	Limit(50)
 
-for _, monitor := range monitors {
-	for _, check := range monitor.Checks {
-		fmt.Println(monitor.Name, check.Status)
-		// Checkout up
-	}
-}
+monitors, err := active.WithChecks().All(ctx)
 ```
 
-Use the singular type `dashboard.Monitor` for rows and the plural `dashboard.Monitors()` for typed columns. Inside a transaction, start the same query with `tx.Query[dashboard.Monitor]()`.
+**Two queries for a full page.** One selects the monitors. The other loads checks for all 50 IDs. A monitor with 100 checks takes one place on the page. Reading `monitor.Checks` later runs no SQL.
 
-For a nonempty page, the ORM runs **two queries**. The first selects the monitors. The second fetches checks for all their IDs. The limit applies to monitors, so a monitor with 100 checks still occupies one place on the page. Reading `monitor.Checks` makes no database calls.
+`dashboard.Monitor` is the row type. Type `m.` in your editor to see its columns. Go checks each filter value against the column type.
 
-Run the [complete example](integration/examples/quickstart/main.go) from the repository root with Go 1.27 or newer. It creates an in-memory [SQLite](https://github.com/goforj/sqlite) database, records a check, then loads the notes below.
+### Summarize the same page
+
+Reuse `active` for a compact overview. It keeps the filter, order and limit. Only the first query loads the checks.
+
+```go
+type Summary struct {
+	Name   string
+	Checks int64
+}
+
+summaries, err := active.Report[Summary]().
+	WithCount(dashboard.Monitor{}.WithChecks()).
+	All(ctx)
+```
+
+This runs **one query** and returns `[]Summary`. Monitors with no checks get a count of zero. The result struct needs no tags or generation. For a window function or a custom join, [map SQL directly to a struct](#use-explicit-sql).
+
+### Run the example
+
+From the repository root, run the [SQLite example](integration/examples/quickstart/main.go) with Go 1.27 or newer. It creates an in-memory database, records a check, verifies the count and loads the notes on both records.
 
 ```sh
 go -C integration run ./examples/quickstart
@@ -64,9 +70,11 @@ go -C integration run ./examples/quickstart
 # up HTTP 200
 ```
 
+[Generate models from your tables](#generate-a-model-package) · [Upgrade an existing app](GUIDE.md#existing-applications) · [Use a GORM connection](gorm/README.md)
+
 ## Query index
 
-Use the [query method reference](docs/query-methods.md) to look up a method by name or find the typed alternative to a call that takes mapped names.
+Start with a task below or [look up a method by name](docs/query-methods.md).
 
 | Task | Start here |
 | --- | --- |
@@ -76,19 +84,16 @@ Use the [query method reference](docs/query-methods.md) to look up a method by n
 | Write rows | [Inserts](#insert-rows-and-children), [selected updates](#update-selected-fields), [conflict handling](#handle-conflicts) |
 | Coordinate changes | [Defaults and revisions](#defaults-and-concurrent-edits), [relationship edits](#edit-relationships-and-composite-keys), [deletion](#delete-and-restore) |
 | Control execution | [Transactions and locks](#transactions-and-locks), [tables without keys](#tables-without-keys), [routing](#route-a-read) |
-| Go beyond the builder | [Windows](#use-explicit-sql), [derived tables and unions](#queries-that-need-sql), [GORM query comparison](docs/gorm-queries.md), [performance](#measure-query-cost) |
+| Go beyond the builder | [Map SQL results to structs](#use-explicit-sql), [derived tables and unions](#queries-that-need-sql), [GORM query comparison](docs/gorm-queries.md), [performance](#measure-query-cost) |
 
 ## Load nested relationships
 
-The operations team labels the Checkout monitor "Production". A single check records "HTTP 200". Both notes live in the same table, and both owners have ID 1.
+Reuse `active` from the [quick start](#quick-start). The operations team labels the Checkout monitor "Production". A single check records "HTTP 200". Both notes live in the same table, and both owners have ID 1.
 
 Pass `dashboard.Check{}.WithNotes()` inside `WithChecks` for the check notes. Chain `WithNotes()` on the monitor query for the monitor notes.
 
 ```go
-page, err := db.Query[dashboard.Monitor]().
-	Filter(dashboard.Monitors().Enabled.Eq(true)).
-	Sort(dashboard.Monitors().ID.Desc()).
-	Limit(50).
+page, err := active.
 	WithChecks(dashboard.Check{}.WithNotes()).
 	WithNotes().
 	All(ctx)
@@ -188,7 +193,7 @@ type Monitor struct {
 
 Keep application fields and methods outside the markers. Sync owns the marked fields and one [queries_gen.go](dashboard/queries_gen.go) per package. That file provides `Query`, `WithChecks`, and `WithNotes`. The next sync removes it if you delete the last model.
 
-Use `uptime.Monitor{}` and `uptime.Check{}` in place of the dashboard types in the quick start. Run `sync -check` in CI against a database with your migrations applied.
+In the quick start, replace `dashboard.Monitor` with `uptime.Monitor` and `dashboard.Monitors()` with `uptime.Monitors()`. Run `sync -check` in CI against a database with your migrations applied.
 
 ## Write in a transaction
 
@@ -241,9 +246,9 @@ Inside a transaction, pass `tx` to `Insert` and build queries from `tx` to see u
 
 Check the [capability report](docs/coverage.md) for examples, tests, and gaps. The [GORM comparison](docs/gorm-queries.md) explains differences in results and write behavior.
 
-The examples use the [generated selectors](dashboard/queries_gen.go) from the dashboard models. The selectors share the model mapping. Selecting a column from the wrong model [fails to compile](testdata/nativeapp/invalid.go.txt).
+The [generated selectors](dashboard/queries_gen.go) belong to a model. Selecting a column from the wrong model [fails to compile](testdata/nativeapp/invalid.go.txt).
 
-The examples share query variables within each section. Each snippet shows the operation and its result variables. Check `err` before using a result or continuing to the next operation. The linked tests include the setup, error checks, and expected rows.
+The read examples share two column selectors, `m := dashboard.Monitors()` and `c := dashboard.Checks()`. Each snippet shows the operation and its result variables. Check `err` before using a result or continuing to the next operation. The linked tests include the setup, error checks, and expected rows.
 
 <a id="start-with-the-model"></a>
 
@@ -289,13 +294,18 @@ Fetch a set of keys in a predictable order. An empty ID slice matches nothing.
 
 ```go
 ids := []int64{1, 2}
-rows, err := monitors.WhereIDs(ids).Sort(dashboard.Monitors().Name.Asc()).All(ctx)
+rows, err := monitors.
+	WhereIDs(ids).
+	Sort(dashboard.Monitors().Name.Asc()).
+	All(ctx)
 ```
 
 Check whether any row matches without loading the model.
 
 ```go
-found, err := failed.Filter(dashboard.Checks().MonitorID.Eq(checkout.ID)).Exists(ctx)
+found, err := failed.
+	Filter(dashboard.Checks().MonitorID.Eq(checkout.ID)).
+	Exists(ctx)
 ```
 
 Count all matching rows before adding an order, limit, offset, or preload.
@@ -309,11 +319,12 @@ total, err := failed.Count(ctx)
 Use `And` and `Or` to group conditions. Here the enabled and status filters apply to both alternatives. Keep `WhereAny` for branches built from separate queries.
 
 ```go
-checkoutName := dashboard.Monitors().ID.Between(1, 2).And(dashboard.Monitors().Name.Like("Che%"))
+m := dashboard.Monitors()
+checkoutName := m.ID.Between(1, 2).And(m.Name.Like("Che%"))
 matches, err := active.
 	Filter(
-		checkoutName.Or(dashboard.Monitors().OwnerID.IsNull()),
-		dashboard.Monitors().LastStatus.NotIn("idle", "paused"),
+		checkoutName.Or(m.OwnerID.IsNull()),
+		m.LastStatus.NotIn("idle", "paused"),
 	).
 	All(ctx)
 ```
@@ -321,15 +332,19 @@ matches, err := active.
 Match each monitor with a specific status. Two independent `In` filters would also return the other combinations. The ORM compiles matching groups of equality checks into a single row comparison with `IN`.
 
 ```go
-primary := dashboard.Checks().MonitorID.Eq(1).And(dashboard.Checks().Status.Eq("down"))
-secondary := dashboard.Checks().MonitorID.Eq(2).And(dashboard.Checks().Status.Eq("up"))
-selectedChecks, err := checks.Filter(primary.Or(secondary)).Sort(dashboard.Checks().ID.Asc()).All(ctx)
+c := dashboard.Checks()
+primary := c.MonitorID.Eq(1).And(c.Status.Eq("down"))
+secondary := c.MonitorID.Eq(2).And(c.Status.Eq("up"))
+selectedChecks, err := checks.
+	Filter(primary.Or(secondary)).
+	Sort(c.ID.Asc()).
+	All(ctx)
 ```
 
 Compare a nullable ID with ordinary numbers. Use `IsNull()` for monitors without an owner and `IsNotNull()` for monitors with one.
 
 ```go
-assigned, err := active.Filter(dashboard.Monitors().OwnerID.In(9, 12)).All(ctx)
+assigned, err := active.Filter(m.OwnerID.In(9, 12)).All(ctx)
 ```
 
 Nullable strings support `Like`, `NotLike`, `Matches`, `Trim`, `Upper`, and `Lower`. The result of a text transformation stays nullable.
@@ -338,9 +353,11 @@ Compare two columns, normalize a name, and set the placement of nulls.
 
 ```go
 named, err := monitors.
-	Filter(dashboard.Monitors().ID.Compare(orm.LT, dashboard.Monitors().OwnerID),
-		dashboard.Monitors().Name.Trim().Lower().Eq("checkout")).
-	Sort(dashboard.Monitors().OwnerID.Asc().NullsLast(), dashboard.Monitors().ID.Desc()).
+	Filter(
+		m.ID.Compare(orm.LT, m.OwnerID),
+		m.Name.Trim().Lower().Eq("checkout"),
+	).
+	Sort(m.OwnerID.Asc().NullsLast(), m.ID.Desc()).
 	All(ctx)
 ```
 
@@ -349,20 +366,20 @@ Use `Eq`, `Ne`, `Gt`, `Gte`, `Lt`, `Lte`, `Between`, `In`, `NotIn`, `IsNull`, an
 Order by the owner ID when present and fall back to the monitor ID when it is NULL.
 
 ```go
-effective := dashboard.Monitors().OwnerID.Coalesce(dashboard.Monitors().ID)
-sorted, err := active.Sort(effective.Asc(), dashboard.Monitors().ID.Asc()).All(ctx)
+effective := m.OwnerID.Coalesce(m.ID)
+sorted, err := active.Sort(effective.Asc(), m.ID.Asc()).All(ctx)
 ```
 
 Inspect a parameterized statement before execution. The second result counts arguments and keeps values private.
 
 ```go
-statement, arguments, err := active.Filter(dashboard.Monitors().ID.NotIn(2, 3)).Inspect(ctx)
+statement, arguments, err := active.Filter(m.ID.NotIn(2, 3)).Inspect(ctx)
 ```
 
 Call `Inspect` on a report or a grouped count to review its projection, filters, and grouping without fetching rows.
 
 ```go
-groups := failed.GroupBy(dashboard.Checks().MonitorID).HavingAtLeast(2).OrderByCountDesc()
+groups := failed.GroupBy(c.MonitorID).HavingAtLeast(2).OrderByCountDesc()
 statement, arguments, err = groups.Inspect(ctx)
 ```
 
@@ -371,14 +388,18 @@ statement, arguments, err = groups.Inspect(ctx)
 Return one page and the matching total. The count and page are separate reads. Use a transaction with the isolation your snapshot needs.
 
 ```go
-page, count, err := active.Sort(dashboard.Monitors().ID.Asc()).Offset(1).Limit(1).AllWithCount(ctx)
+page, count, err := active.
+	Sort(m.ID.Asc()).
+	Offset(1).
+	Limit(1).
+	AllWithCount(ctx)
 ```
 
 For a continuation, keep the same filters and order. Pass the last row back only when another page exists.
 
 ```go
 ordered := active.
-	Sort(dashboard.Monitors().OwnerID.Asc().NullsLast(), dashboard.Monitors().ID.Desc()).
+	Sort(m.OwnerID.Asc().NullsLast(), m.ID.Desc()).
 	Limit(1)
 part, more, err := ordered.PageAfter(ctx, nil)
 if err == nil && more {
@@ -391,7 +412,7 @@ Use `AllAfter(ctx, last)` when you only need the next rows. Cursors use mapped o
 Stream one model at a time. Return an error from the callback to stop. This example appends to a `[]string` named `names`.
 
 ```go
-err = active.Sort(dashboard.Monitors().ID.Asc()).Each(ctx, func(row dashboard.Monitor) error {
+err = active.Sort(m.ID.Asc()).Each(ctx, func(row dashboard.Monitor) error {
 	names = append(names, row.Name)
 	return nil
 })
@@ -423,9 +444,11 @@ Repeated loads of the same path share a query and retain nested children. If fil
 Load the newest matching child **per parent**. The order and limit belong to the relationship. A parent with no match stays in the result.
 
 ```go
-down := dashboard.Monitor{}.WithChecks().Filter(dashboard.Checks().Status.Eq("down"))
-withLatest, err := active.With(down.Sort(dashboard.Checks().ID.Desc()).Limit(1)).
-	Sort(dashboard.Monitors().ID.Asc()).All(ctx)
+down := dashboard.Monitor{}.WithChecks().Filter(c.Status.Eq("down"))
+withLatest, err := active.
+	With(down.Sort(c.ID.Desc()).Limit(1)).
+	Sort(m.ID.Asc()).
+	All(ctx)
 ```
 
 Filter parents by the number of matching children. Load the same path explicitly when the response also needs those children.
@@ -443,9 +466,9 @@ untested, err := monitors.WhereMissing(dashboard.Monitor{}.WithChecks()).All(ctx
 To show all checks for public monitors with a failure, reuse `active` and the `down` path. The relationship supplies the join keys. Only the parent filter uses `down`.
 
 ```go
-public := active.Filter(dashboard.Monitors().Name.NotLike("internal-%"))
+public := active.Filter(m.Name.NotLike("internal-%"))
 incidents, err := public.WhereHas(down).
-	Sort(dashboard.Monitors().ID.Desc()).Limit(32).
+	Sort(m.ID.Desc()).Limit(32).
 	WithChecks().All(ctx)
 ```
 
@@ -462,14 +485,14 @@ Prefer `WhereHas` for a declared relationship. For independent queries on the sa
 
 ```go
 affected, err := active.
-	Filter(dashboard.Monitors().ID.InQuery(failed, dashboard.Checks().MonitorID)).
+	Filter(m.ID.InQuery(failed, c.MonitorID)).
 	All(ctx)
 ```
 
 Use `Join` for complete models. Each failing check produces a pair with a monitor in `Left` and a check in `Right`. A monitor with two failures appears twice. Use `WithChecks` to get one monitor with a slice of checks.
 
 ```go
-joined, err := active.Join(ctx, dashboard.Monitors().ID, failed, dashboard.Checks().MonitorID)
+joined, err := active.Join(ctx, m.ID, failed, c.MonitorID)
 ```
 
 When you only need the monitor name and check status, use `InnerJoinAs` to select those fields. The join keys can stay out of both results.
@@ -478,7 +501,7 @@ When you only need the monitor name and check status, use `InnerJoinAs` to selec
 type Service struct{ Name string }
 type Failure struct{ Status string }
 pairs, err := active.InnerJoinAs[Service, Failure](
-	ctx, dashboard.Monitors().ID, failed, dashboard.Checks().MonitorID,
+	ctx, m.ID, failed, c.MonitorID,
 )
 ```
 
@@ -492,7 +515,7 @@ type OptionalCheck struct {
 	Status *string
 }
 allPairs, err := active.LeftJoinAs[Service, OptionalCheck](
-	ctx, dashboard.Monitors().ID, failed, dashboard.Checks().MonitorID,
+	ctx, m.ID, failed, c.MonitorID,
 )
 ```
 
@@ -505,7 +528,7 @@ type Card struct {
 	ID   int64
 	Name string
 }
-cards, err := active.Sort(dashboard.Monitors().ID.Asc()).Report[Card]().All(ctx)
+cards, err := active.Sort(m.ID.Asc()).Report[Card]().All(ctx)
 ```
 
 For one card, call `active.Report[Card]().First(ctx)`. An empty result returns `sql.ErrNoRows` from `First` and an empty slice from `All`. A scan or callback error discards partial results. Use `active.All(ctx)` for full models and eager loads.
@@ -517,9 +540,9 @@ type Label struct {
 	Name    string
 	OwnerID int64
 }
-labels, err := active.Sort(dashboard.Monitors().ID.Asc()).Report[Label]().
-	Field(dashboard.Monitors().Name.Upper()).
-	OrDefault(dashboard.Monitors().OwnerID, 0).
+labels, err := active.Sort(m.ID.Asc()).Report[Label]().
+	Field(m.Name.Upper()).
+	OrDefault(m.OwnerID, 0).
 	All(ctx)
 ```
 
@@ -528,19 +551,19 @@ The result contains `CHECKOUT` with owner 9 and `SEARCH` with owner 0. The store
 Read a single value from one matching row.
 
 ```go
-name, err := dashboard.Monitors().Name.From(monitors.WhereID(1)).First(ctx)
+name, err := m.Name.From(monitors.WhereID(1)).First(ctx)
 ```
 
 Read one column from many rows. The column supplies the Go result type.
 
 ```go
-statuses, err := dashboard.Checks().Status.From(checks.Sort(dashboard.Checks().ID.Asc())).All(ctx)
+statuses, err := c.Status.From(checks.Sort(c.ID.Asc())).All(ctx)
 ```
 
 Get the distinct statuses for this set of checks.
 
 ```go
-unique, err := dashboard.Checks().Status.From(checks).Distinct(ctx)
+unique, err := c.Status.From(checks).Distinct(ctx)
 ```
 
 ### Aggregate and rank
@@ -548,13 +571,13 @@ unique, err := dashboard.Checks().Status.From(checks).Distinct(ctx)
 For a single aggregate, choose the column and pass the filtered query to `From`. Use `Min` or `Max` for the lowest or highest value. A nil result means no non-null values contributed.
 
 ```go
-lastID, err := dashboard.Checks().ID.From(failed).Max(ctx)
+lastID, err := c.ID.From(failed).Max(ctx)
 ```
 
 Count distinct owners without transferring their IDs. `active.Count(ctx)` counts monitors, `dashboard.Monitors().OwnerID.From(active).Count(ctx)` counts assigned monitors, and `CountDistinct` counts different owners. Both column counts skip NULL.
 
 ```go
-distinct, err := dashboard.Monitors().OwnerID.From(active).CountDistinct(ctx)
+distinct, err := m.OwnerID.From(active).CountDistinct(ctx)
 ```
 
 Use `Sum` or `Avg` on a numeric column. For example, `dashboard.Checks().ID.From(failed).Avg(ctx)` returns a `*float64`. For several aggregates in one statement, use a [grouped report](#defaults-and-concurrent-edits).
@@ -566,7 +589,11 @@ type Overview struct {
 	Name     string
 	Failures int64
 }
-overview, err := active.Sort(dashboard.Monitors().ID.Asc()).Report[Overview]().WithCount(down).All(ctx)
+overview, err := active.
+	Sort(m.ID.Asc()).
+	Report[Overview]().
+	WithCount(down).
+	All(ctx)
 ```
 
 The ORM looks for `ChecksCount` first. If the report has two custom fields like `Failures` and `Successes`, bind each count to its destination. The addresses identify the fields. `All` returns a `[]Health` and leaves `h` untouched.
@@ -576,9 +603,9 @@ type Health struct {
 	Name                string
 	Failures, Successes int64
 }
-up := dashboard.Monitor{}.WithChecks().Filter(dashboard.Checks().Status.Eq("up"))
+up := dashboard.Monitor{}.WithChecks().Filter(c.Status.Eq("up"))
 var h Health
-health, err := active.Sort(dashboard.Monitors().ID.Asc()).Report(&h).
+health, err := active.Sort(m.ID.Asc()).Report(&h).
 	WithCount(down, &h.Failures).
 	WithCount(up, &h.Successes).
 	All(ctx)
@@ -593,13 +620,17 @@ type Alert struct {
 	Name         string
 	ChecksExists bool
 }
-alerts, err := active.Sort(dashboard.Monitors().ID.Asc()).Report[Alert]().WithExists(down).All(ctx)
+alerts, err := active.
+	Sort(m.ID.Asc()).
+	Report[Alert]().
+	WithExists(down).
+	All(ctx)
 ```
 
 Rank all matching groups before limiting the result. This returns one row per monitor with at least two failures.
 
 ```go
-ranked, err := failed.GroupBy(dashboard.Checks().MonitorID).
+ranked, err := failed.GroupBy(c.MonitorID).
 	HavingAtLeast(2).
 	OrderByCountDesc().
 	Limit(32).
@@ -611,7 +642,7 @@ Read `row.Key.MonitorID` and `row.Count`. Ties sort by the grouping keys. Each k
 Group by several columns. Here the database returns three combinations across the two monitored services.
 
 ```go
-totals, err := checks.GroupBy(dashboard.Checks().MonitorID, dashboard.Checks().Status).Count(ctx)
+totals, err := checks.GroupBy(c.MonitorID, c.Status).Count(ctx)
 ```
 
 To get just the distinct pairs, use a report with one field per grouping key. Two failed checks on the same monitor produce a single row for that status.
@@ -623,7 +654,7 @@ type MonitorStatus struct {
 }
 distinctPairs, err := checks.
 	Report[MonitorStatus]().
-	GroupBy(dashboard.Checks().MonitorID, dashboard.Checks().Status).
+	GroupBy(c.MonitorID, c.Status).
 	All(ctx)
 ```
 
@@ -636,9 +667,9 @@ type FailureSummary struct {
 	MaxID     int64
 }
 summaries, err := failed.Report[FailureSummary]().
-	GroupBy(dashboard.Checks().MonitorID).
+	GroupBy(c.MonitorID).
 	Count().
-	Max(dashboard.Checks().ID).
+	Max(c.ID).
 	HavingAtLeast(2).
 	OrderByCountDesc().
 	Limit(32).
@@ -657,9 +688,9 @@ type Latest struct {
 	ChecksMaxID *int64
 }
 lastFailures, err := active.
-	Sort(dashboard.Monitors().ID.Asc()).
+	Sort(m.ID.Asc()).
 	Report[Latest]().
-	WithMax(down, dashboard.Checks().ID).
+	WithMax(down, c.ID).
 	All(ctx)
 ```
 
@@ -772,7 +803,9 @@ err = monitors.OnConflict(dashboard.Monitors().Name).
 Read the stored row on the same writer before commit. The typed conflict target binds both the key and the replacement fields.
 
 ```go
-saved, err := monitors.OnConflict(dashboard.Monitors().Name).Replace(dashboard.Monitors().Enabled).
+saved, err := monitors.
+	OnConflict(dashboard.Monitors().Name).
+	Replace(dashboard.Monitors().Enabled).
 	UpsertReturning(ctx, dashboard.Monitor{Name: "Worker", Enabled: true})
 ```
 
@@ -825,9 +858,11 @@ type Versions struct {
 	SumVersion int64
 	AvgVersion float64
 }
-stats, err := accounts.Report[Versions]().GroupBy(catalog.Accounts().TenantID).
-	Sum(catalog.Accounts().Version).
-	Avg(catalog.Accounts().Version).
+a := catalog.Accounts()
+stats, err := accounts.Report[Versions]().
+	GroupBy(a.TenantID).
+	Sum(a.Version).
+	Avg(a.Version).
 	All(ctx)
 ```
 
@@ -1004,31 +1039,30 @@ latest, err := routed.Primary().Query[dashboard.Monitor]().ByID(ctx, 1)
 
 ### Use explicit SQL
 
-Use SQL for a derived table, a window, a union, an arbitrary join predicate, or a count over distinct pairs. Keep values in parameters. This SQLite example uses a common table expression and a window to select the last failure per monitor.
-
-Use `Raw` only on an unscoped writer. It rejects policies, table routing, resolvers, and shard sessions. For scoped SQL, own the tenant predicates and connection choice explicitly.
+Which check last failed for each monitor? Use a window function to rank failures in SQL. Give the columns names that match your Go fields and pass the status separately.
 
 ```go
-const query = `WITH ranked AS (
-    SELECT id, ROW_NUMBER() OVER (
-        PARTITION BY monitor_id ORDER BY id DESC
-    ) AS position
-    FROM checks WHERE status = ?
-)
-SELECT id FROM ranked WHERE position = 1 ORDER BY id`
+type Failure struct {
+	MonitorID int64
+	CheckID   int64
+}
 
-var latestIDs []int64
-err = db.Raw(ctx, query, func(rows *sql.Rows) error {
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return err
-		}
-		latestIDs = append(latestIDs, id)
-	}
-	return rows.Err()
-}, "down")
+const query = `WITH ranked AS (
+    SELECT monitor_id, id AS check_id,
+           ROW_NUMBER() OVER (PARTITION BY monitor_id ORDER BY id DESC) AS pos
+    FROM checks
+    WHERE status = ?
+)
+SELECT monitor_id, check_id FROM ranked WHERE pos = 1 ORDER BY monitor_id`
+
+failures, err := db.RawAs[Failure](ctx, query, "down")
 ```
+
+`RawAs` returns `[]Failure`. It matches `check_id` to `CheckID` by name, so reordering the SELECT list leaves the result intact. Each column must match exactly one exported field and vice versa, even for an empty result. Use distinct aliases for duplicate names, `db:"-"` for local fields and pointers or `sql.Null[T]` for nullable values.
+
+This SQLite example uses `?` placeholders. Use `$1`, `$2` and so on with PostgreSQL. Inside a transaction, call `tx.RawAs[Failure]` on the transaction handle. For a streaming callback, use [`Raw`](https://pkg.go.dev/goforj.dev/orm#DB.Raw).
+
+Both methods require an unscoped writer and reject policies, table routing, resolvers and shard sessions. Keep tenant filters in the SQL. **`RawAs` requires the current checkout.** The published v0.4.1 runtime supports `Raw`.
 
 ### Queries that need SQL
 

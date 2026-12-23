@@ -59,12 +59,14 @@ func run(ctx context.Context, pool *sql.DB) error {
 	}
 
 	// readme:begin read
-	monitors, err := db.Query[dashboard.Monitor]().
-		Filter(dashboard.Monitors().Enabled.Eq(true)).
-		Sort(dashboard.Monitors().ID.Desc()).
-		Limit(50).
-		WithChecks().
-		All(ctx)
+	m := dashboard.Monitors()
+	active := db.Query[dashboard.Monitor]().
+		Filter(m.Enabled.Eq(true)).
+		Sort(m.ID.Desc()).
+		Limit(50)
+
+	monitors, err := active.WithChecks().All(ctx)
+	// readme:end read
 	if err != nil {
 		return err
 	}
@@ -75,7 +77,23 @@ func run(ctx context.Context, pool *sql.DB) error {
 			// Checkout up
 		}
 	}
-	// readme:end read
+
+	// readme:begin overview_counts
+	type Summary struct {
+		Name   string
+		Checks int64
+	}
+
+	summaries, err := active.Report[Summary]().
+		WithCount(dashboard.Monitor{}.WithChecks()).
+		All(ctx)
+	// readme:end overview_counts
+	if err != nil {
+		return err
+	}
+	if len(summaries) != 1 || summaries[0] != (Summary{Name: "Checkout", Checks: 1}) {
+		return fmt.Errorf("unexpected check counts %v", summaries)
+	}
 
 	// Give both owners the same numeric ID so the example exercises the discriminator.
 	if len(monitors) != 1 || len(monitors[0].Checks) != 1 {
@@ -92,10 +110,7 @@ func run(ctx context.Context, pool *sql.DB) error {
 	}
 
 	// readme:begin nested
-	page, err := db.Query[dashboard.Monitor]().
-		Filter(dashboard.Monitors().Enabled.Eq(true)).
-		Sort(dashboard.Monitors().ID.Desc()).
-		Limit(50).
+	page, err := active.
 		WithChecks(dashboard.Check{}.WithNotes()).
 		WithNotes().
 		All(ctx)

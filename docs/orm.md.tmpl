@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/goforj/orm/main/docs/assets/logo.png" width="300" alt="GoForj ORM">
+  <img src="https://raw.githubusercontent.com/goforj/orm/main/docs/assets/logo.png" width="210" alt="GoForj ORM">
 </p>
 
-<p align="center">Query Go models and load related records in batches with your existing database/sql pool.</p>
+<p align="center">Typed queries, batched relationships and plain Go results on your existing <code>database/sql</code> pool.</p>
 
 <p align="center">
   <a href="https://pkg.go.dev/goforj.dev/orm"><img src="https://pkg.go.dev/badge/goforj.dev/orm.svg" alt="Go Reference"></a>
@@ -16,7 +16,7 @@
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
   <a href="#query-index">Query index</a> ·
-  <a href="#load-nested-relationships">Relationships</a> ·
+  <a href="#use-explicit-sql">Custom SQL</a> ·
   <a href="#generate-a-model-package">Model generation</a> ·
   <a href="#write-in-a-transaction">Writes</a> ·
   <a href="#performance">Performance</a> ·
@@ -25,21 +25,29 @@
 
 ## Quick start
 
-**GoForj ORM v0.4.1 requires Go 1.27 or newer.** See the [upgrade guide](GUIDE.md#existing-applications) for existing applications. Go 1.27 lets a query infer its report type without a generated method for every result.
-
-Load up to 50 enabled monitors in descending ID order, along with their check histories. The query returns a `[]dashboard.Monitor`. Each monitor carries its checks in a Go slice.
-
-With an open SQLite pool and a request context, use the [dashboard models](dashboard) to build the query.
+Load the 50 enabled monitors with the highest IDs and their checks. Start with your SQLite pool, a request context and the [dashboard models](dashboard).
 
 ```go
 {{read}}
 ```
 
-Use the singular type `dashboard.Monitor` for rows and the plural `dashboard.Monitors()` for typed columns. Inside a transaction, start the same query with `tx.Query[dashboard.Monitor]()`.
+**Two queries for a full page.** One selects the monitors. The other loads checks for all 50 IDs. A monitor with 100 checks takes one place on the page. Reading `monitor.Checks` later runs no SQL.
 
-For a nonempty page, the ORM runs **two queries**. The first selects the monitors. The second fetches checks for all their IDs. The limit applies to monitors, so a monitor with 100 checks still occupies one place on the page. Reading `monitor.Checks` makes no database calls.
+`dashboard.Monitor` is the row type. Type `m.` in your editor to see its columns. Go checks each filter value against the column type.
 
-Run the [complete example](integration/examples/quickstart/main.go) from the repository root with Go 1.27 or newer. It creates an in-memory [SQLite](https://github.com/goforj/sqlite) database, records a check, then loads the notes below.
+### Summarize the same page
+
+Reuse `active` for a compact overview. It keeps the filter, order and limit. Only the first query loads the checks.
+
+```go
+{{overview_counts}}
+```
+
+This runs **one query** and returns `[]Summary`. Monitors with no checks get a count of zero. The result struct needs no tags or generation. For a window function or a custom join, [map SQL directly to a struct](#use-explicit-sql).
+
+### Run the example
+
+From the repository root, run the [SQLite example](integration/examples/quickstart/main.go) with Go 1.27 or newer. It creates an in-memory database, records a check, verifies the count and loads the notes on both records.
 
 ```sh
 go -C integration run ./examples/quickstart
@@ -48,9 +56,11 @@ go -C integration run ./examples/quickstart
 # up HTTP 200
 ```
 
+[Generate models from your tables](#generate-a-model-package) · [Upgrade an existing app](GUIDE.md#existing-applications) · [Use a GORM connection](gorm/README.md)
+
 ## Query index
 
-Use the [query method reference](docs/query-methods.md) to look up a method by name or find the typed alternative to a call that takes mapped names.
+Start with a task below or [look up a method by name](docs/query-methods.md).
 
 | Task | Start here |
 | --- | --- |
@@ -60,11 +70,11 @@ Use the [query method reference](docs/query-methods.md) to look up a method by n
 | Write rows | [Inserts](#insert-rows-and-children), [selected updates](#update-selected-fields), [conflict handling](#handle-conflicts) |
 | Coordinate changes | [Defaults and revisions](#defaults-and-concurrent-edits), [relationship edits](#edit-relationships-and-composite-keys), [deletion](#delete-and-restore) |
 | Control execution | [Transactions and locks](#transactions-and-locks), [tables without keys](#tables-without-keys), [routing](#route-a-read) |
-| Go beyond the builder | [Windows](#use-explicit-sql), [derived tables and unions](#queries-that-need-sql), [GORM query comparison](docs/gorm-queries.md), [performance](#measure-query-cost) |
+| Go beyond the builder | [Map SQL results to structs](#use-explicit-sql), [derived tables and unions](#queries-that-need-sql), [GORM query comparison](docs/gorm-queries.md), [performance](#measure-query-cost) |
 
 ## Load nested relationships
 
-The operations team labels the Checkout monitor "Production". A single check records "HTTP 200". Both notes live in the same table, and both owners have ID 1.
+Reuse `active` from the [quick start](#quick-start). The operations team labels the Checkout monitor "Production". A single check records "HTTP 200". Both notes live in the same table, and both owners have ID 1.
 
 Pass `dashboard.Check{}.WithNotes()` inside `WithChecks` for the check notes. Chain `WithNotes()` on the monitor query for the monitor notes.
 
@@ -135,7 +145,7 @@ The [dashboard model](dashboard/monitor.go) shows which fields the generator mai
 
 Keep application fields and methods outside the markers. Sync owns the marked fields and one [queries_gen.go](dashboard/queries_gen.go) per package. That file provides `Query`, `WithChecks`, and `WithNotes`. The next sync removes it if you delete the last model.
 
-Use `uptime.Monitor{}` and `uptime.Check{}` in place of the dashboard types in the quick start. Run `sync -check` in CI against a database with your migrations applied.
+In the quick start, replace `dashboard.Monitor` with `uptime.Monitor` and `dashboard.Monitors()` with `uptime.Monitors()`. Run `sync -check` in CI against a database with your migrations applied.
 
 ## Write in a transaction
 
@@ -171,9 +181,9 @@ Inside a transaction, pass `tx` to `Insert` and build queries from `tx` to see u
 
 Check the [capability report](docs/coverage.md) for examples, tests, and gaps. The [GORM comparison](docs/gorm-queries.md) explains differences in results and write behavior.
 
-The examples use the [generated selectors](dashboard/queries_gen.go) from the dashboard models. The selectors share the model mapping. Selecting a column from the wrong model [fails to compile](testdata/nativeapp/invalid.go.txt).
+The [generated selectors](dashboard/queries_gen.go) belong to a model. Selecting a column from the wrong model [fails to compile](testdata/nativeapp/invalid.go.txt).
 
-The examples share query variables within each section. Each snippet shows the operation and its result variables. Check `err` before using a result or continuing to the next operation. The linked tests include the setup, error checks, and expected rows.
+The read examples share two column selectors, `m := dashboard.Monitors()` and `c := dashboard.Checks()`. Each snippet shows the operation and its result variables. Check `err` before using a result or continuing to the next operation. The linked tests include the setup, error checks, and expected rows.
 
 <a id="start-with-the-model"></a>
 
@@ -731,13 +741,17 @@ With two open pools, send a read to the primary when it must observe the last wr
 
 ### Use explicit SQL
 
-Use SQL for a derived table, a window, a union, an arbitrary join predicate, or a count over distinct pairs. Keep values in parameters. This SQLite example uses a common table expression and a window to select the last failure per monitor.
-
-Use `Raw` only on an unscoped writer. It rejects policies, table routing, resolvers, and shard sessions. For scoped SQL, own the tenant predicates and connection choice explicitly.
+Which check last failed for each monitor? Use a window function to rank failures in SQL. Give the columns names that match your Go fields and pass the status separately.
 
 ```go
 {{window}}
 ```
+
+`RawAs` returns `[]Failure`. It matches `check_id` to `CheckID` by name, so reordering the SELECT list leaves the result intact. Each column must match exactly one exported field and vice versa, even for an empty result. Use distinct aliases for duplicate names, `db:"-"` for local fields and pointers or `sql.Null[T]` for nullable values.
+
+This SQLite example uses `?` placeholders. Use `$1`, `$2` and so on with PostgreSQL. Inside a transaction, call `tx.RawAs[Failure]` on the transaction handle. For a streaming callback, use [`Raw`](https://pkg.go.dev/goforj.dev/orm#DB.Raw).
+
+Both methods require an unscoped writer and reject policies, table routing, resolvers and shard sessions. Keep tenant filters in the SQL. **`RawAs` requires the current checkout.** The published v0.4.1 runtime supports `Raw`.
 
 ### Queries that need SQL
 

@@ -42,7 +42,7 @@ The remaining rows map capabilities and limits. A native test checks the specifi
 | `Preload` | [Nested paths and filtered loads](../README.md#load-relationships) | A path limit applies per parent. Filtering a path does not remove parents. Use WhereHas when a match is required. |
 | `Clauses` | [Locks](../README.md#transactions-and-locks), [conflict targets](../README.md#handle-conflicts) | Supported clauses have specific methods. Use SQL for arbitrary clause injection, optimizer hints, and dialect-specific expressions. |
 | `Row`, `Rows`, `Scan`, `ScanRows` | [Stream](../README.md#page-and-stream), [project](../README.md#select-fields-and-values), or [scan SQL](../README.md#use-explicit-sql) | Each owns the cursor. Use database/sql if the caller must own it or inspect arbitrary columns. |
-| `Raw`, `Exec` | [Raw callback](../README.md#use-explicit-sql) or [sqlc in a shared transaction](../integration/sqlc_test.go) | Raw reads require an unscoped writer. Use database/sql or sqlc for arbitrary writes and bind all values. |
+| `Raw`, `Exec` | [RawAs results or Raw callback](../README.md#use-explicit-sql) or [sqlc in a shared transaction](../integration/sqlc_test.go) | Raw reads require an unscoped writer. Use database/sql or sqlc for arbitrary writes and bind all values. |
 
 ## Write and coordinate changes
 

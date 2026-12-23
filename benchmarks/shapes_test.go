@@ -110,7 +110,11 @@ SELECT monitor_id,id FROM ranked WHERE pos=1 ORDER BY monitor_id`
 			if d.Name() == "postgres" {
 				text = strings.Replace(text, "((?,?),(?,?))", "(($1,$2),($3,$4))", 1)
 			}
-			err := nativeSession(tx).Raw(t.Context(), text, func(rows *sql.Rows) error {
+			projected, err := nativeSession(tx).RawAs[result](t.Context(), text, args...)
+			if err != nil || !slices.Equal(projected, want) {
+				t.Fatal(projected, want, err)
+			}
+			err = nativeSession(tx).Raw(t.Context(), text, func(rows *sql.Rows) error {
 				for rows.Next() {
 					var v result
 					if err := rows.Scan(&v.MonitorID, &v.ID); err != nil {

@@ -223,6 +223,16 @@ func aggregateValue[R, T any](ctx context.Context, q Query[T], function, column 
 // Raw runs trusted dialect-specific SQL on an unscoped writer session only.
 // The scanner must consume results synchronously and may not keep the cursor.
 func (d DB) Raw(ctx context.Context, text string, scan func(*sql.Rows) error, args ...any) error {
+	return d.raw(ctx, text, args, func(rows *statementRows, _ *Event) error {
+		if rows.trace != nil {
+			rows.trace.rows = -1
+		}
+		return scan(rows.Rows)
+	})
+}
+
+// raw keeps the scope restrictions and transaction boundary identical for both SQL readers.
+func (d DB) raw(ctx context.Context, text string, args []any, scan func(*statementRows, *Event) error) error {
 	if d.cfg.Policy != nil || d.cfg.Table != nil || d.cfg.Resolve != nil || d.shard != "" {
 		return ErrScope
 	}
@@ -232,10 +242,7 @@ func (d DB) Raw(ctx context.Context, text string, scan func(*sql.Rows) error, ar
 			return err
 		}
 		defer rows.Close()
-		if rows.trace != nil {
-			rows.trace.rows = -1
-		}
-		if err := scan(rows.Rows); err != nil {
+		if err := scan(&rows, e); err != nil {
 			rows.finish(err)
 			return err
 		}
