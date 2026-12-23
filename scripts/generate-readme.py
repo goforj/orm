@@ -48,6 +48,7 @@ render(
     **recipes,
     fixtures=snippet((root / "integration/ormtest_test.go").read_text(), "fixtures"),
     read=session + snippet(example, "read"),
+    overview_counts=snippet(example, "overview_counts"),
     nested=snippet(example, "nested"),
     insert=snippet(example, "insert"),
     model=declaration("dashboard/monitor.go", "type Monitor struct"),
