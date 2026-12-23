@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://pkg.go.dev/goforj.dev/orm"><img src="https://pkg.go.dev/badge/goforj.dev/orm.svg" alt="Go Reference"></a>
-  <a href="https://github.com/goforj/orm/releases/tag/v0.4.1"><img src="https://img.shields.io/badge/version-v0.4.1-blue" alt="Version v0.4.1"></a>
+  <a href="https://github.com/goforj/orm/releases/tag/v0.5.0"><img src="https://img.shields.io/badge/version-v0.5.0-blue" alt="Version v0.5.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License MIT"></a>
   <a href="https://github.com/goforj/orm/actions/workflows/ci.yml"><img src="https://github.com/goforj/orm/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/goforj/orm/actions/workflows/security.yml"><img src="https://github.com/goforj/orm/actions/workflows/security.yml/badge.svg" alt="Security"></a>
@@ -122,7 +122,7 @@ This example runs four queries, one each for monitors, checks, check notes, and 
 The native runtime uses only the standard library. Keep your existing `database/sql` pool and driver. If you previously used a local checkout, remove its `replace` directive. Install the runtime and generator from your application module with Go 1.27 or newer.
 
 ```sh
-go get goforj.dev/orm@v0.4.1
+go get goforj.dev/orm@v0.5.0
 go install goforj.dev/orm/cmd/ormgen@v0.4.0
 ```
 
@@ -1062,7 +1062,7 @@ failures, err := db.RawAs[Failure](ctx, query, "down")
 
 This SQLite example uses `?` placeholders. Use `$1`, `$2` and so on with PostgreSQL. Inside a transaction, call `tx.RawAs[Failure]` on the transaction handle. For a streaming callback, use [`Raw`](https://pkg.go.dev/goforj.dev/orm#DB.Raw).
 
-Both methods require an unscoped writer and reject policies, table routing, resolvers and shard sessions. Keep tenant filters in the SQL. **`RawAs` requires the current checkout.** The published v0.4.1 runtime supports `Raw`.
+Both methods require an unscoped writer and reject policies, table routing, resolvers and shard sessions. Keep tenant filters in the SQL.
 
 ### Queries that need SQL
 

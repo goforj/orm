@@ -7,7 +7,7 @@
 Use Go 1.27 or newer for native models. In your application module, install the runtime and generator shown below. Put the Go binary directory on your path and set `ORM_DATABASE` to a SQLite database with the [dashboard tables](dashboard/schema.sql).
 
 ```sh
-go get goforj.dev/orm@v0.4.1
+go get goforj.dev/orm@v0.5.0
 go install goforj.dev/orm/cmd/ormgen@v0.4.0
 export ORM_DATABASE=/path/to/app.sqlite
 ormgen make:model -dir internal/uptime -table monitors
@@ -34,9 +34,15 @@ For GORM, import `goforj.dev/sqlite/gorm` and keep calling `gorm.Open(sqlite.Ope
 
 ### Existing applications
 
+#### Upgrade from v0.4.1
+
+Run `go get goforj.dev/orm@v0.5.0`. Keep `ormgen` at v0.4.0. Existing models need no regeneration or schema changes.
+
+Use [`db.RawAs[Row]`](README.md#use-explicit-sql) to collect SQL results into a slice of structs. Give each result column a distinct name that matches a Go field. Keep `Raw` when you want to process rows as they arrive.
+
 #### Upgrade from v0.4.0
 
-Run `go get goforj.dev/orm@v0.4.1`. Keep `ormgen` at v0.4.0. Existing bindings work without regeneration or a schema migration.
+Run `go get goforj.dev/orm@v0.5.0`. Keep `ormgen` at v0.4.0. Existing bindings work without regeneration or a schema migration.
 
 - If only a pointer to your key type implements both `sql.Scanner` and `driver.Valuer`, pass decoded keys to predicates and policy constraints. Pass a plain driver value if you already encoded the key.
 - [Sequence operations on each transaction](SESSIONS.md#own-the-transaction-in-goforj). Overlapping calls can now return `orm.ErrTxBusy`. Inside a nested transaction or hook, use the handle passed to that callback.
