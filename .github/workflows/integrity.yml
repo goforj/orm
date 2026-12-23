@@ -1,0 +1,46 @@
+name: ORM integrity soak
+
+on:
+  schedule:
+    - cron: '37 4 * * *'
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: Replay one failing seed on all databases (blank runs 32 new seeds)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  integrity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        database: [sqlite, postgres, mysql, mariadb]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: stable
+          cache-dependency-path: integration/go.sum
+      - name: Check stored rows and transaction outcomes
+        env:
+          DATABASE: ${{ matrix.database }}
+          REPLAY: ${{ inputs.seed }}
+          GOWORK: 'off'
+        run: |
+          set -euo pipefail
+          case "$DATABASE" in
+            sqlite) runner=(go -C integration test .) ;;
+            postgres) runner=(./scripts/test-postgres ./integration) ;;
+            mysql) runner=(./scripts/test-mysql ./integration) ;;
+            mariadb) runner=(./scripts/test-mysql --mariadb ./integration) ;;
+          esac
+          args=(-soak-seed="${REPLAY:-$GITHUB_RUN_ID}")
+          if [[ -n "$REPLAY" ]]; then args+=(-soak-one); fi
+          "${runner[@]}" -tags=soak -race -count=1 -timeout=15m -v -run '^TestIntegritySoak$' -args "${args[@]}" | tee "$RUNNER_TEMP/soak.log"
+          grep -q '^--- PASS: TestIntegritySoak ' "$RUNNER_TEMP/soak.log"
