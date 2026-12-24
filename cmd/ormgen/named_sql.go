@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -332,13 +333,25 @@ func compileSQL(dialect, schema, name string, data []byte) ([]sqlStatement, erro
 	return request.Queries, nil
 }
 
+// sqlTypeSize matches numeric length and precision modifiers retained by SQLite.
+var sqlTypeSize = regexp.MustCompile(`\(\s*[0-9]+\s*(,\s*[0-9]+\s*)?\)$`)
+
+// scalarName keeps qualified names and unknown modifiers subject to the same type checks.
+func (c sqlColumn) scalarName() string {
+	name := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(c.Type.Name)), "pg_catalog.")
+	if strings.HasSuffix(name, ")") {
+		name = strings.TrimSpace(sqlTypeSize.ReplaceAllString(name, ""))
+	}
+	return name
+}
+
 // timeInput accepts instants as driver parameters. Aggregate results can be
 // text even for timestamp columns, so result types still require explicit casts.
 func (c sqlColumn) timeInput() bool {
 	if c.Array || c.Slice {
 		return false
 	}
-	switch strings.TrimPrefix(strings.ToLower(c.Type.Name), "pg_catalog.") {
+	switch c.scalarName() {
 	case "datetime", "timestamp", "timestamptz", "timestamp with time zone", "timestamp without time zone":
 		return true
 	}
@@ -350,9 +363,8 @@ func (c sqlColumn) scalar() (string, error) {
 	if c.Array || c.Slice {
 		return "", fmt.Errorf("unsupported array or slice parameter %q", c.Name)
 	}
-	name := strings.TrimPrefix(strings.ToLower(c.Type.Name), "pg_catalog.")
 	var t string
-	switch name {
+	switch c.scalarName() {
 	case "integer", "int", "int2", "int4", "int8", "bigint", "smallint", "tinyint", "mediumint", "bigint signed", "signed", "serial", "bigserial":
 		t = "int64"
 	case "bigint unsigned", "int unsigned":
