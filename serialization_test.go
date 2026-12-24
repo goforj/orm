@@ -150,3 +150,54 @@ func TestCodecProjectionType(t *testing.T) {
 		t.Fatal(optional, err)
 	}
 }
+
+// TestHookDataGraph covers shared references, nested containers and cyclic input
+// before any serializer has had a chance to reject or normalize it.
+func TestHookDataGraph(t *testing.T) {
+	type node struct {
+		Next   *node
+		Fields [2]any
+		hidden string
+	}
+	data := []byte("ab")
+	input := &node{hidden: "private"}
+	input.Next = input
+	input.Fields[0] = map[string]any{"all": data, "first": data[:1], "empty": []byte{}, "nil": []byte(nil)}
+	got := cloneHookValue(reflect.ValueOf(input), make(map[hookReference]reflect.Value)).Interface().(*node)
+	if got == input || got.Next != got || got.hidden != "private" || got.Fields[1] != nil {
+		t.Fatal("invalid copied graph")
+	}
+	fields := got.Fields[0].(map[string]any)
+	fields["all"].([]byte)[0] = 'x'
+	fields["first"].([]byte)[0] = 'x'
+	if string(data) != "ab" || len(fields["first"].([]byte)) != 1 || len(fields["all"].([]byte)) != 2 || fields["empty"].([]byte) == nil || fields["nil"].([]byte) != nil {
+		t.Fatal("lost slice ownership or shape")
+	}
+}
+
+// TestNumericJSONStorage checks that SQLite numeric affinity is the only
+// reason to switch a plain JSON number from text to bytes.
+func TestNumericJSONStorage(t *testing.T) {
+	for _, tc := range []struct {
+		dialect Dialect
+		text    bool
+		value   any
+		want    any
+	}{
+		{SQLite, false, -1.25, []byte("\t-1.25")},
+		{SQLite, false, uint64(1 << 63), []byte("\t9223372036854775808")},
+		{SQLite, true, uint64(1 << 63), "9223372036854775808"},
+		{SQLite, false, "123", `"123"`},
+		{Postgres, false, 42, "42"},
+		{MySQL, false, 42, "42"},
+	} {
+		f, err := FieldStorage{Text: tc.text}.JSON().resolve(&Config{Dialect: tc.dialect})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := f.encode(tc.value)
+		if err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("%+v: got %T %v: %v", tc, got, got, err)
+		}
+	}
+}

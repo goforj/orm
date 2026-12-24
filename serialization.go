@@ -56,14 +56,23 @@ func (f FieldStorage) marshal(value any) ([]byte, error) {
 		}
 		return nil, nil
 	}
-	if f.goType != nil && !v.Type().AssignableTo(f.goType) {
-		// Set takes T for nullable *T columns. Restore the field type for JSON methods.
-		if f.goType.Kind() != reflect.Pointer || !v.Type().AssignableTo(f.goType.Elem()) {
-			return nil, fmt.Errorf("expected %s, got %s", f.goType, v.Type())
+	if typ := f.goType; typ != nil && v.Type() != typ {
+		switch {
+		case v.Type().AssignableTo(typ):
+			// Restore named slice and map methods before dispatching the codec.
+			if typ.Kind() != reflect.Interface {
+				field := reflect.New(typ).Elem()
+				field.Set(v)
+				v = field
+			}
+		case typ.Kind() == reflect.Pointer && v.Type().AssignableTo(typ.Elem()):
+			// Set takes T for nullable *T columns.
+			ptr := reflect.New(typ.Elem())
+			ptr.Elem().Set(v)
+			v = ptr
+		default:
+			return nil, fmt.Errorf("expected %s, got %s", typ, v.Type())
 		}
-		ptr := reflect.New(f.goType.Elem())
-		ptr.Elem().Set(v)
-		v = ptr
 	}
 	switch v.Kind() {
 	case reflect.Pointer, reflect.Slice, reflect.Map:

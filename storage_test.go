@@ -38,7 +38,7 @@ func TestStorageValidation(t *testing.T) {
 	var absent *byteProvider
 	f := FieldStorage{}
 	for _, rule := range []FieldStorage{
-		f, f.Compress(nil), f.Encrypt(absent), f.Encrypt(p, p), f.Compress(p, p),
+		f, FieldStorage{Binary: true, Text: true}.JSON(), f.Compress(nil), f.Encrypt(absent), f.Encrypt(p, p), f.Compress(p, p),
 		f.Compress().Compress(), f.Encrypt().Encrypt(), f.Encrypt().Compress(),
 	} {
 		if _, err := rule.resolve(cfg); err == nil {

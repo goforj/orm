@@ -216,7 +216,7 @@ var ormMappingEnvelope = orm.Model[Envelope]{
 	Storage: map[string]orm.FieldStorage{
 		"settings": orm.FieldStorage{}.JSON(),
 		"metadata": orm.FieldStorage{Binary: true}.JSON().Compress().Encrypt(),
-		"labels":   orm.FieldStorage{}.JSON(),
+		"labels":   orm.FieldStorage{Text: true}.JSON(),
 		"backup":   orm.FieldStorage{Binary: true}.Codec(xmlCodec).Compress(),
 	},
 	ID: func(m *Envelope) *int64 { return &m.ID },

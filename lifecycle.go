@@ -131,12 +131,16 @@ func isolateHookFields[T any](m *Model[T], row *T, dest []any) {
 		return
 	}
 	m.Bind(row, dest)
-	for _, slot := range dest {
+	for i, slot := range dest {
 		v := reflect.ValueOf(slot)
 		if v.Kind() != reflect.Pointer || v.IsNil() {
 			continue
 		}
 		field := v.Elem()
+		if len(m.Storage) != 0 && m.Storage[m.Columns[i]].serialized() {
+			field.Set(cloneHookValue(field, make(map[hookReference]reflect.Value)))
+			continue
+		}
 		kind := field.Kind()
 		if kind == reflect.Pointer || kind == reflect.Slice || kind == reflect.Struct && sqlNullable(field.Type()) {
 			field.Set(reflect.ValueOf(typedArgument(field.Interface())))

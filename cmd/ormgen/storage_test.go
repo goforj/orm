@@ -26,6 +26,7 @@ func TestStorageDeclarations(t *testing.T) {
 	if _, err = pool.Exec(`CREATE TABLE devices(
         id INTEGER PRIMARY KEY,
         notes TEXT,
+        metadata TEXT,
         body BLOB,
         label TEXT,
         version INTEGER,
@@ -44,6 +45,7 @@ func TestStorageDeclarations(t *testing.T) {
 type Device struct {
     ID int64
     Notes *string
+    Metadata string
     Body []byte
     Label string
     Version int64
@@ -66,7 +68,14 @@ func(m Device) Fields(f store.Fields){`+body+"}\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	write("f.Field(m.Notes).Compress();f.Field(m.Body).Compress().Encrypt();f.Field(m.Label).Encrypt(custom);f.Field(m.Config).JSON();f.Field(m.Data).Codec(wire).Compress().Encrypt()")
+	write(`
+    f.Field(m.Metadata).JSON()
+    f.Field(m.Notes).Compress()
+    f.Field(m.Body).Compress().Encrypt()
+    f.Field(m.Label).Encrypt(custom)
+    f.Field(m.Config).JSON()
+    f.Field(m.Data).Codec(wire).Compress().Encrypt()
+`)
 	read := func() []byte {
 		t.Helper()
 		b, err := os.ReadFile(filepath.Join(dir, "queries_gen.go"))
@@ -79,7 +88,15 @@ func(m Device) Fields(f store.Fields){`+body+"}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	code := read()
-	for _, want := range []string{".WithStorage((*Device).Fields)", "orm.FieldStorage{}.JSON()", "orm.FieldStorage{}.Codec(wire).Compress().Encrypt()", "orm.FieldStorage{}.Compress()", "orm.FieldStorage{Binary: true}.Compress().Encrypt()", "orm.FieldStorage{}.Encrypt(custom)"} {
+	for _, want := range []string{
+		".WithStorage((*Device).Fields)",
+		"orm.FieldStorage{}.JSON()",
+		"orm.FieldStorage{}.Codec(wire).Compress().Encrypt()",
+		"orm.FieldStorage{}.Compress()",
+		"orm.FieldStorage{Text: true}.JSON()",
+		"orm.FieldStorage{Binary: true}.Compress().Encrypt()",
+		"orm.FieldStorage{}.Encrypt(custom)",
+	} {
 		if !strings.Contains(string(code), want) {
 			t.Fatalf("missing %s in %s", want, code)
 		}

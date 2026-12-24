@@ -249,6 +249,8 @@ Choose one serializer per field. Serialization runs before compression and encry
 | JSON with compression or encryption, or `.Codec(...)` | Binary | Output bytes |
 | JSON with compression or encryption, or `.Codec(...)` | Variable-length text | Base64 of the output bytes |
 
+On SQLite, use `TEXT` for readable JSON. SQLite can round large numbers in a column declared as `JSON`. For that column type, the ORM binds a top-level number as UTF-8 bytes with leading whitespace so SQLite preserves the digits and reads the value as JSON text. Objects and arrays stay readable. Run `ormgen sync` after changing column types.
+
 A nil map, slice or pointer writes SQL NULL. An empty map or slice stays distinct as `{}` or `[]`. Use an ordinary column for values you need to filter or sort.
 
 Implement [Codec](serialization.go) with `Marshal(any) ([]byte, error)` and `Unmarshal([]byte, any) error`. The [XML example](integration/catalog/envelope.go) receives a `Preferences` value on writes and a fresh `*Preferences` on reads. Use the same Go type or its pointer in a custom codec projection. The [round-trip test](integration/serialization_test.go) checks the stored bytes and typed updates.

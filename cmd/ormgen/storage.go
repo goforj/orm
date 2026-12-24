@@ -154,6 +154,8 @@ func applyStorage(models []model, rules []storageRule, dialect string) error {
 		literal := "orm.FieldStorage{}"
 		if binary {
 			literal = "orm.FieldStorage{Binary:true}"
+		} else if dialect == "sqlite" && r.chain == ".JSON()" && storageColumn("string", f.columnType) {
+			literal = "orm.FieldStorage{Text:true}"
 		}
 		m.storage[f.SQL] = literal + r.chain
 	}

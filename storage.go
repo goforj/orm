@@ -101,6 +101,7 @@ func (m Model[T]) WithStorage(declare func(*T, Fields)) Model[T] {
 			}
 		}
 		live.Binary = generated.Binary
+		live.Text = generated.Text
 		live.goType = field.Type()
 		checked[name] = live
 	}
@@ -158,12 +159,14 @@ func markField(v reflect.Value) bool {
 }
 
 // FieldStorage describes the reversible operations on one mapped column.
-// Binary selects a binary column. Plain JSON stays readable in text columns.
+// Binary selects binary storage. Text identifies a declared text column
+// where SQLite cannot coerce numeric JSON to a lossy floating-point value.
 type FieldStorage struct {
 	goType            reflect.Type
 	json              bool
 	codec             Codec
-	Binary            bool
+	Binary, Text      bool
+	sqliteJSON        bool
 	compress, encrypt bool
 	compression       Compression
 	encryption        Encryption
@@ -194,10 +197,11 @@ func (f FieldStorage) Encrypt(override ...Encryption) FieldStorage {
 
 // resolve binds connection defaults per operation without mutating shared mappings.
 func (f FieldStorage) resolve(config *Config) (FieldStorage, error) {
-	if f.invalid || !f.encrypt && !f.compress && !f.serialized() {
+	if f.invalid || f.Binary && f.Text || !f.encrypt && !f.compress && !f.serialized() {
 		return f, errors.New("invalid storage declaration")
 	}
 	f = f.withDefaults(config)
+	f.sqliteJSON = config.Dialect == SQLite && !f.Text && f.plainJSON()
 	if f.compress && missingInput(f.compression) {
 		return f, errors.New("missing compression")
 	}
@@ -300,6 +304,13 @@ func (f FieldStorage) encode(value any) (any, error) {
 		return append([]byte{}, data...), nil
 	}
 	if f.plainJSON() {
+		// SQLite assigns NUMERIC affinity to JSON columns. Binding numeric
+		// documents as bytes preserves the exact JSON token across a round trip.
+		if f.sqliteJSON && len(data) > 0 && (data[0] == '-' || data[0] >= '0' && data[0] <= '9') {
+			// A numeric BLOB such as "3456" also parses as SQLite JSONB
+			// for 456. Leading JSON whitespace disambiguates the text.
+			return append([]byte{'\t'}, data...), nil
+		}
 		return string(data), nil
 	}
 	return base64.StdEncoding.EncodeToString(data), nil
