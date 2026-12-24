@@ -74,7 +74,12 @@ func TestSerializedFields(t *testing.T) {
 		verify(row)
 		row.Labels = []string{"x", "y"}
 		row.Backup = &pref
-		if err := q.UpdateOne(ctx, row.ID, c.Labels.Set(row.Labels).And(c.Backup.Set(pref))); err != nil {
+		labelsInput := []string{"x", "y"}
+		metadataInput := map[string]string{"lang": "fr"}
+		row.Metadata = map[string]string{"lang": "fr"}
+		patch := c.Labels.Set(labelsInput).And(c.Backup.Set(pref), c.Metadata.Set(metadataInput))
+		labelsInput[0], metadataInput["lang"] = "changed", "changed"
+		if err := q.UpdateOne(ctx, row.ID, patch); err != nil {
 			t.Fatal(err)
 		}
 		verify(row)

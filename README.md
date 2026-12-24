@@ -251,7 +251,9 @@ Choose one serializer per field. Serialization runs before compression and encry
 
 On SQLite, use `TEXT` for readable JSON. SQLite can round large numbers in a column declared as `JSON`. For that column type, the ORM binds a top-level number as UTF-8 bytes with leading whitespace so SQLite preserves the digits and reads the value as JSON text. Objects and arrays stay readable. Run `ormgen sync` after changing column types.
 
-A nil map, slice or pointer writes SQL NULL. An empty map or slice stays distinct as `{}` or `[]`. Use an ordinary column for values you need to filter or sort.
+When you read JSON into `any`, including values in `map[string]any`, the ORM uses `json.Number` to preserve large integers. Use `Int64()` or `Float64()` when you need a numeric value. Typed fields keep their declared Go types.
+
+A nil map, slice or pointer writes SQL NULL. Empty maps and slices stay distinct from NULL. For example, an empty `[]string` becomes `[]` and an empty `[]byte` becomes the JSON string `""`. Use an ordinary column for values you need to filter or sort.
 
 Implement [Codec](serialization.go) with `Marshal(any) ([]byte, error)` and `Unmarshal([]byte, any) error`. The [XML example](integration/catalog/envelope.go) receives a `Preferences` value on writes and a fresh `*Preferences` on reads. Use the same Go type or its pointer in a custom codec projection. The [round-trip test](integration/serialization_test.go) checks the stored bytes and typed updates.
 

@@ -49,7 +49,7 @@ func TestFieldStorage(t *testing.T) {
 		if dialect == orm.Postgres {
 			blob = "BYTEA"
 		}
-		if _, err := pool.Exec("CREATE TEMPORARY TABLE documents (id " + generatedKey(dialect) + ",slug VARCHAR(64) UNIQUE NOT NULL,notes TEXT,secret TEXT NOT NULL,body " + blob + ")"); err != nil {
+		if _, err := pool.Exec("CREATE TEMPORARY TABLE documents (id " + generatedKey(dialect) + ",slug VARCHAR(64) UNIQUE NOT NULL,notes TEXT,secret TEXT,body " + blob + ")"); err != nil {
 			t.Fatal(err)
 		}
 		ctx := t.Context()
@@ -59,6 +59,10 @@ func TestFieldStorage(t *testing.T) {
 		row := catalog.Document{Slug: "one", Notes: new("memo"), Secret: "value", Body: []byte{0, 255}}
 		if err := q.Insert(ctx, &row); err != nil {
 			t.Fatal(err)
+		}
+		// A nullable database column can still map to a required Go string.
+		if _, err := q.Filter(c.ID.Eq(row.ID)).UpdateColumn(ctx, "secret", nil); err == nil {
+			t.Fatal("stored an unreadable NULL")
 		}
 		var notes, secret string
 		var body []byte

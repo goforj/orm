@@ -163,7 +163,7 @@ func TestHookDataGraph(t *testing.T) {
 	input := &node{hidden: "private"}
 	input.Next = input
 	input.Fields[0] = map[string]any{"all": data, "first": data[:1], "empty": []byte{}, "nil": []byte(nil)}
-	got := cloneHookValue(reflect.ValueOf(input), make(map[hookReference]reflect.Value)).Interface().(*node)
+	got := cloneSerializedValue(reflect.ValueOf(input), make(map[serializedReference]reflect.Value)).Interface().(*node)
 	if got == input || got.Next != got || got.hidden != "private" || got.Fields[1] != nil {
 		t.Fatal("invalid copied graph")
 	}
@@ -198,6 +198,54 @@ func TestNumericJSONStorage(t *testing.T) {
 		got, err := f.encode(tc.value)
 		if err != nil || !reflect.DeepEqual(got, tc.want) {
 			t.Fatalf("%+v: got %T %v: %v", tc, got, got, err)
+		}
+	}
+}
+
+// TestJSONDynamicNumbers preserves identifiers when a document is read, edited and saved.
+func TestJSONDynamicNumbers(t *testing.T) {
+	const document = `{"events":[{"id":9007199254740993,"price":1.2300}]}`
+	rule := FieldStorage{}.JSON()
+	var decoded map[string]any
+	if err := rule.unmarshal([]byte(document+" \n"), true, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := rule.encode(decoded); err != nil || got != document {
+		t.Fatalf("resaved %v: %v", got, err)
+	}
+	for _, suffix := range []string{" {}", "x", "\u00a0"} {
+		if err := rule.unmarshal([]byte(document+suffix), true, &decoded); err == nil {
+			t.Fatalf("accepted trailing content %q", suffix)
+		}
+	}
+}
+
+// TestSerializedAssignmentSnapshot allows callers to reuse their patch buffers.
+func TestSerializedAssignmentSnapshot(t *testing.T) {
+	type row struct{ Labels map[string][]string }
+	model := Model[row]{Columns: []string{"labels"}, Storage: map[string]FieldStorage{"labels": FieldStorage{}.JSON()}}
+	c := BindColumn[row, map[string][]string](&model, 0)
+	input := map[string][]string{"tags": {"original"}}
+	change := c.Set(input)
+	input["tags"][0] = "changed"
+	input["extra"] = nil
+	if got, err := model.Storage["labels"].encode(change.value); err != nil || got != `{"tags":["original"]}` {
+		t.Fatalf("assignment changed after Set: %v (%v)", got, err)
+	}
+	if serializedArgument(nil) != nil {
+		t.Fatal("nil interface changed")
+	}
+	if got := c.Set(nil).value; !reflect.ValueOf(got).IsNil() {
+		t.Fatal("nil map changed")
+	}
+}
+
+// TestStoredStringRejectsNull prevents a patch from writing a value the model cannot read.
+func TestStoredStringRejectsNull(t *testing.T) {
+	rule := FieldStorage{goType: reflect.TypeFor[string]()}.Encrypt(byteProvider{})
+	for _, value := range []any{nil, []byte(nil), (*string)(nil)} {
+		if _, err := rule.encode(value); err == nil {
+			t.Errorf("accepted %T as NULL", value)
 		}
 	}
 }

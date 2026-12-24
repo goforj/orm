@@ -1,6 +1,7 @@
 package orm
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -119,8 +120,14 @@ func (f FieldStorage) unmarshal(data []byte, present bool, target any) error {
 	}
 	tmp := reflect.New(dst.Type())
 	if f.json {
-		if err := json.Unmarshal(data, tmp.Interface()); err != nil {
+		// Dynamic destinations otherwise round large IDs through float64 on Save.
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.UseNumber()
+		if err := decoder.Decode(tmp.Interface()); err != nil {
 			return fmt.Errorf("decode JSON: %w", err)
+		}
+		if len(bytes.Trim(data[decoder.InputOffset():], " \t\r\n")) != 0 {
+			return errors.New("decode JSON: unexpected trailing content")
 		}
 	} else {
 		ptr := tmp

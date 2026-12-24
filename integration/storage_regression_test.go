@@ -115,6 +115,10 @@ func TestSerializedWritePaths(t *testing.T) {
 			}
 		}
 		verify()
+		amounts, err := orm.Pluck[any](ctx, q, "amount")
+		if err != nil || len(amounts) != 1 || amounts[0] != json.Number("18446744073709551615") {
+			t.Fatalf("dynamic JSON projection %v: %v", amounts, err)
+		}
 		row.reject = true
 		rejected(q.Save(ctx, &row))
 		row.reject = false

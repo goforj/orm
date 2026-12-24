@@ -276,6 +276,9 @@ func (f FieldStorage) encode(value any) (any, error) {
 			return nil, err
 		}
 		if nullValue(v) {
+			if f.goType != nil && !nullableValue(f.goType.Kind()) {
+				return nil, fmt.Errorf("cannot assign NULL to %s", f.goType)
+			}
 			return nil, nil
 		}
 

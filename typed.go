@@ -65,7 +65,7 @@ func (c Column[T, V]) compare(op string, values ...V) Condition[T] {
 // Leave conversion to database/sql so errors surface when the statement runs.
 func (c Column[T, V]) argument(value V) any {
 	if c.model != nil && len(c.model.Storage) > 0 && c.model.Storage[c.name].serialized() {
-		return typedArgument(value)
+		return serializedArgument(value)
 	}
 	if c.pointer {
 		return pointerArgument(value)

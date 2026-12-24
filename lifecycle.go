@@ -138,7 +138,7 @@ func isolateHookFields[T any](m *Model[T], row *T, dest []any) {
 		}
 		field := v.Elem()
 		if len(m.Storage) != 0 && m.Storage[m.Columns[i]].serialized() {
-			field.Set(cloneHookValue(field, make(map[hookReference]reflect.Value)))
+			field.Set(cloneSerializedValue(field, make(map[serializedReference]reflect.Value)))
 			continue
 		}
 		kind := field.Kind()
