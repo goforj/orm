@@ -54,6 +54,14 @@ type SQLStatement struct {
 	Write, One bool
 }
 
+// UseDialect selects a validated SQL variant for the current session.
+// Unlisted drivers still fail the dialect check before execution.
+func (stmt *SQLStatement) UseDialect(dialect Dialect, text string) {
+	if stmt.DB.cfg.Dialect == dialect {
+		stmt.Dialect, stmt.Text = dialect, text
+	}
+}
+
 // sqlValue defers the codec choice until the caller supplies the transaction.
 type sqlValue struct {
 	storage FieldStorage

@@ -8,8 +8,9 @@ import (
 
 // catalog keeps driver-specific metadata separate from the generated application runtime.
 type catalog struct {
-	query   func(string, ...any) (*sql.Rows, error)
-	dialect string
+	variants []*catalog
+	query    func(string, ...any) (*sql.Rows, error)
+	dialect  string
 }
 
 type catalogColumn struct {

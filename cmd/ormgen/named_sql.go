@@ -35,8 +35,18 @@ type sqlParam struct {
 	Column sqlColumn
 }
 
+// checkSlot prevents numbered placeholders from binding a different argument.
+// MySQL binds anonymous placeholders in textual order.
+func (p sqlParam) checkSlot(dialect string, slot int) error {
+	if dialect != "mysql" && p.Number != slot {
+		return fmt.Errorf("parameter %d uses slot %d, use sequential placeholders or sqlc.arg throughout", slot, p.Number)
+	}
+	return nil
+}
+
 // sqlStatement keeps sqlc responsible for parsing SQL and expanding stars.
 type sqlStatement struct {
+	variants        []sqlVariant
 	Name, Text, Cmd string
 	tables          map[string]int
 	Columns         []sqlColumn
@@ -108,6 +118,7 @@ func addNamedSQL(db *catalog, dir, pkg string, models []model, source []byte) ([
 		owners[m.Name] = m
 	}
 	var schema string
+	variantSchemas := map[string]string{}
 	seen := make(map[string]string)
 	for _, file := range files {
 		name := file.Name()
@@ -166,6 +177,26 @@ func (%[1]s) Query(db orm.DB) %[1]sQuery {
 		stmts, err := analyzeSQL(db.dialect, schema, name, data)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		for _, other := range db.variants {
+			if _, ok := variantSchemas[other.dialect]; !ok {
+				variantSchemas[other.dialect], err = other.sqlSchema()
+				if err != nil {
+					return nil, err
+				}
+			}
+			variants, err := analyzeSQL(other.dialect, variantSchemas[other.dialect], name, data)
+			if err != nil {
+				return nil, fmt.Errorf("%s (%s): %w", name, other.dialect, err)
+			}
+			if len(variants) != len(stmts) {
+				return nil, fmt.Errorf("%s: statement count differs for %s", name, other.dialect)
+			}
+			for i, v := range variants {
+				if err := stmts[i].addVariant(other.dialect, v); err != nil {
+					return nil, fmt.Errorf("%s: %s (%s): %w", name, stmts[i].Name, other.dialect, err)
+				}
+			}
 		}
 		for _, stmt := range stmts {
 			if err := stmt.render(&methods, m, name, db.dialect, models); err != nil {
@@ -476,10 +507,8 @@ func (s sqlStatement) render(out *sqlMethods, m model, file, dialect string, mod
 	var fields, types []string
 	named := len(s.Params) > 2
 	for i, p := range s.Params {
-		// MySQL binds anonymous placeholders in textual order. SQLite and
-		// PostgreSQL also accept numbered slots that can skip or reorder arguments.
-		if dialect != "mysql" && p.Number != i+1 {
-			return fmt.Errorf("parameter %d uses slot %d, use sequential placeholders or sqlc.arg throughout", i+1, p.Number)
+		if err := p.checkSlot(dialect, i+1); err != nil {
+			return err
 		}
 		owner, t := p.Column.storedField(models)
 		if owner == "" && p.Column.timeInput() {
@@ -547,6 +576,9 @@ func (s sqlStatement) render(out *sqlMethods, m model, file, dialect string, mod
 	switch {
 	case m.SQL == "":
 		fmt.Fprintln(out, ",DB:q.db}")
+		for _, v := range s.variants {
+			fmt.Fprintf(out, "statement.UseDialect(%q,%q)\n", v.dialect, v.text)
+		}
 	case full:
 		fmt.Fprintln(out, "}")
 	default:

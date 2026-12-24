@@ -1266,6 +1266,24 @@ for _, row := range rows {
 // silver 1
 ```
 
+### Run one report on SQLite and MySQL
+
+If you test on SQLite and deploy on MySQL, keep one copy of `dashboard.sql` in `internal/analytics`. Use the [generator from this checkout](#generate-the-sql-methods). Set `ORM_DATABASE_SQLITE` to your migrated SQLite file and `ORM_DATABASE_MYSQL` to your migrated MySQL DSN.
+
+```sh
+ormgen sync -native -driver sqlite,mysql -dir internal/analytics
+```
+
+Both databases use the same call.
+
+```go
+rows, err := db.Query[analytics.Dashboard]().ByTag(ctx, tenantID)
+```
+
+The generator checks the SQL against both schemas and writes one `queries_gen.go`. It rejects differences in field names, nullability, or incompatible types. A signed integer paired with an unsigned integer uses `int64`. Reading a value above `math.MaxInt64` returns an error.
+
+Use a separate package for standalone reports. Model packages still use one driver. For PostgreSQL, include `postgres` in the driver list, set `ORM_DATABASE_POSTGRES`, and use `sqlc.arg(tenant_id)` in place of `?`.
+
 ### Add a join to a model
 
 To list the accounts behind a count, put [account.sql](integration/examples/modelsql/account.sql) beside [account.go](integration/examples/modelsql/account.go). The matching model supplies the query type. Omit `-- orm:queries` when the filename matches a model.
@@ -1456,7 +1474,7 @@ To edit the queries, install the `sqlite3` CLI and [sqlc v1.31.1](https://github
 
 **The SQL owns the predicates.** Include tenant and soft-delete conditions in the statement. Start from a fresh query because named SQL rejects builder state such as `Filter`, `Sort`, and `Limit`. Sessions with policies, table routing, resolvers, or shards return `orm.ErrScope`.
 
-Generate against the database your app uses. Set `ORM_DATABASE` to the migrated database and choose `-driver sqlite`, `-driver postgres`, or `-driver mysql` (also for MariaDB). Use the current PostgreSQL schema or the selected MySQL database. The generated methods reject a different runtime dialect. Use `sqlc.arg` or your engine's own placeholders. The generator does not translate SQL between dialects.
+Generate against the database your app uses. Set `ORM_DATABASE` to the migrated database and choose `-driver sqlite`, `-driver postgres`, or `-driver mysql` (also for MariaDB). Use the current PostgreSQL schema or the selected MySQL database. Generated methods reject drivers outside the selected list. Use `sqlc.arg` or your engine's own placeholders. The generator does not translate SQL between dialects.
 
 Attach SQL methods to a model with a primary key or use a SQL-only group. Use a cast when sqlc cannot infer a supported Go type. Arrays and expanding slice parameters are outside this preview.
 
