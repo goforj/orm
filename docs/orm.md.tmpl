@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://pkg.go.dev/goforj.dev/orm"><img src="https://pkg.go.dev/badge/goforj.dev/orm.svg" alt="Go Reference"></a>
-  <a href="https://github.com/goforj/orm/releases/tag/v0.5.0"><img src="https://img.shields.io/badge/version-v0.5.0-blue" alt="Version v0.5.0"></a>
+  <a href="https://github.com/goforj/orm/releases/tag/v0.7.0"><img src="https://img.shields.io/badge/version-v0.7.0-blue" alt="Version v0.7.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License MIT"></a>
   <a href="https://github.com/goforj/orm/actions/workflows/ci.yml"><img src="https://github.com/goforj/orm/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/goforj/orm/actions/workflows/security.yml"><img src="https://github.com/goforj/orm/actions/workflows/security.yml/badge.svg" alt="Security"></a>
@@ -89,8 +89,8 @@ This example runs four queries, one each for monitors, checks, check notes, and 
 The native runtime uses only the standard library. Keep your existing `database/sql` pool and driver. If you previously used a local checkout, remove its `replace` directive. Install the runtime and generator from your application module with Go 1.27 or newer.
 
 ```sh
-go get goforj.dev/orm@v0.5.0
-go install goforj.dev/orm/cmd/ormgen@v0.4.0
+go get goforj.dev/orm@v0.7.0
+go install goforj.dev/orm/cmd/ormgen@v0.5.0
 ```
 
 For an older app, see the [migration guide](GUIDE.md#existing-applications).
@@ -203,7 +203,7 @@ Choose one serializer per field. Serialization runs before compression and encry
 
 A nil map, slice or pointer writes SQL NULL. An empty map or slice stays distinct as `{}` or `[]`. Use an ordinary column for values you need to filter or sort.
 
-Implement [Codec](serialization.go) with `Marshal(any) ([]byte, error)` and `Unmarshal([]byte, any) error`. The [XML example](integration/catalog/envelope.go) receives a `Preferences` value on writes and a fresh `*Preferences` on reads. The [round-trip test](integration/serialization_test.go) checks the stored bytes and typed updates.
+Implement [Codec](serialization.go) with `Marshal(any) ([]byte, error)` and `Unmarshal([]byte, any) error`. The [XML example](integration/catalog/envelope.go) receives a `Preferences` value on writes and a fresh `*Preferences` on reads. Use the same Go type or its pointer in a custom codec projection. The [round-trip test](integration/serialization_test.go) checks the stored bytes and typed updates.
 
 ## Write in a transaction
 
