@@ -49,6 +49,7 @@ func mapColumnBehavior(db *catalog, m *model, warnings io.Writer) error {
 			return fmt.Errorf("%s.%s maps to missing column %s.%s. Check the migration or set //orm:column on the field", m.Name, f.Name, m.SQL, f.SQL)
 		}
 		f.NotNull = !col.nullable
+		f.columnType = col.baseType()
 		if f.SQL == m.KeySQL {
 			// A literal default does not turn a caller-assigned integer into an identity.
 			m.AssignedID = col.assigned && !col.computed

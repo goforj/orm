@@ -48,7 +48,7 @@ func insertGenerated[T any](ctx context.Context, q Query[T], d DB, table string,
 		for i := range group {
 			fields := values[i*width : (i+1)*width]
 			q.model.Values(&group[i], fields)
-			if err := validateValues(q, fields); err != nil {
+			if err := encodeInsert(q, fields); err != nil {
 				return true, err
 			}
 		}

@@ -301,6 +301,10 @@ func inferRelationships(db *catalog, models []model, known map[string]string, de
 		}
 		constraints[child.Name] = rows
 		for _, fk := range rows {
+			child.referenceColumns = append(child.referenceColumns, fk.Column)
+			if fk.kindColumn != "" {
+				child.referenceColumns = append(child.referenceColumns, fk.kindColumn)
+			}
 			parent := tables[fk.Target]
 			var key field
 			for _, f := range child.Fields {
@@ -414,6 +418,7 @@ func addJoinPath(d modelDeclaration, byName map[string]*model, constraints []for
 	if err := ownedField(parent, field{Name: d.name, Type: child.Name, Kind: "many"}); err != nil {
 		return err
 	}
+	pivot.referenceColumns = append(pivot.referenceColumns, from.SQL, to.SQL)
 	parent.QueryLinks = append(parent.QueryLinks, queryLink{Parent: parent.Name, Child: child.Name, Collection: d.name, ParentKey: parent.Key, ChildKey: child.Key, ParentField: parent.KeyName(), ChildField: child.KeyName(), ReadOnlyPivot: pivot.keyBase(from.Type) != parent.keyBase(parent.Key) || pivot.keyBase(to.Type) != child.keyBase(child.Key), Pivot: pivot.Name, PivotSQL: pivot.SQL, TargetSQL: child.SQL, TargetKeySQL: child.KeySQL, From: from, To: to})
 	return nil
 }

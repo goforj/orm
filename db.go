@@ -49,13 +49,15 @@ type Hooks struct {
 
 // Config is copied at open. Table maps logical names to trusted physical tables within one shard.
 type Config struct {
-	Dialect   Dialect
-	Resolve   Resolver
-	Table     func(shard, logical string) (string, error)
-	Hooks     Hooks
-	Observers []Observer
-	Logger    *Logger
-	Policy    Policy
+	Encryption  Encryption
+	Compression Compression
+	Dialect     Dialect
+	Resolve     Resolver
+	Table       func(shard, logical string) (string, error)
+	Hooks       Hooks
+	Observers   []Observer
+	Logger      *Logger
+	Policy      Policy
 }
 
 // DB is a copyable session. A pinned session never resolves another pool.

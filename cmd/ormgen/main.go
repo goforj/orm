@@ -30,6 +30,7 @@ func (o *optionList) Set(value string) error { *o = append(*o, value); return ni
 
 // field describes one supported scalar or relation destination.
 type field struct {
+	columnType            string
 	Name, Type, SQL, Kind string
 	Mapper                string
 	PointerElements       bool
@@ -41,6 +42,8 @@ type field struct {
 
 // model describes a generated table and its key type.
 type model struct {
+	referenceColumns       []string
+	storage                map[string]string
 	AssignedID             bool
 	Native                 bool
 	Keyless                bool
@@ -258,7 +261,13 @@ func modelDirective(group *ast.GenDecl, spec *ast.TypeSpec, directive string) bo
 }
 
 // inspectCatalog resolves composite identity fields against mapped Go names after applying overrides.
-func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides optionList, primary map[string][]string, native bool) ([]model, error) {
+func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides optionList, primary map[string][]string, native bool, rules ...storageRule) ([]model, error) {
+	serialized := make(map[string]bool)
+	for _, rule := range rules {
+		if rule.serializer != "" {
+			serialized[rule.model+"."+rule.field] = true
+		}
+	}
 	tables, err := parseOptions(names, false)
 	if err != nil {
 		return nil, err
@@ -373,7 +382,13 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 				}
 				delete(cols, name+"."+n)
 			}
-			if typ := timestampField(fset, file, f.Type, aliases, native); typ != "" {
+			typ := timestampField(fset, file, f.Type, aliases, native)
+			if serialized[name+"."+n] && typ == "" {
+				col.Type, col.Imports, err = scalarExpression(fset, file, f.Type, true)
+				if err != nil {
+					return nil, fmt.Errorf("%s.%s: %w", name, n, err)
+				}
+			} else if typ != "" {
 				if typ == "gorm.DeletedAt" {
 					return nil, fmt.Errorf("%s.%s: replace gorm.DeletedAt with orm.DeletedAt from %s to preserve soft deletion", name, n, ormImport)
 				}
@@ -426,7 +441,7 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 					if taggedColumn == "" {
 						return nil, fmt.Errorf("unsupported %s.%s: custom scalar types require a db tag", name, n)
 					}
-					col.Type, col.Imports, err = scalarExpression(fset, file, f.Type)
+					col.Type, col.Imports, err = scalarExpression(fset, file, f.Type, false)
 					if err != nil {
 						return nil, fmt.Errorf("%s.%s: %w", name, n, err)
 					}

@@ -24,7 +24,7 @@ func (m *Model[T]) insertDecoder(required []Constraint) (fields func(*T) error, 
 	m.Bind(new(T), dest)
 	var indices []int
 	for i, field := range dest {
-		if _, ok := field.(fieldCodec); !ok || requiredColumn(required, m.Columns[i]) {
+		if _, ok := field.(fieldCodec); !ok || requiredColumn(required, m.Columns[i]) || m.Storage[m.Columns[i]].serialized() {
 			continue
 		}
 		if m.ID != nil && m.Columns[i] == m.generatedColumn() {
@@ -109,7 +109,14 @@ func decodeInserted(codec fieldCodec) error {
 // logicalValues binds a record whose fields have already passed through Scan.
 func (m *Model[T]) logicalValues(row *T, args []any) {
 	m.Values(row, args)
+	var cols []string
+	if len(m.Storage) > 0 {
+		cols = m.insertColumns()
+	}
 	for i, value := range args {
+		if cols != nil && m.Storage[cols[i]].serialized() {
+			continue
+		}
 		args[i] = scannedArgument(value)
 	}
 }

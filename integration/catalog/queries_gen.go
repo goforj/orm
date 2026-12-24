@@ -118,6 +118,131 @@ func (m Account) EditTags(db orm.DB) orm.Pivot[string] {
 	)
 }
 
+// DocumentQuery builds queries for documents.
+type DocumentQuery struct {
+	orm.Bound[Document, int64, DocumentQuery]
+}
+
+var ormDocumentTable = Document{}.Columns()
+
+// Documents returns an independent set of typed columns for Document.
+func Documents() ormDocumentColumns { return ormDocumentTable }
+
+// ormDocumentColumns names scalar fields in scan order.
+type ormDocumentColumns struct {
+	ID     orm.NumberColumn[Document, int64]
+	Slug   orm.TextColumn[Document, string]
+	Notes  orm.NullableTextColumn[Document, string]
+	Secret orm.TextColumn[Document, string]
+	Body   orm.Column[Document, []byte]
+}
+
+// Columns returns typed selectors for Document without opening a session.
+func (Document) Columns() ormDocumentColumns {
+	return ormDocumentColumns{
+		ID:     orm.BindNumberColumn[Document, int64](&ormMappingDocument, 0),
+		Slug:   orm.BindTextColumn[Document, string](&ormMappingDocument, 1),
+		Notes:  orm.BindNullableTextColumn[Document, string](&ormMappingDocument, 2),
+		Secret: orm.BindTextColumn[Document, string](&ormMappingDocument, 3),
+		Body:   orm.BindColumn[Document, []byte](&ormMappingDocument, 4),
+	}
+}
+
+var ormMappingDocument = orm.Model[Document]{
+	Name:    "documents",
+	Columns: []string{"id", "slug", "notes", "secret", "body"},
+	Storage: map[string]orm.FieldStorage{
+		"notes":  orm.FieldStorage{}.Compress(),
+		"secret": orm.FieldStorage{}.Encrypt(),
+		"body":   orm.FieldStorage{Binary: true}.Compress().Encrypt(),
+	},
+	ID: func(m *Document) *int64 { return &m.ID },
+	Bind: func(m *Document, d []any) {
+		d[0] = &m.ID
+		d[1] = &m.Slug
+		d[2] = &m.Notes
+		d[3] = &m.Secret
+		d[4] = &m.Body
+	},
+	Values: func(m *Document, d []any) {
+		d[0] = m.Slug
+		d[1] = m.Notes
+		d[2] = m.Secret
+		d[3] = m.Body
+	},
+}.WithStorage((*Document).Fields)
+
+// ormQueryDocument shares the model binding across sessions.
+var ormQueryDocument = ormMappingDocument.PrepareQuery[int64, DocumentQuery](nil)
+
+// Query binds Document to the supplied pool or transaction.
+func (Document) Query(db orm.DB) DocumentQuery { return ormQueryDocument(db) }
+
+// EnvelopeQuery builds queries for envelopes.
+type EnvelopeQuery struct {
+	orm.Bound[Envelope, int64, EnvelopeQuery]
+}
+
+var ormEnvelopeTable = Envelope{}.Columns()
+
+// Envelopes returns an independent set of typed columns for Envelope.
+func Envelopes() ormEnvelopeColumns { return ormEnvelopeTable }
+
+// ormEnvelopeColumns names scalar fields in scan order.
+type ormEnvelopeColumns struct {
+	ID       orm.NumberColumn[Envelope, int64]
+	Slug     orm.TextColumn[Envelope, string]
+	Settings orm.Column[Envelope, Preferences]
+	Metadata orm.Column[Envelope, map[string]string]
+	Labels   orm.Column[Envelope, []string]
+	Backup   orm.NullableColumn[Envelope, Preferences]
+}
+
+// Columns returns typed selectors for Envelope without opening a session.
+func (Envelope) Columns() ormEnvelopeColumns {
+	return ormEnvelopeColumns{
+		ID:       orm.BindNumberColumn[Envelope, int64](&ormMappingEnvelope, 0),
+		Slug:     orm.BindTextColumn[Envelope, string](&ormMappingEnvelope, 1),
+		Settings: orm.BindColumn[Envelope, Preferences](&ormMappingEnvelope, 2),
+		Metadata: orm.BindColumn[Envelope, map[string]string](&ormMappingEnvelope, 3),
+		Labels:   orm.BindColumn[Envelope, []string](&ormMappingEnvelope, 4),
+		Backup:   orm.BindNullableColumn[Envelope, Preferences](&ormMappingEnvelope, 5),
+	}
+}
+
+var ormMappingEnvelope = orm.Model[Envelope]{
+	Name:    "envelopes",
+	Columns: []string{"id", "slug", "settings", "metadata", "labels", "backup"},
+	Storage: map[string]orm.FieldStorage{
+		"settings": orm.FieldStorage{}.JSON(),
+		"metadata": orm.FieldStorage{Binary: true}.JSON().Compress().Encrypt(),
+		"labels":   orm.FieldStorage{Text: true}.JSON(),
+		"backup":   orm.FieldStorage{Binary: true}.Codec(xmlCodec).Compress(),
+	},
+	ID: func(m *Envelope) *int64 { return &m.ID },
+	Bind: func(m *Envelope, d []any) {
+		d[0] = &m.ID
+		d[1] = &m.Slug
+		d[2] = &m.Settings
+		d[3] = &m.Metadata
+		d[4] = &m.Labels
+		d[5] = &m.Backup
+	},
+	Values: func(m *Envelope, d []any) {
+		d[0] = m.Slug
+		d[1] = m.Settings
+		d[2] = m.Metadata
+		d[3] = m.Labels
+		d[4] = m.Backup
+	},
+}.WithStorage((*Envelope).Fields)
+
+// ormQueryEnvelope shares the model binding across sessions.
+var ormQueryEnvelope = ormMappingEnvelope.PrepareQuery[int64, EnvelopeQuery](nil)
+
+// Query binds Envelope to the supplied pool or transaction.
+func (Envelope) Query(db orm.DB) EnvelopeQuery { return ormQueryEnvelope(db) }
+
 // MembershipKey identifies one Membership by its complete primary key.
 type MembershipKey struct {
 	AccountID int64

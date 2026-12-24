@@ -30,7 +30,7 @@ func renderNative(pkg string, models []model) ([]byte, error) {
 		fmt.Fprintf(&b, "import %q\n", ormImport)
 	} else {
 		fmt.Fprintf(&b, "import (\n%q\n", ormImport)
-		if usesTime {
+		if usesTime && !slices.Contains(imports, `"time"`) {
 			fmt.Fprintln(&b, `"time"`)
 		}
 		for _, imp := range imports {
@@ -189,6 +189,15 @@ func emitNativeModel(b *bytes.Buffer, m model) {
 	}
 	fmt.Fprintf(b, "var ormMapping%s=orm.Model[%s]{\nName:%q,\n", m.Name, m.Name, m.SQL)
 	emitColumns(b, "Columns", fields)
+	if len(m.storage) > 0 {
+		fmt.Fprintln(b, "Storage:map[string]orm.FieldStorage{")
+		for _, f := range fields {
+			if chain, ok := m.storage[f.SQL]; ok {
+				fmt.Fprintf(b, "%q:%s,\n", f.SQL, chain)
+			}
+		}
+		fmt.Fprintln(b, "},")
+	}
 	if !generated || len(writes) != len(fields)-1 {
 		emitColumns(b, "InsertColumns", writes)
 	}
@@ -224,7 +233,11 @@ func emitNativeModel(b *bytes.Buffer, m model) {
 	for i, f := range writes {
 		fmt.Fprintf(b, "d[%d]=m.%s\n", i, f.Name)
 	}
-	b.WriteString("},\n}\n")
+	b.WriteString("},\n}")
+	if len(m.storage) > 0 {
+		fmt.Fprintf(b, ".WithStorage((*%s).Fields)", m.Name)
+	}
+	b.WriteByte('\n')
 }
 
 // emitColumns wraps wide tables at column boundaries so schema changes stay easy to review.

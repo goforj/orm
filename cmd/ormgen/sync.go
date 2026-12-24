@@ -269,6 +269,7 @@ type modelSite struct {
 
 // packageSource keeps original bytes so sync can preserve every handwritten declaration.
 type packageSource struct {
+	storage            []storageRule
 	nativeDeclarations bool
 	legacyImports      bool
 	name               string
@@ -470,6 +471,14 @@ func activePackage(dir string, fset *token.FileSet, packages map[string]*ast.Pac
 	p := &packageSource{fset: fset, name: pkg.Name, sites: map[string]modelSite{}, input: map[string][]byte{}, inlineFiles: map[string]bool{}}
 	var previousImport string
 	for path, f := range pkg.Files {
+		storage, err := storageRules(fset, f)
+		if err != nil {
+			return nil, err
+		}
+		if len(storage) > 0 {
+			p.nativeDeclarations = true
+			p.storage = append(p.storage, storage...)
+		}
 		decls, err := modelDeclarations(fset, f)
 		if err != nil {
 			return nil, err
@@ -660,7 +669,7 @@ func planPackage(db *catalog, dir string, p *packageSource, known map[string]str
 	fresh := !queries && !hasStore && !options.store && !p.legacyImports
 	native := options.native || (hasQueries && !gormQueries) || p.nativeDeclarations || fresh
 	queries = queries || native
-	models, err := inspectCatalog(p.fset, p.file, p.names, p.cols, primary, native)
+	models, err := inspectCatalog(p.fset, p.file, p.names, p.cols, primary, native, p.storage...)
 	if err != nil {
 		return nil, err
 	}
@@ -707,6 +716,9 @@ func planPackage(db *catalog, dir string, p *packageSource, known map[string]str
 		if err := mapColumnBehavior(db, &models[i], options.warnings); err != nil {
 			return nil, err
 		}
+	}
+	if err := applyStorage(models, p.storage, db.dialect); err != nil {
+		return nil, err
 	}
 	if queries {
 		occupied := make(map[string]bool)

@@ -7,8 +7,8 @@
 Use Go 1.27 or newer for native models. In your application module, install the runtime and generator shown below. Put the Go binary directory on your path and set `ORM_DATABASE` to a SQLite database with the [dashboard tables](dashboard/schema.sql).
 
 ```sh
-go get goforj.dev/orm@v0.5.0
-go install goforj.dev/orm/cmd/ormgen@v0.4.0
+go get goforj.dev/orm@v0.7.0
+go install goforj.dev/orm/cmd/ormgen@v0.5.0
 export ORM_DATABASE=/path/to/app.sqlite
 ormgen make:model -dir internal/uptime -table monitors
 ormgen make:model -dir internal/uptime -table checks
@@ -33,6 +33,16 @@ With Go 1.27 or newer, run `go get goforj.dev/sqlite@v1.0.0` and import `goforj.
 For GORM, import `goforj.dev/sqlite/gorm` and keep calling `gorm.Open(sqlite.Open(path))`. If you already supply a pool to the ORM, you can continue using your existing driver.
 
 ### Existing applications
+
+#### Upgrade from v0.6.0
+
+Run `go get goforj.dev/orm@v0.7.0`. Existing bindings work without regeneration. If you use positional literals for `orm.Config` or `orm.Model`, switch to named fields such as `orm.Config{Dialect: orm.SQLite}` before upgrading.
+
+To [serialize](README.md#store-structs-maps-and-slices), [compress or encrypt fields](README.md#compress-and-encrypt-fields), run `go install goforj.dev/orm/cmd/ormgen@v0.5.0`. Declare the rules in the model's `Fields` method and run `ormgen sync` for that package. Check the column type and capacity, then migrate existing values and defaults before deploying the new bindings. The ORM does not rewrite existing rows on startup.
+
+#### Upgrade from v0.5.0
+
+Inside a transaction, `Raw` and `RawAs` now reuse the active transaction. Return query and scan errors from the transaction callback. To keep earlier changes when an optional operation fails, wrap that operation in a nested transaction. See the [v0.6.0 transaction example](https://github.com/goforj/orm/releases/tag/v0.6.0).
 
 #### Upgrade from v0.4.1
 

@@ -64,6 +64,9 @@ func (c Column[T, V]) compare(op string, values ...V) Condition[T] {
 // argument retains pointer-only encoders when callers supply ordinary values.
 // Leave conversion to database/sql so errors surface when the statement runs.
 func (c Column[T, V]) argument(value V) any {
+	if c.model != nil && len(c.model.Storage) > 0 && c.model.Storage[c.name].serialized() {
+		return serializedArgument(value)
+	}
 	if c.pointer {
 		return pointerArgument(value)
 	}
@@ -228,6 +231,11 @@ func (q Query[T]) Filter(conditions ...Condition[T]) Query[T] {
 			q.err = errColumn
 			return q
 		}
+		nullCheck := (c.op == "IS NULL" || c.op == "IS NOT NULL") && validIdentifier(c.left)
+		if !nullCheck && q.model.transformed(c.left) {
+			q.err = errStoredExpression
+			return q
+		}
 		if c.source != nil {
 			test, err := c.source.compileCondition(q.db, q.model.Columns, c.left, c.right)
 			if err != nil {
@@ -297,6 +305,10 @@ func (o Ordering[T]) NullsLast() Ordering[T] { o.nulls = " NULLS LAST"; return o
 // Sort appends typed sort keys in priority order.
 func (q Query[T]) Sort(keys ...Ordering[T]) Query[T] {
 	for _, o := range keys {
+		if q.model.transformed(o.expr) {
+			q.err = errStoredExpression
+			return q
+		}
 		if o.model == nil || o.model != q.model || !mappedScalar(o.expr, q.model.Columns) {
 			q.err = errColumn
 			return q

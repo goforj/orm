@@ -18,12 +18,18 @@ type scalarPackage struct {
 }
 
 // scalarExpression preserves application scanner types without loading unfinished generated packages.
-func scalarExpression(fset *token.FileSet, file *ast.File, expr ast.Expr) (string, map[string]scalarPackage, error) {
+func scalarExpression(fset *token.FileSet, file *ast.File, expr ast.Expr, serialized bool) (string, map[string]scalarPackage, error) {
 	imports := map[string]scalarPackage{}
 	var invalid error
 	ast.Inspect(expr, func(node ast.Node) bool {
 		switch node := node.(type) {
-		case *ast.FuncType, *ast.ChanType, *ast.InterfaceType, *ast.StructType, *ast.MapType, *ast.ArrayType:
+		case *ast.MapType, *ast.ArrayType, *ast.InterfaceType:
+			if serialized {
+				return true
+			}
+			invalid = fmt.Errorf("unsupported scalar type; use a named database/sql Scanner and driver.Valuer type")
+			return false
+		case *ast.FuncType, *ast.ChanType, *ast.StructType:
 			invalid = fmt.Errorf("unsupported scalar type; use a named database/sql Scanner and driver.Valuer type")
 			return false
 		case *ast.SelectorExpr:

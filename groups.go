@@ -169,6 +169,9 @@ func (g Groups[T]) plan(d DB) (groupPlan, error) {
 	p := groupPlan{fields: make([]any, n+1), expressions: make([]string, n+1), indexes: make([]int, n)}
 	p.fields[0], p.expressions[0] = 0, "COUNT(*)"
 	for i, name := range g.keys {
+		if g.report.source.model.transformed(name) {
+			return groupPlan{}, errStoredExpression
+		}
 		pos := slices.Index(g.report.source.model.Columns, name)
 		if pos < 0 || slices.Contains(g.keys[:i], name) {
 			return p, errColumn
