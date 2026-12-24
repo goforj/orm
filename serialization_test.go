@@ -2,6 +2,7 @@ package orm
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"testing"
@@ -109,5 +110,43 @@ func TestSerializedMapping(t *testing.T) {
 		if markField(reflect.ValueOf(ptr).Elem()) {
 			t.Fatalf("unexpected marker for %T", ptr)
 		}
+	}
+}
+
+// jsonAlias requires an addressable field to apply its storage format.
+type jsonAlias struct{ Value string }
+
+// MarshalJSON exposes whether a value field used its pointer receiver.
+func (a *jsonAlias) MarshalJSON() ([]byte, error) { return json.Marshal(a.Value) }
+
+// UnmarshalJSON accepts only the representation produced by MarshalJSON.
+func (a *jsonAlias) UnmarshalJSON(data []byte) error { return json.Unmarshal(data, &a.Value) }
+
+// TestJSONPointerMethods keeps value and pointer fields consistent across writes.
+func TestJSONPointerMethods(t *testing.T) {
+	field := FieldStorage{}.JSON()
+	input := jsonAlias{Value: "stored"}
+	for _, value := range []any{input, &input} {
+		got, err := field.encode(value)
+		if err != nil || got != `"stored"` {
+			t.Fatalf("%T stored %v: %v", value, got, err)
+		}
+		var out jsonAlias
+		if err := field.unmarshal([]byte(got.(string)), true, &out); err != nil || out != input {
+			t.Fatal(out, err)
+		}
+	}
+}
+
+// TestCodecProjectionType rejects incompatible destinations before the provider type assertion.
+func TestCodecProjectionType(t *testing.T) {
+	field := FieldStorage{goType: reflect.TypeFor[[]byte]()}.Codec(bytesCodec{})
+	var wrong string
+	if err := field.unmarshal([]byte("payload"), true, &wrong); err == nil {
+		t.Fatal("accepted a string projection for a byte codec")
+	}
+	var optional *[]byte
+	if err := field.unmarshal([]byte("payload"), true, &optional); err != nil || optional == nil || string(*optional) != "payload" {
+		t.Fatal(optional, err)
 	}
 }

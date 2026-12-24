@@ -72,6 +72,13 @@ func (f FieldStorage) marshal(value any) ([]byte, error) {
 		}
 	}
 	if f.json {
+		// Interface values are not addressable. Match encoding/json on a field
+		// of a model pointer, including methods on nested value fields.
+		if v.Kind() != reflect.Pointer {
+			ptr := reflect.New(v.Type())
+			ptr.Elem().Set(v)
+			v = ptr
+		}
 		return json.Marshal(v.Interface())
 	}
 	data, err := f.codec.Marshal(reflect.Indirect(v).Interface())
@@ -111,6 +118,14 @@ func (f FieldStorage) unmarshal(data []byte, present bool, target any) error {
 		if dst.Kind() == reflect.Pointer {
 			ptr = reflect.New(dst.Type().Elem())
 			tmp.Elem().Set(ptr)
+		}
+		if want := f.goType; want != nil {
+			if want.Kind() == reflect.Pointer {
+				want = want.Elem()
+			}
+			if ptr.Elem().Type() != want {
+				return fmt.Errorf("orm: codec expects *%s, got %s", want, ptr.Type())
+			}
 		}
 		if err := f.codec.Unmarshal(data, ptr.Interface()); err != nil {
 			return fmt.Errorf("unmarshal: %w", err)
