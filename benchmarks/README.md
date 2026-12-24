@@ -101,7 +101,7 @@ go -C benchmarks test . -run '^TestWindowReport$' -bench '^BenchmarkRawAs$/^sqli
 ./scripts/test-mysql --mariadb ./benchmarks -run '^TestWindowReport$' -bench '^BenchmarkRawAs$/^mysql$' -benchmem -count=6 -benchtime=250ms -cpu=4
 ```
 
-Each database uses one transaction across the four clients. `sql` scans rows directly with `database/sql`. `gorm` uses `Raw().Scan()`. Both `raw` and `rawas` create and release a savepoint for each read. Compare those two to measure the cost of mapping columns by name. Server timings include the extra round trips. MariaDB uses the MySQL driver.
+Each database uses one transaction across the four clients. `sql` scans rows directly with `database/sql`. `gorm` uses `Raw().Scan()`. Both `raw` and `rawas` reuse the transaction directly. Compare those two to measure the cost of mapping columns by name. MariaDB uses the MySQL driver.
 
 ### Grouped reports and selected updates
 

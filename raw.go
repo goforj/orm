@@ -11,6 +11,8 @@ import (
 // Use the driver's placeholders and pass values separately. Each column label
 // must match one exported field of R, ignoring case and underscores. Use SQL
 // aliases for expressions and repeated names. Fields tagged db:"-" are ignored.
+// Return errors to the transaction owner for rollback. To recover from a
+// failure inside a transaction, wrap the call in a nested Transaction.
 // Like Raw, RawAs rejects policies, table routing, resolvers and shard sessions.
 func (d DB) RawAs[R any](ctx context.Context, text string, args ...any) ([]R, error) {
 	typ := reflect.TypeFor[R]()

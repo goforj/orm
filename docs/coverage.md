@@ -158,7 +158,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
-| Map SQL column labels to a result struct | sql | | [RawAs](../integration/raw_as_test.go#L15) | | [RawAs](../benchmarks/raw_as_test.go#L12) |
+| Map SQL column labels to a result struct | sql | | [RawAs](../integration/raw_as_test.go#L16) | | [RawAs](../benchmarks/raw_as_test.go#L12) |
 | Rank rows in a common table expression | sql | [window](../integration/cookbook_test.go#L938) | [WindowReport](../benchmarks/shapes_test.go#L94) | [WindowReport](../benchmarks/shapes_test.go#L94) | |
 | Combine results with a union | sql | [union](../integration/cookbook_test.go#L996) | | | |
 | Build a recursive common table expression | missing | | | | |
