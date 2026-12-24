@@ -2,7 +2,7 @@
   <img src="https://raw.githubusercontent.com/goforj/orm/main/docs/assets/logo.png" width="210" alt="GoForj ORM">
 </p>
 
-<p align="center">Typed queries, batched relationships and plain Go results on your existing <code>database/sql</code> pool.</p>
+<p align="center">Write typed queries against your Go models. Keep your <code>database/sql</code> pool.</p>
 
 <p align="center">
   <a href="https://pkg.go.dev/goforj.dev/orm"><img src="https://pkg.go.dev/badge/goforj.dev/orm.svg" alt="Go Reference"></a>
@@ -14,40 +14,39 @@
 </p>
 
 <p align="center">
-  <a href="#quick-start">Quick start</a> ·
-  <a href="#query-index">Query index</a> ·
-  <a href="#use-explicit-sql">Custom SQL</a> ·
-  <a href="#generate-a-model-package">Model generation</a> ·
-  <a href="#write-in-a-transaction">Writes</a> ·
+  <a href="#run-the-example">Run the example</a> ·
+  <a href="#generate-a-model-package">Generate models</a> ·
+  <a href="#query-index">Query cookbook</a> ·
+  <a href="#field-storage">Field storage</a> ·
   <a href="#performance">Performance</a> ·
-  <a href="https://pkg.go.dev/goforj.dev/orm">API</a>
+  <a href="https://pkg.go.dev/goforj.dev/orm">API reference</a>
 </p>
 
 ## Quick start
 
-Load the 50 enabled monitors with the highest IDs and their checks. Start with your SQLite pool, a request context and the [dashboard models](dashboard).
+Load a page of enabled monitors and their checks. The [dashboard example](integration/examples/quickstart/main.go) uses SQLite and returns up to 50 monitors, highest ID first.
 
 ```go
 {{read}}
 ```
 
-**Two queries for a full page.** One selects the monitors. The other loads checks for all 50 IDs. A monitor with 100 checks takes one place on the page. Reading `monitor.Checks` later runs no SQL.
+**Two queries for a full page.** The first query selects the page. The second loads checks for every monitor on it. A monitor with 100 checks still takes one slot. Reading `monitor.Checks` later runs no SQL.
 
-`dashboard.Monitor` is the row type. Type `m.` in your editor to see its columns. Go checks each filter value against the column type.
+`dashboard.Monitor` is your Go struct. `ormgen` generates `dashboard.Monitors()` from it. Type `m.` to see the available columns in your editor. Go checks the values you pass to each filter.
 
 ### Summarize the same page
 
-Reuse `active` for a compact overview. It keeps the filter, order and limit. Only the first query loads the checks.
+If the dashboard only needs counts, reuse `active` and change the result type. The filter, sort order, and page size stay the same.
 
 ```go
 {{overview_counts}}
 ```
 
-This runs **one query** and returns `[]Summary`. Monitors with no checks get a count of zero. The result struct needs no tags or generation. For a window function or a custom join, [map SQL directly to a struct](#use-explicit-sql).
+**One query for the counts.** The database counts the checks and returns one row per monitor. A monitor with no checks gets a count of zero. The result is a `[]Summary`. The struct needs no tags or code generation.
 
 ### Run the example
 
-From the repository root, run the [SQLite example](integration/examples/quickstart/main.go) with Go 1.27 or newer. It creates an in-memory database, records a check, verifies the count and loads the notes on both records.
+From the repository root, run the example with Go 1.27 or newer. It creates an in-memory SQLite database, records a successful check for Checkout, and verifies the count. The last two lines show [notes on the monitor and its check](#load-nested-relationships).
 
 ```sh
 go -C integration run ./examples/quickstart
@@ -56,11 +55,11 @@ go -C integration run ./examples/quickstart
 # up HTTP 200
 ```
 
-[Generate models from your tables](#generate-a-model-package) · [Upgrade an existing app](GUIDE.md#existing-applications) · [Use a GORM connection](gorm/README.md)
+To use your own database, [generate models from your tables](#generate-a-model-package). If you already use [sqlc or GORM](#use-an-existing-database-stack), you can share the pool and migrate one query at a time.
 
 ## Query index
 
-Start with a task below or [look up a method by name](docs/query-methods.md).
+[Look up a method](docs/query-methods.md) · [Compare GORM queries](docs/gorm-queries.md) · [See supported operations](docs/coverage.md)
 
 | Task | Start here |
 | --- | --- |
@@ -70,13 +69,43 @@ Start with a task below or [look up a method by name](docs/query-methods.md).
 | Write rows | [Inserts](#insert-rows-and-children), [selected updates](#update-selected-fields), [conflict handling](#handle-conflicts) |
 | Coordinate changes | [Defaults and revisions](#defaults-and-concurrent-edits), [relationship edits](#edit-relationships-and-composite-keys), [deletion](#delete-and-restore) |
 | Control execution | [Transactions and locks](#transactions-and-locks), [tables without keys](#tables-without-keys), [routing](#route-a-read) |
-| Go beyond the builder | [Map SQL results to structs](#use-explicit-sql), [derived tables and unions](#queries-that-need-sql), [GORM query comparison](docs/gorm-queries.md), [performance](#measure-query-cost) |
+| Map stored values | [Compression and encryption](#compress-and-encrypt-fields), [JSON and custom codecs](#store-structs-maps-and-slices) |
+| Verify a query | [Test fixtures](#test-a-query), [SQL logging](SESSIONS.md#log-sql-statements), [query cost](#measure-query-cost) |
+| Use SQL directly | [Map SQL results to structs](#use-explicit-sql), [derived tables and unions](#queries-that-need-sql) |
+
+## Write in a transaction
+
+The [quick start](#quick-start) creates Checkout before it reads the page. Pass a pointer to `Insert` so it can set `monitor.ID`.
+
+```go
+{{insert}}
+```
+
+When a check finishes, save the history row and update the monitor's status together. The [dashboard package](dashboard/check.go) uses the same `tx` for both writes.
+
+```go
+{{record}}
+```
+
+If the monitor is missing, `UpdateOne` returns `sql.ErrNoRows` and the transaction rolls back the check. `LastStatus.Set(status)` writes only the status, even when the value is an empty string.
+
+For multiple rows, see [bulk inserts, upserts, and updates](GUIDE.md#write-records).
+
+## Test a query
+
+Import `goforj.dev/orm/ormtest` in your test file. With an empty test database and the monitors table in place, insert a fixture and look it up by its generated key.
+
+```go
+{{fixtures}}
+```
+
+`First` fails the test if no row matches. Use `All` when an empty result is valid. To check a query without loading rows, use `RequireExists`, `RequireMissing` or `RequireCount`. A query error fails all three checks.
+
+Inside a transaction, pass `tx` to `Insert` and build queries from `tx` to see uncommitted writes. The [transaction test](integration/ormtest_test.go) checks that the inserted row disappears after rollback.
 
 ## Load nested relationships
 
-Reuse `active` from the [quick start](#quick-start). The operations team labels the Checkout monitor "Production". A single check records "HTTP 200". Both notes live in the same table, and both owners have ID 1.
-
-Pass `dashboard.Check{}.WithNotes()` inside `WithChecks` for the check notes. Chain `WithNotes()` on the monitor query for the monitor notes.
+Checkout and its check both have ID 1. Their notes share a table, so the [relationship declarations](#declare-relationships) also match the owner kind. The outer `WithNotes()` loads "Production" for Checkout. The nested one loads "HTTP 200" for its check.
 
 ```go
 {{nested}}
@@ -86,14 +115,14 @@ This example runs four queries, one each for monitors, checks, check notes, and 
 
 ## Generate a model package
 
-The native runtime uses only the standard library. Keep your existing `database/sql` pool and driver. If you previously used a local checkout, remove its `replace` directive. Install the runtime and generator from your application module with Go 1.27 or newer.
+The core package uses only the Go standard library. Keep your existing driver and `*sql.DB` for SQLite, PostgreSQL, MySQL, or MariaDB. From your application module, install the runtime and the generator with Go 1.27 or newer.
 
 ```sh
 go get goforj.dev/orm@v0.7.0
 go install goforj.dev/orm/cmd/ormgen@v0.5.0
 ```
 
-For an older app, see the [migration guide](GUIDE.md#existing-applications).
+If you previously used a local checkout, remove its `replace` directive. See the [migration guide](GUIDE.md#existing-applications) for existing apps.
 
 ### Start with your tables
 
@@ -145,21 +174,19 @@ The [dashboard model](dashboard/monitor.go) shows which fields the generator mai
 
 Keep application fields and methods outside the markers. Sync owns the marked fields and one [queries_gen.go](dashboard/queries_gen.go) per package. That file provides `Query`, `WithChecks`, and `WithNotes`. The next sync removes it if you delete the last model.
 
-In the quick start, replace `dashboard.Monitor` with `uptime.Monitor` and `dashboard.Monitors()` with `uptime.Monitors()`. Run `sync -check` in CI against a database with your migrations applied.
+Import your module's `internal/uptime` package and use `uptime` in place of `dashboard` in the [quick start](#quick-start). Run `sync -check` in CI against a database with your migrations applied.
+
+## Field storage
+
+Declare how a field is stored in the model's `Fields` method. Your application reads and writes the original Go value. Run `ormgen sync` after changing a declaration. Use `ormgen sync -check` in CI to catch stale mappings.
 
 ### Compress and encrypt fields
 
-Keep ordinary Go fields on the [Document model](integration/catalog/document.go). Leave the lookup key alone, compress the notes, encrypt the secret and apply both operations to the body.
+The [Document model](integration/catalog/document.go) keeps `Slug` searchable, compresses `Notes`, and encrypts `Secret`. It compresses `Body` before encryption.
 
 ```go
-func (m Document) Fields(f orm.Fields) {
-	f.Field(m.Notes).Compress()
-	f.Field(m.Secret).Encrypt()
-	f.Field(m.Body).Compress().Encrypt()
-}
+{{document_fields}}
 ```
-
-Run `ormgen sync` after changing these declarations. Use `ormgen sync -check` in CI to catch stale mappings. If the generated rules disagree with the model, mapped reads and writes fail until you regenerate.
 
 Supply the providers when you open the database.
 
@@ -173,7 +200,7 @@ db := orm.Open(pool, orm.Config{
 
 Implement [Compression and Encryption](storage.go) with concurrency-safe providers. Each method takes `[]byte` and returns `([]byte, error)`. Bound the decompressed size. The application owns keys and the stored format. To override a default, pass a package-level provider such as `f.Field(m.Secret).Encrypt(tenantCipher)`. Missing providers fail the operation.
 
-Writes compress before encrypting. Reads decrypt before decompressing. Record hooks see logical values. Typed updates and bulk writes apply the same rules even when they skip record hooks.
+If the generated rules disagree with the model, mapped reads and writes fail until you regenerate. Record hooks see logical values. Typed updates and bulk writes apply the same rules even when they skip record hooks.
 
 - Map `string` to variable-length text such as `TEXT` for base64 output. Map `[]byte` to a binary column such as `BLOB` or PostgreSQL `BYTEA`. Both Go types accept pointers. SQL NULL bypasses both operations.
 - Keep primary keys, relationship keys, filters, ordering and grouping on ordinary columns. You can still check an encoded column for NULL.
@@ -184,15 +211,10 @@ Writes compress before encrypting. Reads decrypt before decompressing. Record ho
 Keep the Go types on the [Envelope model](integration/catalog/envelope.go). The settings use a `Preferences` struct, metadata uses a `map[string]string`, and labels use a `[]string`. The optional backup uses a package-level XML codec.
 
 ```go
-func (m Envelope) Fields(f orm.Fields) {
-	f.Field(m.Settings).JSON()
-	f.Field(m.Metadata).JSON().Compress().Encrypt()
-	f.Field(m.Labels).JSON()
-	f.Field(m.Backup).Codec(xmlCodec).Compress()
-}
+{{envelope_fields}}
 ```
 
-Choose one serializer per field. Serialization runs before compression and encryption. Reads reverse those steps. Run `ormgen sync` after changing a rule.
+Choose one serializer per field. Writes serialize the value before compression and encryption. Reads reverse those steps.
 
 | Declaration | Column | Stored value |
 | --- | --- | --- |
@@ -209,43 +231,9 @@ A nil map, slice or pointer writes SQL NULL. Empty maps and slices stay distinct
 
 Implement [Codec](serialization.go) with `Marshal(any) ([]byte, error)` and `Unmarshal([]byte, any) error`. The [XML example](integration/catalog/envelope.go) receives a `Preferences` value on writes and a fresh `*Preferences` on reads. Use the same Go type or its pointer in a custom codec projection. The [round-trip test](integration/serialization_test.go) checks the stored bytes and typed updates.
 
-## Write in a transaction
-
-The quick start inserts the monitor before it reads the page. With the same `db` handle, pass a pointer so the database can return the generated ID in `monitor.ID`.
-
-```go
-{{insert}}
-```
-
-Each check adds a history row and changes only the monitor's last status. Use the generated `LastStatus` selector to assign the new value directly. An empty string clears the status.
-
-Add [RecordCheck](dashboard/check.go) to `internal/uptime/check.go` and import `context`. The function uses `tx` for both writes. If the monitor is missing, `UpdateOne` returns `sql.ErrNoRows` and the transaction rolls back the new check.
-
-```go
-{{record}}
-```
-
-For multiple rows, see [bulk inserts, upserts, and updates](GUIDE.md#write-records).
-
-## Test a query
-
-Import `goforj.dev/orm/ormtest` in your test file. With an empty test database and the monitors table in place, insert a fixture and look it up by its generated key.
-
-```go
-{{fixtures}}
-```
-
-`First` fails the test if no row matches. Use `All` when an empty result is valid. To check a query without loading rows, use `RequireExists`, `RequireMissing` or `RequireCount`. A query error fails all three checks.
-
-Inside a transaction, pass `tx` to `Insert` and build queries from `tx` to see uncommitted writes. The [transaction test](integration/ormtest_test.go) checks that the inserted row disappears after rollback.
-
 ## Query cookbook
 
-Check the [capability report](docs/coverage.md) for examples, tests, and gaps. The [GORM comparison](docs/gorm-queries.md) explains differences in results and write behavior.
-
-The [generated selectors](dashboard/queries_gen.go) belong to a model. Selecting a column from the wrong model [fails to compile](testdata/nativeapp/invalid.go.txt).
-
-The read examples share two column selectors, `m := dashboard.Monitors()` and `c := dashboard.Checks()`. Each snippet shows the operation and its result variables. Check `err` before using a result or continuing to the next operation. The linked tests include the setup, error checks, and expected rows.
+The examples use `m := dashboard.Monitors()` and `c := dashboard.Checks()`. Using a column from the wrong model [fails to compile](testdata/nativeapp/invalid.go.txt). Check `err` before using each result. The [runnable tests](integration/cookbook_test.go) include setup, error handling, and expected rows.
 
 <a id="start-with-the-model"></a>
 

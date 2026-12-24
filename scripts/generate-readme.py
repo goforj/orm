@@ -51,6 +51,8 @@ render(
     overview_counts=snippet(example, "overview_counts"),
     nested=snippet(example, "nested"),
     insert=snippet(example, "insert"),
+    document_fields=declaration("integration/catalog/document.go", "func (m Document) Fields("),
+    envelope_fields=declaration("integration/catalog/envelope.go", "func (m Envelope) Fields("),
     model=declaration("dashboard/monitor.go", "type Monitor struct"),
     check_notes=declaration("dashboard/check.go", "func (Check) Relationships("),
     record=declaration("dashboard/check.go", "func RecordCheck("),
