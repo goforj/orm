@@ -33,6 +33,9 @@ func schemaCommandWithOutput(command string, args []string, out, diagnostics io.
 	set.Usage = func() {
 		fmt.Fprintf(set.Output(), "Usage: ormgen %s [options]\n", command)
 		fmt.Fprintln(set.Output(), "Set ORM_DATABASE to the database with your migrations applied.")
+		if command == "sync" {
+			fmt.Fprintln(set.Output(), "For standalone reports use -native -driver sqlite,mysql with ORM_DATABASE_SQLITE and ORM_DATABASE_MYSQL.")
+		}
 		set.PrintDefaults()
 	}
 	root := set.String("dir", ".", "module or package directory")
@@ -64,37 +67,31 @@ func schemaCommandWithOutput(command string, args []string, out, diagnostics io.
 	if output.store && (queries || output.native) {
 		return fmt.Errorf("-store cannot be combined with -native or -model-queries")
 	}
-	dsn := os.Getenv("ORM_DATABASE")
-	if dsn == "" {
-		return fmt.Errorf("set ORM_DATABASE to the SQLite file, PostgreSQL DSN, or MySQL DSN")
+	drivers := strings.Split(*dialect, ",")
+	if len(drivers) > 1 && !output.native {
+		return fmt.Errorf("multiple drivers require sync -native on a standalone report package")
 	}
-	var driver string
-	switch *dialect {
-	case "sqlite":
-		driver = sqlite.DriverName
-		info, err := os.Stat(dsn)
+	var db *catalog
+	for i, name := range drivers {
+		if slices.Contains(drivers[:i], name) {
+			return fmt.Errorf("duplicate driver %q", name)
+		}
+		key := "ORM_DATABASE"
+		if len(drivers) > 1 {
+			key += "_" + strings.ToUpper(name)
+		}
+		pool, err := openSchema(name, key)
 		if err != nil {
 			return err
 		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("expected a SQLite file")
+		defer pool.Close()
+		current := &catalog{query: pool.Query, dialect: name}
+		if db == nil {
+			db = current
+		} else {
+			db.variants = append(db.variants, current)
 		}
-	case "mysql":
-		driver = "mysql"
-	case "postgres":
-		driver = "pgx"
-	default:
-		return fmt.Errorf("unknown driver %q", *dialect)
 	}
-	pool, err := sql.Open(driver, dsn)
-	if err != nil {
-		return err
-	}
-	defer pool.Close()
-	if err := pool.Ping(); err != nil {
-		return err
-	}
-	db := &catalog{query: pool.Query, dialect: *dialect}
 	if command == "make:model" {
 		mode := ""
 		if appendOnly {
@@ -108,6 +105,41 @@ func schemaCommandWithOutput(command string, args []string, out, diagnostics io.
 		output.patch = out
 	}
 	return runSync(db, *root, queries, output)
+}
+
+// openSchema checks each migrated database before sync plans any changes.
+func openSchema(dialect, key string) (*sql.DB, error) {
+	dsn := os.Getenv(key)
+	if dsn == "" {
+		return nil, fmt.Errorf("set %s to the SQLite file, PostgreSQL DSN, or MySQL DSN", key)
+	}
+	var driver string
+	switch dialect {
+	case "sqlite":
+		driver = sqlite.DriverName
+		info, err := os.Stat(dsn)
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("expected a SQLite file")
+		}
+	case "mysql":
+		driver = "mysql"
+	case "postgres":
+		driver = "pgx"
+	default:
+		return nil, fmt.Errorf("unknown driver %q", dialect)
+	}
+	pool, err := sql.Open(driver, dsn)
+	if err != nil {
+		return nil, err
+	}
+	if err := pool.Ping(); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	return pool, nil
 }
 
 // textKeyColumn restricts string identities to columns with text or UUID equality semantics.
@@ -640,6 +672,9 @@ type change struct {
 // planPackage produces all model edits before any changes are written.
 func planPackage(db *catalog, dir string, p *packageSource, known map[string]string, queries bool, options syncOutput) ([]change, error) {
 	primary := map[string][]string{}
+	if len(db.variants) > 0 {
+		return nil, fmt.Errorf("%s: multiple drivers require a standalone report package, use -dir to select one", dir)
+	}
 	for _, mapping := range p.names {
 		_, table, _ := strings.Cut(mapping, "=")
 		keys, err := primaryColumns(db, table)
@@ -839,6 +874,9 @@ func planPackage(db *catalog, dir string, p *packageSource, known map[string]str
 	var output []byte
 	if len(models) > 0 {
 		output, err = render(p.name, models)
+		if err == nil && native && queries {
+			output, err = addNamedSQL(db, dir, p.name, models, output)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -888,6 +926,22 @@ func runSync(db *catalog, root string, queries bool, output syncOutput) error {
 			return err
 		}
 		if p == nil {
+			group, err := addNamedSQL(db, path, "", nil, nil)
+			if err != nil {
+				return err
+			}
+			if len(group) > 0 {
+				target := filepath.Join(path, "queries_gen.go")
+				old, err := os.ReadFile(target)
+				if err != nil && !os.IsNotExist(err) {
+					return err
+				}
+				if err == nil && !bytes.HasPrefix(old, []byte(syncHeader)) {
+					return fmt.Errorf("schema sync does not own %s", target)
+				}
+				plans = append(plans, change{target, old, group, err == nil})
+				return nil
+			}
 			for _, filename := range []string{"store_gen.go", "queries_gen.go"} {
 				oldPath := filepath.Join(path, filename)
 				old, err := os.ReadFile(oldPath)

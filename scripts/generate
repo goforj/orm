@@ -12,4 +12,7 @@ ORM_DATABASE="$db" go -C cmd/ormgen run . sync -native -dir ../../dashboard
 : > "$db"
 sqlite3 "$db" < integration/catalog/schema.sql
 ORM_DATABASE="$db" go -C cmd/ormgen run . sync -native -dir ../../integration/catalog
+if command -v sqlc >/dev/null 2>&1; then
+    ORM_DATABASE="$db" go -C cmd/ormgen run . sync -native -dir ../../integration/examples
+fi
 python3 scripts/generate-readme.py

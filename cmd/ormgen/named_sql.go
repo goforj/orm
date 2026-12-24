@@ -1,0 +1,615 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"go/build"
+	"go/format"
+	"go/parser"
+	"go/token"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+// sqlColumn captures the subset of sqlc metadata needed to bind generated methods.
+type sqlColumn struct {
+	Name        string
+	Original    string `json:"original_name"`
+	NotNull     bool   `json:"not_null"`
+	Type, Table struct{ Name string }
+	Embed       struct{ Name string } `json:"embed_table"`
+	Unsigned    bool
+	Array       bool        `json:"is_array"`
+	Slice       bool        `json:"is_sqlc_slice"`
+	Expanded    []sqlColumn `json:"-"`
+}
+
+// sqlParam pairs sqlc's binding slot with its inferred type.
+type sqlParam struct {
+	Number int
+	Column sqlColumn
+}
+
+// checkSlot prevents numbered placeholders from binding a different argument.
+// MySQL binds anonymous placeholders in textual order.
+func (p sqlParam) checkSlot(dialect string, slot int) error {
+	if dialect != "mysql" && p.Number != slot {
+		return fmt.Errorf("parameter %d uses slot %d, use sequential placeholders or sqlc.arg throughout", slot, p.Number)
+	}
+	return nil
+}
+
+// sqlStatement keeps sqlc responsible for parsing SQL and expanding stars.
+type sqlStatement struct {
+	variants        []sqlVariant
+	Name, Text, Cmd string
+	tables          map[string]int
+	Columns         []sqlColumn
+	Params          []sqlParam
+}
+
+// queryFile limits reads of unrelated dumps and migration scripts to the opening line.
+func queryFile(path string, modelBacked bool) ([]byte, bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+	var buf [256]byte
+	n, err := io.ReadFull(f, buf[:])
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return nil, false, err
+	}
+	first, _, _ := bytes.Cut(buf[:n], []byte("\n"))
+	group := string(bytes.TrimSpace(first)) == "-- orm:queries"
+	if !modelBacked && !group {
+		return nil, false, nil
+	}
+	rest, err := io.ReadAll(f)
+	if err != nil {
+		return nil, false, err
+	}
+	return append(buf[:n], rest...), group, nil
+}
+
+// standalonePackage uses the directory name only when no Go source declares the package.
+func standalonePackage(dir string, files []os.DirEntry) (string, error) {
+	for _, file := range files {
+		name := file.Name()
+		if !file.Type().IsRegular() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || name == "queries_gen.go" {
+			continue
+		}
+		active, err := build.Default.MatchFile(dir, name)
+		if err != nil {
+			return "", err
+		}
+		if !active {
+			continue
+		}
+		parsed, err := parser.ParseFile(token.NewFileSet(), filepath.Join(dir, name), nil, parser.PackageClauseOnly)
+		if err != nil {
+			return "", err
+		}
+		return parsed.Name.Name, nil
+	}
+	return filepath.Base(dir), nil
+}
+
+// sqlMethods tracks imports required by the generated statement signatures.
+type sqlMethods struct {
+	bytes.Buffer
+	needsTime bool
+}
+
+// addNamedSQL leaves standalone sqlc files alone unless their author opts in.
+func addNamedSQL(db *catalog, dir, pkg string, models []model, source []byte) ([]byte, error) {
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var methods sqlMethods
+	owners := make(map[string]model)
+	for _, m := range models {
+		owners[m.Name] = m
+	}
+	var schema string
+	variantSchemas := map[string]string{}
+	seen := make(map[string]string)
+	for _, file := range files {
+		name := file.Name()
+		if !file.Type().IsRegular() || !strings.HasSuffix(name, ".sql") {
+			continue
+		}
+		owner := goName(strings.TrimSuffix(name, ".sql"))
+		m, modelBacked := owners[owner]
+		data, group, err := queryFile(filepath.Join(dir, name), modelBacked)
+		if err != nil {
+			return nil, err
+		}
+		if !group && (!modelBacked || !bytes.Contains(data, []byte("-- name:"))) {
+			continue
+		}
+		if modelBacked && m.Keyless {
+			return nil, fmt.Errorf("%s: named SQL requires a keyed model or a standalone group", name)
+		}
+		if group && modelBacked {
+			return nil, fmt.Errorf("%s: SQL group conflicts with model %s", name, owner)
+		}
+		if prev, ok := seen[owner]; ok {
+			return nil, fmt.Errorf("%s and %s both generate %s", prev, name, owner)
+		}
+		seen[owner] = name
+		if schema == "" {
+			schema, err = db.sqlSchema()
+			if err != nil {
+				return nil, err
+			}
+		}
+		if group {
+			if pkg == "" {
+				pkg, err = standalonePackage(dir, files)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if !token.IsIdentifier(owner) || !token.IsExported(owner) || !token.IsIdentifier(pkg) || pkg == "_" {
+				return nil, fmt.Errorf("%s: use Go identifiers for the query file and package directory", name)
+			}
+			m.Name = owner
+			fmt.Fprintf(&methods, `
+// %[1]s groups the statements in %[2]s.
+type %[1]s struct{}
+
+// %[1]sQuery runs %[2]s on the current session.
+type %[1]sQuery struct { orm.SQLGroup[%[1]s]; db orm.DB }
+
+// Query binds the report to a pool or transaction.
+func (%[1]s) Query(db orm.DB) %[1]sQuery {
+	return %[1]sQuery{db:db}
+}
+`, owner, name)
+		}
+		stmts, err := analyzeSQL(db.dialect, schema, name, data)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		for _, other := range db.variants {
+			if _, ok := variantSchemas[other.dialect]; !ok {
+				variantSchemas[other.dialect], err = other.sqlSchema()
+				if err != nil {
+					return nil, err
+				}
+			}
+			variants, err := analyzeSQL(other.dialect, variantSchemas[other.dialect], name, data)
+			if err != nil {
+				return nil, fmt.Errorf("%s (%s): %w", name, other.dialect, err)
+			}
+			if len(variants) != len(stmts) {
+				return nil, fmt.Errorf("%s: statement count differs for %s", name, other.dialect)
+			}
+			for i, v := range variants {
+				if err := stmts[i].addVariant(other.dialect, v); err != nil {
+					return nil, fmt.Errorf("%s: %s (%s): %w", name, stmts[i].Name, other.dialect, err)
+				}
+			}
+		}
+		for _, stmt := range stmts {
+			if err := stmt.render(&methods, m, name, db.dialect, models); err != nil {
+				return nil, fmt.Errorf("%s: %s: %w", name, stmt.Name, err)
+			}
+		}
+	}
+	if methods.Len() == 0 {
+		return source, nil
+	}
+	header := []byte("package " + pkg + "\n")
+	if len(source) == 0 {
+		source = []byte(fmt.Sprintf("%spackage %s\nimport %q\n", syncHeader, pkg, ormImport))
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), "queries_gen.go", source, parser.ImportsOnly)
+	if err != nil {
+		return nil, err
+	}
+	imports := map[string]bool{}
+	for _, imp := range file.Imports {
+		imports[imp.Path.Value] = true
+	}
+	var extra bytes.Buffer
+	extra.Write(header)
+	if !imports[`"context"`] {
+		fmt.Fprintln(&extra, `import "context"`)
+	}
+	if methods.needsTime && !imports[`"time"`] {
+		fmt.Fprintln(&extra, `import "time"`)
+	}
+	source = bytes.Replace(source, header, extra.Bytes(), 1)
+	// A result name can collide with another report or its generated query type.
+	// Catch duplicate declarations before replacing a working package.
+	source = append(source, methods.Bytes()...)
+	if _, err := parser.ParseFile(token.NewFileSet(), "queries_gen.go", source, parser.DeclarationErrors); err != nil {
+		return nil, fmt.Errorf("check SQL file and statement names: %w", err)
+	}
+	return format.Source(source)
+}
+
+// analyzeSQL asks sqlc to resolve nullability and binding order after expanding embed macros.
+func analyzeSQL(dialect, schema, name string, data []byte) ([]sqlStatement, error) {
+	stmts, err := compileSQL(dialect, schema, name, data)
+	if err != nil {
+		return nil, err
+	}
+	for i := range stmts {
+		s := &stmts[i]
+		if !slices.ContainsFunc(s.Columns, func(c sqlColumn) bool { return c.Embed.Name != "" }) {
+			continue
+		}
+		flat, err := compileSQL(dialect, schema, name, []byte("-- name: Expanded "+s.Cmd+"\n"+s.Text+";"))
+		if err != nil {
+			return nil, fmt.Errorf("%s: expanded columns: %w", s.Name, err)
+		}
+		cols := flat[0].Columns
+		offset := 0
+		for j := range s.Columns {
+			c := &s.Columns[j]
+			if c.Embed.Name == "" {
+				offset++
+				continue
+			}
+			count := s.tables[c.Embed.Name]
+			if count == 0 || offset+count > len(cols) {
+				return nil, fmt.Errorf("%s: missing embed metadata for %s", s.Name, c.Embed.Name)
+			}
+			c.Expanded = cols[offset : offset+count]
+			offset += count
+		}
+		if offset != len(cols) {
+			return nil, fmt.Errorf("%s: inconsistent expanded query width", s.Name)
+		}
+	}
+	return stmts, nil
+}
+
+// compileSQL keeps sqlc temporary files separate from application sources.
+func compileSQL(dialect, schema, name string, data []byte) ([]sqlStatement, error) {
+	dir, err := os.MkdirTemp("", "ormgen-sql-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	if dialect == "postgres" {
+		dialect = "postgresql"
+	}
+	config := fmt.Sprintf(`{"version":"2","sql":[{"engine":%q,"schema":"_schema.sql","queries":%q,"gen":{"json":{"out":"out"}}}]}`, dialect, name)
+	for file, body := range map[string][]byte{"sqlc.json": []byte(config), "_schema.sql": []byte(schema), name: data} {
+		if err := os.WriteFile(filepath.Join(dir, file), body, 0600); err != nil {
+			return nil, err
+		}
+	}
+	cmd := exec.Command("sqlc", "generate", "-f", "sqlc.json")
+	cmd.Dir = dir
+	if output, err := cmd.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("sqlc generate: %w\n%s", err, output)
+	}
+	out, err := os.ReadFile(filepath.Join(dir, "out", "codegen_request.json"))
+	if err != nil {
+		return nil, err
+	}
+	var request struct {
+		Queries []sqlStatement
+		Catalog struct {
+			Schemas []struct {
+				Name   string
+				Tables []struct {
+					Rel     struct{ Name string }
+					Columns []json.RawMessage
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal(out, &request); err != nil {
+		return nil, err
+	}
+	if len(request.Queries) == 0 {
+		return nil, fmt.Errorf("no queries found")
+	}
+	widths := map[string]int{}
+	for _, ns := range request.Catalog.Schemas {
+		if ns.Name == "pg_catalog" || ns.Name == "information_schema" {
+			continue
+		}
+		for _, t := range ns.Tables {
+			widths[t.Rel.Name] = len(t.Columns)
+		}
+	}
+	for i := range request.Queries {
+		request.Queries[i].tables = widths
+	}
+	return request.Queries, nil
+}
+
+// timeInput accepts instants as driver parameters. Aggregate results can be
+// text even for timestamp columns, so result types still require explicit casts.
+func (c sqlColumn) timeInput() bool {
+	if c.Array || c.Slice {
+		return false
+	}
+	switch strings.TrimPrefix(strings.ToLower(c.Type.Name), "pg_catalog.") {
+	case "datetime", "timestamp", "timestamptz", "timestamp with time zone", "timestamp without time zone":
+		return true
+	}
+	return false
+}
+
+// scalar refuses unknown types instead of silently scanning into an incorrect type.
+func (c sqlColumn) scalar() (string, error) {
+	if c.Array || c.Slice {
+		return "", fmt.Errorf("unsupported array or slice parameter %q", c.Name)
+	}
+	name := strings.TrimPrefix(strings.ToLower(c.Type.Name), "pg_catalog.")
+	var t string
+	switch name {
+	case "integer", "int", "int2", "int4", "int8", "bigint", "smallint", "tinyint", "mediumint", "bigint signed", "signed", "serial", "bigserial":
+		t = "int64"
+	case "bigint unsigned", "int unsigned":
+		t = "uint64"
+	case "text", "var_string", "varchar", "char", "bpchar", "character varying", "longtext", "mediumtext", "tinytext", "uuid", "numeric", "decimal":
+		t = "string"
+	case "blob", "bytea", "binary", "varbinary", "mediumblob", "longblob", "tinyblob", "json", "jsonb":
+		t = "[]byte"
+	case "float", "float4", "float8", "double", "double precision", "real":
+		t = "float64"
+	case "bool", "boolean":
+		t = "bool"
+	}
+	if c.Unsigned && t == "int64" {
+		t = "uint64"
+	}
+	if t == "" {
+		return "", fmt.Errorf("unsupported column %q of type %q, use an explicit SQL cast", c.Name, c.Type.Name)
+	}
+	if !c.NotNull {
+		t = "*" + t
+	}
+	return t, nil
+}
+
+// completeModel requires an exact match in binding order, including table provenance.
+func (s sqlStatement) completeModel(m model) bool {
+	fields := m.scanFields()
+	if len(s.Columns) != len(fields) {
+		return false
+	}
+	for i, c := range s.Columns {
+		if c.Table.Name != m.SQL || c.Original != fields[i].SQL || c.Name != c.Original {
+			return false
+		}
+	}
+	return true
+}
+
+// storedField resolves sqlc's original column even when the SQL uses an alias.
+func (c sqlColumn) storedField(models []model) (string, string) {
+	for _, m := range models {
+		if m.SQL != c.Table.Name || m.storage[c.Original] == "" {
+			continue
+		}
+		for _, f := range m.Fields {
+			if f.SQL == c.Original {
+				return m.Name, f.Type
+			}
+		}
+	}
+	return "", ""
+}
+
+// embeddedModel requires sqlc's physical expansion to agree with the ORM binding.
+func (c sqlColumn) embeddedModel(models []model) (model, bool, error) {
+	for _, m := range models {
+		if m.SQL != c.Embed.Name || m.Keyless {
+			continue
+		}
+		flat := sqlStatement{Columns: c.Expanded}
+		if !flat.completeModel(m) {
+			return model{}, false, fmt.Errorf("sqlc.embed(%s) requires the mapped columns in schema order", m.SQL)
+		}
+		for i, f := range m.scanFields() {
+			if !c.Expanded[i].NotNull && (f.Name == m.KeyName() || containsKeyPart(m, f.Name)) {
+				return m, true, nil
+			}
+		}
+		return m, false, nil
+	}
+	return model{}, false, fmt.Errorf("sqlc.embed(%s) requires a keyed model in this package", c.Embed.Name)
+}
+
+// render puts each terminal operation on the generated query for its owning file.
+func (s sqlStatement) render(out *sqlMethods, m model, file, dialect string, models []model) error {
+	one := s.Cmd == ":one"
+	execOnly := s.Cmd == ":exec" || s.Cmd == ":execrows"
+	if len(strings.Fields(s.Text)) == 0 {
+		return fmt.Errorf("empty SQL statement")
+	}
+	verb := strings.ToUpper(strings.Fields(s.Text)[0])
+	mutation := verb == "UPDATE" || verb == "DELETE" || verb == "INSERT"
+	if execOnly {
+		if (!mutation && verb != "WITH") || len(s.Columns) != 0 {
+			return fmt.Errorf("expected INSERT, UPDATE or DELETE without returned columns")
+		}
+	} else if (!one && s.Cmd != ":many") || (verb != "SELECT" && verb != "WITH" && !mutation) || len(s.Columns) == 0 {
+		return fmt.Errorf("expected :one, :many, :exec or :execrows with matching result columns")
+	}
+	if !token.IsExported(s.Name) || !token.IsIdentifier(s.Name) {
+		return fmt.Errorf("expected an exported method name")
+	}
+	// Do not shadow an existing method promoted from the ORM builder.
+	const reserved = " Bound Query Add All AllAfter AllWithCount AtVersion Batches ByID CompareAndSwap Count Debug Defaults Delete DeleteRecord DeleteWhere Each Edit Exists Filter FindOrCreate First ForUpdate GroupBy InnerJoinAs Insert InsertMany InsertManyWithoutIDs InsertOrIgnore InsertRelated InsertReturning InsertWithDefaults Inspect Join LeftJoinAs Limit Load MySQLBatchConflicts NoWait Offset OnConflict OnlyDeleted OrderBy OrderByDesc PageAfter Report Restore Save Select SkipLocked Sort Update UpdateByID UpdateColumn UpdateEach UpdateOne Upsert UpsertMany Where WhereAny WhereHas WhereHasAtLeast WhereID WhereIDs WhereIn WhereMissing WhereNot WhereNotIn With "
+	if (m.SQL != "" && strings.Contains(reserved, " "+s.Name+" ")) || s.Name == "SQLGroup" || s.Name == m.Name+"Query" {
+		return fmt.Errorf("method already exists on %sQuery", m.Name)
+	}
+	for _, link := range m.QueryLinks {
+		if s.Name == "With"+link.Field() || s.Name == "Edit"+link.Field() {
+			return fmt.Errorf("method conflicts with relationship %s", link.Field())
+		}
+	}
+	result := m.Name
+	full := m.SQL != "" && s.completeModel(m)
+
+	var bind strings.Builder
+	size := 0
+	if !full && !execOnly {
+		result += s.Name
+		fmt.Fprintf(out, "\n// %s contains the columns returned by %s.\ntype %s struct {\n", result, s.Name, result)
+		seen := map[string]bool{}
+		for i, c := range s.Columns {
+			field := goName(c.Name)
+			if c.Embed.Name != "" {
+				embedded, optional, err := c.embeddedModel(models)
+				if err != nil {
+					return err
+				}
+				field = embedded.Name
+				if seen[field] {
+					return fmt.Errorf("duplicate embedded model %s", field)
+				}
+				seen[field] = true
+				prefix, method := "", "Model"
+				if optional {
+					prefix, method = "*", "Optional"
+				}
+				fmt.Fprintln(out, field, prefix+field)
+				fmt.Fprintf(&bind, "d.%s(&ormMapping%s, &row.%s)\n", method, field, field)
+				size += len(c.Expanded)
+				continue
+			}
+			size++
+			if !token.IsIdentifier(field) || !token.IsExported(field) || seen[field] {
+				return fmt.Errorf("give column %d a distinct SQL alias", i+1)
+			}
+			seen[field] = true
+			if owner, typ := c.storedField(models); owner != "" {
+				fmt.Fprintln(out, field, typ)
+				fmt.Fprintf(&bind, "d.Stored(&ormMapping%s, %q, &row.%s)\n", owner, c.Original, field)
+				continue
+			}
+			t, err := c.scalar()
+			if err != nil {
+				return err
+			}
+			fmt.Fprintln(out, field, t)
+			fmt.Fprintf(&bind, "d.Field(&row.%s)\n", field)
+		}
+		fmt.Fprintln(out, "}")
+	}
+	ret := result
+	if !one {
+		ret = "[]" + result
+	}
+	var params, args strings.Builder
+	var fields, types []string
+	named := len(s.Params) > 2
+	for i, p := range s.Params {
+		if err := p.checkSlot(dialect, i+1); err != nil {
+			return err
+		}
+		owner, t := p.Column.storedField(models)
+		if owner == "" && p.Column.timeInput() {
+			out.needsTime = true
+			t = "time.Time"
+			if !p.Column.NotNull {
+				t = "*time.Time"
+			}
+		} else if owner == "" {
+			var err error
+			t, err = p.Column.scalar()
+			if err != nil {
+				return err
+			}
+		} else if !mutation {
+			return fmt.Errorf("stored field %s cannot be used as a query parameter", p.Column.Original)
+		}
+		field := goName(p.Column.Name)
+		if !token.IsIdentifier(field) || !token.IsExported(field) || slices.Contains(fields, field) {
+			return fmt.Errorf("use distinct sqlc.arg names for ambiguous parameters")
+		}
+		named = named || slices.Contains(types, t)
+		fields = append(fields, field)
+		types = append(types, t)
+	}
+	argument := func(i int, expr string) string {
+		c := s.Params[i].Column
+		if owner, _ := c.storedField(models); owner != "" {
+			return fmt.Sprintf("statement.Value(&ormMapping%s,%q,%s)", owner, c.Original, expr)
+		}
+		return expr
+	}
+	if named {
+		input := m.Name + s.Name + "Params"
+		fmt.Fprintf(out, "\n// %s names the inputs to %s.\ntype %s struct {\n", input, s.Name, input)
+		fmt.Fprintf(&params, ", params %s", input)
+		for i, f := range fields {
+			fmt.Fprintln(out, f, types[i])
+			fmt.Fprintf(&args, ", %s", argument(i, "params."+f))
+		}
+		fmt.Fprintln(out, "}")
+	} else {
+		for i, f := range fields {
+			name := strings.ToLower(f[:1]) + f[1:]
+			if f == "ID" {
+				name = "id"
+			}
+			if !token.IsIdentifier(name) || slices.Contains([]string{"ctx", "q", "orm", "statement", "int64", "string", "bool", "float64", "any", "error"}, name) {
+				name = fmt.Sprintf("arg%d", i+1)
+			}
+			fmt.Fprintf(&params, ", %s %s", name, types[i])
+			fmt.Fprintf(&args, ", %s", argument(i, name))
+		}
+	}
+	fmt.Fprintf(out, "\n// %s runs the statement in %s on the current session.\nfunc (q %sQuery) %s(ctx context.Context%s", s.Name, file, m.Name, s.Name, params.String())
+	switch s.Cmd {
+	case ":exec":
+		fmt.Fprintln(out, ") error {")
+	case ":execrows":
+		fmt.Fprintln(out, ") (int64,error) {")
+	default:
+		fmt.Fprintf(out, ") (%s, error) {\n", ret)
+	}
+	fmt.Fprintf(out, "statement:=orm.SQLStatement{Dialect:%q,Text:%q,Write:%t,One:%t", dialect, strings.TrimSpace(s.Text), verb != "SELECT", one)
+	switch {
+	case m.SQL == "":
+		fmt.Fprintln(out, ",DB:q.db}")
+		for _, v := range s.variants {
+			fmt.Fprintf(out, "statement.UseDialect(%q,%q)\n", v.dialect, v.text)
+		}
+	case full:
+		fmt.Fprintln(out, "}")
+	default:
+		fmt.Fprintln(out, "}.Bind(q.Query)")
+	}
+	if execOnly {
+		if s.Cmd == ":exec" {
+			fmt.Fprintf(out, "_,err:=statement.Exec(ctx%s)\nreturn err\n}\n", args.String())
+		} else {
+			fmt.Fprintf(out, "return statement.Exec(ctx%s)\n}\n", args.String())
+		}
+		return nil
+	}
+	fmt.Fprint(out, "return ")
+	if one {
+		fmt.Fprint(out, "statement.First(")
+	}
+	if full {
+		fmt.Fprintf(out, "statement.Models(ctx,q.Query%s)", args.String())
+	} else {
+		fmt.Fprintf(out, "statement.Projection(ctx,%d,func(row *%s,d *orm.SQLRow){\n%s}%s)", size, result, bind.String(), args.String())
+	}
+	if one {
+		fmt.Fprint(out, ")")
+	}
+	fmt.Fprintln(out, "\n}")
+	return nil
+}

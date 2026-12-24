@@ -1,0 +1,139 @@
+package native
+
+import (
+	"bytes"
+	"database/sql"
+	"encoding/base64"
+	"errors"
+	"os"
+	"slices"
+	"testing"
+	"time"
+
+	_ "github.com/go-sql-driver/mysql"
+	_ "github.com/jackc/pgx/v5/stdlib"
+	"goforj.dev/orm"
+	"goforj.dev/sqlite"
+)
+
+// marker records provider order in test fixtures without relying on a cipher.
+type marker struct{}
+
+// Compress marks the encoded input.
+func (marker) Compress(b []byte) ([]byte, error) { return append([]byte("c:"), b...), nil }
+
+// Decompress checks that the outer marker was removed first.
+func (marker) Decompress(b []byte) ([]byte, error) { return unmark(b, "c:") }
+
+// Encrypt marks the compressed input.
+func (marker) Encrypt(b []byte) ([]byte, error) { return append([]byte("e:"), b...), nil }
+
+// Decrypt validates the outer marker.
+func (marker) Decrypt(b []byte) ([]byte, error) { return unmark(b, "e:") }
+
+// unmark rejects malformed stored values.
+func unmark(b []byte, p string) ([]byte, error) {
+	data, ok := bytes.CutPrefix(b, []byte(p))
+	if !ok {
+		return nil, errors.New("missing marker")
+	}
+	return data, nil
+}
+
+// TestStatements checks the same generated methods on every configured database.
+func TestStatements(t *testing.T) {
+	ctx := t.Context()
+	driver := os.Getenv("ORM_TEST_DRIVER")
+	dialect := orm.Dialect(driver)
+	dsn := os.Getenv("ORM_KEY_SQLITE")
+	switch driver {
+	case "sqlite":
+		driver = sqlite.DriverName
+	case "mysql":
+		dsn = os.Getenv("ORM_MYSQL_DSN")
+	case "postgres":
+		driver = "pgx"
+		dsn = os.Getenv("ORM_POSTGRES_DSN")
+	}
+	pool, err := sql.Open(driver, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	db := orm.Open(pool, orm.Config{Dialect: dialect, Compression: marker{}, Encryption: marker{}})
+	sales := Team{ID: 1, Title: "Sales", Labels: []string{"retail"}}
+	if err := db.Query[Team]().Insert(ctx, &sales); err != nil {
+		t.Fatal(err)
+	}
+	team := int64(1)
+	q := db.Query[Person]()
+	for _, person := range []Person{{ID: 1, Name: "Ann", TeamID: &team, Payload: []string{"a"}}, {ID: 2, Name: "Bob", Payload: []string{"b"}}} {
+		if err := q.Insert(ctx, &person); err != nil {
+			t.Fatal(err)
+		}
+	}
+	details, err := q.Details(ctx)
+	if err != nil || len(details) != 2 || details[0].Team == nil || details[0].Team.Title != "Sales" || details[1].Team != nil || !slices.Equal(details[1].Person.Payload, []string{"b"}) {
+		t.Fatal(details, err)
+	}
+	if !slices.Equal(details[0].Team.Labels, sales.Labels) {
+		t.Fatal("embedded JSON was not decoded")
+	}
+	report := db.Query[Dashboard]()
+	due, err := report.Due(ctx, time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC))
+	if err != nil || len(due) != 1 || due[0].Total != 1 {
+		t.Fatal(due, err)
+	}
+	ranked, err := report.Ranked(ctx)
+	if err != nil || len(ranked) != 2 || ranked[0].ID != 2 || ranked[0].Pos != 1 {
+		t.Fatal(ranked, err)
+	}
+	directory, err := report.Directory(ctx)
+	if err != nil || len(directory) != 2 || directory[0].Title == nil || *directory[0].Title != "Sales" || directory[1].Title != nil {
+		t.Fatal(directory, err)
+	}
+	if n, err := q.ChangePayload(ctx, []string{"changed"}, 1); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	var raw string
+	if err := pool.QueryRow("SELECT payload FROM fixture_people WHERE id=1").Scan(&raw); err != nil || raw != base64.StdEncoding.EncodeToString([]byte(`e:c:["changed"]`)) {
+		t.Fatal(raw, err)
+	}
+	discard := errors.New("rollback")
+	err = db.Transaction(ctx, func(tx orm.DB) error {
+		q := tx.Query[Person]()
+		if err := q.Rename(ctx, "temporary", 1); err != nil {
+			return err
+		}
+		if _, err := q.ChangePayload(ctx, []string{"temporary"}, 1); err != nil {
+			return err
+		}
+		row, err := q.ReadPayload(ctx, 1)
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(row.Payload, []string{"temporary"}) {
+			return errors.New("uncommitted update not visible")
+		}
+		return discard
+	})
+	if !errors.Is(err, discard) {
+		t.Fatal(err)
+	}
+	people, err := q.Everyone(ctx)
+	if err != nil || len(people) != 2 || people[0].Name != "Ann" || !slices.Equal(people[0].Payload, []string{"changed"}) || !slices.Equal(people[1].Payload, []string{"b"}) {
+		t.Fatal(people, err)
+	}
+	if _, err := q.WhereID(2).ChangePayload(ctx, nil, 1); err == nil {
+		t.Fatal("mutation lost filter")
+	}
+	if _, err := orm.Open(pool, orm.Config{Dialect: dialect}).Query[Person]().Everyone(ctx); err == nil {
+		t.Fatal("missing providers")
+	}
+	if _, err := pool.Exec("UPDATE fixture_people SET payload='invalid' WHERE id=1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.ReadPayload(ctx, 1); err == nil {
+		t.Fatal("expected decode error")
+	}
+}

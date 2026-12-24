@@ -7,8 +7,8 @@
 Use Go 1.27 or newer for native models. In your application module, install the runtime and generator shown below. Put the Go binary directory on your path and set `ORM_DATABASE` to a SQLite database with the [dashboard tables](dashboard/schema.sql).
 
 ```sh
-go get goforj.dev/orm@v0.7.0
-go install goforj.dev/orm/cmd/ormgen@v0.5.0
+go get goforj.dev/orm@v0.8.0
+go install goforj.dev/orm/cmd/ormgen@v0.6.0
 export ORM_DATABASE=/path/to/app.sqlite
 ormgen make:model -dir internal/uptime -table monitors
 ormgen make:model -dir internal/uptime -table checks
@@ -33,6 +33,14 @@ With Go 1.27 or newer, run `go get goforj.dev/sqlite@v1.0.0` and import `goforj.
 For GORM, import `goforj.dev/sqlite/gorm` and keep calling `gorm.Open(sqlite.Open(path))`. If you already supply a pool to the ORM, you can continue using your existing driver.
 
 ### Existing applications
+
+#### Upgrade from v0.7.0
+
+Run `go get goforj.dev/orm@v0.8.0`. Existing bindings still work. To [generate methods from SQL](README.md#write-queries-in-sql), install `goforj.dev/orm/cmd/ormgen@v0.6.0` with `go install` and put [sqlc v1.31.1](https://github.com/sqlc-dev/sqlc/releases/tag/v1.31.1) on your path.
+
+Before you upgrade the generator, check for existing `.sql` files that share a model's filename and contain `-- name:` statements. Native sync now treats those as model methods. Move unrelated statements to another file or directory. Standalone reports opt in with `-- orm:queries` on the first line.
+
+Run `ormgen sync -native -diff -dir internal/models` with your package path and database settings. Review the generated methods before you run the command without `-diff`. Commit the SQL and generated Go files together. Only generation needs the sqlc binary.
 
 #### Upgrade from v0.6.0
 

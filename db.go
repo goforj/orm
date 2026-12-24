@@ -89,9 +89,9 @@ func Open(pool *sql.DB, config Config) DB {
 	return DB{cfg: &config, pool: pool}
 }
 
-// Query binds a generated model to this session, preserving its key and relationship methods.
+// Query binds a generated model or SQL query group to this session.
 // Use the value type, as in db.Query[Monitor](), including inside a transaction.
-func (d DB) Query[M interface{ Query(DB) Q }, Q querySource[M]]() Q {
+func (d DB) Query[M interface{ Query(DB) Q }, Q interface{ queryOwner(*M) }]() Q {
 	var model M
 	return model.Query(d)
 }

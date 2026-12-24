@@ -32,21 +32,29 @@ func nullValue(v driver.Value) bool {
 	return v == nil || ok && b == nil
 }
 
-// secureQuery adds policy constraints independently of caller predicates.
-func secureQuery[T any](ctx context.Context, q Query[T], d DB, write bool) (Query[T], error) {
-	q.db = d
+// validateMapping checks storage declarations before both builder and generated SQL reads.
+func validateMapping[T any](q Query[T], cfg *Config) error {
 	if q.model == nil {
-		return q, errors.New("orm: missing model")
+		return errors.New("orm: missing model")
 	}
 	if !q.model.storageChecked {
 		if _, declared := any((*T)(nil)).(interface{ Fields(Fields) }); declared {
-			return q, errors.New("orm: missing or stale field storage mapping, run ormgen sync")
+			return errors.New("orm: missing or stale field storage mapping, run ormgen sync")
 		}
 	}
 	if len(q.model.Storage) > 0 {
-		if err := q.model.validateStorage(d.cfg, q.appendOnly); err != nil {
-			return q, err
+		if err := q.model.validateStorage(cfg, q.appendOnly); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+// secureQuery adds policy constraints independently of caller predicates.
+func secureQuery[T any](ctx context.Context, q Query[T], d DB, write bool) (Query[T], error) {
+	q.db = d
+	if err := validateMapping(q, d.cfg); err != nil {
+		return q, err
 	}
 	if d.cfg.Policy != nil {
 		rules, err := d.cfg.Policy(ctx, Route{q.model.Name, d.shard, write})

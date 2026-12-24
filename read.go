@@ -315,13 +315,13 @@ const (
 )
 
 // SkipLocked lets a worker skip rows already claimed by another transaction.
-func (b Bound[T, K, Q]) SkipLocked() Q { return b.withWait(skipLocked) }
+func (b Bound[T, K, Q]) SkipLocked() Q { return withWait(b, skipLocked) }
 
 // NoWait asks the server to return an error immediately on a conflicting row lock.
-func (b Bound[T, K, Q]) NoWait() Q { return b.withWait(noWait) }
+func (b Bound[T, K, Q]) NoWait() Q { return withWait(b, noWait) }
 
 // withWait rejects contradictory policies and never acquires a lock implicitly.
-func (b Bound[T, K, Q]) withWait(mode lockWait) Q {
+func withWait[T any, K comparable, Q any](b Bound[T, K, Q], mode lockWait) Q {
 	if !b.lock || b.wait != 0 && b.wait != mode {
 		b.err = errors.New("expected ForUpdate with one lock wait policy")
 	}
