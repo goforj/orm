@@ -23,7 +23,17 @@ func TestStorageDeclarations(t *testing.T) {
 	}
 	defer pool.Close()
 	pool.SetMaxOpenConns(1)
-	if _, err = pool.Exec("CREATE TABLE devices(id INTEGER PRIMARY KEY, notes TEXT, body BLOB, label TEXT, version INTEGER)"); err != nil {
+	if _, err = pool.Exec(`CREATE TABLE devices(
+        id INTEGER PRIMARY KEY,
+        notes TEXT,
+        body BLOB,
+        label TEXT,
+        version INTEGER,
+        PARENT_ID TEXT REFERENCES parents(id),
+        config JSON,
+        data TEXT,
+        payload BLOB
+    )`); err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
@@ -31,7 +41,17 @@ func TestStorageDeclarations(t *testing.T) {
 // Device stores one test row.
 //
 //orm:columns
-type Device struct{ID int64; Notes *string; Body []byte; Label string; Version int64}
+type Device struct {
+    ID int64
+    Notes *string
+    Body []byte
+    Label string
+    Version int64
+    ParentID string
+    Config string
+    Data []byte
+    Payload string
+}
 func (Device) TableName() string{return "devices"}
 `), 0600); err != nil {
 		t.Fatal(err)
@@ -71,6 +91,10 @@ func(m Device) Fields(f store.Fields){`+body+"}\n"), 0600); err != nil {
 		"f.Field(m.Notes)",
 		"f.Field(m.ID).Encrypt()",
 		"f.Field(m.Version).Compress()",
+		"f.Field(m.ParentID).Encrypt()",
+		"f.Field(m.Config).Encrypt()",
+		"f.Field(m.Data).Compress()",
+		"f.Field(m.Payload).Encrypt()",
 		"f.Field(m.Unknown).Encrypt()",
 		"f.Field(m.Notes).Encrypt().Compress()",
 		"f.Field(m.Notes).Encrypt().Encrypt()",
@@ -88,6 +112,36 @@ func(m Device) Fields(f store.Fields){`+body+"}\n"), 0600); err != nil {
 		write(bad)
 		if err := syncModels(db, dir); err == nil || !strings.Contains(err.Error(), "storage.go") || !bytes.Equal(code, read()) {
 			t.Fatalf("bad declaration %q: %v", bad, err)
+		}
+	}
+}
+
+// TestStorageColumnCompatibility checks that the physical column preserves encoded values.
+func TestStorageColumnCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		dialect, sqlType, goType, reference string
+		valid                               bool
+	}{
+		{"postgres", "TEXT", "string", "BODY", true},
+		{"postgres", "TEXT", "string", "body", false},
+		{"mysql", "VARCHAR", "string", "BODY", false},
+		{"postgres", "BYTEA", "*[]byte", "", true},
+		{"mysql", "VARBINARY", "[]byte", "", true},
+		{"mysql", "BINARY", "[]byte", "", false},
+		{"postgres", "CHAR", "string", "", false},
+		{"postgres", "JSONB", "string", "", false},
+		{"postgres", "UUID", "string", "", false},
+	} {
+		m := model{Name: "Document", SQL: "documents", Fields: []field{
+			{Name: "Body", SQL: "body", Type: tc.goType, Kind: "scalar", columnType: tc.sqlType},
+		}}
+		if tc.reference != "" {
+			m.referenceColumns = []string{tc.reference}
+		}
+		rule := storageRule{model: m.Name, field: "Body", chain: ".Encrypt()"}
+		err := applyStorage([]model{m}, []storageRule{rule}, tc.dialect)
+		if (err == nil) != tc.valid {
+			t.Errorf("%+v: %v", tc, err)
 		}
 	}
 }

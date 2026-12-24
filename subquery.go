@@ -356,7 +356,7 @@ func joinRows[A, B, L, R any](ctx context.Context, l Query[L], local string, r Q
 			l.model.bindStorage(d.cfg, left.columns, dest[:n])
 			r.model.bindStorage(d.cfg, right.columns, dest[n:])
 			binary.bind(dest)
-			if err := rows.Scan(dest...); err != nil {
+			if err := binary.scanMapped(&rows, dest); err != nil {
 				return err
 			}
 			e.Rows++

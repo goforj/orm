@@ -469,7 +469,7 @@ func storedRow[T any](ctx context.Context, q Query[T], table string, saved *T, g
 			}
 			return sql.ErrNoRows
 		}
-		if err := rows.Scan(dest...); err != nil {
+		if err := binary.scanMapped(&rows, dest); err != nil {
 			return err
 		}
 		if rows.Next() {

@@ -30,6 +30,7 @@ func (o *optionList) Set(value string) error { *o = append(*o, value); return ni
 
 // field describes one supported scalar or relation destination.
 type field struct {
+	columnType            string
 	Name, Type, SQL, Kind string
 	Mapper                string
 	PointerElements       bool
@@ -41,6 +42,7 @@ type field struct {
 
 // model describes a generated table and its key type.
 type model struct {
+	referenceColumns       []string
 	storage                map[string]string
 	AssignedID             bool
 	Native                 bool

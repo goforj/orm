@@ -286,3 +286,48 @@ func TestFieldStorageStaleMapping(t *testing.T) {
 		t.Fatalf("stored %q: %v", stored, err)
 	}
 }
+
+// panicDecoder simulates an application provider that panics while restoring a row.
+type panicDecoder struct{ markers }
+
+// Decrypt must propagate the provider panic after the SQL scan lock is released.
+func (panicDecoder) Decrypt([]byte) ([]byte, error) { panic("decoder stopped") }
+
+// TestFieldStorageProviderPanic verifies rollback and cursor cleanup on a single connection.
+func TestFieldStorageProviderPanic(t *testing.T) {
+	pool := poolFor(t, orm.SQLite)
+	if _, err := pool.Exec("CREATE TABLE documents(id INTEGER PRIMARY KEY,slug TEXT,notes TEXT,secret TEXT,body BLOB)"); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	db := orm.Open(pool, orm.Config{Dialect: orm.SQLite, Compression: markers{}, Encryption: panicDecoder{}})
+	row := catalog.Document{Slug: "test", Secret: "value", Body: []byte("body")}
+	func() {
+		defer func() {
+			if got := recover(); got != "decoder stopped" {
+				t.Fatalf("unexpected panic: %v", got)
+			}
+		}()
+		_, _ = db.Query[catalog.Document]().InsertReturning(ctx, row)
+	}()
+	var n int
+	if err := pool.QueryRow("SELECT COUNT(*) FROM documents").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("rollback: %d %v", n, err)
+	}
+
+	db = orm.Open(pool, orm.Config{Dialect: orm.SQLite, Compression: markers{}, Encryption: markers{}})
+	q := db.Query[catalog.Document]()
+	if err := q.Insert(ctx, &row); err != nil {
+		t.Fatal(err)
+	}
+	pairs, err := orm.Join(ctx, q, "id", q, "id")
+	if err != nil || len(pairs) != 1 || !reflect.DeepEqual(pairs[0].Left, row) || !reflect.DeepEqual(pairs[0].Right, row) {
+		t.Fatalf("join: %#v %v", pairs, err)
+	}
+	type card struct{ Slug, Value string }
+	var result card
+	got, err := q.Report(&result).Field(catalog.Documents().Secret, &result.Value).First(ctx)
+	if err != nil || got.Value != row.Secret || got.Slug != row.Slug {
+		t.Fatalf("alias: %#v %v", got, err)
+	}
+}

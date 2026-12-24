@@ -133,7 +133,7 @@ func eachRow[T any](ctx context.Context, q Query[T], scratch *T, visit func(*T) 
 			q.model.Bind(row, dest)
 			q.model.bindStorage(d.cfg, q.model.Columns, dest)
 			binary.bind(dest)
-			if err := rows.Scan(dest...); err != nil {
+			if err := binary.scanMapped(&rows, dest); err != nil {
 				return err
 			}
 			e.Rows++

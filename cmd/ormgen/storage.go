@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"slices"
 	"strings"
 )
 
@@ -105,7 +106,7 @@ func (r *storageRule) parse(stmt ast.Stmt, receiver, param string) error {
 }
 
 // applyStorage rejects stale, ambiguous and non-writable field declarations.
-func applyStorage(models []model, rules []storageRule) error {
+func applyStorage(models []model, rules []storageRule, dialect string) error {
 	for _, r := range rules {
 		var target *model
 		for i := range models {
@@ -122,9 +123,17 @@ func applyStorage(models []model, rules []storageRule) error {
 		if !ok || f.Kind != "scalar" || f.Mapper == "GeneratedField" || f.Mapper == "SoftDeleteField" || !m.Keyless && (containsKeyPart(*m, r.field) || len(m.KeyParts) == 0 && m.KeyName() == r.field) {
 			return fmt.Errorf("%s: %s.%s must be a writable non-key column", r.pos, m.Name, r.field)
 		}
+		if slices.ContainsFunc(m.referenceColumns, func(name string) bool {
+			return name == f.SQL || dialect != "postgres" && strings.EqualFold(name, f.SQL)
+		}) {
+			return fmt.Errorf("%s: %s.%s participates in a relationship and must remain comparable", r.pos, m.Name, r.field)
+		}
 		typ := strings.TrimPrefix(f.Type, "*")
 		if typ != "string" && typ != "[]byte" {
 			return fmt.Errorf("%s: %s.%s requires string, []byte or a pointer to either", r.pos, m.Name, r.field)
+		}
+		if !storageColumn(typ, f.columnType) {
+			return fmt.Errorf("%s: %s.%s maps to %s.%s (%s). Use variable-length text for string or binary storage for []byte", r.pos, m.Name, r.field, m.SQL, f.SQL, f.columnType)
 		}
 		if m.storage == nil {
 			m.storage = map[string]string{}
@@ -139,4 +148,16 @@ func applyStorage(models []model, rules []storageRule) error {
 		m.storage[f.SQL] = literal + r.chain
 	}
 	return nil
+}
+
+// storageColumn excludes fixed-width padding and non-text types such as UUID and JSON
+// that scaffold as strings but cannot reliably store arbitrary base64 payloads.
+func storageColumn(goType, sqlType string) bool {
+	switch sqlType {
+	case "TINYTEXT", "MEDIUMTEXT", "LONGTEXT", "TEXT", "VARCHAR", "CHARACTER VARYING":
+		return goType == "string"
+	case "VARBINARY", "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BYTEA":
+		return goType == "[]byte"
+	}
+	return false
 }

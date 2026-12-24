@@ -194,12 +194,14 @@ func (m *Model[T]) transformed(expr string) bool {
 	if !strings.Contains(expr, "(") {
 		return false
 	}
-	for _, token := range strings.FieldsFunc(expr, func(r rune) bool { return r == '(' || r == ')' || r == ',' }) {
-		if _, ok := m.Storage[token]; ok {
-			return true
-		}
+	// A function name may itself be the name of an unrelated mapped column.
+	if a, b, ok := coalesceColumns(expr); ok {
+		_, left := m.Storage[scalarName(a)]
+		_, right := m.Storage[scalarName(b)]
+		return left || right
 	}
-	return false
+	_, encoded := m.Storage[scalarName(expr)]
+	return encoded
 }
 
 var errStoredExpression = errors.New("orm: encoded columns do not support SQL comparisons, expressions or ordering")
@@ -266,21 +268,41 @@ func encodeInsert[T any](q Query[T], values []any) error {
 
 // storageTarget keeps the physical scan independent of the destination's logical type.
 type storageTarget struct {
+	binaryValue
 	storage FieldStorage
 	target  any
 }
 
-// Scan copies borrowed driver memory and restores the logical value before AfterFind.
-func (s storageTarget) Scan(src any) error {
+// scanMapped runs application providers after database/sql releases its scan lock.
+// A panic during decryption must allow deferred cursor cleanup and transaction rollback.
+func (c *binaryColumns) scanMapped(rows *statementRows, dest []any) error {
+	if err := rows.Scan(dest...); err != nil {
+		return err
+	}
+	if !c.encoded {
+		return nil
+	}
+	for i, slot := range dest {
+		if target, ok := slot.(*storageTarget); ok {
+			if err := target.decode(); err != nil {
+				err = fmt.Errorf("orm: decode column %d: %w", i, err)
+				rows.finish(err)
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// decode restores the logical value from a private copy of the driver bytes.
+func (s *storageTarget) decode() error {
 	if missingInput(s.target) {
 		return errors.New("orm: nil encoded scan destination")
 	}
-	var data binaryValue
-	if err := data.Scan(src); err != nil {
-		return err
-	}
+	data := s.binaryValue
+	present := data != nil
 	f := s.storage
-	if src != nil {
+	if present {
 		var err error
 		if !f.Binary {
 			data, err = base64.StdEncoding.DecodeString(string(data))
@@ -303,23 +325,23 @@ func (s storageTarget) Scan(src any) error {
 	}
 	switch d := s.target.(type) {
 	case *string:
-		if src == nil {
+		if !present {
 			return errors.New("cannot scan NULL into string")
 		}
 		*d = string(data)
 	case **string:
 		*d = nil
-		if src != nil {
+		if present {
 			*d = new(string(data))
 		}
 	case *[]byte:
 		*d = nil
-		if src != nil {
+		if present {
 			*d = append([]byte{}, data...)
 		}
 	case **[]byte:
 		*d = nil
-		if src != nil {
+		if present {
 			*d = new(append([]byte{}, data...))
 		}
 	default:
@@ -336,7 +358,7 @@ func (m *Model[T]) bindStorage(cfg *Config, cols []string, dest []any) {
 	for i, col := range cols {
 		if f, ok := m.Storage[col]; ok {
 			codec := f.withDefaults(cfg)
-			dest[i] = storageTarget{codec, dest[i]}
+			dest[i] = &storageTarget{storage: codec, target: dest[i]}
 		}
 	}
 }

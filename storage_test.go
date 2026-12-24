@@ -58,18 +58,26 @@ func TestStorageValidation(t *testing.T) {
 	}
 }
 
+// scanTestValue simulates a driver scan followed by the unlocked provider calls.
+func (s storageTarget) scanTestValue(src any) error {
+	if err := s.Scan(src); err != nil {
+		return err
+	}
+	return s.decode()
+}
+
 // TestStorageOwnership checks that retries, NULLs and empty payloads preserve caller state.
 func TestStorageOwnership(t *testing.T) {
 	f := FieldStorage{Binary: true}.Compress(byteProvider{}).Encrypt(byteProvider{})
 	var result *[]byte
-	dest := storageTarget{f, &result}
+	dest := storageTarget{storage: f, target: &result}
 	for _, input := range [][]byte{nil, {}, {1, 2}} {
 		original := bytes.Clone(input)
 		v, err := f.encode(&input)
 		if err != nil || !bytes.Equal(input, original) {
 			t.Fatal("mutated input", err)
 		}
-		if err := dest.Scan(v); err != nil {
+		if err := dest.scanTestValue(v); err != nil {
 			t.Fatal(err)
 		}
 		if input == nil {
@@ -95,7 +103,7 @@ func TestStorageErrors(t *testing.T) {
 			t.Fatal(err)
 		}
 		out := "unchanged"
-		if err := (storageTarget{rule, &out}).Scan("data"); !errors.Is(err, failure) || out != "unchanged" {
+		if err := (storageTarget{storage: rule, target: &out}).scanTestValue("data"); !errors.Is(err, failure) || out != "unchanged" {
 			t.Fatal(err, out)
 		}
 	}
@@ -109,12 +117,12 @@ func TestStorageErrors(t *testing.T) {
 		target storageTarget
 		value  any
 	}{
-		{storageTarget{FieldStorage{}, &s}, "!"},
-		{storageTarget{f, &s}, nil},
-		{storageTarget{f, new(int)}, "data"},
-		{storageTarget{f, &s}, struct{}{}},
+		{storageTarget{storage: FieldStorage{}, target: &s}, "!"},
+		{storageTarget{storage: f, target: &s}, nil},
+		{storageTarget{storage: f, target: new(int)}, "data"},
+		{storageTarget{storage: f, target: &s}, struct{}{}},
 	} {
-		if err := tc.target.Scan(tc.value); err == nil {
+		if err := tc.target.scanTestValue(tc.value); err == nil {
 			t.Fatal("invalid scan")
 		}
 	}
@@ -190,8 +198,26 @@ func TestStorageDeclarationBinding(t *testing.T) {
 func TestStorageNilDestinations(t *testing.T) {
 	for _, target := range []any{nil, (*string)(nil), (**string)(nil), (*[]byte)(nil), (**[]byte)(nil)} {
 		s := storageTarget{storage: FieldStorage{Binary: true}.Encrypt(), target: target}
-		if err := s.Scan([]byte("data")); err == nil {
+		if err := s.scanTestValue([]byte("data")); err == nil {
 			t.Fatal("accepted nil destination")
+		}
+	}
+}
+
+// TestStorageExpressionLeaves distinguishes SQL function names from actual operands.
+func TestStorageExpressionLeaves(t *testing.T) {
+	rule := FieldStorage{}.Encrypt()
+	m := Model[int]{Storage: map[string]FieldStorage{"UPPER": rule, "secret": rule}}
+	for expr, want := range map[string]bool{
+		"UPPER":                     true,
+		"UPPER(slug)":               false,
+		"LOWER(TRIM(secret))":       true,
+		"COALESCE(slug,secret)":     true,
+		"COALESCE(LOWER(secret),?)": true,
+		"COALESCE(slug,?)":          false,
+	} {
+		if m.transformed(expr) != want {
+			t.Errorf("%s: want encoded=%t", expr, want)
 		}
 	}
 }

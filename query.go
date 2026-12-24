@@ -374,12 +374,12 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 				for j, c := range calculations {
 					if f, ok := q.model.Storage[c.storageColumn]; ok {
 						codec := f.withDefaults(d.cfg)
-						dest[len(cols)+j] = storageTarget{codec, dest[len(cols)+j]}
+						dest[len(cols)+j] = &storageTarget{storage: codec, target: dest[len(cols)+j]}
 					}
 				}
 			}
 			binary.bind(dest)
-			if err := rows.Scan(dest...); err != nil {
+			if err := binary.scanMapped(&rows, dest); err != nil {
 				return err
 			}
 		}

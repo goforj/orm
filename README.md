@@ -207,7 +207,9 @@ func (m Document) Fields(f orm.Fields) {
 }
 ```
 
-Run `ormgen sync` after changing these declarations. Use `ormgen sync -check` in CI to catch stale mappings. Supply the providers when you open the database.
+Run `ormgen sync` after changing these declarations. Use `ormgen sync -check` in CI to catch stale mappings. If the generated rules disagree with the model, mapped reads and writes fail until you regenerate.
+
+Supply the providers when you open the database.
 
 ```go
 db := orm.Open(pool, orm.Config{
@@ -221,8 +223,8 @@ Implement [Compression and Encryption](storage.go) with concurrency-safe provide
 
 Writes compress before encrypting. Reads decrypt before decompressing. Record hooks see logical values. Typed updates and bulk writes apply the same rules even when they skip record hooks.
 
-- Use `string` for base64 text or `[]byte` for binary columns. Both accept pointers. SQL NULL bypasses both operations.
-- Keep keys, filters, ordering and grouping on ordinary columns. You can still check an encoded column for NULL.
+- Map `string` to variable-length text such as `TEXT` for base64 output. Map `[]byte` to a binary column such as `BLOB` or PostgreSQL `BYTEA`. Both Go types accept pointers. SQL NULL bypasses both operations.
+- Keep primary keys, relationship keys, filters, ordering and grouping on ordinary columns. You can still check an encoded column for NULL.
 - Size columns for the encoded payload. Migrate existing rows and database defaults before enabling a rule. Raw SQL reads and writes the stored representation directly.
 
 ## Write in a transaction

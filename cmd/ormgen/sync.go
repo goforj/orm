@@ -717,7 +717,7 @@ func planPackage(db *catalog, dir string, p *packageSource, known map[string]str
 			return nil, err
 		}
 	}
-	if err := applyStorage(models, p.storage); err != nil {
+	if err := applyStorage(models, p.storage, db.dialect); err != nil {
 		return nil, err
 	}
 	if queries {

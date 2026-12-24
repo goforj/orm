@@ -32,7 +32,8 @@ func (v *binaryValue) Scan(src any) error {
 
 // binaryColumns skips the field walk after a result's first binding has ruled out BLOBs.
 type binaryColumns struct {
-	plain bool
+	plain   bool
+	encoded bool
 }
 
 // bind lets the scanner distinguish a typed nil BLOB from SQL NULL before database/sql copies it.
@@ -43,6 +44,8 @@ func (c *binaryColumns) bind(dest []any) {
 	c.plain = true
 	for i, field := range dest {
 		switch v := field.(type) {
+		case *storageTarget:
+			c.encoded = true
 		case *[]byte:
 			dest[i] = (*binaryValue)(v)
 		case *int64, *string, *bool, *float64, **int64, **string, **bool, **float64:
