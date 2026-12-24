@@ -152,6 +152,14 @@ func TestSQLGroupSync(t *testing.T) {
 	if err := schemaCommand("sync", append(flags, "-check")); err != nil {
 		t.Fatal(err)
 	}
+	write("dashboard.sql", []byte("-- orm:queries\n-- name: Query :many\nSELECT id FROM accounts;"))
+	if err := schemaCommand("sync", flags); err == nil || !strings.Contains(err.Error(), "DashboardQuery") {
+		t.Fatal("expected a query type collision", err)
+	}
+	if after, err := os.ReadFile(target); err != nil || !bytes.Equal(after, got) {
+		t.Fatal("name collision changed bindings", err)
+	}
+	write("dashboard.sql", src)
 	write("doc.go", []byte("package reporting\n"))
 	sync()
 	if got, err := os.ReadFile(target); err != nil || !bytes.Contains(got, []byte("package reporting\n")) {

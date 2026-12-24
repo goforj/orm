@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://pkg.go.dev/goforj.dev/orm"><img src="https://pkg.go.dev/badge/goforj.dev/orm.svg" alt="Go Reference"></a>
-  <a href="https://github.com/goforj/orm/releases/tag/v0.7.0"><img src="https://img.shields.io/badge/version-v0.7.0-blue" alt="Version v0.7.0"></a>
+  <a href="https://github.com/goforj/orm/releases/tag/v0.8.0"><img src="https://img.shields.io/badge/version-v0.8.0-blue" alt="Version v0.8.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License MIT"></a>
   <a href="https://github.com/goforj/orm/actions/workflows/ci.yml"><img src="https://github.com/goforj/orm/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/goforj/orm/actions/workflows/security.yml"><img src="https://github.com/goforj/orm/actions/workflows/security.yml/badge.svg" alt="Security"></a>
@@ -32,7 +32,7 @@ Use the same Go API for record lookups, handwritten joins, and reports that span
 | [A join in account.sql](#add-a-join-to-a-model) | `accounts.Tagged(ctx, 7, "gold")` | A slice of accounts |
 | [A dashboard.sql file without a model](#write-a-report-without-a-model) | `db.Query[analytics.Dashboard]().ByTag(ctx, 7)` | One count per tag |
 
-**Preview.** [Generated SQL methods](#write-queries-in-sql) require the runtime and generator from this checkout. The published v0.7.0 release supports [inline SQL](#use-explicit-sql) and [shared transactions with sqlc](SESSIONS.md#share-a-transaction-with-sqlc).
+[Write a query in SQL](#write-queries-in-sql) and call it through `db.Query`. Attach it to a model or give a report its own result type. You can also [run inline SQL](#use-explicit-sql) or [share a transaction with sqlc](SESSIONS.md#share-a-transaction-with-sqlc).
 
 ## Quick start
 
@@ -176,8 +176,8 @@ For an existing application, start in its module root instead. Set `ORM_DATABASE
 ### Install the runtime and generator
 
 ```sh
-go get goforj.dev/orm@v0.7.0
-go install goforj.dev/orm/cmd/ormgen@v0.5.0
+go get goforj.dev/orm@v0.8.0
+go install goforj.dev/orm/cmd/ormgen@v0.6.0
 ```
 
 Make sure the Go binary directory is on your `PATH`. Run `ormgen -h` to check the installation. The CLI and runtime have [separate module versions](MODULES.md).
@@ -880,7 +880,7 @@ With two open pools, send a read to the primary when it must observe the last wr
 
 ## Write queries in SQL
 
-**Preview.** A single `db.Query` call gives you typed methods whether you start with a model or a SQL file. [Run the examples](#generate-the-sql-methods) against a database with two accounts, Acme and Elm. Both have the gold tag. Only Acme has silver.
+A single `db.Query` call gives you typed methods whether you start with a model or a SQL file. [Run the examples](#generate-the-sql-methods) against a database with two accounts, Acme and Elm. Both have the gold tag. Only Acme has silver.
 
 ### Write a report without a model
 
@@ -898,7 +898,7 @@ The generated [DashboardQuery](integration/examples/analytics/queries_gen.go) ex
 
 ### Run one report on SQLite and MySQL
 
-If you test on SQLite and deploy on MySQL, keep one copy of `dashboard.sql` in `internal/analytics`. Use the [generator from this checkout](#generate-the-sql-methods). Set `ORM_DATABASE_SQLITE` to your migrated SQLite file and `ORM_DATABASE_MYSQL` to your migrated MySQL DSN.
+If you test on SQLite and deploy on MySQL, keep one copy of `dashboard.sql` in `internal/analytics`. Install `ormgen` v0.6.0 and [sqlc v1.31.1](https://github.com/sqlc-dev/sqlc/releases/tag/v1.31.1). Set `ORM_DATABASE_SQLITE` to your migrated SQLite file and `ORM_DATABASE_MYSQL` to your migrated MySQL DSN.
 
 ```sh
 ormgen sync -native -driver sqlite,mysql -dir internal/analytics
@@ -1032,7 +1032,7 @@ To edit the queries, install the `sqlite3` CLI and [sqlc v1.31.1](https://github
 
 Generate against the database your app uses. Set `ORM_DATABASE` to the migrated database and choose `-driver sqlite`, `-driver postgres`, or `-driver mysql` (also for MariaDB). Use the current PostgreSQL schema or the selected MySQL database. Generated methods reject drivers outside the selected list. Use `sqlc.arg` or your engine's own placeholders. The generator does not translate SQL between dialects.
 
-Attach SQL methods to a model with a primary key or use a SQL-only group. Use a cast when sqlc cannot infer a supported Go type. Arrays and expanding slice parameters are outside this preview.
+Attach SQL methods to a model with a primary key or use a SQL-only group. Use a cast when sqlc cannot infer a supported Go type. Generated SQL methods do not support arrays or expanding slice parameters.
 
 For a one-off query, use [RawAs](#use-explicit-sql). If you already generate a separate sqlc client, [share its transaction](SESSIONS.md#share-a-transaction-with-sqlc).
 

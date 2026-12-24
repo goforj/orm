@@ -228,7 +228,13 @@ func (%[1]s) Query(db orm.DB) %[1]sQuery {
 		fmt.Fprintln(&extra, `import "time"`)
 	}
 	source = bytes.Replace(source, header, extra.Bytes(), 1)
-	return format.Source(append(source, methods.Bytes()...))
+	// A result name can collide with another report or its generated query type.
+	// Catch duplicate declarations before replacing a working package.
+	source = append(source, methods.Bytes()...)
+	if _, err := parser.ParseFile(token.NewFileSet(), "queries_gen.go", source, parser.DeclarationErrors); err != nil {
+		return nil, fmt.Errorf("check SQL file and statement names: %w", err)
+	}
+	return format.Source(source)
 }
 
 // analyzeSQL asks sqlc to resolve nullability and binding order after expanding embed macros.

@@ -2,9 +2,11 @@ package integration_test
 
 import (
 	"database/sql"
+	_ "embed"
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"goforj.dev/orm"
@@ -90,11 +92,17 @@ func TestModelSQLScope(t *testing.T) {
 	}
 }
 
+// summarySource keeps the direct SQL benchmarks on the same query as sqlc.
+//
+//go:embed sqlc/reports.sql
+var summarySource string
+
 // BenchmarkModelSQL compares the same summary and connection with and without an outer transaction.
 func BenchmarkModelSQL(b *testing.B) {
 	pool, db := modelSQLFixture(b)
 	ctx := b.Context()
 	for _, mode := range []string{"pool", "tx"} {
+		var conn reports.DBTX = pool
 		report := reports.New(pool)
 		session := db
 		if mode == "tx" {
@@ -103,10 +111,29 @@ func BenchmarkModelSQL(b *testing.B) {
 				b.Fatal(err)
 			}
 			defer tx.Rollback()
+			conn = tx
 			report = report.WithTx(tx)
 			session = db.BindTx(tx)
 		}
 		q := session.Query[modelsql.Account]()
+		text, _, _ := strings.Cut(summarySource, ";")
+		b.Run(mode+"/database_sql", func(b *testing.B) {
+			for b.Loop() {
+				var row modelsql.AccountSummary
+				err := conn.QueryRowContext(ctx, text, 1, 7).Scan(&row.ID, &row.Name, &row.TagCount)
+				if err != nil || row.TagCount != 1 {
+					b.Fatal(row, err)
+				}
+			}
+		})
+		b.Run(mode+"/raw_as", func(b *testing.B) {
+			for b.Loop() {
+				rows, err := session.RawAs[modelsql.AccountSummary](ctx, text, 1, 7)
+				if err != nil || len(rows) != 1 || rows[0].TagCount != 1 {
+					b.Fatal(rows, err)
+				}
+			}
+		})
 		b.Run(mode+"/sqlc", func(b *testing.B) {
 			for b.Loop() {
 				row, err := report.AccountSummary(ctx, reports.AccountSummaryParams{ID: 1, TenantID: 7})
