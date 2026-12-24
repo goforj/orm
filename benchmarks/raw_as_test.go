@@ -8,7 +8,7 @@ import (
 )
 
 // BenchmarkRawAs measures the latest check for each monitor. Raw is the
-// manual-scan control with the same savepoint boundary as RawAs.
+// manual-scan control with the same transaction boundary as RawAs.
 func BenchmarkRawAs(b *testing.B) {
 	const query = `WITH ranked AS (
     SELECT monitor_id, id AS check_id,

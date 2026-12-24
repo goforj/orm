@@ -221,6 +221,8 @@ func aggregateValue[R, T any](ctx context.Context, q Query[T], function, column 
 }
 
 // Raw runs trusted dialect-specific SQL on an unscoped writer session only.
+// In a transaction, return errors to the owner for rollback. Use a nested
+// Transaction to isolate a failure and continue the outer transaction.
 // The scanner must consume results synchronously and may not keep the cursor.
 func (d DB) Raw(ctx context.Context, text string, scan func(*sql.Rows) error, args ...any) error {
 	return d.raw(ctx, text, args, func(rows *statementRows, _ *Event) error {
@@ -236,7 +238,9 @@ func (d DB) raw(ctx context.Context, text string, args []any, scan func(*stateme
 	if d.cfg.Policy != nil || d.cfg.Table != nil || d.cfg.Resolve != nil || d.shard != "" {
 		return ErrScope
 	}
-	return d.run(ctx, "", "raw", true, true, func(ctx context.Context, db DB, e *Event) error {
+	// Standalone SQL can write before scanning fails. An existing transaction
+	// owns rollback unless run needs a savepoint for mutating hooks.
+	return d.run(ctx, "", "raw", true, d.tx == nil, func(ctx context.Context, db DB, e *Event) error {
 		rows, err := db.querySQL(ctx, db.conn(), text, args...)
 		if err != nil {
 			return err
@@ -249,7 +253,11 @@ func (d DB) raw(ctx context.Context, text string, args []any, scan func(*stateme
 		if err := rows.Close(); err != nil {
 			return err
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		// A scanner can close its cursor before the operation is canceled.
+		return ctx.Err()
 	})
 }
 

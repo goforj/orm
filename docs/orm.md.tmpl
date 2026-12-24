@@ -749,7 +749,11 @@ Which check last failed for each monitor? Use a window function to rank failures
 
 `RawAs` returns `[]Failure`. It matches `check_id` to `CheckID` by name, so reordering the SELECT list leaves the result intact. Each column must match exactly one exported field and vice versa, even for an empty result. Use distinct aliases for duplicate names, `db:"-"` for local fields and pointers or `sql.Null[T]` for nullable values.
 
-This SQLite example uses `?` placeholders. Use `$1`, `$2` and so on with PostgreSQL. Inside a transaction, call `tx.RawAs[Failure]` on the transaction handle. For a streaming callback, use [`Raw`](https://pkg.go.dev/goforj.dev/orm#DB.Raw).
+This SQLite example uses `?` placeholders. Use `$1`, `$2` and so on with PostgreSQL. For a streaming callback, use [`Raw`](https://pkg.go.dev/goforj.dev/orm#DB.Raw).
+
+Inside a transaction, `tx.Raw` and `tx.RawAs` now reuse the transaction directly. Return query and scan errors from the transaction callback so the ORM rolls back the work. If you use `BindTx`, roll back the underlying `*sql.Tx` yourself on error.
+
+If you previously caught an error and continued, wrap the call in a nested `tx.Transaction` and return the error from that callback. The nested transaction creates a savepoint so the outer transaction can continue. Standalone calls still run in their own transaction. The ORM also keeps a savepoint around calls with `Before` or `After` hooks inside a transaction.
 
 Both methods require an unscoped writer and reject policies, table routing, resolvers and shard sessions. Keep tenant filters in the SQL.
 
