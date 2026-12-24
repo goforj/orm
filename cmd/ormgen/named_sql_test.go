@@ -109,7 +109,12 @@ func TestSQLGroupSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	if _, err := pool.Exec(string(schema)); err != nil {
+	// SQLite preserves column widths in sqlc metadata for joined projections.
+	sized := strings.Replace(string(schema), "label TEXT NOT NULL", "label VARCHAR(80) NOT NULL", 1)
+	if sized == string(schema) {
+		t.Fatal("missing label column in the SQL fixture")
+	}
+	if _, err := pool.Exec(sized); err != nil {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(root, "analytics")
@@ -207,5 +212,26 @@ func TestSQLTimeInput(t *testing.T) {
 	col.Array = true
 	if col.timeInput() {
 		t.Fatal("array treated as a scalar timestamp")
+	}
+}
+
+// TestSQLScalarSize keeps sized columns equivalent to their unsized counterparts.
+func TestSQLScalarSize(t *testing.T) {
+	for name, want := range map[string]string{
+		"VARCHAR(80)": "*string", "CHAR ( 8 )": "*string", "decimal(12, 2)": "*string",
+		"pg_catalog.numeric(8,3)": "*string", "VARBINARY(16)": "*[]byte",
+		"varchar(bad)": "", "int(8) custom": "", "unknown(8)": "", "timestamp(3)": "",
+	} {
+		var c sqlColumn
+		c.Type.Name = name
+		got, err := c.scalar()
+		if got != want || (err != nil) != (want == "") {
+			t.Errorf("%s: got %q, %v, want %q", name, got, err, want)
+		}
+	}
+	var cutoff sqlColumn
+	cutoff.Type.Name = "timestamp(3)"
+	if !cutoff.timeInput() {
+		t.Fatal("sized timestamp lost its input type")
 	}
 }
