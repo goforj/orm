@@ -170,3 +170,47 @@ func TestDashboardSQL(t *testing.T) {
 		}
 	}
 }
+
+// TestNamedMutations checks the affected count, rollback, and stored state independently.
+func TestNamedMutations(t *testing.T) {
+	ctx := t.Context()
+	pool, db := modelSQLFixture(t)
+	q := db.Query[modelsql.Account]()
+	params := modelsql.AccountRenameParams{ID: 1, TenantID: 8, Name: "wrong"}
+	if n, err := q.Rename(ctx, params); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	if _, err := q.BumpVersion(ctx, modelsql.AccountBumpVersionParams{ID: 1, TenantID: 8}); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal(err)
+	}
+	version, err := q.BumpVersion(ctx, modelsql.AccountBumpVersionParams{ID: 1, TenantID: 7})
+	if err != nil || version.ID != 1 || version.Version != 2 {
+		t.Fatal(version, err)
+	}
+	for _, session := range []orm.DB{db.Shard("x"), orm.Open(pool, orm.Config{Dialect: orm.SQLite, Policy: tenantPolicy})} {
+		if _, err := session.Query[modelsql.Account]().Rename(ctx, params); !errors.Is(err, orm.ErrScope) {
+			t.Fatal(err)
+		}
+	}
+	if _, err := orm.Open(pool, orm.Config{Dialect: orm.Postgres}).Query[modelsql.Account]().Rename(ctx, params); err == nil {
+		t.Fatal("wrong dialect accepted")
+	}
+	params.TenantID = 7
+	if _, err := q.Limit(2).Rename(ctx, params); err == nil {
+		t.Fatal("lost limit")
+	}
+	statement := orm.SQLStatement{
+		Dialect: orm.SQLite, Text: "UPDATE accounts SET name='bad' WHERE id=1 RETURNING name", Write: true, One: true,
+	}.Bind(q.Query)
+	_, err = statement.Projection(ctx, 1, func(v *int64, row *orm.SQLRow) { row.Field(v) })
+	if err == nil {
+		t.Fatal("expected conversion error")
+	}
+	var name string
+	if err := pool.QueryRow("SELECT name FROM accounts WHERE id=1").Scan(&name); err != nil || name != "Acme" {
+		t.Fatal(name, err)
+	}
+	if err := pool.QueryRow("SELECT name FROM accounts WHERE id=2").Scan(&name); err != nil || name != "Other" {
+		t.Fatal(name, err)
+	}
+}

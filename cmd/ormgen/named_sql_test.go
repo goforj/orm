@@ -65,7 +65,7 @@ func TestNamedSQLSync(t *testing.T) {
 	for stmt, detail := range map[string]string{
 		"-- name: Summary :one\nSELECT missing FROM accounts;": "account.sql:2",
 		"-- name: ByID :one\nSELECT * FROM accounts;":          "method already exists",
-		"-- name: Remove :exec\nDELETE FROM accounts;":         "expected SELECT",
+		"-- name: Remove :exec\nSELECT id FROM accounts;":      "expected INSERT",
 	} {
 		if err := os.WriteFile(path, []byte(stmt), 0600); err != nil {
 			t.Fatal(err)

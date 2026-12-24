@@ -38,6 +38,7 @@ func Example_namedSQL() {
 	// Acme has 2 tags
 	// gold 2
 	// silver 1
+	// 1 account renamed
 	// New account has 0 tags
 }
 
@@ -83,6 +84,19 @@ func showNamedSQL(ctx context.Context, db orm.DB) error {
 	// gold 2
 	// silver 1
 	// readme:end tag_report
+
+	// readme:begin rename_account
+	changed, err := accounts.Rename(ctx, modelsql.AccountRenameParams{
+		ID:       account.ID,
+		TenantID: account.TenantID,
+		Name:     "Acme Studio",
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Println(changed, "account renamed")
+	// 1 account renamed
+	// readme:end rename_account
 
 	// readme:begin tag_transaction
 	return db.Transaction(ctx, func(tx orm.DB) error {

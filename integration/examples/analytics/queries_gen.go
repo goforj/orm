@@ -9,11 +9,14 @@ import "goforj.dev/orm"
 type Dashboard struct{}
 
 // DashboardQuery runs dashboard.sql on the current session.
-type DashboardQuery struct{ orm.SQLGroup[Dashboard] }
+type DashboardQuery struct {
+	orm.SQLGroup[Dashboard]
+	db orm.DB
+}
 
 // Query binds the report to a pool or transaction.
 func (Dashboard) Query(db orm.DB) DashboardQuery {
-	return DashboardQuery{orm.BindSQL[Dashboard](db)}
+	return DashboardQuery{db: db}
 }
 
 // DashboardByTag contains the columns returned by ByTag.
@@ -24,9 +27,9 @@ type DashboardByTag struct {
 
 // ByTag runs the statement in dashboard.sql on the current session.
 func (q DashboardQuery) ByTag(ctx context.Context, tenantID int64) ([]DashboardByTag, error) {
-	const statement = "\nSELECT t.label, COUNT(a.id) AS accounts\nFROM tags AS t\nLEFT JOIN memberships AS m ON m.tag_id = t.id\nLEFT JOIN accounts AS a ON a.id = m.account_id\n    AND a.tenant_id = t.tenant_id\n    AND a.deleted_at IS NULL\nWHERE t.tenant_id = ?\nGROUP BY t.label\nORDER BY accounts DESC, t.label"
-	return orm.SQLProjection(ctx, q.SQLGroup, statement, false, 2, func(row *DashboardByTag, d []any) {
-		d[0] = &row.Label
-		d[1] = &row.Accounts
+	statement := orm.SQLStatement{Dialect: "sqlite", Text: "SELECT t.label, COUNT(a.id) AS accounts\nFROM tags AS t\nLEFT JOIN memberships AS m ON m.tag_id = t.id\nLEFT JOIN accounts AS a ON a.id = m.account_id\n    AND a.tenant_id = t.tenant_id\n    AND a.deleted_at IS NULL\nWHERE t.tenant_id = ?\nGROUP BY t.label\nORDER BY accounts DESC, t.label", Write: false, One: false, DB: q.db}
+	return statement.Projection(ctx, 2, func(row *DashboardByTag, d *orm.SQLRow) {
+		d.Field(&row.Label)
+		d.Field(&row.Accounts)
 	}, tenantID)
 }

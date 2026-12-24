@@ -2,14 +2,14 @@ package orm
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
+	"slices"
 )
 
-// SQLGroup binds handwritten queries without exposing model operations.
-type SQLGroup[T any] struct{ db DB }
-
-// BindSQL gives generated SQL groups the caller's pool or active transaction.
-func BindSQL[T any](db DB) SQLGroup[T] { return SQLGroup[T]{db: db} }
+// SQLGroup identifies a generated query group without adding record operations.
+type SQLGroup[T any] struct{}
 
 // queryOwner ties the generated query type to its group at compile time.
 func (SQLGroup[T]) queryOwner(*T) {}
@@ -20,42 +20,115 @@ func (Query[T]) queryOwner(*T) {}
 // queryOwner preserves append-only and keyless models as DB.Query targets.
 func (AppendQuery[T]) queryOwner(*T) {}
 
-// sqlSession leaves the table empty for reports spanning multiple models.
-func (g SQLGroup[T]) sqlSession() (DB, string, error) { return g.db, "", nil }
+// Bind checks model state before generated SQL executes on its session.
+func (s SQLStatement) Bind[T any](q Query[T]) SQLStatement {
+	s.DB = q.db
+	s.err = checkNamedQuery(q)
+	if s.err == nil {
+		s.table = q.model.Name
+	}
+	return s
+}
 
-// sqlSession refuses to drop builder state when the SQL file owns the statement.
-func (q Query[T]) sqlSession() (DB, string, error) {
+// checkNamedQuery refuses to silently discard caller-supplied query state.
+func checkNamedQuery[T any](q Query[T]) error {
 	if q.err != nil {
-		return DB{}, "", q.err
+		return q.err
 	}
 	if q.prefix != nil || len(q.filters) != 0 || len(q.loads) != 0 || q.order != "" ||
 		q.offset != 0 || q.partition != "" || q.perParent != 0 || q.hint != 0 ||
 		q.limit != -1 || q.lock || len(q.rules) != 0 || q.deletedOnly || q.distinct ||
 		q.mysqlBatch || q.appendOnly || q.wait != 0 {
-		return DB{}, "", errors.New("named SQL requires a fresh model query")
+		return errors.New("named SQL requires a fresh model query")
 	}
-	return q.db, q.model.Name, nil
+	return validateMapping(q, q.db.cfg)
 }
 
-// sqlSource keeps model state validation separate from SQL-only groups.
-type sqlSource interface {
-	sqlSession() (DB, string, error)
+// SQLStatement records the dialect and execution semantics selected by ormgen.
+type SQLStatement struct {
+	DB         DB
+	table      string
+	err        error
+	Dialect    Dialect
+	Text       string
+	Write, One bool
 }
 
-// namedSelect uses the normal read lifecycle for a compiled SQLite SELECT.
-func namedSelect[S sqlSource](ctx context.Context, source S, text string, args []any, scan func(context.Context, DB, *statementRows, *Event) error) error {
-	d, table, err := source.sqlSession()
-	if err != nil {
-		return err
+// sqlValue defers the codec choice until the caller supplies the transaction.
+type sqlValue struct {
+	storage FieldStorage
+	value   any
+}
+
+// Value marks a model field parameter for encoding before execution.
+func (SQLStatement) Value[T any](m *Model[T], name string, value any) any {
+	return sqlValue{m.Storage[name], value}
+}
+
+// run applies the same session restrictions to reads and writes.
+// A WITH statement may change rows, so the generator routes it through the writer.
+func (stmt *SQLStatement) run(ctx context.Context, args []any, fn func(context.Context, DB, *Event, []any) error) error {
+	if stmt.err != nil {
+		return stmt.err
 	}
+	d := stmt.DB
 	if d.cfg.Policy != nil || d.cfg.Table != nil || d.cfg.Resolve != nil || d.shard != "" {
 		return ErrScope
 	}
-	if d.cfg.Dialect != SQLite {
-		return errors.New("this statement was generated for SQLite")
+	if d.cfg.Dialect != stmt.Dialect {
+		return fmt.Errorf("orm: statement generated for %s, got %s", stmt.Dialect, d.cfg.Dialect)
 	}
-	return d.run(ctx, table, "select", false, false, func(ctx context.Context, d DB, e *Event) error {
-		rows, err := d.querySQL(ctx, d.conn(), text, args...)
+	var encoded []any
+	for i, arg := range args {
+		if value, ok := arg.(sqlValue); ok {
+			codec, err := value.storage.resolve(d.cfg)
+			if err != nil {
+				return err
+			}
+			if encoded == nil {
+				encoded = slices.Clone(args)
+			}
+			encoded[i], err = codec.encode(value.value)
+			if err != nil {
+				return fmt.Errorf("orm: encode parameter %d: %w", i+1, err)
+			}
+		}
+	}
+	if encoded != nil {
+		args = encoded
+	}
+	op := "select"
+	if stmt.Write {
+		op = "raw"
+	}
+	return d.run(ctx, stmt.table, op, stmt.Write, stmt.Write && d.tx == nil, func(ctx context.Context, d DB, e *Event) error {
+		return fn(ctx, d, e, args)
+	})
+}
+
+// Exec runs a generated mutation on the writer or the caller's transaction.
+func (stmt SQLStatement) Exec(ctx context.Context, args ...any) (int64, error) {
+	stmt.Write = true
+	var n int64
+	err := stmt.run(ctx, args, func(ctx context.Context, d DB, e *Event, args []any) error {
+		res, err := d.execSQL(ctx, d.conn().ExecContext, stmt.Text, args...)
+		if err != nil {
+			return err
+		}
+		n, err = res.RowsAffected()
+		e.Rows = n
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// namedSelect keeps scan failures inside the statement's transaction.
+func (stmt *SQLStatement) namedSelect(ctx context.Context, args []any, scan func(context.Context, DB, *statementRows, *Event) error) error {
+	return stmt.run(ctx, args, func(ctx context.Context, d DB, e *Event, args []any) error {
+		rows, err := d.querySQL(ctx, d.conn(), stmt.Text, args...)
 		if err != nil {
 			return err
 		}
@@ -67,14 +140,21 @@ func namedSelect[S sqlSource](ctx context.Context, source S, text string, args [
 		if err := rows.Close(); err != nil {
 			return err
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if stmt.One && e.Rows == 0 {
+			return sql.ErrNoRows
+		}
+		return ctx.Err()
 	})
 }
 
-// SQLModels reads a complete model in mapping order using its existing codecs.
-func SQLModels[T any](ctx context.Context, q Query[T], text string, one bool, args ...any) ([]T, error) {
+// Models reads a complete model in mapping order using its existing codecs.
+func (stmt SQLStatement) Models[T any](ctx context.Context, q Query[T], args ...any) ([]T, error) {
+	stmt = stmt.Bind(q)
 	var result []T
-	err := namedSelect(ctx, q, text, args, func(ctx context.Context, d DB, rows *statementRows, e *Event) error {
+	err := stmt.namedSelect(ctx, args, func(ctx context.Context, d DB, rows *statementRows, e *Event) error {
 		dest := make([]any, len(q.model.Columns))
 		var binary binaryColumns
 		result = make([]T, 0)
@@ -90,7 +170,7 @@ func SQLModels[T any](ctx context.Context, q Query[T], text string, one bool, ar
 				return err
 			}
 			e.Rows++
-			if one {
+			if stmt.One {
 				break
 			}
 		}
@@ -113,21 +193,33 @@ func SQLModels[T any](ctx context.Context, q Query[T], text string, one bool, ar
 	return result, nil
 }
 
-// SQLProjection scans generated result columns without reflection or a second query client.
-func SQLProjection[S sqlSource, R any](ctx context.Context, q S, text string, one bool, size int, bind func(*R, []any), args ...any) ([]R, error) {
+// Projection scans the destinations bound by the generated method for each result.
+func (stmt *SQLStatement) Projection[R any](ctx context.Context, size int, bind func(*R, *SQLRow), args ...any) ([]R, error) {
 	var result []R
-	err := namedSelect(ctx, q, text, args, func(ctx context.Context, d DB, rows *statementRows, e *Event) error {
-		dest := make([]any, size)
+	err := stmt.namedSelect(ctx, args, func(ctx context.Context, d DB, rows *statementRows, e *Event) error {
+		r := SQLRow{config: d.cfg, dest: make([]any, 0, size)}
 		result = make([]R, 0)
+		var binary binaryColumns
 		for rows.Next() {
 			var zero R
 			result = append(result, zero)
-			bind(&result[len(result)-1], dest)
-			if err := rows.Scan(dest...); err != nil {
+			r.dest = r.dest[:0]
+			r.finish = r.finish[:0]
+			bind(&result[len(result)-1], &r)
+			if r.err != nil {
+				return r.err
+			}
+			binary.bind(r.dest)
+			if err := binary.scanMapped(rows, r.dest); err != nil {
 				return err
 			}
+			for _, finish := range r.finish {
+				if err := finish(); err != nil {
+					return err
+				}
+			}
 			e.Rows++
-			if one {
+			if stmt.One {
 				break
 			}
 		}
@@ -139,5 +231,5 @@ func SQLProjection[S sqlSource, R any](ctx context.Context, q S, text string, on
 	return result, nil
 }
 
-// SQLFirst preserves the same empty-result behavior as First and sqlc :one.
-func SQLFirst[R any](rows []R, err error) (R, error) { return firstRow(rows, err) }
+// First preserves the same empty-result behavior as First and sqlc :one.
+func (SQLStatement) First[R any](rows []R, err error) (R, error) { return firstRow(rows, err) }

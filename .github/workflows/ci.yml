@@ -23,6 +23,16 @@ jobs:
           go -C cmd/ormgen build -o "$RUNNER_TEMP/ormgen" .
           go -C gorm vet ./...
           go -C gorm test -race ./...
+      - name: Install sqlc for the generated SQL consumer tests
+        if: matrix.go == 'stable'
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://github.com/sqlc-dev/sqlc/releases/download/v1.31.1/sqlc_1.31.1_linux_amd64.tar.gz -o sqlc.tar.gz
+          echo "497ae4fcdfa64c5b0c311ffe4c2bd991e43991e82e5367792ed78bc2dca27354  sqlc.tar.gz" | sha256sum -c -
+          mkdir -p sqlc-bin
+          tar -xzf sqlc.tar.gz -C sqlc-bin sqlc
+          echo "$RUNNER_TEMP/sqlc-bin" >> "$GITHUB_PATH"
+          sqlc-bin/sqlc version
       - name: Test all modules and clean consumers
         if: matrix.go != '1.26.x'
         env:

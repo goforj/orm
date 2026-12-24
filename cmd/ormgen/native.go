@@ -150,10 +150,9 @@ func (m *model) columnBinding(f field) (string, string) {
 	return "Column", elem
 }
 
-// emitNativeModel keeps scanner and write bindings in the same order as the SQL columns.
-func emitNativeModel(b *bytes.Buffer, m model) {
-	var fields, writes []field
-	generated := !m.Keyless && !m.AssignedID && len(m.KeyParts) == 0 && !m.stringKey(m.Key)
+// scanFields puts the single key first and omits navigation fields from SQL bindings.
+func (m model) scanFields() []field {
+	var fields []field
 	if !m.Keyless && len(m.KeyParts) == 0 {
 		id, _ := m.fieldNamed(m.KeyName())
 		fields = append(fields, id)
@@ -165,7 +164,17 @@ func emitNativeModel(b *bytes.Buffer, m model) {
 		if m.Keyless || len(m.KeyParts) != 0 || f.Name != m.KeyName() {
 			fields = append(fields, f)
 		}
-		if f.Mapper != "GeneratedField" && !(generated && f.Name == m.KeyName()) {
+	}
+	return fields
+}
+
+// emitNativeModel keeps scanner and write bindings in the same order as the SQL columns.
+func emitNativeModel(b *bytes.Buffer, m model) {
+	fields := m.scanFields()
+	var writes []field
+	generated := !m.Keyless && !m.AssignedID && len(m.KeyParts) == 0 && !m.stringKey(m.Key)
+	for _, f := range m.Fields {
+		if f.Kind == "scalar" && f.Mapper != "GeneratedField" && !(generated && f.Name == m.KeyName()) {
 			writes = append(writes, f)
 		}
 	}

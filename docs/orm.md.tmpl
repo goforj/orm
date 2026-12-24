@@ -32,7 +32,7 @@ Use the same Go API for record lookups, handwritten joins, and reports that span
 | [A join in account.sql](#add-a-join-to-a-model) | `accounts.Tagged(ctx, 7, "gold")` | A slice of accounts |
 | [A dashboard.sql file without a model](#write-a-report-without-a-model) | `db.Query[analytics.Dashboard]().ByTag(ctx, 7)` | One count per tag |
 
-**SQLite preview.** [Generated SQL methods](#write-queries-in-sql) require the runtime and generator from this checkout. The published v0.7.0 release supports [inline SQL](#use-explicit-sql) and [shared transactions with sqlc](SESSIONS.md#share-a-transaction-with-sqlc).
+**Preview.** [Generated SQL methods](#write-queries-in-sql) require the runtime and generator from this checkout. The published v0.7.0 release supports [inline SQL](#use-explicit-sql) and [shared transactions with sqlc](SESSIONS.md#share-a-transaction-with-sqlc).
 
 ## Quick start
 
@@ -880,7 +880,7 @@ With two open pools, send a read to the primary when it must observe the last wr
 
 ## Write queries in SQL
 
-**SQLite preview.** A single `db.Query` call gives you typed methods whether you start with a model or a SQL file. [Run the examples](#generate-the-sql-methods) against a database with two accounts, Acme and Elm. Both have the gold tag. Only Acme has silver.
+**Preview.** A single `db.Query` call gives you typed methods whether you start with a model or a SQL file. [Run the examples](#generate-the-sql-methods) against a database with two accounts, Acme and Elm. Both have the gold tag. Only Acme has silver.
 
 ### Write a report without a model
 
@@ -930,6 +930,53 @@ Both IDs are integers. The generator uses a parameter struct when two inputs sha
 {{tag_summary}}
 ```
 
+### Return both sides of a join
+
+Use `sqlc.embed` when the caller needs complete records from two tables. The [generated consumer test](cmd/ormgen/named_sql_app_test.go) creates a person with a team and one without a team. It uses this statement from [person.sql](cmd/ormgen/testdata/namedsql/person.sql). The test replaces the `fixture_` table prefix to isolate each run.
+
+```sql
+{{embed_sql}}
+```
+
+`people.Details(ctx)` returns a slice of `PersonDetails`. Each item has a `Person` and a `*Team`. Check `item.Team != nil` before reading its title. The test also checks the team's JSON labels and the person's custom field codec.
+
+Both models must live in the query package. Each expanded column must match the model's scan order. For a smaller result, select the columns you need and give duplicate names distinct aliases. Nullable scalar columns become pointers.
+
+### Rank rows in SQL
+
+The [dashboard report](cmd/ormgen/testdata/namedsql/dashboard.sql) uses a common table expression and a window function. The cast lets sqlc infer the rank type. This is the SQLite and PostgreSQL version. MySQL and MariaDB use `SIGNED` in the cast.
+
+```sql
+{{rank_sql}}
+```
+
+Call `db.Query[Dashboard]().Ranked(ctx)` from the same package. The ORM routes statements starting with `WITH` to the writer because a CTE can change rows.
+
+### Update rows with named parameters
+
+Use `sqlc.arg` to name each input. Here the tenant and soft-delete predicates limit the update in [account.sql](integration/examples/modelsql/account.sql).
+
+```sql
+{{rename_sql}}
+```
+
+```go
+{{rename_account}}
+```
+
+| Annotation | Generated return values |
+| --- | --- |
+| `:one` | A row and an error. An empty result returns `sql.ErrNoRows`. |
+| `:many` | A slice and an error. |
+| `:exec` | An error. |
+| `:execrows` | The driver's affected row count and an error. |
+
+Use `:one` or `:many` with `RETURNING` on databases that support the statement. See the [SQLite version update](integration/examples/modelsql/account.sql) and [rollback checks](integration/model_sql_test.go).
+
+For transformed values, use direct column assignments and select the original columns. The generator uses field rules when sqlc identifies the source column and the model is in the same package. [ChangePayload](cmd/ormgen/testdata/namedsql/person.sql) accepts a Go slice, runs the model codec, compresses the result, and encrypts it. The [consumer test](cmd/ormgen/testdata/namedsql/app_test.go) checks the stored bytes and rolls back a second change.
+
+SQL literals, computed expressions, and reports in a separate package work with the stored representation. Keep transformed fields out of predicates and sort keys. Named mutations do not invoke record save hooks.
+
 ### Read a write before commit
 
 Use the callback's `tx` for both calls. The SQL summary sees the new row before commit. Returning an error rolls back the insert. The [rollback test](integration/model_sql_test.go) checks the database after the callback returns.
@@ -961,11 +1008,15 @@ To edit the queries, install the `sqlite3` CLI and [sqlc v1.31.1](https://github
 )
 ```
 
-`ormgen` reads the SQLite schema and asks sqlc to analyze the queries. You maintain the SQL and commit each package's `queries_gen.go`. You don't need a separate `sqlc.yaml` or a second client. Use `-check` in CI to catch stale methods.
+`ormgen` reads the schema and asks sqlc to analyze the queries. You maintain the SQL and commit each package's `queries_gen.go`. You don't need a separate `sqlc.yaml` or a second client. Use `-check` in CI to catch stale methods.
 
 **The SQL owns the predicates.** Include tenant and soft-delete conditions in the statement. Start from a fresh query because named SQL rejects builder state such as `Filter`, `Sort`, and `Limit`. Sessions with policies, table routing, resolvers, or shards return `orm.ErrScope`.
 
-This preview supports SQLite `SELECT` statements with `:one` and `:many`. Attach them to a model with a primary key or use a SQL-only group. Generated projections support integer, text, real, and boolean columns. Nullable columns use pointers. For a one-off query, use [RawAs](#use-explicit-sql). If you already generate a separate sqlc client, [share its transaction](SESSIONS.md#share-a-transaction-with-sqlc).
+Generate against the database your app uses. Set `ORM_DATABASE` to the migrated database and choose `-driver sqlite`, `-driver postgres`, or `-driver mysql` (also for MariaDB). Use the current PostgreSQL schema or the selected MySQL database. The generated methods reject a different runtime dialect. Use `sqlc.arg` or your engine's own placeholders. The generator does not translate SQL between dialects.
+
+Attach SQL methods to a model with a primary key or use a SQL-only group. Use a cast when sqlc cannot infer a supported Go type. Arrays and expanding slice parameters are outside this preview.
+
+For a one-off query, use [RawAs](#use-explicit-sql). If you already generate a separate sqlc client, [share its transaction](SESSIONS.md#share-a-transaction-with-sqlc).
 
 ### Use explicit SQL
 

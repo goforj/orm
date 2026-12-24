@@ -16,17 +16,23 @@ import (
 	"strings"
 )
 
-// sqlColumn captures the subset of sqlc metadata understood by this SQLite prototype.
+// sqlColumn captures the subset of sqlc metadata needed to bind generated methods.
 type sqlColumn struct {
 	Name        string
 	Original    string `json:"original_name"`
 	NotNull     bool   `json:"not_null"`
 	Type, Table struct{ Name string }
+	Embed       struct{ Name string } `json:"embed_table"`
+	Unsigned    bool
+	Array       bool        `json:"is_array"`
+	Slice       bool        `json:"is_sqlc_slice"`
+	Expanded    []sqlColumn `json:"-"`
 }
 
 // sqlStatement keeps sqlc responsible for parsing SQL and expanding stars.
 type sqlStatement struct {
 	Name, Text, Cmd string
+	tables          map[string]int
 	Columns         []sqlColumn
 	Params          []struct{ Column sqlColumn }
 }
@@ -89,6 +95,7 @@ func addNamedSQL(db *catalog, dir, pkg string, models []model, source []byte) ([
 	for _, m := range models {
 		owners[m.Name] = m
 	}
+	var schema string
 	seen := make(map[string]string)
 	for _, file := range files {
 		name := file.Name()
@@ -114,8 +121,11 @@ func addNamedSQL(db *catalog, dir, pkg string, models []model, source []byte) ([
 			return nil, fmt.Errorf("%s and %s both generate %s", prev, name, owner)
 		}
 		seen[owner] = name
-		if db.dialect != "sqlite" {
-			return nil, fmt.Errorf("%s: named SQL prototype requires SQLite", name)
+		if schema == "" {
+			schema, err = db.sqlSchema()
+			if err != nil {
+				return nil, err
+			}
 		}
 		if group {
 			if pkg == "" {
@@ -133,20 +143,20 @@ func addNamedSQL(db *catalog, dir, pkg string, models []model, source []byte) ([
 type %[1]s struct{}
 
 // %[1]sQuery runs %[2]s on the current session.
-type %[1]sQuery struct { orm.SQLGroup[%[1]s] }
+type %[1]sQuery struct { orm.SQLGroup[%[1]s]; db orm.DB }
 
 // Query binds the report to a pool or transaction.
 func (%[1]s) Query(db orm.DB) %[1]sQuery {
-	return %[1]sQuery{orm.BindSQL[%[1]s](db)}
+	return %[1]sQuery{db:db}
 }
 `, owner, name)
 		}
-		stmts, err := analyzeSQL(db, name, data)
+		stmts, err := analyzeSQL(db.dialect, schema, name, data)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		for _, stmt := range stmts {
-			if err := stmt.render(&methods, m, name); err != nil {
+			if err := stmt.render(&methods, m, name, db.dialect, models); err != nil {
 				return nil, fmt.Errorf("%s: %s: %w", name, stmt.Name, err)
 			}
 		}
@@ -162,31 +172,55 @@ func (%[1]s) Query(db orm.DB) %[1]sQuery {
 	return format.Source(append(source, methods.Bytes()...))
 }
 
-// analyzeSQL passes schema definitions to sqlc without copying data or exposing the connection.
-func analyzeSQL(db *catalog, name string, data []byte) ([]sqlStatement, error) {
+// analyzeSQL asks sqlc to resolve nullability and binding order after expanding embed macros.
+func analyzeSQL(dialect, schema, name string, data []byte) ([]sqlStatement, error) {
+	stmts, err := compileSQL(dialect, schema, name, data)
+	if err != nil {
+		return nil, err
+	}
+	for i := range stmts {
+		s := &stmts[i]
+		if !slices.ContainsFunc(s.Columns, func(c sqlColumn) bool { return c.Embed.Name != "" }) {
+			continue
+		}
+		flat, err := compileSQL(dialect, schema, name, []byte("-- name: Expanded "+s.Cmd+"\n"+s.Text+";"))
+		if err != nil {
+			return nil, fmt.Errorf("%s: expanded columns: %w", s.Name, err)
+		}
+		cols := flat[0].Columns
+		offset := 0
+		for j := range s.Columns {
+			c := &s.Columns[j]
+			if c.Embed.Name == "" {
+				offset++
+				continue
+			}
+			count := s.tables[c.Embed.Name]
+			if count == 0 || offset+count > len(cols) {
+				return nil, fmt.Errorf("%s: missing embed metadata for %s", s.Name, c.Embed.Name)
+			}
+			c.Expanded = cols[offset : offset+count]
+			offset += count
+		}
+		if offset != len(cols) {
+			return nil, fmt.Errorf("%s: inconsistent expanded query width", s.Name)
+		}
+	}
+	return stmts, nil
+}
+
+// compileSQL keeps sqlc temporary files separate from application sources.
+func compileSQL(dialect, schema, name string, data []byte) ([]sqlStatement, error) {
 	dir, err := os.MkdirTemp("", "ormgen-sql-")
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
-	rows, err := db.query("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
-	if err != nil {
-		return nil, err
+	if dialect == "postgres" {
+		dialect = "postgresql"
 	}
-	defer rows.Close()
-	var schema strings.Builder
-	for rows.Next() {
-		var ddl string
-		if err := rows.Scan(&ddl); err != nil {
-			return nil, err
-		}
-		fmt.Fprintln(&schema, ddl+";")
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	config := fmt.Sprintf(`{"version":"2","sql":[{"engine":"sqlite","schema":"_schema.sql","queries":%q,"gen":{"json":{"out":"out"}}}]}`, name)
-	for file, body := range map[string][]byte{"sqlc.json": []byte(config), "_schema.sql": []byte(schema.String()), name: data} {
+	config := fmt.Sprintf(`{"version":"2","sql":[{"engine":%q,"schema":"_schema.sql","queries":%q,"gen":{"json":{"out":"out"}}}]}`, dialect, name)
+	for file, body := range map[string][]byte{"sqlc.json": []byte(config), "_schema.sql": []byte(schema), name: data} {
 		if err := os.WriteFile(filepath.Join(dir, file), body, 0600); err != nil {
 			return nil, err
 		}
@@ -200,21 +234,65 @@ func analyzeSQL(db *catalog, name string, data []byte) ([]sqlStatement, error) {
 	if err != nil {
 		return nil, err
 	}
-	var request struct{ Queries []sqlStatement }
+	var request struct {
+		Queries []sqlStatement
+		Catalog struct {
+			Schemas []struct {
+				Name   string
+				Tables []struct {
+					Rel     struct{ Name string }
+					Columns []json.RawMessage
+				}
+			}
+		}
+	}
 	if err := json.Unmarshal(out, &request); err != nil {
 		return nil, err
 	}
 	if len(request.Queries) == 0 {
 		return nil, fmt.Errorf("no queries found")
 	}
+	widths := map[string]int{}
+	for _, ns := range request.Catalog.Schemas {
+		if ns.Name == "pg_catalog" || ns.Name == "information_schema" {
+			continue
+		}
+		for _, t := range ns.Tables {
+			widths[t.Rel.Name] = len(t.Columns)
+		}
+	}
+	for i := range request.Queries {
+		request.Queries[i].tables = widths
+	}
 	return request.Queries, nil
 }
 
 // scalar refuses unknown types instead of silently scanning into an incorrect type.
 func (c sqlColumn) scalar() (string, error) {
-	t := map[string]string{"integer": "int64", "text": "string", "real": "float64", "boolean": "bool"}[strings.ToLower(c.Type.Name)]
+	if c.Array || c.Slice {
+		return "", fmt.Errorf("unsupported array or slice parameter %q", c.Name)
+	}
+	name := strings.TrimPrefix(strings.ToLower(c.Type.Name), "pg_catalog.")
+	var t string
+	switch name {
+	case "integer", "int", "int2", "int4", "int8", "bigint", "smallint", "tinyint", "mediumint", "bigint signed", "signed", "serial", "bigserial":
+		t = "int64"
+	case "bigint unsigned", "int unsigned":
+		t = "uint64"
+	case "text", "varchar", "char", "bpchar", "character varying", "longtext", "mediumtext", "tinytext", "uuid", "numeric", "decimal":
+		t = "string"
+	case "blob", "bytea", "binary", "varbinary", "mediumblob", "longblob", "tinyblob", "json", "jsonb":
+		t = "[]byte"
+	case "float", "float4", "float8", "double", "double precision", "real":
+		t = "float64"
+	case "bool", "boolean":
+		t = "bool"
+	}
+	if c.Unsigned && t == "int64" {
+		t = "uint64"
+	}
 	if t == "" {
-		return "", fmt.Errorf("unsupported column %q of type %q", c.Name, c.Type.Name)
+		return "", fmt.Errorf("unsupported column %q of type %q, use an explicit SQL cast", c.Name, c.Type.Name)
 	}
 	if !c.NotNull {
 		t = "*" + t
@@ -224,29 +302,75 @@ func (c sqlColumn) scalar() (string, error) {
 
 // completeModel requires an exact match in binding order, including table provenance.
 func (s sqlStatement) completeModel(m model) bool {
-	if len(s.Columns) != len(m.Fields) {
+	fields := m.scanFields()
+	if len(s.Columns) != len(fields) {
 		return false
 	}
 	for i, c := range s.Columns {
-		if c.Table.Name != m.SQL || c.Original != m.Fields[i].SQL || c.Name != c.Original {
+		if c.Table.Name != m.SQL || c.Original != fields[i].SQL || c.Name != c.Original {
 			return false
 		}
 	}
 	return true
 }
 
+// storedField resolves sqlc's original column even when the SQL uses an alias.
+func (c sqlColumn) storedField(models []model) (string, string) {
+	for _, m := range models {
+		if m.SQL != c.Table.Name || m.storage[c.Original] == "" {
+			continue
+		}
+		for _, f := range m.Fields {
+			if f.SQL == c.Original {
+				return m.Name, f.Type
+			}
+		}
+	}
+	return "", ""
+}
+
+// embeddedModel requires sqlc's physical expansion to agree with the ORM binding.
+func (c sqlColumn) embeddedModel(models []model) (model, bool, error) {
+	for _, m := range models {
+		if m.SQL != c.Embed.Name || m.Keyless {
+			continue
+		}
+		flat := sqlStatement{Columns: c.Expanded}
+		if !flat.completeModel(m) {
+			return model{}, false, fmt.Errorf("sqlc.embed(%s) requires the mapped columns in schema order", m.SQL)
+		}
+		for i, f := range m.scanFields() {
+			if !c.Expanded[i].NotNull && (f.Name == m.KeyName() || containsKeyPart(m, f.Name)) {
+				return m, true, nil
+			}
+		}
+		return m, false, nil
+	}
+	return model{}, false, fmt.Errorf("sqlc.embed(%s) requires a keyed model in this package", c.Embed.Name)
+}
+
 // render puts each terminal operation on the generated query for its owning file.
-func (s sqlStatement) render(out *bytes.Buffer, m model, file string) error {
+func (s sqlStatement) render(out *bytes.Buffer, m model, file, dialect string, models []model) error {
 	one := s.Cmd == ":one"
-	if len(strings.Fields(s.Text)) == 0 || (!one && s.Cmd != ":many") || !strings.EqualFold(strings.Fields(s.Text)[0], "SELECT") {
-		return fmt.Errorf("expected SELECT with :one or :many")
+	execOnly := s.Cmd == ":exec" || s.Cmd == ":execrows"
+	if len(strings.Fields(s.Text)) == 0 {
+		return fmt.Errorf("empty SQL statement")
+	}
+	verb := strings.ToUpper(strings.Fields(s.Text)[0])
+	mutation := verb == "UPDATE" || verb == "DELETE" || verb == "INSERT"
+	if execOnly {
+		if (!mutation && verb != "WITH") || len(s.Columns) != 0 {
+			return fmt.Errorf("expected INSERT, UPDATE or DELETE without returned columns")
+		}
+	} else if (!one && s.Cmd != ":many") || (verb != "SELECT" && verb != "WITH" && !mutation) || len(s.Columns) == 0 {
+		return fmt.Errorf("expected :one, :many, :exec or :execrows with matching result columns")
 	}
 	if !token.IsExported(s.Name) || !token.IsIdentifier(s.Name) {
 		return fmt.Errorf("expected an exported method name")
 	}
 	// Do not shadow an existing method promoted from the ORM builder.
 	const reserved = " Bound Query Add All AllAfter AllWithCount AtVersion Batches ByID CompareAndSwap Count Debug Defaults Delete DeleteRecord DeleteWhere Each Edit Exists Filter FindOrCreate First ForUpdate GroupBy InnerJoinAs Insert InsertMany InsertManyWithoutIDs InsertOrIgnore InsertRelated InsertReturning InsertWithDefaults Inspect Join LeftJoinAs Limit Load MySQLBatchConflicts NoWait Offset OnConflict OnlyDeleted OrderBy OrderByDesc PageAfter Report Restore Save Select SkipLocked Sort Update UpdateByID UpdateColumn UpdateEach UpdateOne Upsert UpsertMany Where WhereAny WhereHas WhereHasAtLeast WhereID WhereIDs WhereIn WhereMissing WhereNot WhereNotIn With "
-	if (m.SQL != "" && strings.Contains(reserved, " "+s.Name+" ")) || s.Name == "SQLGroup" {
+	if (m.SQL != "" && strings.Contains(reserved, " "+s.Name+" ")) || s.Name == "SQLGroup" || s.Name == m.Name+"Query" {
 		return fmt.Errorf("method already exists on %sQuery", m.Name)
 	}
 	for _, link := range m.QueryLinks {
@@ -256,30 +380,50 @@ func (s sqlStatement) render(out *bytes.Buffer, m model, file string) error {
 	}
 	result := m.Name
 	full := m.SQL != "" && s.completeModel(m)
-	source := "q.Query"
-	if m.SQL == "" {
-		source = "q.SQLGroup"
-	}
+
 	var bind strings.Builder
-	if !full {
+	size := 0
+	if !full && !execOnly {
 		result += s.Name
 		fmt.Fprintf(out, "\n// %s contains the columns returned by %s.\ntype %s struct {\n", result, s.Name, result)
 		seen := map[string]bool{}
 		for i, c := range s.Columns {
 			field := goName(c.Name)
+			if c.Embed.Name != "" {
+				embedded, optional, err := c.embeddedModel(models)
+				if err != nil {
+					return err
+				}
+				field = embedded.Name
+				if seen[field] {
+					return fmt.Errorf("duplicate embedded model %s", field)
+				}
+				seen[field] = true
+				prefix, method := "", "Model"
+				if optional {
+					prefix, method = "*", "Optional"
+				}
+				fmt.Fprintln(out, field, prefix+field)
+				fmt.Fprintf(&bind, "d.%s(&ormMapping%s, &row.%s)\n", method, field, field)
+				size += len(c.Expanded)
+				continue
+			}
+			size++
 			if !token.IsIdentifier(field) || !token.IsExported(field) || seen[field] {
 				return fmt.Errorf("give column %d a distinct SQL alias", i+1)
 			}
 			seen[field] = true
-			if c.Table.Name == m.SQL && m.storage[c.Original] != "" {
-				return fmt.Errorf("stored field %s requires a full model", field)
+			if owner, typ := c.storedField(models); owner != "" {
+				fmt.Fprintln(out, field, typ)
+				fmt.Fprintf(&bind, "d.Stored(&ormMapping%s, %q, &row.%s)\n", owner, c.Original, field)
+				continue
 			}
 			t, err := c.scalar()
 			if err != nil {
 				return err
 			}
 			fmt.Fprintln(out, field, t)
-			fmt.Fprintf(&bind, "d[%d] = &row.%s\n", i, field)
+			fmt.Fprintf(&bind, "d.Field(&row.%s)\n", field)
 		}
 		fmt.Fprintln(out, "}")
 	}
@@ -291,9 +435,15 @@ func (s sqlStatement) render(out *bytes.Buffer, m model, file string) error {
 	var fields, types []string
 	named := len(s.Params) > 2
 	for _, p := range s.Params {
-		t, err := p.Column.scalar()
-		if err != nil {
-			return err
+		owner, t := p.Column.storedField(models)
+		if owner == "" {
+			var err error
+			t, err = p.Column.scalar()
+			if err != nil {
+				return err
+			}
+		} else if !mutation {
+			return fmt.Errorf("stored field %s cannot be used as a query parameter", p.Column.Original)
 		}
 		field := goName(p.Column.Name)
 		if !token.IsIdentifier(field) || !token.IsExported(field) || slices.Contains(fields, field) {
@@ -303,13 +453,20 @@ func (s sqlStatement) render(out *bytes.Buffer, m model, file string) error {
 		fields = append(fields, field)
 		types = append(types, t)
 	}
+	argument := func(i int, expr string) string {
+		c := s.Params[i].Column
+		if owner, _ := c.storedField(models); owner != "" {
+			return fmt.Sprintf("statement.Value(&ormMapping%s,%q,%s)", owner, c.Original, expr)
+		}
+		return expr
+	}
 	if named {
 		input := m.Name + s.Name + "Params"
 		fmt.Fprintf(out, "\n// %s names the inputs to %s.\ntype %s struct {\n", input, s.Name, input)
 		fmt.Fprintf(&params, ", params %s", input)
 		for i, f := range fields {
 			fmt.Fprintln(out, f, types[i])
-			fmt.Fprintf(&args, ", params.%s", f)
+			fmt.Fprintf(&args, ", %s", argument(i, "params."+f))
 		}
 		fmt.Fprintln(out, "}")
 	} else {
@@ -322,18 +479,43 @@ func (s sqlStatement) render(out *bytes.Buffer, m model, file string) error {
 				name = fmt.Sprintf("arg%d", i+1)
 			}
 			fmt.Fprintf(&params, ", %s %s", name, types[i])
-			fmt.Fprintf(&args, ", %s", name)
+			fmt.Fprintf(&args, ", %s", argument(i, name))
 		}
 	}
 	fmt.Fprintf(out, "\n// %s runs the statement in %s on the current session.\nfunc (q %sQuery) %s(ctx context.Context%s", s.Name, file, m.Name, s.Name, params.String())
-	fmt.Fprintf(out, ") (%s, error) {\nconst statement = %q\nreturn ", ret, s.Text)
+	switch s.Cmd {
+	case ":exec":
+		fmt.Fprintln(out, ") error {")
+	case ":execrows":
+		fmt.Fprintln(out, ") (int64,error) {")
+	default:
+		fmt.Fprintf(out, ") (%s, error) {\n", ret)
+	}
+	fmt.Fprintf(out, "statement:=orm.SQLStatement{Dialect:%q,Text:%q,Write:%t,One:%t", dialect, strings.TrimSpace(s.Text), verb != "SELECT", one)
+	switch {
+	case m.SQL == "":
+		fmt.Fprintln(out, ",DB:q.db}")
+	case full:
+		fmt.Fprintln(out, "}")
+	default:
+		fmt.Fprintln(out, "}.Bind(q.Query)")
+	}
+	if execOnly {
+		if s.Cmd == ":exec" {
+			fmt.Fprintf(out, "_,err:=statement.Exec(ctx%s)\nreturn err\n}\n", args.String())
+		} else {
+			fmt.Fprintf(out, "return statement.Exec(ctx%s)\n}\n", args.String())
+		}
+		return nil
+	}
+	fmt.Fprint(out, "return ")
 	if one {
-		fmt.Fprint(out, "orm.SQLFirst(")
+		fmt.Fprint(out, "statement.First(")
 	}
 	if full {
-		fmt.Fprintf(out, "orm.SQLModels(ctx,q.Query,statement,%t%s)", one, args.String())
+		fmt.Fprintf(out, "statement.Models(ctx,q.Query%s)", args.String())
 	} else {
-		fmt.Fprintf(out, "orm.SQLProjection(ctx,%s,statement,%t,%d,func(row *%s,d []any){\n%s}%s)", source, one, len(s.Columns), result, bind.String(), args.String())
+		fmt.Fprintf(out, "statement.Projection(ctx,%d,func(row *%s,d *orm.SQLRow){\n%s}%s)", size, result, bind.String(), args.String())
 	}
 	if one {
 		fmt.Fprint(out, ")")

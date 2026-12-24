@@ -78,16 +78,50 @@ type AccountSummaryParams struct {
 
 // Summary runs the statement in account.sql on the current session.
 func (q AccountQuery) Summary(ctx context.Context, params AccountSummaryParams) (AccountSummary, error) {
-	const statement = "SELECT a.id, a.name, COUNT(t.id) AS tag_count\nFROM accounts AS a\nLEFT JOIN memberships AS m ON m.account_id = a.id\nLEFT JOIN tags AS t ON t.id = m.tag_id AND t.tenant_id = a.tenant_id\nWHERE a.id = ? AND a.tenant_id = ? AND a.deleted_at IS NULL\nGROUP BY a.id, a.name"
-	return orm.SQLFirst(orm.SQLProjection(ctx, q.Query, statement, true, 3, func(row *AccountSummary, d []any) {
-		d[0] = &row.ID
-		d[1] = &row.Name
-		d[2] = &row.TagCount
+	statement := orm.SQLStatement{Dialect: "sqlite", Text: "SELECT a.id, a.name, COUNT(t.id) AS tag_count\nFROM accounts AS a\nLEFT JOIN memberships AS m ON m.account_id = a.id\nLEFT JOIN tags AS t ON t.id = m.tag_id AND t.tenant_id = a.tenant_id\nWHERE a.id = ? AND a.tenant_id = ? AND a.deleted_at IS NULL\nGROUP BY a.id, a.name", Write: false, One: true}.Bind(q.Query)
+	return statement.First(statement.Projection(ctx, 3, func(row *AccountSummary, d *orm.SQLRow) {
+		d.Field(&row.ID)
+		d.Field(&row.Name)
+		d.Field(&row.TagCount)
 	}, params.ID, params.TenantID))
 }
 
 // Tagged runs the statement in account.sql on the current session.
 func (q AccountQuery) Tagged(ctx context.Context, tenantID int64, label string) ([]Account, error) {
-	const statement = "SELECT a.id, a.tenant_id, a.name, a.version, a.deleted_at\nFROM accounts AS a\nJOIN memberships AS m ON m.account_id = a.id\nJOIN tags AS t ON t.id = m.tag_id AND t.tenant_id = a.tenant_id\nWHERE a.tenant_id = ? AND t.label = ? AND a.deleted_at IS NULL\nORDER BY a.id"
-	return orm.SQLModels(ctx, q.Query, statement, false, tenantID, label)
+	statement := orm.SQLStatement{Dialect: "sqlite", Text: "SELECT a.id, a.tenant_id, a.name, a.version, a.deleted_at\nFROM accounts AS a\nJOIN memberships AS m ON m.account_id = a.id\nJOIN tags AS t ON t.id = m.tag_id AND t.tenant_id = a.tenant_id\nWHERE a.tenant_id = ? AND t.label = ? AND a.deleted_at IS NULL\nORDER BY a.id", Write: false, One: false}
+	return statement.Models(ctx, q.Query, tenantID, label)
+}
+
+// AccountRenameParams names the inputs to Rename.
+type AccountRenameParams struct {
+	Name     string
+	ID       int64
+	TenantID int64
+}
+
+// Rename runs the statement in account.sql on the current session.
+func (q AccountQuery) Rename(ctx context.Context, params AccountRenameParams) (int64, error) {
+	statement := orm.SQLStatement{Dialect: "sqlite", Text: "UPDATE accounts SET name = ?1\nWHERE id = ?2 AND tenant_id = ?3\n    AND deleted_at IS NULL", Write: true, One: false}.Bind(q.Query)
+	return statement.Exec(ctx, params.Name, params.ID, params.TenantID)
+}
+
+// AccountBumpVersion contains the columns returned by BumpVersion.
+type AccountBumpVersion struct {
+	ID      int64
+	Version int64
+}
+
+// AccountBumpVersionParams names the inputs to BumpVersion.
+type AccountBumpVersionParams struct {
+	ID       int64
+	TenantID int64
+}
+
+// BumpVersion runs the statement in account.sql on the current session.
+func (q AccountQuery) BumpVersion(ctx context.Context, params AccountBumpVersionParams) (AccountBumpVersion, error) {
+	statement := orm.SQLStatement{Dialect: "sqlite", Text: "UPDATE accounts SET version = version + 1\nWHERE id = ?1 AND tenant_id = ?2\n    AND deleted_at IS NULL\nRETURNING id, version", Write: true, One: true}.Bind(q.Query)
+	return statement.First(statement.Projection(ctx, 2, func(row *AccountBumpVersion, d *orm.SQLRow) {
+		d.Field(&row.ID)
+		d.Field(&row.Version)
+	}, params.ID, params.TenantID))
 }
