@@ -1,9 +1,45 @@
 """Generate both READMEs from their tested programs and models."""
+import csv
 import re
 from pathlib import Path
+from statistics import median
 from textwrap import dedent
 
 root = Path(__file__).resolve().parents[1]
+
+
+def client_benchmarks():
+    """Derive the README table from the published release samples."""
+    with (root / "benchmarks/isolated/samples.csv").open(newline="") as stream:
+        current = [row for row in csv.DictReader(stream) if row["version"] == "current"]
+
+    def measure(workload, metric):
+        rows = [row for row in current if row["workload"] == workload]
+        if sorted(int(row["sample"]) for row in rows) != list(range(1, 7)):
+            raise ValueError(f"Expected six distinct samples for {workload}")
+        return median(float(row[metric]) for row in rows)
+
+    lines = [
+        "| Client work | database/sql | GORM | GoForj ORM | Allocations per op, GORM / GoForj |",
+        "|---|---:|---:|---:|---:|",
+    ]
+    timings = {}
+    for case, title in [
+        ("Dispatch/lookup", "Look up one record"),
+        ("Read/rows-100", "Read 100 rows"),
+        ("Read/rows-1000", "Read 1,000 rows"),
+        ("Read/graph-2x4", "Load 8 parents with 4 children each"),
+        ("Dispatch/update", "Dispatch an update"),
+    ]:
+        times = [measure(f"{case}/{api}", "ns/op") for api in ("sql", "gorm", "native")]
+        cells = [f"{ns / 1000:,.2f} µs" if ns >= 1000 else f"{ns:.0f} ns" for ns in times]
+        allocs = [measure(f"{case}/{api}", "allocs/op") for api in ("gorm", "native")]
+        lines.append(f"| {title} | {' | '.join(cells)} | {allocs[0]:,g} / {allocs[1]:,g} |")
+        timings[case] = cells
+    sql, gorm, native = timings["Read/rows-100"]
+    preview = (f"With a fixed in-memory driver, reading 100 rows took {native} with GoForj ORM, "
+               f"{sql} with handwritten SQL and {gorm} with GORM.")
+    return preview, "\n".join(lines)
 
 
 def snippet(source, name):
@@ -54,12 +90,15 @@ def statements(path):
     }
 
 
+preview, comparison = client_benchmarks()
 accounts = statements("integration/examples/modelsql/account.sql")
 people = statements("cmd/ormgen/testdata/namedsql/person.sql")
 reports = statements("cmd/ormgen/testdata/namedsql/dashboard.sql")
 session = snippet(example, "open") + "\n"
 render(
     "docs/orm.md.tmpl", "README.md",
+    read_preview=preview,
+    client_benchmarks=comparison,
     **recipes,
     **{name: snippet(named, name) for name in re.findall(r"// readme:begin (\w+)", named)},
     dashboard_sql=(root / "integration/examples/analytics/dashboard.sql").read_text().rstrip(),
