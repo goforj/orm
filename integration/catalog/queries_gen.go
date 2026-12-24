@@ -170,7 +170,7 @@ var ormMappingDocument = orm.Model[Document]{
 		d[2] = m.Secret
 		d[3] = m.Body
 	},
-}
+}.WithStorage((*Document).Fields)
 
 // ormQueryDocument shares the model binding across sessions.
 var ormQueryDocument = ormMappingDocument.PrepareQuery[int64, DocumentQuery](nil)

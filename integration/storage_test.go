@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"goforj.dev/orm"
@@ -88,6 +89,11 @@ func TestFieldStorage(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+		// A scan error must release the pool's only connection for the next query.
+		_, err = orm.Project(ctx, q, []string{"secret"}, func(_ *string, d []any) { d[0] = (*string)(nil) })
+		if err == nil || !strings.Contains(err.Error(), "nil encoded scan destination") {
+			t.Fatalf("nil destination: %v", err)
+		}
 		values, err := c.Secret.From(q).All(ctx)
 		if err != nil || !reflect.DeepEqual(values, []string{"changed"}) {
 			t.Fatalf("values %v: %v", values, err)
@@ -163,7 +169,7 @@ type hookRecord struct {
 }
 
 // Fields lets the test simulate an app that has not regenerated its mappings.
-func (m hookRecord) Fields(f orm.Fields) { f.Field(m.Name).Encrypt() }
+func (m hookRecord) Fields(f orm.Fields) { f.Field(m.Name).Encrypt(markers{}) }
 
 // BeforeSave prepares the value that must reach the provider.
 func (r *hookRecord) BeforeSave(context.Context, orm.DB) error {
@@ -207,12 +213,76 @@ func TestFieldStorageHooks(t *testing.T) {
 		t.Fatal("stale mapping accepted")
 	}
 	m.Storage = map[string]orm.FieldStorage{"name": orm.FieldStorage{}.Encrypt(markers{})}
+	m = m.WithStorage((*hookRecord).Fields)
 	got, err := m.Query(db).InsertReturning(ctx, row)
 	if err != nil || got.Name != "test!" {
 		t.Fatalf("returning %#v: %v", got, err)
 	}
 	var stored string
 	if err := pool.QueryRow("SELECT name FROM records").Scan(&stored); err != nil || stored != base64.StdEncoding.EncodeToString([]byte("Etest!")) {
+		t.Fatalf("stored %q: %v", stored, err)
+	}
+}
+
+// revisedRecord adds a second encrypted field after a mapping was generated.
+type revisedRecord struct {
+	ID     int64
+	First  string
+	Second string
+}
+
+// Fields uses two identical Go types so moving a rule cannot pass a type-only check.
+func (m revisedRecord) Fields(f orm.Fields) {
+	f.Field(m.First).Encrypt()
+	f.Field(m.Second).Encrypt()
+}
+
+// TestFieldStorageStaleMapping checks every write against the database independently.
+func TestFieldStorageStaleMapping(t *testing.T) {
+	ctx := t.Context()
+	pool := poolFor(t, orm.SQLite)
+	if _, err := pool.Exec("CREATE TABLE revisions(id INTEGER PRIMARY KEY, first_value TEXT, second_value TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	db := orm.Open(pool, orm.Config{Dialect: orm.SQLite, Encryption: markers{}, Compression: markers{}})
+	encrypted := orm.FieldStorage{}.Encrypt()
+	m := orm.Model[revisedRecord]{
+		Name:    "revisions",
+		Columns: []string{"id", "first_value", "second_value"},
+		ID:      func(r *revisedRecord) *int64 { return &r.ID },
+		Bind:    func(r *revisedRecord, d []any) { d[0], d[1], d[2] = &r.ID, &r.First, &r.Second },
+		Values:  func(r *revisedRecord, d []any) { d[0], d[1] = r.First, r.Second },
+	}
+	row := revisedRecord{First: "first", Second: "second"}
+	for name, rules := range map[string]map[string]orm.FieldStorage{
+		"added":   {"first_value": encrypted},
+		"changed": {"first_value": encrypted, "second_value": orm.FieldStorage{}.Compress()},
+		"moved":   {"first_value": encrypted, "other": encrypted},
+		"removed": {"first_value": encrypted, "second_value": encrypted, "other": encrypted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m.Storage = rules
+			stale := m.WithStorage((*revisedRecord).Fields)
+			q := stale.Query(db)
+			if err := q.Insert(ctx, &row); err == nil || !strings.Contains(err.Error(), "ormgen sync") {
+				t.Fatalf("insert: %v", err)
+			}
+			if _, err := q.All(ctx); err == nil || !strings.Contains(err.Error(), "ormgen sync") {
+				t.Fatalf("read: %v", err)
+			}
+			var n int
+			if err := pool.QueryRow("SELECT COUNT(*) FROM revisions").Scan(&n); err != nil || n != 0 {
+				t.Fatalf("unexpected persisted rows: %d, %v", n, err)
+			}
+		})
+	}
+	m.Storage = map[string]orm.FieldStorage{"first_value": encrypted, "second_value": encrypted}
+	current := m.WithStorage((*revisedRecord).Fields)
+	if err := current.Query(db).Insert(ctx, &row); err != nil {
+		t.Fatal(err)
+	}
+	var stored string
+	if err := pool.QueryRow("SELECT second_value FROM revisions").Scan(&stored); err != nil || stored != base64.StdEncoding.EncodeToString([]byte("Esecond")) {
 		t.Fatalf("stored %q: %v", stored, err)
 	}
 }

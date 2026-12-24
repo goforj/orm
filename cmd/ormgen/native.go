@@ -233,7 +233,11 @@ func emitNativeModel(b *bytes.Buffer, m model) {
 	for i, f := range writes {
 		fmt.Fprintf(b, "d[%d]=m.%s\n", i, f.Name)
 	}
-	b.WriteString("},\n}\n")
+	b.WriteString("},\n}")
+	if len(m.storage) > 0 {
+		fmt.Fprintf(b, ".WithStorage((*%s).Fields)", m.Name)
+	}
+	b.WriteByte('\n')
 }
 
 // emitColumns wraps wide tables at column boundaries so schema changes stay easy to review.

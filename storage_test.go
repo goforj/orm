@@ -142,3 +142,56 @@ func BenchmarkFieldStorage(b *testing.B) {
 		})
 	}
 }
+
+// TestStorageDeclarationBinding covers both pointer forms and identical logical values.
+func TestStorageDeclarationBinding(t *testing.T) {
+	type record struct {
+		A *string
+		B *[]byte
+		C string
+		D []byte
+	}
+	text := FieldStorage{}.Encrypt()
+	binary := FieldStorage{Binary: true}.Compress()
+	m := Model[record]{
+		Columns: []string{"a", "b", "c", "d"},
+		Bind:    func(r *record, d []any) { d[0], d[1], d[2], d[3] = &r.A, &r.B, &r.C, &r.D },
+		Storage: map[string]FieldStorage{"a": text, "b": binary, "c": text, "d": binary},
+	}
+	current := m.WithStorage(func(r *record, f Fields) {
+		f.Field(r.A).Encrypt(byteProvider{})
+		f.Field(r.B).Compress()
+		f.Field(r.C).Encrypt()
+		f.Field(r.D).Compress()
+	})
+	if !current.storageChecked || current.Storage["a"].encryption == nil || m.Storage["a"].encryption != nil || !current.Storage["b"].Binary {
+		t.Fatal("provider binding changed the original mapping or lost the override")
+	}
+	m.Storage = map[string]FieldStorage{"d": FieldStorage{}.Compress()}
+	if m.WithStorage(func(r *record, f Fields) { f.Field(r.D).Compress() }).storageChecked {
+		t.Fatal("binary field accepted a stale text mapping")
+	}
+	m.Storage = map[string]FieldStorage{"c": text}
+	for _, declare := range []func(*record, Fields){
+		func(r *record, f Fields) { f.Field(r.A).Encrypt() },
+		func(r *record, f Fields) { f.Field(r.B).Compress() },
+		func(r *record, f Fields) { f.Field(r.C).Encrypt(); f.Field(r.C).Encrypt() },
+		func(r *record, f Fields) { f.Field(r.C).Encrypt().Compress() },
+		func(r *record, f Fields) { f.Field(r.C).Encrypt(nil) },
+		func(r *record, f Fields) {},
+	} {
+		if m.WithStorage(declare).storageChecked {
+			t.Fatal("accepted mismatched storage")
+		}
+	}
+}
+
+// TestStorageNilDestinations checks every supported pointer before provider dispatch.
+func TestStorageNilDestinations(t *testing.T) {
+	for _, target := range []any{nil, (*string)(nil), (**string)(nil), (*[]byte)(nil), (**[]byte)(nil)} {
+		s := storageTarget{storage: FieldStorage{Binary: true}.Encrypt(), target: target}
+		if err := s.Scan([]byte("data")); err == nil {
+			t.Fatal("accepted nil destination")
+		}
+	}
+}

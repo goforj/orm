@@ -58,7 +58,7 @@ func(m Device) Fields(f store.Fields){`+body+"}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	code := read()
-	for _, want := range []string{"orm.FieldStorage{}.Compress()", "orm.FieldStorage{Binary: true}.Compress().Encrypt()", "orm.FieldStorage{}.Encrypt(custom)"} {
+	for _, want := range []string{".WithStorage((*Device).Fields)", "orm.FieldStorage{}.Compress()", "orm.FieldStorage{Binary: true}.Compress().Encrypt()", "orm.FieldStorage{}.Encrypt(custom)"} {
 		if !strings.Contains(string(code), want) {
 			t.Fatalf("missing %s in %s", want, code)
 		}

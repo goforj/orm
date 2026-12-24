@@ -38,11 +38,12 @@ func secureQuery[T any](ctx context.Context, q Query[T], d DB, write bool) (Quer
 	if q.model == nil {
 		return q, errors.New("orm: missing model")
 	}
-	if len(q.model.Storage) == 0 {
+	if !q.model.storageChecked {
 		if _, declared := any((*T)(nil)).(interface{ Fields(Fields) }); declared {
-			return q, errors.New("orm: missing field storage mapping, run ormgen sync")
+			return q, errors.New("orm: missing or stale field storage mapping, run ormgen sync")
 		}
-	} else {
+	}
+	if len(q.model.Storage) > 0 {
 		if err := q.model.validateStorage(d.cfg, q.appendOnly); err != nil {
 			return q, err
 		}

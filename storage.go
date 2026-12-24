@@ -23,9 +23,93 @@ type Compression interface {
 	Decompress([]byte) ([]byte, error)
 }
 
-// Fields declares storage rules for ormgen. Pass a direct selector on the model receiver.
-type Fields interface {
-	Field(any) FieldStorage
+// Fields records direct model selectors while the generated mapping initializes.
+type Fields struct {
+	rules map[string]*FieldRule
+}
+
+// Field identifies a column by the marker assigned to its model field by WithStorage.
+func (f Fields) Field(value any) *FieldRule {
+	var name string
+	var binary bool
+	switch v := value.(type) {
+	case string:
+		name = v
+	case *string:
+		if v != nil {
+			name = *v
+		}
+	case []byte:
+		binary = true
+		name = string(v)
+	case *[]byte:
+		binary = true
+		if v != nil {
+			name = string(*v)
+		}
+	}
+	_, duplicate := f.rules[name]
+	r := &FieldRule{storage: FieldStorage{Binary: binary, invalid: duplicate || name == ""}}
+	f.rules[name] = r
+	return r
+}
+
+// FieldRule records the operations requested for a single model field.
+type FieldRule struct{ storage FieldStorage }
+
+// Compress applies the connection compressor or the supplied field override.
+func (r *FieldRule) Compress(override ...Compression) *FieldRule {
+	r.storage = r.storage.Compress(override...)
+	return r
+}
+
+// Encrypt applies the connection encryption provider or the supplied field override.
+func (r *FieldRule) Encrypt(override ...Encryption) *FieldRule {
+	r.storage = r.storage.Encrypt(override...)
+	return r
+}
+
+// WithStorage verifies generated rules once, before sessions share the mapping.
+// Distinct column names on a scratch row let value receivers identify selectors
+// even when several fields have the same Go type. No application row is used.
+func (m Model[T]) WithStorage(declare func(*T, Fields)) Model[T] {
+	m.storageChecked = false
+	var row T
+	dest := make([]any, len(m.Columns))
+	m.Bind(&row, dest)
+	for i, name := range m.Columns {
+		if _, ok := m.Storage[name]; !ok {
+			continue
+		}
+		switch ptr := dest[i].(type) {
+		case *string:
+			*ptr = name
+		case **string:
+			*ptr = new(name)
+		case *[]byte:
+			*ptr = []byte(name)
+		case **[]byte:
+			*ptr = new([]byte(name))
+		}
+	}
+	fields := Fields{rules: make(map[string]*FieldRule, len(m.Storage))}
+	declare(&row, fields)
+	if len(fields.rules) != len(m.Storage) || len(fields.rules) == 0 {
+		return m
+	}
+	checked := make(map[string]FieldStorage, len(m.Storage))
+	for name, rule := range fields.rules {
+		generated, ok := m.Storage[name]
+		live := rule.storage
+		if !ok || live.invalid || live.Binary != generated.Binary || live.compress != generated.compress || live.encrypt != generated.encrypt {
+			return m
+		}
+		// Use the current providers even if an override changed without regeneration.
+		checked[name] = live
+	}
+	m.Storage = checked
+	m.storageChecked = true
+	return m
 }
 
 // FieldStorage describes the reversible operations on one mapped column.
@@ -188,6 +272,9 @@ type storageTarget struct {
 
 // Scan copies borrowed driver memory and restores the logical value before AfterFind.
 func (s storageTarget) Scan(src any) error {
+	if missingInput(s.target) {
+		return errors.New("orm: nil encoded scan destination")
+	}
 	var data binaryValue
 	if err := data.Scan(src); err != nil {
 		return err

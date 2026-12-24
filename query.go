@@ -11,6 +11,7 @@ import (
 
 // Model describes scalar bindings and key metadata for a mapped table.
 type Model[T any] struct {
+	storageChecked                bool
 	Storage                       map[string]FieldStorage
 	Name                          string
 	Columns                       []string
