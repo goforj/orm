@@ -147,6 +147,36 @@ Keep application fields and methods outside the markers. Sync owns the marked fi
 
 In the quick start, replace `dashboard.Monitor` with `uptime.Monitor` and `dashboard.Monitors()` with `uptime.Monitors()`. Run `sync -check` in CI against a database with your migrations applied.
 
+### Compress and encrypt fields
+
+Keep ordinary Go fields on the [Document model](integration/catalog/document.go). Leave the lookup key alone, compress the notes, encrypt the secret and apply both operations to the body.
+
+```go
+func (m Document) Fields(f orm.Fields) {
+	f.Field(m.Notes).Compress()
+	f.Field(m.Secret).Encrypt()
+	f.Field(m.Body).Compress().Encrypt()
+}
+```
+
+Run `ormgen sync` after changing these declarations. Use `ormgen sync -check` in CI to catch stale mappings. Supply the providers when you open the database.
+
+```go
+db := orm.Open(pool, orm.Config{
+	Dialect:     orm.Postgres,
+	Compression: compressor,
+	Encryption:  cipher,
+})
+```
+
+Implement [Compression and Encryption](storage.go) with concurrency-safe providers. Each method takes `[]byte` and returns `([]byte, error)`. Bound the decompressed size. The application owns keys and the stored format. To override a default, pass a package-level provider such as `f.Field(m.Secret).Encrypt(tenantCipher)`. Missing providers fail the operation.
+
+Writes compress before encrypting. Reads decrypt before decompressing. Record hooks see logical values. Typed updates and bulk writes apply the same rules even when they skip record hooks.
+
+- Use `string` for base64 text or `[]byte` for binary columns. Both accept pointers. SQL NULL bypasses both operations.
+- Keep keys, filters, ordering and grouping on ordinary columns. You can still check an encoded column for NULL.
+- Size columns for the encoded payload. Migrate existing rows and database defaults before enabling a rule. Raw SQL reads and writes the stored representation directly.
+
 ## Write in a transaction
 
 The quick start inserts the monitor before it reads the page. With the same `db` handle, pass a pointer so the database can return the generated ID in `monitor.ID`.

@@ -118,6 +118,66 @@ func (m Account) EditTags(db orm.DB) orm.Pivot[string] {
 	)
 }
 
+// DocumentQuery builds queries for documents.
+type DocumentQuery struct {
+	orm.Bound[Document, int64, DocumentQuery]
+}
+
+var ormDocumentTable = Document{}.Columns()
+
+// Documents returns an independent set of typed columns for Document.
+func Documents() ormDocumentColumns { return ormDocumentTable }
+
+// ormDocumentColumns names scalar fields in scan order.
+type ormDocumentColumns struct {
+	ID     orm.NumberColumn[Document, int64]
+	Slug   orm.TextColumn[Document, string]
+	Notes  orm.NullableTextColumn[Document, string]
+	Secret orm.TextColumn[Document, string]
+	Body   orm.Column[Document, []byte]
+}
+
+// Columns returns typed selectors for Document without opening a session.
+func (Document) Columns() ormDocumentColumns {
+	return ormDocumentColumns{
+		ID:     orm.BindNumberColumn[Document, int64](&ormMappingDocument, 0),
+		Slug:   orm.BindTextColumn[Document, string](&ormMappingDocument, 1),
+		Notes:  orm.BindNullableTextColumn[Document, string](&ormMappingDocument, 2),
+		Secret: orm.BindTextColumn[Document, string](&ormMappingDocument, 3),
+		Body:   orm.BindColumn[Document, []byte](&ormMappingDocument, 4),
+	}
+}
+
+var ormMappingDocument = orm.Model[Document]{
+	Name:    "documents",
+	Columns: []string{"id", "slug", "notes", "secret", "body"},
+	Storage: map[string]orm.FieldStorage{
+		"notes":  orm.FieldStorage{}.Compress(),
+		"secret": orm.FieldStorage{}.Encrypt(),
+		"body":   orm.FieldStorage{Binary: true}.Compress().Encrypt(),
+	},
+	ID: func(m *Document) *int64 { return &m.ID },
+	Bind: func(m *Document, d []any) {
+		d[0] = &m.ID
+		d[1] = &m.Slug
+		d[2] = &m.Notes
+		d[3] = &m.Secret
+		d[4] = &m.Body
+	},
+	Values: func(m *Document, d []any) {
+		d[0] = m.Slug
+		d[1] = m.Notes
+		d[2] = m.Secret
+		d[3] = m.Body
+	},
+}
+
+// ormQueryDocument shares the model binding across sessions.
+var ormQueryDocument = ormMappingDocument.PrepareQuery[int64, DocumentQuery](nil)
+
+// Query binds Document to the supplied pool or transaction.
+func (Document) Query(db orm.DB) DocumentQuery { return ormQueryDocument(db) }
+
 // MembershipKey identifies one Membership by its complete primary key.
 type MembershipKey struct {
 	AccountID int64

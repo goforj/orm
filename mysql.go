@@ -95,7 +95,7 @@ func mysqlKeys[T any](ctx context.Context, q Query[T], d DB, query string, rows 
 		for i := range group {
 			values := args[i*width : (i+1)*width]
 			q.model.Values(&group[i], values)
-			if err := validateValues(q, values); err != nil {
+			if err := encodeInsert(q, values); err != nil {
 				return err
 			}
 		}

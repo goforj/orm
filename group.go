@@ -254,6 +254,11 @@ func (g Report[T, R]) plan(d DB) (groupPlan, error) {
 	p.expressions = make([]string, 0, n)
 	p.keys = make([]string, 0, max(0, n-len(g.measures)))
 	p.indexes = make([]int, 0, n)
+	for _, measure := range g.measures {
+		if g.source.model.transformed(measure.column) {
+			return p, errStoredExpression
+		}
+	}
 	used := make([]bool, len(g.measures))
 	for i := range typ.NumField() {
 		f := typ.Field(i)
@@ -300,6 +305,9 @@ func (g Report[T, R]) plan(d DB) (groupPlan, error) {
 			}
 			if column == "" {
 				return p, fmt.Errorf("unknown group field %q", f.Name)
+			}
+			if g.source.model.transformed(column) {
+				return p, errStoredExpression
 			}
 			expr, err = d.quote(column)
 			if err != nil {

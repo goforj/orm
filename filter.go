@@ -28,6 +28,10 @@ func (q Query[T]) Where(expr string, args ...any) Query[T] {
 		return whereDisjunction(q, expr, args)
 	}
 	col, op, _ := strings.Cut(expr, " ")
+	if q.model.transformed(col) && op != "IS NULL" && op != "IS NOT NULL" {
+		q.err = errStoredExpression
+		return q
+	}
 	valid := false
 	switch op {
 	case "IS NULL", "IS NOT NULL":
@@ -132,6 +136,10 @@ func predicates[T any](q Query[T]) []predicate {
 
 // addFilter keeps sibling queries independent even when a parent has spare capacity.
 func addFilter[T any](q Query[T], p predicate) Query[T] {
+	if q.model.transformed(p.column) && p.op != "IS NULL" && p.op != "IS NOT NULL" {
+		q.err = errStoredExpression
+		return q
+	}
 	reserveFilters(&q, 1)
 	q.filters = append(q.filters, p)
 	return q

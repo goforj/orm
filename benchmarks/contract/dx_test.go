@@ -222,7 +222,7 @@ func TestGeneratedBudget(t *testing.T) {
 		tables         int
 	}{
 		{"dashboard/queries_gen.go", 20, 278, 2},
-		{"integration/catalog/queries_gen.go", 15, 259, 3},
+		{"integration/catalog/queries_gen.go", 17, 314, 4},
 	} {
 		fs, file := parse(t, filepath.Join(root, fixture.path))
 		methods, tables := 0, 0

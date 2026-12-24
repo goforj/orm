@@ -152,6 +152,10 @@ func matchCount[P, C any](q Query[P], local string, c Query[C], column string, m
 		q.err = errColumn
 		return q
 	}
+	if q.model.transformed(local) {
+		q.err = errStoredExpression
+		return q
+	}
 	test, err := membershipPredicate(q.model.Columns, local, c, column, minimum, distinct)
 	if err != nil {
 		q.err = err
@@ -162,6 +166,9 @@ func matchCount[P, C any](q Query[P], local string, c Query[C], column string, m
 
 // membershipPredicate shares the same scope and shape checks for independent and related queries.
 func membershipPredicate[C any](columns []string, local string, c Query[C], column string, minimum int, distinct string) (predicate, error) {
+	if c.model.transformed(column) || c.model.transformed(distinct) {
+		return predicate{}, errStoredExpression
+	}
 	if minimum == 0 {
 		// A single null in a NOT IN subquery would hide every unmatched parent.
 		c = c.Where(column + " IS NOT NULL")
@@ -293,6 +300,9 @@ func (d DB) joinColumns(b *strings.Builder, alias string, columns []string, key 
 
 // joinRows keeps each side's mandatory predicates inside its own derived table.
 func joinRows[A, B, L, R any](ctx context.Context, l Query[L], local string, r Query[R], foreign string, left projection[A], right projection[B], outer bool) ([]Joined[A, B], error) {
+	if l.model.transformed(local) || r.model.transformed(foreign) {
+		return nil, errStoredExpression
+	}
 	if !l.db.sameSession(r.db) || !slices.Contains(l.model.Columns, local) || !slices.Contains(r.model.Columns, foreign) {
 		return nil, errors.New("invalid join")
 	}
@@ -343,6 +353,8 @@ func joinRows[A, B, L, R any](ctx context.Context, l Query[L], local string, r Q
 			v := &out[len(out)-1]
 			left.bind(&v.Left, dest[:n])
 			right.bind(&v.Right, dest[n:])
+			l.model.bindStorage(d.cfg, left.columns, dest[:n])
+			r.model.bindStorage(d.cfg, right.columns, dest[n:])
 			binary.bind(dest)
 			if err := rows.Scan(dest...); err != nil {
 				return err
@@ -385,6 +397,9 @@ func derived[T any](ctx context.Context, d DB, b *strings.Builder, q Query[T], s
 // Missing groups have no map entry. A nil value denotes an all-null group.
 func RelatedAggregate[V any, K comparable, P, C any](ctx context.Context, parent querySource[P], local string, child querySource[C], foreign, function, column string) (map[K]*V, error) {
 	p, c := parent.queryHandle(), child.queryHandle()
+	if c.model.transformed(column) || c.model.transformed(foreign) {
+		return nil, errStoredExpression
+	}
 	if !p.db.sameSession(c.db) || !slices.Contains(c.model.Columns, column) || c.offset != 0 || c.limit >= 0 || c.order != "" || c.lock || len(c.loads) > 0 {
 		return nil, errors.New("invalid aggregate source")
 	}

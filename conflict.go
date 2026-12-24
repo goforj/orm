@@ -175,7 +175,7 @@ func replaceExisting[T any](ctx context.Context, q Query[T], table string, cols 
 	for i, col := range cols {
 		vals[i] = args[slices.Index(q.model.insertColumns(), col)]
 	}
-	return true, changeTable(ctx, q, &Event{}, table, "update", cols, vals)
+	return true, changeTable(ctx, q, &Event{}, table, "update", cols, vals, true)
 }
 
 // MySQLBatchConflicts opts this query into MySQL duplicate-key statements.
@@ -317,6 +317,9 @@ func conflictKey[T any](q Query[T], columns []string) error {
 	}
 	fields := q.model.insertColumns()
 	for i, k := range columns {
+		if q.model.transformed(k) {
+			return errStoredExpression
+		}
 		if !slices.Contains(fields, k) || k == q.model.Deleted || slices.Contains(columns[:i], k) {
 			return errors.New("invalid conflict key")
 		}
@@ -330,7 +333,7 @@ func bindConflict[T any](q Query[T], row *T, args []any, columns []string, looku
 		return q, errors.New("conflict operation requires unset generated keys")
 	}
 	q.model.logicalValues(row, args)
-	if err := validateValues(q, args); err != nil {
+	if err := encodeInsert(q, args); err != nil {
 		return q, err
 	}
 	for _, col := range columns {
@@ -451,6 +454,7 @@ func storedRow[T any](ctx context.Context, q Query[T], table string, saved *T, g
 	}
 	dest := make([]any, len(q.model.Columns))
 	q.model.Bind(saved, dest)
+	q.model.bindStorage(d.cfg, q.model.Columns, dest)
 	var binary binaryColumns
 	binary.bind(dest)
 	return func() error {

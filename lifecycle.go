@@ -265,7 +265,7 @@ func writeRecord[T any](ctx context.Context, q Query[T], row *T, op string) erro
 			cols = []string{col}
 			values = []any{time.Now().UTC()}
 		}
-		if err := changeTable(ctx, scoped, e, table, op, cols, values); err != nil {
+		if err := changeTable(ctx, scoped, e, table, op, cols, values, false); err != nil {
 			return err
 		}
 		if e.Rows != 1 && !(d.cfg.Dialect == MySQL && op == "update" && e.Rows == 0) {

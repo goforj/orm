@@ -141,6 +141,10 @@ func expressionWhere[T any](q Query[T], c Condition[T]) Query[T] {
 // whereColumn compares two distinct mapped scalar expressions without interpreting values as SQL.
 // Identical operands are rejected so a self-comparison cannot authorize an unrestricted write.
 func whereColumn[T any](q Query[T], left, operator, right string) Query[T] {
+	if q.model.transformed(left) || q.model.transformed(right) {
+		q.err = errStoredExpression
+		return q
+	}
 	if q.model == nil || left == right || !mappedScalar(left, q.model.Columns) || !mappedScalar(right, q.model.Columns) {
 		q.err = errors.New("expected mapped comparison operands")
 		return q
@@ -159,6 +163,10 @@ func whereColumn[T any](q Query[T], left, operator, right string) Query[T] {
 func sortQuery[T any](q Query[T], col string, desc bool) Query[T] {
 	if q.model == nil {
 		q.err = errors.New("unknown sort key")
+		return q
+	}
+	if q.model.transformed(col) {
+		q.err = errStoredExpression
 		return q
 	}
 	if validIdentifier(col) && slices.Contains(q.model.Columns, col) {
@@ -267,9 +275,12 @@ func orderTerms(text string) iter.Seq[string] {
 // COALESCE accepts one bound fallback for a validated scalar expression.
 func (source *Model[T]) selectAs(expression, field string, values ...any) Calculation[T] {
 	args := cloneArgs(values)
-	return Calculation[T]{field: field, allowMapped: true, compile: func(_ context.Context, d DB, m *Model[T], preceding []any) (string, []any, error) {
+	return Calculation[T]{field: field, storageColumn: expression, allowMapped: true, compile: func(_ context.Context, d DB, m *Model[T], preceding []any) (string, []any, error) {
 		if source == nil || source != m {
 			return "", nil, errColumn
+		}
+		if !validIdentifier(expression) && m.transformed(expression) {
+			return "", nil, errStoredExpression
 		}
 		if len(args) == 0 && mappedScalar(expression, m.Columns) {
 			var b strings.Builder

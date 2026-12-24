@@ -41,6 +41,7 @@ type field struct {
 
 // model describes a generated table and its key type.
 type model struct {
+	storage                map[string]string
 	AssignedID             bool
 	Native                 bool
 	Keyless                bool

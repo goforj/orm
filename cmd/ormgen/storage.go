@@ -1,0 +1,142 @@
+package main
+
+import (
+	"fmt"
+	"go/ast"
+	"go/token"
+	"strings"
+)
+
+// storageRule retains the source location until schema validation can resolve the selector.
+type storageRule struct {
+	model, field, chain string
+	pos                 token.Position
+}
+
+// storageRules accepts only unconditional statements so generation never executes user code.
+func storageRules(fset *token.FileSet, file *ast.File) ([]storageRule, error) {
+	var rules []storageRule
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv == nil || fn.Name.Name != "Fields" || fn.Type.Params.NumFields() == 0 {
+			continue
+		}
+		param := fn.Type.Params.List[0]
+		name, native := relationshipParam(param.Type, file.Imports)
+		if name != "Fields" || !native {
+			continue
+		}
+		recv := fn.Recv.List[0]
+		typ := recv.Type
+		if ptr, ok := typ.(*ast.StarExpr); ok {
+			typ = ptr.X
+		}
+		model, ok := typ.(*ast.Ident)
+		if !ok || fn.Type.Params.NumFields() != 1 || len(recv.Names) != 1 || len(param.Names) != 1 || fn.Type.Results.NumFields() != 0 || fn.Body == nil || len(fn.Body.List) == 0 {
+			return nil, fmt.Errorf("%s: expected func (m Model) Fields(f orm.Fields) with storage declarations", fset.Position(fn.Pos()))
+		}
+		for _, stmt := range fn.Body.List {
+			r := storageRule{model: model.Name, pos: fset.Position(stmt.Pos())}
+			if err := r.parse(stmt, recv.Names[0].Name, param.Names[0].Name); err != nil {
+				return nil, fmt.Errorf("%s: %w", r.pos, err)
+			}
+			rules = append(rules, r)
+		}
+	}
+	return rules, nil
+}
+
+// parse walks from the last transformation back to the model selector.
+func (r *storageRule) parse(stmt ast.Stmt, receiver, param string) error {
+	invalid := fmt.Errorf("use %s.Field(%s.Name).Compress().Encrypt() or either operation alone", param, receiver)
+	expr, ok := stmt.(*ast.ExprStmt)
+	if !ok {
+		return invalid
+	}
+	call, ok := expr.X.(*ast.CallExpr)
+	var compressed, encrypted bool
+	for ok {
+		method, valid := call.Fun.(*ast.SelectorExpr)
+		if !valid || call.Ellipsis.IsValid() || len(call.Args) > 1 {
+			return invalid
+		}
+		op := method.Sel.Name
+		switch op {
+		case "Field":
+			owner, ok := method.X.(*ast.Ident)
+			if !ok || owner.Name != param || len(call.Args) != 1 || r.chain == "" {
+				return invalid
+			}
+			sel, ok := call.Args[0].(*ast.SelectorExpr)
+			if !ok || !sel.Sel.IsExported() {
+				return invalid
+			}
+			obj, ok := sel.X.(*ast.Ident)
+			if !ok || obj.Name != receiver {
+				return invalid
+			}
+			r.field = sel.Sel.Name
+			return nil
+		case "Compress":
+			if compressed {
+				return invalid
+			}
+			compressed = true
+		case "Encrypt":
+			if encrypted || compressed {
+				return invalid
+			}
+			encrypted = true
+		default:
+			return invalid
+		}
+		arg := ""
+		if len(call.Args) == 1 {
+			id, ok := call.Args[0].(*ast.Ident)
+			if !ok || id.Name == "nil" || id.Name == receiver || id.Name == param {
+				return fmt.Errorf("%s override must name a package-level provider", op)
+			}
+			arg = id.Name
+		}
+		r.chain = "." + op + "(" + arg + ")" + r.chain
+		call, ok = method.X.(*ast.CallExpr)
+	}
+	return invalid
+}
+
+// applyStorage rejects stale, ambiguous and non-writable field declarations.
+func applyStorage(models []model, rules []storageRule) error {
+	for _, r := range rules {
+		var target *model
+		for i := range models {
+			if models[i].Name == r.model {
+				target = &models[i]
+				break
+			}
+		}
+		if target == nil {
+			return fmt.Errorf("%s: unknown storage model %s", r.pos, r.model)
+		}
+		m := target
+		f, ok := m.fieldNamed(r.field)
+		if !ok || f.Kind != "scalar" || f.Mapper == "GeneratedField" || f.Mapper == "SoftDeleteField" || !m.Keyless && (containsKeyPart(*m, r.field) || len(m.KeyParts) == 0 && m.KeyName() == r.field) {
+			return fmt.Errorf("%s: %s.%s must be a writable non-key column", r.pos, m.Name, r.field)
+		}
+		typ := strings.TrimPrefix(f.Type, "*")
+		if typ != "string" && typ != "[]byte" {
+			return fmt.Errorf("%s: %s.%s requires string, []byte or a pointer to either", r.pos, m.Name, r.field)
+		}
+		if m.storage == nil {
+			m.storage = map[string]string{}
+		}
+		if _, ok := m.storage[f.SQL]; ok {
+			return fmt.Errorf("%s: duplicate storage declaration for %s.%s", r.pos, m.Name, r.field)
+		}
+		literal := "orm.FieldStorage{}"
+		if typ == "[]byte" {
+			literal = "orm.FieldStorage{Binary:true}"
+		}
+		m.storage[f.SQL] = literal + r.chain
+	}
+	return nil
+}

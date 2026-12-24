@@ -12,11 +12,12 @@ import (
 
 // Calculation maps a typed relationship to an exported field on a report row.
 type Calculation[P any] struct {
-	field       string
-	session     *DB
-	allowMapped bool
-	expected    reflect.Type
-	compile     func(context.Context, DB, *Model[P], []any) (string, []any, error)
+	field         string
+	storageColumn string
+	session       *DB
+	allowMapped   bool
+	expected      reflect.Type
+	compile       func(context.Context, DB, *Model[P], []any) (string, []any, error)
 }
 
 // Count includes parents with zero visible matches.
@@ -64,7 +65,13 @@ func (p Path[P, C]) relatedCalculation(fn, column, field string) Calculation[P] 
 		if c.model == nil || p.limit >= 0 || c.order != "" || len(p.children) > 0 || len(m.keys()) != 1 {
 			return "", nil, errors.New("expected a filtered relationship without loads or windows")
 		}
+		if c.model.transformed(column) {
+			return "", nil, errStoredExpression
+		}
 		local := p.ownerColumn(m)
+		if m.transformed(local) || m.transformed(p.parentKind) || c.model.transformed(p.remote) {
+			return "", nil, errStoredExpression
+		}
 		if !slices.Contains(m.Columns, local) {
 			return "", nil, errors.New("unknown owner key")
 		}

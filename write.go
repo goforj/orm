@@ -133,7 +133,7 @@ func modifyRowsChecked[T any](ctx context.Context, q Query[T], op string, cols [
 				return err
 			}
 		}
-		if err := changeTable(ctx, q, e, table, op, cols, values); err != nil {
+		if err := changeTable(ctx, q, e, table, op, cols, values, false); err != nil {
 			return err
 		}
 		n = e.Rows
@@ -286,7 +286,7 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 				pos := slices.Index(q.model.insertColumns(), r.Column)
 				args[pos] = scannedArgument(args[pos])
 			}
-			if err := validateValues(q, args); err != nil {
+			if err := encodeInsert(q, args); err != nil {
 				return err
 			}
 			if returning == "" {
@@ -465,7 +465,7 @@ func insertBatch[T any](ctx context.Context, q Query[T], rows []T) error {
 			for i := range chunk {
 				values := args[i*width : (i+1)*width]
 				q.model.Values(&chunk[i], values)
-				if err := validateValues(q, values); err != nil {
+				if err := encodeInsert(q, values); err != nil {
 					return err
 				}
 			}
@@ -501,7 +501,7 @@ func execBatch(ctx context.Context, d DB, query string, args []any, size int) er
 }
 
 // changeTable writes to the physical table selected before any row lock or record callback.
-func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op string, cols []string, values []any) error {
+func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op string, cols []string, values []any, stored bool) error {
 	d := q.db
 	filters := predicates(q)
 	var bound []any
@@ -542,7 +542,21 @@ func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op stri
 				value = step.delta
 			}
 			arg := scannedArgument(value)
-			if typed || add || reflect.TypeOf(arg) != reflect.TypeOf(value) {
+			codec, transform := q.model.Storage[col]
+			if transform && !stored {
+				if add {
+					return errStoredExpression
+				}
+				codec, err = codec.resolve(d.cfg)
+				if err != nil {
+					return err
+				}
+				arg, err = codec.encode(arg)
+				if err != nil {
+					return fmt.Errorf("orm: %s.%s: %w", q.model.Name, col, err)
+				}
+			}
+			if transform || typed || add || reflect.TypeOf(arg) != reflect.TypeOf(value) {
 				// Change implementations may lend the same arguments to several writes.
 				if bound == nil {
 					bound = make([]any, len(values), len(values)+filterArgCount(filters))

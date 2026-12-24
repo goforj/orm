@@ -11,6 +11,7 @@ import (
 
 // Model describes scalar bindings and key metadata for a mapped table.
 type Model[T any] struct {
+	Storage                       map[string]FieldStorage
 	Name                          string
 	Columns                       []string
 	Keys, InsertColumns, Defaults []string
@@ -367,6 +368,15 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 				binary.plain = false
 			}
 			bind(&result[len(result)-1], dest)
+			if len(q.model.Storage) > 0 {
+				q.model.bindStorage(d.cfg, cols, dest)
+				for j, c := range calculations {
+					if f, ok := q.model.Storage[c.storageColumn]; ok {
+						codec := f.withDefaults(d.cfg)
+						dest[len(cols)+j] = storageTarget{codec, dest[len(cols)+j]}
+					}
+				}
+			}
 			binary.bind(dest)
 			if err := rows.Scan(dest...); err != nil {
 				return err
@@ -466,6 +476,9 @@ func aggregateScope[T any](q Query[T]) error {
 
 // readScalar rejects options that would silently change a count or a lock.
 func readScalar[T any](ctx context.Context, q Query[T], mode scalarMode, column string) (int64, error) {
+	if (mode == countDistinct || mode == countNonNull && !validIdentifier(column)) && q.model.transformed(column) {
+		return 0, errStoredExpression
+	}
 	if (mode == countNonNull || mode == countDistinct) && (q.model == nil || !mappedScalar(column, q.model.Columns)) {
 		return 0, errColumn
 	}

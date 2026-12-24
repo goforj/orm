@@ -131,6 +131,7 @@ func eachRow[T any](ctx context.Context, q Query[T], scratch *T, visit func(*T) 
 				*row = zero
 			}
 			q.model.Bind(row, dest)
+			q.model.bindStorage(d.cfg, q.model.Columns, dest)
 			binary.bind(dest)
 			if err := rows.Scan(dest...); err != nil {
 				return err
@@ -180,6 +181,9 @@ func Aggregate[R, T any](ctx context.Context, source querySource[T], function, c
 func aggregateValue[R, T any](ctx context.Context, q Query[T], function, column string) (*R, error) {
 	if q.err != nil {
 		return nil, q.err
+	}
+	if q.model.transformed(column) {
+		return nil, errStoredExpression
 	}
 	if !mappedScalar(column, q.model.Columns) {
 		return nil, errColumn
@@ -292,6 +296,9 @@ func DistinctValues[R, T any](ctx context.Context, source querySource[T], column
 
 // checkDistinct keeps a distinct page ordered only by its selected expression.
 func checkDistinct[T any](q Query[T], column string) error {
+	if q.model.transformed(column) {
+		return errStoredExpression
+	}
 	order := strings.TrimSuffix(q.order, " NULLS FIRST")
 	order = strings.TrimSuffix(order, " NULLS LAST")
 	if q.lock || order != "" && order != column && order != column+" DESC" {
