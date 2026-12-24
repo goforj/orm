@@ -28,10 +28,9 @@ Load a page of enabled monitors and their checks. The [dashboard example](integr
 
 ```go
 db := orm.Open(pool, orm.Config{Dialect: orm.SQLite})
-m := dashboard.Monitors()
 active := db.Query[dashboard.Monitor]().
-	Filter(m.Enabled.Eq(true)).
-	Sort(m.ID.Desc()).
+	Filter(dashboard.Monitors().Enabled.Eq(true)).
+	Sort(dashboard.Monitors().ID.Desc()).
 	Limit(50)
 
 monitors, err := active.WithChecks().All(ctx)
@@ -39,7 +38,7 @@ monitors, err := active.WithChecks().All(ctx)
 
 **Two queries for a full page.** The first query selects the page. The second loads checks for every monitor on it. A monitor with 100 checks still takes one slot. Reading `monitor.Checks` later runs no SQL.
 
-`dashboard.Monitor` is your Go struct. `ormgen` generates `dashboard.Monitors()` from it. Type `m.` to see the available columns in your editor. Go checks the values you pass to each filter.
+`dashboard.Monitor` is your Go struct. `ormgen` generates `dashboard.Monitors()` from it. Type `dashboard.Monitors().` to see the columns in your editor. Go checks the values you pass to each filter.
 
 ### Summarize the same page
 
@@ -307,7 +306,7 @@ Implement [Codec](serialization.go) with `Marshal(any) ([]byte, error)` and `Unm
 
 ## Query cookbook
 
-The examples use `m := dashboard.Monitors()` and `c := dashboard.Checks()`. Using a column from the wrong model [fails to compile](testdata/nativeapp/invalid.go.txt). Check `err` before using each result. The [runnable tests](integration/cookbook_test.go) include setup, error handling, and expected rows.
+Use selectors inline for short queries. When a query refers to several columns or models, name each set of columns after its model. The examples use `m := dashboard.Monitors()` and `c := dashboard.Checks()`. Using a column from the wrong model [fails to compile](testdata/nativeapp/invalid.go.txt). Check `err` before using each result. The [runnable tests](integration/cookbook_test.go) include setup, error handling, and expected rows.
 
 <a id="start-with-the-model"></a>
 

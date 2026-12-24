@@ -59,10 +59,9 @@ func run(ctx context.Context, pool *sql.DB) error {
 	}
 
 	// readme:begin read
-	m := dashboard.Monitors()
 	active := db.Query[dashboard.Monitor]().
-		Filter(m.Enabled.Eq(true)).
-		Sort(m.ID.Desc()).
+		Filter(dashboard.Monitors().Enabled.Eq(true)).
+		Sort(dashboard.Monitors().ID.Desc()).
 		Limit(50)
 
 	monitors, err := active.WithChecks().All(ctx)
