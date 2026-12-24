@@ -1,5 +1,23 @@
 # Database benchmarks
 
+| Question | Evidence |
+| --- | --- |
+| How does v0.8.0 compare with handwritten SQL, GORM and v0.7.0? | [19 client workloads](isolated/RESULTS.md) and [individual measurements](isolated/samples.csv) |
+| How much does database execution change the comparison? | [Earlier SQLite, PostgreSQL and MySQL run](../RESULTS.md), including the [raw measurements](../measurements.csv) |
+| What does my change cost? | [Compare two commits](#compare-a-change) with the same driver and fixtures |
+
+## Reproduce the v0.8.0 results
+
+Run this command from the repository root with Go 1.27 or newer, Python 3, Make, Git, tar and both release tags available locally. The [recorded run](isolated/RESULTS.md) used Go 1.27.5 and the [benchmark harness at b1cd2b6](https://github.com/goforj/orm/tree/b1cd2b6fef7983006aaefc59422fe9866d7fd0f8/benchmarks). The harness alternates which revision runs first. Each client reads the same fixture and checks its results.
+
+```sh
+make bench-compare CURRENT=v0.8.0 BASE=v0.7.0 SAMPLES=6 BENCHTIME=200ms BENCHCPU=4
+```
+
+In the [report](isolated/RESULTS.md), **Native** means GoForj ORM v0.8.0 and **Base native** means v0.7.0. Lower times and allocation counts are better. A win compares GoForj ORM with GORM in a single paired sample. For example, `Read/graph-2x4` loads eight parents with four children each. The SQL control uses handwritten scans. A missing SQL time means the case measures an ORM operation such as building a filter.
+
+To refresh the published results, copy the report’s `summary.md` to `benchmarks/isolated/RESULTS.md` and `samples.csv` to `benchmarks/isolated/samples.csv`. Update the release names and machine details in this guide and `docs/orm.md.tmpl`, then run `python3 scripts/generate-readme.py`. It calculates the README medians from the six samples for each selected case.
+
 ## Measure client overhead
 
 Run the 19 client workloads from the repository root with Go 1.27 or newer, Make, Git and Python 3. The driver runs in memory, so you can run this suite without Docker or a database server.
@@ -43,19 +61,6 @@ go -C benchmarks test ./contract -run '^$' -bench '^BenchmarkCompile(Consumer|Da
 ```
 
 The benchmark warms the dependencies, then calls the Go compiler on the same source files for each iteration. Compare `ns/op` and `archive-B` on the same machine and Go version. The archive includes compiler metadata and debugging information. Measure final binary size separately after linking your application.
-
-### Reproduce the recorded comparison
-
-The [six-sample results](isolated/RESULTS.md) compare shared relationship paths at `94efbfb` with the previous runtime at `d0805ab`. Set `CURRENT` to benchmark a specific commit instead of local edits. The runner uses the same fixtures and dependencies from your checkout for both revisions. Skip the fetch if both commits are already available locally.
-
-```sh
-git fetch --no-tags https://github.com/goforj/orm.git 94efbfb7d103a8b92b7e853c803dbe5de178a92f
-GOTOOLCHAIN=go1.27.5 make bench-compare CURRENT=94efbfb BASE=d0805ab SAMPLES=6 BENCHTIME=200ms BENCHCPU=4
-```
-
-Check `environment.txt` for both revisions and the settings above. The original machine used an Apple M4 Max. The Wins column counts how many times native took less time than GORM in the same sample. The recorded run showed 6/6 for each of 19 workloads. Expect timings and win counts to vary with hardware and background activity.
-
-To compare the working tree against the same baseline later, run `make bench-compare BASE=d0805ab SAMPLES=6 BENCHTIME=200ms BENCHCPU=4` in a checkout that contains the base commit. The runner uses the working tree's fixtures, toolchain and GORM version for both clients. It handles the original `/native` import path. Both revisions must support the dashboard queries in the suite.
 
 ### Interpret the results
 

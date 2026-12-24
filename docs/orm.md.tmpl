@@ -20,7 +20,6 @@
   <a href="#query-index">Query cookbook</a> ·
   <a href="#field-storage">Field storage</a> ·
   <a href="#troubleshooting">Troubleshooting</a> ·
-  <a href="#performance">Performance</a> ·
   <a href="https://pkg.go.dev/goforj.dev/orm">API reference</a>
 </p>
 
@@ -33,6 +32,8 @@ Use the same Go API for record lookups, handwritten joins, and reports that span
 | [A dashboard.sql file without a model](#write-a-report-without-a-model) | `db.Query[analytics.Dashboard]().ByTag(ctx, 7)` | One count per tag |
 
 [Write a query in SQL](#write-queries-in-sql) and call it through `db.Query`. Attach it to a model or give a report its own result type. You can also [run inline SQL](#use-explicit-sql) or [share a transaction with sqlc](SESSIONS.md#share-a-transaction-with-sqlc).
+
+**[Performance](#performance)** · {{read_preview}} [Compare 19 workloads](benchmarks/isolated/RESULTS.md) or [see database timings](RESULTS.md).
 
 ## Quick start
 
@@ -74,9 +75,10 @@ go -C integration run ./examples/quickstart
 | A fresh ORM checkout | [Build a SQLite app](#generate-a-model-package) and [run its first query](#run-your-generated-models). |
 | Tables and an existing `*sql.DB` | [Generate models](#install-the-runtime-and-generator) and pass the pool to `orm.Open`. Your app still owns the pool. |
 | Go structs that already map to tables | [Install the tools](#install-the-runtime-and-generator), skip `make:model`, and declare any [relationships without foreign keys](#declare-relationships). |
+| A GoForj Project | [Generate typed methods on save](#generate-on-save-with-goforj) with `forj dev`. |
 | A reusable SQL query | [Generate a method on a model](#add-a-join-to-a-model) or [write a report without a model](#write-a-report-without-a-model). |
 | A one-off query or an existing sqlc client | [Scan into a Go struct](#use-explicit-sql) or [share a transaction with sqlc](SESSIONS.md#share-a-transaction-with-sqlc). |
-| An application using GORM | [Compare query methods](docs/gorm-queries.md) and [migrate one operation](SESSIONS.md#migrate-one-gorm-operation). |
+| An application using GORM | [Compare query methods](docs/gorm-queries.md) and [migrate one operation](SESSIONS.md#migrate-one-gorm-operation), then [check the stored rows](GUIDE.md#verify-a-migration). |
 | An older GoForj ORM release | [Check the upgrade steps](GUIDE.md#existing-applications) before regenerating bindings. |
 
 ## Query index
@@ -177,7 +179,7 @@ For an existing application, start in its module root instead. Set `ORM_DATABASE
 
 ```sh
 go get goforj.dev/orm@v0.8.0
-go install goforj.dev/orm/cmd/ormgen@v0.6.0
+go install goforj.dev/orm/cmd/ormgen@v0.6.1
 ```
 
 Make sure the Go binary directory is on your `PATH`. Run `ormgen -h` to check the installation. The CLI and runtime have [separate module versions](MODULES.md).
@@ -896,9 +898,19 @@ The generated [DashboardQuery](integration/examples/analytics/queries_gen.go) ex
 {{tag_report}}
 ```
 
+### Generate on save with GoForj
+
+In a [GoForj v0.62.0](https://github.com/goforj/goforj/releases/tag/v0.62.0) Project with a managed database build, install [sqlc v1.31.1](https://github.com/sqlc-dev/sqlc/releases/tag/v1.31.1) on your `PATH` and apply the migrations to the default development database. Start `forj dev` from the Project root. The CLI installs its pinned `ormgen` on first use.
+
+Save the report above as `internal/analytics/dashboard.sql`. Before compiling, GoForj writes `internal/analytics/queries_gen.go`. Import the analytics package to call `db.Query[analytics.Dashboard]().ByTag(ctx, tenantID)`. For a model method, save [account.sql](#add-a-join-to-a-model) beside `account.go` instead.
+
+If a statement fails, fix the SQL and save again. The last successful bindings stay in place. Restart `forj dev` after changing the schema outside the Project. Commit the SQL and generated Go files together so ordinary builds can use them without a database connection.
+
+In a standalone Go module, [run ormgen directly](#generate-the-sql-methods). Use the explicit multi-driver command below when one report needs to run on several engines.
+
 ### Run one report on SQLite and MySQL
 
-If you test on SQLite and deploy on MySQL, keep one copy of `dashboard.sql` in `internal/analytics`. Install `ormgen` v0.6.0 and [sqlc v1.31.1](https://github.com/sqlc-dev/sqlc/releases/tag/v1.31.1). Set `ORM_DATABASE_SQLITE` to your migrated SQLite file and `ORM_DATABASE_MYSQL` to your migrated MySQL DSN.
+If you test on SQLite and deploy on MySQL, keep one copy of `dashboard.sql` in `internal/analytics`. Install `ormgen` v0.6.1 and [sqlc v1.31.1](https://github.com/sqlc-dev/sqlc/releases/tag/v1.31.1). Set `ORM_DATABASE_SQLITE` to your migrated SQLite file and `ORM_DATABASE_MYSQL` to your migrated MySQL DSN.
 
 ```sh
 ormgen sync -native -driver sqlite,mysql -dir internal/analytics
@@ -1147,17 +1159,15 @@ The report benchmark compares raw SQL, GORM, a narrow GoForj projection, and a G
 
 ## Performance
 
-The [isolated benchmarks](benchmarks/isolated/RESULTS.md) use a fixed in-memory driver to measure client work without network or database latency. These medians cover six samples on an Apple M4 Max with Go 1.27.5 and GORM v1.31.2.
+[All 19 workloads](benchmarks/isolated/RESULTS.md) · [Raw samples](benchmarks/isolated/samples.csv) · [Benchmark guide](benchmarks/README.md)
 
-| Client work | Handwritten SQL | GORM | GoForj ORM | Allocations per operation, GORM / GoForj |
-|---|---:|---:|---:|---:|
-| Read 100 rows | 11.51 µs | 47.12 µs | 12.09 µs | 634 / 24 |
-| Read 1,000 rows | 89.79 µs | 407.14 µs | 92.24 µs | 6,040 / 28 |
-| Register a nested preload | N/A | 186 ns | 136 ns | 6 / 3 |
+How much time does the Go client spend building a query and reading rows? A [fixed driver](benchmarks/isolated/driver_test.go) returns the same data to handwritten `database/sql`, GORM and GoForj ORM. These numbers exclude network latency, query planning and disk I/O.
 
-The [database benchmarks](RESULTS.md) include execution on SQLite, PostgreSQL, and MySQL. In that run, GoForj had lower median latency than GORM in 25 of 30 cases. That run predates multi-row key readback. [Compare batch inserts](benchmarks/README.md#compare-batch-inserts) with and without generated IDs.
+{{client_benchmarks}}
 
-Run `make bench` in the checkout for a local browser report. The [benchmark guide](benchmarks/README.md) covers repeat runs and comparisons between revisions.
+Medians from six samples per workload on an Apple M4 Max with Go 1.27.5, four Go CPUs, GORM v1.31.2 and GoForj ORM v0.8.0. The full report includes v0.7.0 for comparison. Run `make bench` and open the printed URL for a local browser report.
+
+**What changes with a real database?** The [SQLite, PostgreSQL and MySQL results](RESULTS.md) include database execution. In that earlier run, GoForj had lower median latency than GORM in 25 of 30 cases. GORM was faster for 32-row bulk inserts on all three engines. That run predates changes to generated key readback. [Compare inserts with and without generated IDs](benchmarks/README.md#compare-batch-inserts) before choosing a write path.
 
 ## Development
 

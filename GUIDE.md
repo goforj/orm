@@ -8,7 +8,7 @@ Use Go 1.27 or newer for native models. In your application module, install the 
 
 ```sh
 go get goforj.dev/orm@v0.8.0
-go install goforj.dev/orm/cmd/ormgen@v0.6.0
+go install goforj.dev/orm/cmd/ormgen@v0.6.1
 export ORM_DATABASE=/path/to/app.sqlite
 ormgen make:model -dir internal/uptime -table monitors
 ormgen make:model -dir internal/uptime -table checks
@@ -34,9 +34,23 @@ For GORM, import `goforj.dev/sqlite/gorm` and keep calling `gorm.Open(sqlite.Ope
 
 ### Existing applications
 
+#### Verify a migration
+
+Start with [one operation on the existing pool](SESSIONS.md#migrate-one-gorm-operation). Run both implementations on separate copies of the same fixture. Compare returned values and inspect the stored rows through `database/sql` before switching callers.
+
+| Check | Fixture | What to verify |
+| --- | --- | --- |
+| Record identity | Two adjacent keys and an assigned ID | Update one record, delete it, and verify the neighbor is unchanged. Check [how the table supplies its key](#assigned-keys-and-tables-without-primary-keys). |
+| Relationships | A parent with several children and one with none | Compare child IDs, ordering and page boundaries. [Declare missing relationships](#relationships) when the database has no foreign keys. |
+| [Field storage](README.md#field-storage) | A value written by the previous app, a NULL and an empty value | Read each value, update one field and check that the previous reader can decode the new bytes. Compare decoded values when encryption uses a random nonce. |
+| Transactions | A write followed by a deliberate error | Read the change through the transaction, then check the original row through the pool after rollback. Retry the operation and verify it applied once. |
+| [Named SQL](README.md#write-queries-in-sql) | A join with an unmatched row and a nullable column | Generate against every supported database, call the method and compare the result with the original query. |
+
+For performance comparisons, keep the driver, schema, indexes, data and transaction boundaries the same. If a migration also changes the driver, measure that change separately. The [benchmark guide](benchmarks/README.md) separates client work from database execution.
+
 #### Upgrade from v0.7.0
 
-Run `go get goforj.dev/orm@v0.8.0`. Existing bindings still work. To [generate methods from SQL](README.md#write-queries-in-sql), install `goforj.dev/orm/cmd/ormgen@v0.6.0` with `go install` and put [sqlc v1.31.1](https://github.com/sqlc-dev/sqlc/releases/tag/v1.31.1) on your path.
+Run `go get goforj.dev/orm@v0.8.0`. Existing bindings still work. To [generate methods from SQL](README.md#write-queries-in-sql), install `goforj.dev/orm/cmd/ormgen@v0.6.1` with `go install` and put [sqlc v1.31.1](https://github.com/sqlc-dev/sqlc/releases/tag/v1.31.1) on your path.
 
 Before you upgrade the generator, check for existing `.sql` files that share a model's filename and contain `-- name:` statements. Native sync now treats those as model methods. Move unrelated statements to another file or directory. Standalone reports opt in with `-- orm:queries` on the first line.
 
