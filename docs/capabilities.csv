@@ -100,7 +100,7 @@ Joins,native,Scope both inputs and exclude deleted rows,,LeftJoinScopes,,,
 Joins,sql,Join a table twice with a non-equality condition,compound,,,,
 Joins,sql,Count distinct pairs in a derived table,tuples,,,,
 Joins,missing,Build a full outer join with typed projections,,,,,
-Advanced SQL,sql,Map SQL column labels to a result struct,,RawAs,,,
+Advanced SQL,sql,Map SQL column labels to a result struct,,RawAs,,,RawAs
 Advanced SQL,sql,Rank rows in a common table expression,window,WindowReport,,WindowReport,
 Advanced SQL,sql,Combine results with a union,union,,,,
 Advanced SQL,missing,Build a recursive common table expression,,,,,

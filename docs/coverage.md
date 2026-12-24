@@ -6,7 +6,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | ---: | ---: | ---: | ---: | ---: | ---: |
 | 210 | 190 | 6 | 7 | 3 | 4 |
 
-26 rows link to direct comparisons and 37 to benchmarks. Links identify source code. They do not certify a passing run or support on every database. Empty cells indicate no separate evidence of that kind. Each example runs inside a cookbook test.
+26 rows link to direct comparisons and 38 to benchmarks. Links identify source code. They do not certify a passing run or support on every database. Empty cells indicate no separate evidence of that kind. Each example runs inside a cookbook test.
 
 ## Models
 
@@ -158,7 +158,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
-| Map SQL column labels to a result struct | sql | | [RawAs](../integration/raw_as_test.go#L15) | | |
+| Map SQL column labels to a result struct | sql | | [RawAs](../integration/raw_as_test.go#L15) | | [RawAs](../benchmarks/raw_as_test.go#L12) |
 | Rank rows in a common table expression | sql | [window](../integration/cookbook_test.go#L938) | [WindowReport](../benchmarks/shapes_test.go#L94) | [WindowReport](../benchmarks/shapes_test.go#L94) | |
 | Combine results with a union | sql | [union](../integration/cookbook_test.go#L996) | | | |
 | Build a recursive common table expression | missing | | | | |
@@ -174,9 +174,9 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Resolve polymorphic owners with discriminator checks | native | | [RelatedKeys](../integration/returning_test.go#L155) | | |
 | Use separate inverses for two kinds of the same owner | native | | [MorphInverse](../cmd/ormgen/existing_test.go#L275) | | |
 | Edit memberships on a keyless join table | native | | [KeylessPivot](../cmd/ormgen/existing_test.go#L222) | | |
-| Reconcile InnoDB memberships from a borrowed transaction | native | | [MembershipSnapshot](../integration/contention_test.go#L390) | | |
-| Attach independent owners to an empty InnoDB join table | native | | [MembershipOwners](../integration/contention_test.go#L425) | | |
-| Refresh membership after a MySQL before hook reads another table | native | | [MembershipBeforeRead](../integration/contention_test.go#L489) | | |
+| Reconcile InnoDB memberships from a borrowed transaction | native | | [MembershipSnapshot](../integration/contention_test.go#L376) | | |
+| Attach independent owners to an empty InnoDB join table | native | | [MembershipOwners](../integration/contention_test.go#L411) | | |
+| Refresh membership after a MySQL before hook reads another table | native | | [MembershipBeforeRead](../integration/contention_test.go#L475) | | |
 | Recognize nullable GoForj integer and string references | native | | [GoForjNullableReferences](../cmd/ormgen/existing_test.go#L201) | | |
 | Map a many-to-many pivot with attributes | native | | [LabelPaths](../cmd/ormgen/catalog_app_test.go#L60) | | [Memberships](../benchmarks/membership_test.go#L258) |
 
@@ -246,7 +246,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Keep hidden winners out of insert and readback results | native | | [UpsertReturningVisibility](../integration/upsert_returning_test.go#L94) | | |
 | Protect duplicate inserts from hidden rows | native | | [IgnoreVisibility](../integration/conflict_batch_test.go#L119) | | |
 | Check competing writers on the same key | native | | [CompetingWriters](../integration/contention_test.go#L22) | | |
-| Preserve trigger behavior on MySQL | native | | [MySQLConflictTriggers](../integration/contention_test.go#L294) | | |
+| Preserve trigger behavior on MySQL | native | | [MySQLConflictTriggers](../integration/contention_test.go#L280) | | |
 
 ## Deletion
 

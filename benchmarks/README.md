@@ -90,6 +90,19 @@ To include PostgreSQL in a temporary Docker container, use the repository's test
 ./scripts/test-postgres -run '^$' -bench BenchmarkDatabase -benchmem -benchtime=160x -count=9 -cpu=1 ./benchmarks
 ```
 
+### SQL reports with named fields
+
+`BenchmarkRawAs` selects the latest check for 1, 32 and 128 monitors. The SQL returns the columns in reverse struct order. Each client verifies every monitor and check ID before timing. Run from the repository root with Docker for the server cases.
+
+```sh
+go -C benchmarks test . -run '^TestWindowReport$' -bench '^BenchmarkRawAs$/^sqlite$' -benchmem -count=6 -benchtime=250ms -cpu=4
+./scripts/test-postgres ./benchmarks -run '^TestWindowReport$' -bench '^BenchmarkRawAs$/^postgres$' -benchmem -count=6 -benchtime=250ms -cpu=4
+./scripts/test-mysql ./benchmarks -run '^TestWindowReport$' -bench '^BenchmarkRawAs$/^mysql$' -benchmem -count=6 -benchtime=250ms -cpu=4
+./scripts/test-mysql --mariadb ./benchmarks -run '^TestWindowReport$' -bench '^BenchmarkRawAs$/^mysql$' -benchmem -count=6 -benchtime=250ms -cpu=4
+```
+
+Each database uses one transaction across the four clients. `sql` scans rows directly with `database/sql`. `gorm` uses `Raw().Scan()`. Both `raw` and `rawas` create and release a savepoint for each read. Compare those two to measure the cost of mapping columns by name. Server timings include the extra round trips. MariaDB uses the MySQL driver.
+
 ### Grouped reports and selected updates
 
 Run the same report with raw SQL, GORM, and the native ORM. Each query counts matching checks per monitor, filters the groups with `HAVING`, and returns the first 32 monitors in ID order. The benchmark verifies every count before timing the query and scan.

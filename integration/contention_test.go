@@ -22,23 +22,9 @@ import (
 func TestCompetingWriters(t *testing.T) {
 	for _, dialect := range []orm.Dialect{orm.SQLite, orm.Postgres, orm.MySQL} {
 		t.Run(string(dialect), func(t *testing.T) {
-			driver, dsn := sqlite.DriverName, t.TempDir()+"/writers.sqlite?_pragma=busy_timeout(5000)"
-			switch dialect {
-			case orm.Postgres:
-				driver, dsn = "pgx", os.Getenv("ORM_POSTGRES_DSN")
-			case orm.MySQL:
-				driver, dsn = "mysql", os.Getenv("ORM_MYSQL_DSN")
-			}
-			if dsn == "" {
-				t.Skip("requires disposable server")
-			}
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
-			pool, err := sql.Open(driver, dsn)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer pool.Close()
+			pool := writerPool(t, dialect)
 			checkCompetingCreates(t, ctx, pool, dialect)
 			table := "writers_" + strings.ToLower(rand.Text())
 			if _, err := pool.Exec("CREATE TABLE " + table + " (id BIGINT PRIMARY KEY,tenant_id BIGINT NOT NULL,name VARCHAR(80) NOT NULL,version BIGINT NOT NULL,deleted_at TIMESTAMP NULL)"); err != nil {
@@ -511,4 +497,25 @@ func TestMembershipBeforeRead(t *testing.T) {
 	if err := pool.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&n); err != nil || n != 0 || !started {
 		t.Fatal(n, started, err)
 	}
+}
+
+// writerPool uses a file for SQLite so writers can hold different connections.
+func writerPool(t *testing.T, dialect orm.Dialect) *sql.DB {
+	t.Helper()
+	driver, dsn := sqlite.DriverName, t.TempDir()+"/writers.sqlite?_pragma=busy_timeout(5000)"
+	switch dialect {
+	case orm.Postgres:
+		driver, dsn = "pgx", os.Getenv("ORM_POSTGRES_DSN")
+	case orm.MySQL:
+		driver, dsn = "mysql", os.Getenv("ORM_MYSQL_DSN")
+	}
+	if dsn == "" {
+		t.Skip("requires disposable server")
+	}
+	pool, err := sql.Open(driver, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pool.Close() })
+	return pool
 }

@@ -71,6 +71,18 @@ Run these commands from the repository root with the Go versions in [MODULES.md]
 
 For a release candidate, choose a distinct baseline with a compatible benchmark API. Fetch the revision first. Run timing checks on an idle machine. See [benchmark budgets](benchmarks/README.md#historical-regression-checks) for the thresholds and report files.
 
+### Replay an integrity failure
+
+The [nightly suite](.github/workflows/integrity.yml) runs 32 seeds on SQLite, PostgreSQL, MySQL and MariaDB with the race detector. Each seed checks record writes, membership edits, cursor pages and competing writers against stored rows. The ordinary test suite keeps its two short, fixed sequences.
+
+Find the failing `seed-N` in the job log. Enter the number in the workflow's **Run workflow** form to replay it on all four databases, or run a single database locally. This command repeats seed 105 on SQLite.
+
+```sh
+go -C integration test . -tags=soak -race -count=1 -v -run '^TestIntegritySoak$' -args -soak-seed=105 -soak-one
+```
+
+Replace `go -C integration test .` with `./scripts/test-postgres ./integration`, `./scripts/test-mysql ./integration` or `./scripts/test-mysql --mariadb ./integration` for disposable Docker servers. A seed fixes the competing inputs. Each round can have a different winner.
+
 ## Reviewing a change
 
 1. Add a consumer example and expected results. Link each cookbook example to exactly one inventory row. Regenerate the README with `make generate` and run `make coverage`.
