@@ -891,6 +891,22 @@ func runSync(db *catalog, root string, queries bool, output syncOutput) error {
 			return err
 		}
 		if p == nil {
+			group, err := addNamedSQL(db, path, "", nil, nil)
+			if err != nil {
+				return err
+			}
+			if len(group) > 0 {
+				target := filepath.Join(path, "queries_gen.go")
+				old, err := os.ReadFile(target)
+				if err != nil && !os.IsNotExist(err) {
+					return err
+				}
+				if err == nil && !bytes.HasPrefix(old, []byte(syncHeader)) {
+					return fmt.Errorf("schema sync does not own %s", target)
+				}
+				plans = append(plans, change{target, old, group, err == nil})
+				return nil
+			}
 			for _, filename := range []string{"store_gen.go", "queries_gen.go"} {
 				oldPath := filepath.Join(path, filename)
 				old, err := os.ReadFile(oldPath)

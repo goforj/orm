@@ -42,10 +42,22 @@ def render(template, destination, **blocks):
 cookbook = (root / "integration/cookbook_test.go").read_text()
 recipes = {name: snippet(cookbook, name) for name in re.findall(r"// readme:begin (\w+)", cookbook)}
 example = (root / "integration/examples/quickstart/main.go").read_text()
+named = (root / "integration/named_sql_example_test.go").read_text()
+account_queries = (root / "integration/examples/modelsql/account.sql").read_text()
+statements = {
+    block.split()[2]: block.strip()
+    for block in re.split(r"(?m)(?=^-- name: )", account_queries)
+    if block.startswith("-- name: ")
+}
 session = snippet(example, "open") + "\n"
 render(
     "docs/orm.md.tmpl", "README.md",
     **recipes,
+    **{name: snippet(named, name) for name in re.findall(r"// readme:begin (\w+)", named)},
+    dashboard_sql=(root / "integration/examples/analytics/dashboard.sql").read_text().rstrip(),
+    summary_sql=statements["Summary"],
+    tagged_sql=statements["Tagged"],
+    summary_type=declaration("integration/examples/modelsql/queries_gen.go", "type AccountSummary struct"),
     firstquery=(root / "testdata/nativeapp/firstquery/main.go").read_text().rstrip(),
     fixtures=snippet((root / "integration/ormtest_test.go").read_text(), "fixtures"),
     read=session + snippet(example, "read"),

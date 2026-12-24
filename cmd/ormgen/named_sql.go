@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"go/build"
 	"go/format"
+	"go/parser"
 	"go/token"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,40 +31,123 @@ type sqlStatement struct {
 	Params          []struct{ Column sqlColumn }
 }
 
-// addNamedSQL only invokes sqlc for a model with a matching SQL source file.
+// queryFile limits reads of unrelated dumps and migration scripts to the opening line.
+func queryFile(path string, modelBacked bool) ([]byte, bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+	var buf [256]byte
+	n, err := io.ReadFull(f, buf[:])
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return nil, false, err
+	}
+	first, _, _ := bytes.Cut(buf[:n], []byte("\n"))
+	group := string(bytes.TrimSpace(first)) == "-- orm:queries"
+	if !modelBacked && !group {
+		return nil, false, nil
+	}
+	rest, err := io.ReadAll(f)
+	if err != nil {
+		return nil, false, err
+	}
+	return append(buf[:n], rest...), group, nil
+}
+
+// standalonePackage uses the directory name only when no Go source declares the package.
+func standalonePackage(dir string, files []os.DirEntry) (string, error) {
+	for _, file := range files {
+		name := file.Name()
+		if !file.Type().IsRegular() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || name == "queries_gen.go" {
+			continue
+		}
+		active, err := build.Default.MatchFile(dir, name)
+		if err != nil {
+			return "", err
+		}
+		if !active {
+			continue
+		}
+		parsed, err := parser.ParseFile(token.NewFileSet(), filepath.Join(dir, name), nil, parser.PackageClauseOnly)
+		if err != nil {
+			return "", err
+		}
+		return parsed.Name.Name, nil
+	}
+	return filepath.Base(dir), nil
+}
+
+// addNamedSQL leaves standalone sqlc files alone unless their author opts in.
 func addNamedSQL(db *catalog, dir, pkg string, models []model, source []byte) ([]byte, error) {
 	files, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
 	var methods bytes.Buffer
+	owners := make(map[string]model)
+	for _, m := range models {
+		owners[m.Name] = m
+	}
+	seen := make(map[string]string)
 	for _, file := range files {
 		name := file.Name()
-		if file.IsDir() || !strings.HasSuffix(name, ".sql") {
+		if !file.Type().IsRegular() || !strings.HasSuffix(name, ".sql") {
 			continue
 		}
-		for _, m := range models {
-			if goName(strings.TrimSuffix(name, ".sql")) != m.Name {
-				continue
-			}
-			data, err := os.ReadFile(filepath.Join(dir, name))
-			if err != nil {
-				return nil, err
-			}
-			if !bytes.Contains(data, []byte("-- name:")) {
-				continue
-			}
-			if db.dialect != "sqlite" {
-				return nil, fmt.Errorf("%s: named SQL prototype requires SQLite", name)
-			}
-			stmts, err := analyzeSQL(db, name, data)
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", name, err)
-			}
-			for _, s := range stmts {
-				if err := s.render(&methods, m, name); err != nil {
-					return nil, fmt.Errorf("%s: %s: %w", name, s.Name, err)
+		owner := goName(strings.TrimSuffix(name, ".sql"))
+		m, modelBacked := owners[owner]
+		data, group, err := queryFile(filepath.Join(dir, name), modelBacked)
+		if err != nil {
+			return nil, err
+		}
+		if !group && (!modelBacked || !bytes.Contains(data, []byte("-- name:"))) {
+			continue
+		}
+		if modelBacked && m.Keyless {
+			return nil, fmt.Errorf("%s: named SQL requires a keyed model or a standalone group", name)
+		}
+		if group && modelBacked {
+			return nil, fmt.Errorf("%s: SQL group conflicts with model %s", name, owner)
+		}
+		if prev, ok := seen[owner]; ok {
+			return nil, fmt.Errorf("%s and %s both generate %s", prev, name, owner)
+		}
+		seen[owner] = name
+		if db.dialect != "sqlite" {
+			return nil, fmt.Errorf("%s: named SQL prototype requires SQLite", name)
+		}
+		if group {
+			if pkg == "" {
+				pkg, err = standalonePackage(dir, files)
+				if err != nil {
+					return nil, err
 				}
+			}
+			if !token.IsIdentifier(owner) || !token.IsExported(owner) || !token.IsIdentifier(pkg) || pkg == "_" {
+				return nil, fmt.Errorf("%s: use Go identifiers for the query file and package directory", name)
+			}
+			m.Name = owner
+			fmt.Fprintf(&methods, `
+// %[1]s groups the statements in %[2]s.
+type %[1]s struct{}
+
+// %[1]sQuery runs %[2]s on the current session.
+type %[1]sQuery struct { orm.SQLGroup[%[1]s] }
+
+// Query binds the report to a pool or transaction.
+func (%[1]s) Query(db orm.DB) %[1]sQuery {
+	return %[1]sQuery{orm.BindSQL[%[1]s](db)}
+}
+`, owner, name)
+		}
+		stmts, err := analyzeSQL(db, name, data)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		for _, stmt := range stmts {
+			if err := stmt.render(&methods, m, name); err != nil {
+				return nil, fmt.Errorf("%s: %s: %w", name, stmt.Name, err)
 			}
 		}
 	}
@@ -69,6 +155,9 @@ func addNamedSQL(db *catalog, dir, pkg string, models []model, source []byte) ([
 		return source, nil
 	}
 	header := []byte("package " + pkg + "\n")
+	if len(source) == 0 {
+		source = []byte(fmt.Sprintf("%spackage %s\nimport %q\n", syncHeader, pkg, ormImport))
+	}
 	source = bytes.Replace(source, header, append(header, []byte("import \"context\"\n")...), 1)
 	return format.Source(append(source, methods.Bytes()...))
 }
@@ -157,7 +246,7 @@ func (s sqlStatement) render(out *bytes.Buffer, m model, file string) error {
 	}
 	// Do not shadow an existing method promoted from the ORM builder.
 	const reserved = " Bound Query Add All AllAfter AllWithCount AtVersion Batches ByID CompareAndSwap Count Debug Defaults Delete DeleteRecord DeleteWhere Each Edit Exists Filter FindOrCreate First ForUpdate GroupBy InnerJoinAs Insert InsertMany InsertManyWithoutIDs InsertOrIgnore InsertRelated InsertReturning InsertWithDefaults Inspect Join LeftJoinAs Limit Load MySQLBatchConflicts NoWait Offset OnConflict OnlyDeleted OrderBy OrderByDesc PageAfter Report Restore Save Select SkipLocked Sort Update UpdateByID UpdateColumn UpdateEach UpdateOne Upsert UpsertMany Where WhereAny WhereHas WhereHasAtLeast WhereID WhereIDs WhereIn WhereMissing WhereNot WhereNotIn With "
-	if strings.Contains(reserved, " "+s.Name+" ") {
+	if (m.SQL != "" && strings.Contains(reserved, " "+s.Name+" ")) || s.Name == "SQLGroup" {
 		return fmt.Errorf("method already exists on %sQuery", m.Name)
 	}
 	for _, link := range m.QueryLinks {
@@ -166,7 +255,11 @@ func (s sqlStatement) render(out *bytes.Buffer, m model, file string) error {
 		}
 	}
 	result := m.Name
-	full := s.completeModel(m)
+	full := m.SQL != "" && s.completeModel(m)
+	source := "q.Query"
+	if m.SQL == "" {
+		source = "q.SQLGroup"
+	}
 	var bind strings.Builder
 	if !full {
 		result += s.Name
@@ -240,7 +333,7 @@ func (s sqlStatement) render(out *bytes.Buffer, m model, file string) error {
 	if full {
 		fmt.Fprintf(out, "orm.SQLModels(ctx,q.Query,statement,%t%s)", one, args.String())
 	} else {
-		fmt.Fprintf(out, "orm.SQLProjection(ctx,q.Query,statement,%t,%d,func(row *%s,d []any){\n%s}%s)", one, len(s.Columns), result, bind.String(), args.String())
+		fmt.Fprintf(out, "orm.SQLProjection(ctx,%s,statement,%t,%d,func(row *%s,d []any){\n%s}%s)", source, one, len(s.Columns), result, bind.String(), args.String())
 	}
 	if one {
 		fmt.Fprint(out, ")")

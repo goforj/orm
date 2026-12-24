@@ -3,12 +3,13 @@ package main
 import (
 	"bytes"
 	"database/sql"
-	"goforj.dev/sqlite"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"goforj.dev/sqlite"
 )
 
 // TestNamedSQLSync checks that sqlc diagnostics and stale methods participate in sync.
@@ -87,5 +88,92 @@ func TestNamedSQLSync(t *testing.T) {
 	}
 	if bytes.Contains(read(), []byte("AccountSummary")) {
 		t.Fatal("stale method survived sync")
+	}
+}
+
+// TestSQLGroupSync checks a directory that starts with SQL alone and never owns a table.
+func TestSQLGroupSync(t *testing.T) {
+	if _, err := exec.LookPath("sqlc"); err != nil {
+		t.Skip("requires sqlc v1.31.1")
+	}
+	root := t.TempDir()
+	db := filepath.Join(root, "app.db")
+	t.Setenv("ORM_DATABASE", db)
+	schema, err := os.ReadFile("../../integration/catalog/schema.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := sql.Open(sqlite.DriverName, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if _, err := pool.Exec(string(schema)); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "analytics")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	flags := []string{"-native", "-dir", root}
+	sync := func() {
+		t.Helper()
+		if err := schemaCommand("sync", flags); err != nil {
+			t.Fatal(err)
+		}
+	}
+	target := filepath.Join(dir, "queries_gen.go")
+	write("other.sql", []byte("-- name: Ignore :one\nSELECT missing FROM accounts;"))
+	sync()
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatal("unmarked file was processed", err)
+	}
+	src, err := os.ReadFile("../../integration/examples/analytics/dashboard.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("dashboard.sql", src)
+	sync()
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile("../../integration/examples/analytics/queries_gen.go")
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatal("regenerate analytics queries", err)
+	}
+	if err := schemaCommand("sync", append(flags, "-check")); err != nil {
+		t.Fatal(err)
+	}
+	write("doc.go", []byte("package reporting\n"))
+	sync()
+	if got, err := os.ReadFile(target); err != nil || !bytes.Contains(got, []byte("package reporting\n")) {
+		t.Fatal("wrong package", err)
+	}
+	write("dashboard_.sql", src)
+	if err := schemaCommand("sync", flags); err == nil || !strings.Contains(err.Error(), "both generate") {
+		t.Fatal("expected duplicate query group", err)
+	}
+	if err := os.Remove(filepath.Join(dir, "dashboard_.sql")); err != nil {
+		t.Fatal(err)
+	}
+	write("dashboard.sql", src)
+	if err := os.Remove(filepath.Join(dir, "dashboard.sql")); err != nil {
+		t.Fatal(err)
+	}
+	sync()
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatal("stale group survived", err)
+	}
+	write("dashboard.sql", src)
+	write("queries_gen.go", []byte("package reporting\n"))
+	if err := schemaCommand("sync", flags); err == nil || !strings.Contains(err.Error(), "does not own") {
+		t.Fatal("expected ownership guard", err)
 	}
 }

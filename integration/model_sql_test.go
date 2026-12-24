@@ -3,9 +3,12 @@ package integration_test
 import (
 	"database/sql"
 	"errors"
+	"fmt"
+	"reflect"
 	"testing"
 
 	"goforj.dev/orm"
+	"goforj.dev/orm/integration/examples/analytics"
 	"goforj.dev/orm/integration/examples/modelsql"
 	"goforj.dev/orm/integration/sqlc/reports"
 )
@@ -120,5 +123,50 @@ func BenchmarkModelSQL(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+// TestDashboardSQL verifies that a SQL-only report sees the caller's transaction and honors scope restrictions.
+func TestDashboardSQL(t *testing.T) {
+	pool, db := modelSQLFixture(t)
+	ctx := t.Context()
+	report := db.Query[analytics.Dashboard]()
+	if typ := reflect.TypeOf(report); typ.NumMethod() != 1 || typ.Method(0).Name != "ByTag" {
+		t.Fatal("expected only ByTag on the generated report")
+	}
+	check := func(d orm.DB, want int64) error {
+		rows, err := d.Query[analytics.Dashboard]().ByTag(ctx, 7)
+		if err != nil {
+			return err
+		}
+		if len(rows) != 1 || rows[0].Label != "gold" || rows[0].Accounts != want {
+			return fmt.Errorf("expected gold count %d, got %v", want, rows)
+		}
+		return nil
+	}
+	if err := check(db, 1); err != nil {
+		t.Fatal(err)
+	}
+	discard := errors.New("discard")
+	err := db.Transaction(ctx, func(tx orm.DB) error {
+		if _, err := tx.Query[modelsql.Account]().WhereID(1).Delete(ctx); err != nil {
+			return err
+		}
+		if err := check(tx, 0); err != nil {
+			return err
+		}
+		return discard
+	})
+	if !errors.Is(err, discard) {
+		t.Fatal(err)
+	}
+	if err := check(db, 1); err != nil {
+		t.Fatal(err)
+	}
+	scoped := orm.Open(pool, orm.Config{Dialect: orm.SQLite, Policy: tenantPolicy})
+	for _, session := range []orm.DB{scoped, db.Shard("1")} {
+		if _, err := session.Query[analytics.Dashboard]().ByTag(ctx, 7); !errors.Is(err, orm.ErrScope) {
+			t.Fatal(err)
+		}
 	}
 }

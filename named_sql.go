@@ -5,34 +5,56 @@ import (
 	"errors"
 )
 
-// checkSQL refuses to drop builder state when the SQL file owns the statement.
-func (q Query[T]) checkSQL() error {
+// SQLGroup binds handwritten queries without exposing model operations.
+type SQLGroup[T any] struct{ db DB }
+
+// BindSQL gives generated SQL groups the caller's pool or active transaction.
+func BindSQL[T any](db DB) SQLGroup[T] { return SQLGroup[T]{db: db} }
+
+// queryOwner ties the generated query type to its group at compile time.
+func (SQLGroup[T]) queryOwner(*T) {}
+
+// queryOwner ties the generated model builder to its record type.
+func (Query[T]) queryOwner(*T) {}
+
+// queryOwner preserves append-only and keyless models as DB.Query targets.
+func (AppendQuery[T]) queryOwner(*T) {}
+
+// sqlSession leaves the table empty for reports spanning multiple models.
+func (g SQLGroup[T]) sqlSession() (DB, string, error) { return g.db, "", nil }
+
+// sqlSession refuses to drop builder state when the SQL file owns the statement.
+func (q Query[T]) sqlSession() (DB, string, error) {
 	if q.err != nil {
-		return q.err
+		return DB{}, "", q.err
 	}
 	if q.prefix != nil || len(q.filters) != 0 || len(q.loads) != 0 || q.order != "" ||
 		q.offset != 0 || q.partition != "" || q.perParent != 0 || q.hint != 0 ||
 		q.limit != -1 || q.lock || len(q.rules) != 0 || q.deletedOnly || q.distinct ||
 		q.mysqlBatch || q.appendOnly || q.wait != 0 {
-		return errors.New("named SQL requires a fresh model query")
+		return DB{}, "", errors.New("named SQL requires a fresh model query")
 	}
-	d := q.db
+	return q.db, q.model.Name, nil
+}
+
+// sqlSource keeps model state validation separate from SQL-only groups.
+type sqlSource interface {
+	sqlSession() (DB, string, error)
+}
+
+// namedSelect uses the normal read lifecycle for a compiled SQLite SELECT.
+func namedSelect[S sqlSource](ctx context.Context, source S, text string, args []any, scan func(context.Context, DB, *statementRows, *Event) error) error {
+	d, table, err := source.sqlSession()
+	if err != nil {
+		return err
+	}
 	if d.cfg.Policy != nil || d.cfg.Table != nil || d.cfg.Resolve != nil || d.shard != "" {
 		return ErrScope
 	}
 	if d.cfg.Dialect != SQLite {
 		return errors.New("this statement was generated for SQLite")
 	}
-	return nil
-}
-
-// namedSelect uses the normal read lifecycle for a compiled SQLite SELECT.
-// Arbitrary SQL still goes through DB.Raw and its writer transaction.
-func (q Query[T]) namedSelect(ctx context.Context, text string, args []any, scan func(context.Context, DB, *statementRows, *Event) error) error {
-	if err := q.checkSQL(); err != nil {
-		return err
-	}
-	return q.db.run(ctx, q.model.Name, "select", false, false, func(ctx context.Context, d DB, e *Event) error {
+	return d.run(ctx, table, "select", false, false, func(ctx context.Context, d DB, e *Event) error {
 		rows, err := d.querySQL(ctx, d.conn(), text, args...)
 		if err != nil {
 			return err
@@ -52,7 +74,7 @@ func (q Query[T]) namedSelect(ctx context.Context, text string, args []any, scan
 // SQLModels reads a complete model in mapping order using its existing codecs.
 func SQLModels[T any](ctx context.Context, q Query[T], text string, one bool, args ...any) ([]T, error) {
 	var result []T
-	err := q.namedSelect(ctx, text, args, func(ctx context.Context, d DB, rows *statementRows, e *Event) error {
+	err := namedSelect(ctx, q, text, args, func(ctx context.Context, d DB, rows *statementRows, e *Event) error {
 		dest := make([]any, len(q.model.Columns))
 		var binary binaryColumns
 		result = make([]T, 0)
@@ -92,9 +114,9 @@ func SQLModels[T any](ctx context.Context, q Query[T], text string, one bool, ar
 }
 
 // SQLProjection scans generated result columns without reflection or a second query client.
-func SQLProjection[T, R any](ctx context.Context, q Query[T], text string, one bool, size int, bind func(*R, []any), args ...any) ([]R, error) {
+func SQLProjection[S sqlSource, R any](ctx context.Context, q S, text string, one bool, size int, bind func(*R, []any), args ...any) ([]R, error) {
 	var result []R
-	err := q.namedSelect(ctx, text, args, func(ctx context.Context, d DB, rows *statementRows, e *Event) error {
+	err := namedSelect(ctx, q, text, args, func(ctx context.Context, d DB, rows *statementRows, e *Event) error {
 		dest := make([]any, size)
 		result = make([]R, 0)
 		for rows.Next() {
