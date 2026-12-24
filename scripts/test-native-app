@@ -50,6 +50,7 @@ cp -R internal "$tmp/snapshot"
 diff -ru "$tmp/snapshot" internal
 cp -R "$root/integration/sqlc/reports" internal/reports
 cp "$root/testdata/nativeapp/app_test.go" .
+cp -R "$root/testdata/nativeapp/firstquery" .
 go mod tidy
 if [ "$#" -eq 2 ]; then
     test "$(go list -m -f '{{.Version}}:{{if .Replace}}local{{end}}' goforj.dev/orm)" = "$2:"
@@ -58,6 +59,15 @@ go list -deps -test ./... >"$tmp/deps"
 if grep -E '^(gorm\.io/|github.com/(goforj/null|jackc/pgx|go-sql-driver/mysql))' "$tmp/deps"; then exit 1; fi
 go vet ./...
 go test -race ./...
+
+# The README starts with empty tables and must also work on a second run.
+sqlite3 "$tmp/first.sqlite" < "$root/dashboard/schema.sql"
+go build -o "$tmp/firstquery" ./firstquery
+for run in 1 2; do
+    result=$(ORM_DATABASE="$tmp/first.sqlite" "$tmp/firstquery")
+    test "$result" = "Checkout has 0 checks" || { echo "$result" >&2; exit 1; }
+done
+test "$(sqlite3 "$tmp/first.sqlite" 'SELECT count(*) FROM monitors')" = 1
 
 # Reopen the file with the independent SQLite CLI after the generated application closes it.
 test "$(sqlite3 "$ORM_DATABASE" 'PRAGMA integrity_check')" = ok

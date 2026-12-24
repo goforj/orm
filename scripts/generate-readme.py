@@ -46,6 +46,7 @@ session = snippet(example, "open") + "\n"
 render(
     "docs/orm.md.tmpl", "README.md",
     **recipes,
+    firstquery=(root / "testdata/nativeapp/firstquery/main.go").read_text().rstrip(),
     fixtures=snippet((root / "integration/ormtest_test.go").read_text(), "fixtures"),
     read=session + snippet(example, "read"),
     overview_counts=snippet(example, "overview_counts"),
