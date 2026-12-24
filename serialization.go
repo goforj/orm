@@ -1,0 +1,121 @@
+package orm
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+)
+
+// Codec converts one field between its Go value and a byte representation.
+// Marshal receives the non-pointer value. Unmarshal receives a pointer to a fresh value.
+// Implementations must support concurrent calls and treat Marshal inputs as read-only.
+type Codec interface {
+	Marshal(any) ([]byte, error)
+	Unmarshal([]byte, any) error
+}
+
+// JSON serializes the field before optional compression and encryption.
+func (r *FieldRule) JSON() *FieldRule {
+	r.storage = r.storage.JSON()
+	return r
+}
+
+// Codec selects a field-specific serializer instead of JSON.
+func (r *FieldRule) Codec(codec Codec) *FieldRule {
+	r.storage = r.storage.Codec(codec)
+	return r
+}
+
+// JSON preserves readable JSON in text and native JSON columns without other transforms.
+func (f FieldStorage) JSON() FieldStorage {
+	f.invalid = f.invalid || f.serialized() || f.compress || f.encrypt
+	f.json = true
+	return f
+}
+
+// Codec stores arbitrary serializer output in binary columns or as base64 text.
+func (f FieldStorage) Codec(codec Codec) FieldStorage {
+	f.invalid = f.invalid || f.serialized() || f.compress || f.encrypt || missingInput(codec)
+	f.codec = codec
+	return f
+}
+
+// serialized distinguishes logical Go values from driver-ready text and bytes.
+func (f FieldStorage) serialized() bool { return f.json || f.codec != nil }
+
+// plainJSON lets the database inspect untransformed JSON documents.
+func (f FieldStorage) plainJSON() bool { return f.json && !f.compress && !f.encrypt }
+
+// marshal preserves SQL NULL separately from non-nil empty maps and slices.
+func (f FieldStorage) marshal(value any) ([]byte, error) {
+	v := reflect.ValueOf(value)
+	if !v.IsValid() {
+		if f.goType != nil && !nullableValue(f.goType.Kind()) {
+			return nil, fmt.Errorf("cannot assign NULL to %s", f.goType)
+		}
+		return nil, nil
+	}
+	if f.goType != nil && !v.Type().AssignableTo(f.goType) {
+		// Set takes T for nullable *T columns. Restore the field type for JSON methods.
+		if f.goType.Kind() != reflect.Pointer || !v.Type().AssignableTo(f.goType.Elem()) {
+			return nil, fmt.Errorf("expected %s, got %s", f.goType, v.Type())
+		}
+		ptr := reflect.New(f.goType.Elem())
+		ptr.Elem().Set(v)
+		v = ptr
+	}
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Map:
+		if v.IsNil() {
+			return nil, nil
+		}
+	}
+	if f.json {
+		return json.Marshal(v.Interface())
+	}
+	data, err := f.codec.Marshal(reflect.Indirect(v).Interface())
+	if err != nil {
+		return nil, err
+	}
+	// A provider may return a view of its input. Later stages can edit their buffers.
+	return append([]byte{}, data...), nil
+}
+
+// nullableValue identifies Go destinations that distinguish SQL NULL from empty collections.
+func nullableValue(kind reflect.Kind) bool {
+	return kind == reflect.Map || kind == reflect.Slice || kind == reflect.Pointer || kind == reflect.Interface
+}
+
+// unmarshal publishes only fully decoded values and never merges maps into old rows.
+func (f FieldStorage) unmarshal(data []byte, present bool, target any) error {
+	dst := reflect.ValueOf(target)
+	if dst.Kind() != reflect.Pointer || dst.IsNil() {
+		return errors.New("orm: expected a writable codec destination")
+	}
+	dst = dst.Elem()
+	if !present {
+		if nullableValue(dst.Kind()) {
+			dst.SetZero()
+			return nil
+		}
+		return fmt.Errorf("orm: cannot scan NULL into %s", dst.Type())
+	}
+	tmp := reflect.New(dst.Type())
+	if f.json {
+		if err := json.Unmarshal(data, tmp.Interface()); err != nil {
+			return fmt.Errorf("decode JSON: %w", err)
+		}
+	} else {
+		ptr := tmp
+		if dst.Kind() == reflect.Pointer {
+			ptr = reflect.New(dst.Type().Elem())
+			tmp.Elem().Set(ptr)
+		}
+		if err := f.codec.Unmarshal(data, ptr.Interface()); err != nil {
+			return fmt.Errorf("unmarshal: %w", err)
+		}
+	}
+	dst.Set(tmp.Elem())
+	return nil
+}

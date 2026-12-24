@@ -64,6 +64,9 @@ func (c Column[T, V]) compare(op string, values ...V) Condition[T] {
 // argument retains pointer-only encoders when callers supply ordinary values.
 // Leave conversion to database/sql so errors surface when the statement runs.
 func (c Column[T, V]) argument(value V) any {
+	if c.model != nil && len(c.model.Storage) > 0 && c.model.Storage[c.name].serialized() {
+		return typedArgument(value)
+	}
 	if c.pointer {
 		return pointerArgument(value)
 	}

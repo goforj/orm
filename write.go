@@ -541,8 +541,11 @@ func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op stri
 				b.WriteString(id + "+")
 				value = step.delta
 			}
-			arg := scannedArgument(value)
 			codec, transform := q.model.Storage[col]
+			arg := value
+			if !transform {
+				arg = scannedArgument(value)
+			}
 			if transform && !stored {
 				if add {
 					return errStoredExpression

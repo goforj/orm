@@ -30,7 +30,7 @@ func renderNative(pkg string, models []model) ([]byte, error) {
 		fmt.Fprintf(&b, "import %q\n", ormImport)
 	} else {
 		fmt.Fprintf(&b, "import (\n%q\n", ormImport)
-		if usesTime {
+		if usesTime && !slices.Contains(imports, `"time"`) {
 			fmt.Fprintln(&b, `"time"`)
 		}
 		for _, imp := range imports {

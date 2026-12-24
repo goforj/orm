@@ -669,7 +669,7 @@ func planPackage(db *catalog, dir string, p *packageSource, known map[string]str
 	fresh := !queries && !hasStore && !options.store && !p.legacyImports
 	native := options.native || (hasQueries && !gormQueries) || p.nativeDeclarations || fresh
 	queries = queries || native
-	models, err := inspectCatalog(p.fset, p.file, p.names, p.cols, primary, native)
+	models, err := inspectCatalog(p.fset, p.file, p.names, p.cols, primary, native, p.storage...)
 	if err != nil {
 		return nil, err
 	}

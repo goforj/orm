@@ -10,8 +10,8 @@ import (
 
 // storageRule retains the source location until schema validation can resolve the selector.
 type storageRule struct {
-	model, field, chain string
-	pos                 token.Position
+	model, field, chain, serializer string
+	pos                             token.Position
 }
 
 // storageRules accepts only unconditional statements so generation never executes user code.
@@ -49,7 +49,7 @@ func storageRules(fset *token.FileSet, file *ast.File) ([]storageRule, error) {
 
 // parse walks from the last transformation back to the model selector.
 func (r *storageRule) parse(stmt ast.Stmt, receiver, param string) error {
-	invalid := fmt.Errorf("use %s.Field(%s.Name).Compress().Encrypt() or either operation alone", param, receiver)
+	invalid := fmt.Errorf("use %s.Field(%s.Name) with JSON or Codec first, then Compress and Encrypt as needed", param, receiver)
 	expr, ok := stmt.(*ast.ExprStmt)
 	if !ok {
 		return invalid
@@ -78,13 +78,18 @@ func (r *storageRule) parse(stmt ast.Stmt, receiver, param string) error {
 			}
 			r.field = sel.Sel.Name
 			return nil
+		case "JSON", "Codec":
+			if r.serializer != "" || op == "JSON" && len(call.Args) != 0 || op == "Codec" && len(call.Args) != 1 {
+				return invalid
+			}
+			r.serializer = op
 		case "Compress":
-			if compressed {
+			if compressed || r.serializer != "" {
 				return invalid
 			}
 			compressed = true
 		case "Encrypt":
-			if encrypted || compressed {
+			if encrypted || compressed || r.serializer != "" {
 				return invalid
 			}
 			encrypted = true
@@ -129,10 +134,15 @@ func applyStorage(models []model, rules []storageRule, dialect string) error {
 			return fmt.Errorf("%s: %s.%s participates in a relationship and must remain comparable", r.pos, m.Name, r.field)
 		}
 		typ := strings.TrimPrefix(f.Type, "*")
-		if typ != "string" && typ != "[]byte" {
+		if r.serializer == "" && typ != "string" && typ != "[]byte" {
 			return fmt.Errorf("%s: %s.%s requires string, []byte or a pointer to either", r.pos, m.Name, r.field)
 		}
-		if !storageColumn(typ, f.columnType) {
+		binary := storageColumn("[]byte", f.columnType)
+		supported := storageColumn(typ, f.columnType)
+		if r.serializer != "" {
+			supported = binary || storageColumn("string", f.columnType) || r.chain == ".JSON()" && (f.columnType == "JSON" || f.columnType == "JSONB")
+		}
+		if !supported {
 			return fmt.Errorf("%s: %s.%s maps to %s.%s (%s). Use variable-length text for string or binary storage for []byte", r.pos, m.Name, r.field, m.SQL, f.SQL, f.columnType)
 		}
 		if m.storage == nil {
@@ -142,7 +152,7 @@ func applyStorage(models []model, rules []storageRule, dialect string) error {
 			return fmt.Errorf("%s: duplicate storage declaration for %s.%s", r.pos, m.Name, r.field)
 		}
 		literal := "orm.FieldStorage{}"
-		if typ == "[]byte" {
+		if binary {
 			literal = "orm.FieldStorage{Binary:true}"
 		}
 		m.storage[f.SQL] = literal + r.chain

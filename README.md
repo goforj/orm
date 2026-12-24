@@ -227,6 +227,32 @@ Writes compress before encrypting. Reads decrypt before decompressing. Record ho
 - Keep primary keys, relationship keys, filters, ordering and grouping on ordinary columns. You can still check an encoded column for NULL.
 - Size columns for the encoded payload. Migrate existing rows and database defaults before enabling a rule. Raw SQL reads and writes the stored representation directly.
 
+### Store structs, maps and slices
+
+Keep the Go types on the [Envelope model](integration/catalog/envelope.go). The settings use a `Preferences` struct, metadata uses a `map[string]string`, and labels use a `[]string`. The optional backup uses a package-level XML codec.
+
+```go
+func (m Envelope) Fields(f orm.Fields) {
+	f.Field(m.Settings).JSON()
+	f.Field(m.Metadata).JSON().Compress().Encrypt()
+	f.Field(m.Labels).JSON()
+	f.Field(m.Backup).Codec(xmlCodec).Compress()
+}
+```
+
+Choose one serializer per field. Serialization runs before compression and encryption. Reads reverse those steps. Run `ormgen sync` after changing a rule.
+
+| Declaration | Column | Stored value |
+| --- | --- | --- |
+| `.JSON()` | `JSON`, `JSONB` or variable-length text | Readable JSON |
+| `.JSON()` | Binary | UTF-8 JSON bytes |
+| JSON with compression or encryption, or `.Codec(...)` | Binary | Output bytes |
+| JSON with compression or encryption, or `.Codec(...)` | Variable-length text | Base64 of the output bytes |
+
+A nil map, slice or pointer writes SQL NULL. An empty map or slice stays distinct as `{}` or `[]`. Use an ordinary column for values you need to filter or sort.
+
+Implement [Codec](serialization.go) with `Marshal(any) ([]byte, error)` and `Unmarshal([]byte, any) error`. The [XML example](integration/catalog/envelope.go) receives a `Preferences` value on writes and a fresh `*Preferences` on reads. The [round-trip test](integration/serialization_test.go) checks the stored bytes and typed updates.
+
 ## Write in a transaction
 
 The quick start inserts the monitor before it reads the page. With the same `db` handle, pass a pointer so the database can return the generated ID in `monitor.ID`.

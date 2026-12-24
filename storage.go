@@ -6,8 +6,10 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Encryption protects field bytes. Implementations must support concurrent calls.
@@ -24,34 +26,24 @@ type Compression interface {
 }
 
 // Fields records direct model selectors while the generated mapping initializes.
-type Fields struct {
-	rules map[string]*FieldRule
+type Fields struct{ probe *fieldProbe }
+
+// fieldProbe identifies one direct selector at a time, including non-comparable values.
+type fieldProbe struct {
+	count     int
+	selected  *FieldRule
+	duplicate bool
 }
 
-// Field identifies a column by the marker assigned to its model field by WithStorage.
+// Field records the one nonzero field on the scratch model.
 func (f Fields) Field(value any) *FieldRule {
-	var name string
-	var binary bool
-	switch v := value.(type) {
-	case string:
-		name = v
-	case *string:
-		if v != nil {
-			name = *v
-		}
-	case []byte:
-		binary = true
-		name = string(v)
-	case *[]byte:
-		binary = true
-		if v != nil {
-			name = string(*v)
-		}
+	rule := new(FieldRule)
+	f.probe.count++
+	if value != nil && !reflect.ValueOf(value).IsZero() {
+		f.probe.duplicate = f.probe.selected != nil
+		f.probe.selected = rule
 	}
-	_, duplicate := f.rules[name]
-	r := &FieldRule{storage: FieldStorage{Binary: binary, invalid: duplicate || name == ""}}
-	f.rules[name] = r
-	return r
+	return rule
 }
 
 // FieldRule records the operations requested for a single model field.
@@ -69,52 +61,108 @@ func (r *FieldRule) Encrypt(override ...Encryption) *FieldRule {
 	return r
 }
 
-// WithStorage verifies generated rules once, before sessions share the mapping.
-// Distinct column names on a scratch row let value receivers identify selectors
-// even when several fields have the same Go type. No application row is used.
+// WithStorage verifies the generated rules once before sessions share the mapping.
+// Marking a single field per pass distinguishes even two structs of the same type.
 func (m Model[T]) WithStorage(declare func(*T, Fields)) Model[T] {
 	m.storageChecked = false
 	var row T
 	dest := make([]any, len(m.Columns))
 	m.Bind(&row, dest)
+	checked := make(map[string]FieldStorage, len(m.Storage))
 	for i, name := range m.Columns {
-		if _, ok := m.Storage[name]; !ok {
+		generated, ok := m.Storage[name]
+		if !ok {
 			continue
 		}
-		switch ptr := dest[i].(type) {
-		case *string:
-			*ptr = name
-		case **string:
-			*ptr = new(name)
-		case *[]byte:
-			*ptr = []byte(name)
-		case **[]byte:
-			*ptr = new([]byte(name))
-		}
-	}
-	fields := Fields{rules: make(map[string]*FieldRule, len(m.Storage))}
-	declare(&row, fields)
-	if len(fields.rules) != len(m.Storage) || len(fields.rules) == 0 {
-		return m
-	}
-	checked := make(map[string]FieldStorage, len(m.Storage))
-	for name, rule := range fields.rules {
-		generated, ok := m.Storage[name]
-		live := rule.storage
-		if !ok || live.invalid || live.Binary != generated.Binary || live.compress != generated.compress || live.encrypt != generated.encrypt {
+		field := reflect.Indirect(reflect.ValueOf(dest[i]))
+		if !markField(field) {
 			return m
 		}
-		// Use the current providers even if an override changed without regeneration.
+		var p fieldProbe
+		declare(&row, Fields{&p})
+		field.SetZero()
+		if p.count != len(m.Storage) || p.selected == nil || p.duplicate {
+			return m
+		}
+		live := p.selected.storage
+		if live.invalid || live.json != generated.json || (live.codec != nil) != (generated.codec != nil) || live.compress != generated.compress || live.encrypt != generated.encrypt {
+			return m
+		}
+		if !live.serialized() {
+			switch dest[i].(type) {
+			case *[]byte, **[]byte:
+				live.Binary = true
+			case *string, **string:
+			default:
+				return m
+			}
+			if live.Binary != generated.Binary {
+				return m
+			}
+		}
+		live.Binary = generated.Binary
+		live.goType = field.Type()
 		checked[name] = live
 	}
-	m.Storage = checked
-	m.storageChecked = true
+	if len(checked) > 0 && len(checked) == len(m.Storage) {
+		m.Storage = checked
+		m.storageChecked = true
+	}
 	return m
 }
 
+// markField gives a scratch field a nonzero value without invoking any provider.
+func markField(v reflect.Value) bool {
+	if !v.CanSet() {
+		return false
+	}
+	switch v.Kind() {
+	case reflect.Pointer:
+		v.Set(reflect.New(v.Type().Elem()))
+	case reflect.Map:
+		v.Set(reflect.MakeMap(v.Type()))
+	case reflect.Slice:
+		v.Set(reflect.MakeSlice(v.Type(), 0, 0))
+	case reflect.String:
+		v.SetString("x")
+	case reflect.Bool:
+		v.SetBool(true)
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		v.SetInt(1)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		v.SetUint(1)
+	case reflect.Float32, reflect.Float64:
+		v.SetFloat(1)
+	case reflect.Struct:
+		if v.Type() == reflect.TypeFor[time.Time]() {
+			v.Set(reflect.ValueOf(time.Unix(1, 0)))
+			return true
+		}
+		for i := range v.NumField() {
+			if markField(v.Field(i)) {
+				return true
+			}
+		}
+		return false
+	case reflect.Array:
+		return v.Len() > 0 && markField(v.Index(0))
+	case reflect.Interface:
+		if v.NumMethod() != 0 {
+			return false
+		}
+		v.Set(reflect.ValueOf(true))
+	default:
+		return false
+	}
+	return true
+}
+
 // FieldStorage describes the reversible operations on one mapped column.
-// Its zero value has no transformations. Binary selects a BLOB instead of base64 text.
+// Binary selects a binary column. Plain JSON stays readable in text columns.
 type FieldStorage struct {
+	goType            reflect.Type
+	json              bool
+	codec             Codec
 	Binary            bool
 	compress, encrypt bool
 	compression       Compression
@@ -146,7 +194,7 @@ func (f FieldStorage) Encrypt(override ...Encryption) FieldStorage {
 
 // resolve binds connection defaults per operation without mutating shared mappings.
 func (f FieldStorage) resolve(config *Config) (FieldStorage, error) {
-	if f.invalid || !f.encrypt && !f.compress {
+	if f.invalid || !f.encrypt && !f.compress && !f.serialized() {
 		return f, errors.New("invalid storage declaration")
 	}
 	f = f.withDefaults(config)
@@ -208,21 +256,33 @@ var errStoredExpression = errors.New("orm: encoded columns do not support SQL co
 
 // encode detaches mutable application bytes before invoking either provider.
 func (f FieldStorage) encode(value any) (any, error) {
-	v, err := driver.DefaultParameterConverter.ConvertValue(value)
-	if err != nil {
-		return nil, err
-	}
-	if nullValue(v) {
-		return nil, nil
-	}
 	var data []byte
-	switch x := v.(type) {
-	case string:
-		data = []byte(x)
-	case []byte:
-		data = bytes.Clone(x)
-	default:
-		return nil, errors.New("expected text or bytes")
+	var err error
+	if f.serialized() {
+		data, err = f.marshal(value)
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+		if data == nil {
+			return nil, nil
+		}
+	} else {
+		v, err := driver.DefaultParameterConverter.ConvertValue(value)
+		if err != nil {
+			return nil, err
+		}
+		if nullValue(v) {
+			return nil, nil
+		}
+
+		switch x := v.(type) {
+		case string:
+			data = []byte(x)
+		case []byte:
+			data = bytes.Clone(x)
+		default:
+			return nil, errors.New("expected text or bytes")
+		}
 	}
 	if f.compress {
 		data, err = f.compression.Compress(data)
@@ -238,6 +298,9 @@ func (f FieldStorage) encode(value any) (any, error) {
 	}
 	if f.Binary {
 		return append([]byte{}, data...), nil
+	}
+	if f.plainJSON() {
+		return string(data), nil
 	}
 	return base64.StdEncoding.EncodeToString(data), nil
 }
@@ -304,7 +367,7 @@ func (s *storageTarget) decode() error {
 	f := s.storage
 	if present {
 		var err error
-		if !f.Binary {
+		if !f.Binary && !f.plainJSON() {
 			data, err = base64.StdEncoding.DecodeString(string(data))
 			if err != nil {
 				return err
@@ -322,6 +385,9 @@ func (s *storageTarget) decode() error {
 				return fmt.Errorf("decompress: %w", err)
 			}
 		}
+	}
+	if f.serialized() {
+		return f.unmarshal(data, present, s.target)
 	}
 	switch d := s.target.(type) {
 	case *string:

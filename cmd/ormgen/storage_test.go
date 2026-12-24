@@ -61,11 +61,12 @@ func (Device) TableName() string{return "devices"}
 		if err := os.WriteFile(filepath.Join(dir, "storage.go"), []byte(`package domain
 import store "goforj.dev/orm"
 var custom store.Encryption
+var wire store.Codec
 func(m Device) Fields(f store.Fields){`+body+"}\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	write("f.Field(m.Notes).Compress();f.Field(m.Body).Compress().Encrypt();f.Field(m.Label).Encrypt(custom)")
+	write("f.Field(m.Notes).Compress();f.Field(m.Body).Compress().Encrypt();f.Field(m.Label).Encrypt(custom);f.Field(m.Config).JSON();f.Field(m.Data).Codec(wire).Compress().Encrypt()")
 	read := func() []byte {
 		t.Helper()
 		b, err := os.ReadFile(filepath.Join(dir, "queries_gen.go"))
@@ -78,7 +79,7 @@ func(m Device) Fields(f store.Fields){`+body+"}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	code := read()
-	for _, want := range []string{".WithStorage((*Device).Fields)", "orm.FieldStorage{}.Compress()", "orm.FieldStorage{Binary: true}.Compress().Encrypt()", "orm.FieldStorage{}.Encrypt(custom)"} {
+	for _, want := range []string{".WithStorage((*Device).Fields)", "orm.FieldStorage{}.JSON()", "orm.FieldStorage{}.Codec(wire).Compress().Encrypt()", "orm.FieldStorage{}.Compress()", "orm.FieldStorage{Binary: true}.Compress().Encrypt()", "orm.FieldStorage{}.Encrypt(custom)"} {
 		if !strings.Contains(string(code), want) {
 			t.Fatalf("missing %s in %s", want, code)
 		}
@@ -96,6 +97,16 @@ func(m Device) Fields(f store.Fields){`+body+"}\n"), 0600); err != nil {
 		"f.Field(m.Data).Compress()",
 		"f.Field(m.Payload).Encrypt()",
 		"f.Field(m.Unknown).Encrypt()",
+		"f.Field(m.Config).JSON().Encrypt()",
+		"f.Field(m.Config).Codec(wire)",
+		"f.Field(m.Body).Codec()",
+		"f.Field(m.Body).Codec(nil)",
+		"f.Field(m.Body).JSON(wire)",
+		"f.Field(m.Body).JSON().Codec(wire)",
+		"f.Field(m.Body).Codec(wire).JSON()",
+		"f.Field(m.Body).JSON().JSON()",
+		"f.Field(m.Body).Compress().JSON()",
+		"f.Field(m.Body).Encrypt().Codec(wire)",
 		"f.Field(m.Notes).Encrypt().Compress()",
 		"f.Field(m.Notes).Encrypt().Encrypt()",
 		"f.Field(m.Notes).Compress().Compress()",
