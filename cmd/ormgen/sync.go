@@ -839,6 +839,9 @@ func planPackage(db *catalog, dir string, p *packageSource, known map[string]str
 	var output []byte
 	if len(models) > 0 {
 		output, err = render(p.name, models)
+		if err == nil && native && queries {
+			output, err = addNamedSQL(db, dir, p.name, models, output)
+		}
 		if err != nil {
 			return nil, err
 		}
