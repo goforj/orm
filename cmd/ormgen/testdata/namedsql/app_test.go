@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"testing"
+	"time"
 
 	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -79,6 +80,10 @@ func TestStatements(t *testing.T) {
 		t.Fatal("embedded JSON was not decoded")
 	}
 	report := db.Query[Dashboard]()
+	due, err := report.Due(ctx, time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC))
+	if err != nil || len(due) != 1 || due[0].Total != 1 {
+		t.Fatal(due, err)
+	}
 	ranked, err := report.Ranked(ctx)
 	if err != nil || len(ranked) != 2 || ranked[0].ID != 2 || ranked[0].Pos != 1 {
 		t.Fatal(ranked, err)

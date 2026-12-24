@@ -29,12 +29,18 @@ type sqlColumn struct {
 	Expanded    []sqlColumn `json:"-"`
 }
 
+// sqlParam pairs sqlc's binding slot with its inferred type.
+type sqlParam struct {
+	Number int
+	Column sqlColumn
+}
+
 // sqlStatement keeps sqlc responsible for parsing SQL and expanding stars.
 type sqlStatement struct {
 	Name, Text, Cmd string
 	tables          map[string]int
 	Columns         []sqlColumn
-	Params          []struct{ Column sqlColumn }
+	Params          []sqlParam
 }
 
 // queryFile limits reads of unrelated dumps and migration scripts to the opening line.
@@ -84,13 +90,19 @@ func standalonePackage(dir string, files []os.DirEntry) (string, error) {
 	return filepath.Base(dir), nil
 }
 
+// sqlMethods tracks imports required by the generated statement signatures.
+type sqlMethods struct {
+	bytes.Buffer
+	needsTime bool
+}
+
 // addNamedSQL leaves standalone sqlc files alone unless their author opts in.
 func addNamedSQL(db *catalog, dir, pkg string, models []model, source []byte) ([]byte, error) {
 	files, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
-	var methods bytes.Buffer
+	var methods sqlMethods
 	owners := make(map[string]model)
 	for _, m := range models {
 		owners[m.Name] = m
@@ -168,7 +180,23 @@ func (%[1]s) Query(db orm.DB) %[1]sQuery {
 	if len(source) == 0 {
 		source = []byte(fmt.Sprintf("%spackage %s\nimport %q\n", syncHeader, pkg, ormImport))
 	}
-	source = bytes.Replace(source, header, append(header, []byte("import \"context\"\n")...), 1)
+	file, err := parser.ParseFile(token.NewFileSet(), "queries_gen.go", source, parser.ImportsOnly)
+	if err != nil {
+		return nil, err
+	}
+	imports := map[string]bool{}
+	for _, imp := range file.Imports {
+		imports[imp.Path.Value] = true
+	}
+	var extra bytes.Buffer
+	extra.Write(header)
+	if !imports[`"context"`] {
+		fmt.Fprintln(&extra, `import "context"`)
+	}
+	if methods.needsTime && !imports[`"time"`] {
+		fmt.Fprintln(&extra, `import "time"`)
+	}
+	source = bytes.Replace(source, header, extra.Bytes(), 1)
 	return format.Source(append(source, methods.Bytes()...))
 }
 
@@ -267,6 +295,19 @@ func compileSQL(dialect, schema, name string, data []byte) ([]sqlStatement, erro
 	return request.Queries, nil
 }
 
+// timeInput accepts instants as driver parameters. Aggregate results can be
+// text even for timestamp columns, so result types still require explicit casts.
+func (c sqlColumn) timeInput() bool {
+	if c.Array || c.Slice {
+		return false
+	}
+	switch strings.TrimPrefix(strings.ToLower(c.Type.Name), "pg_catalog.") {
+	case "datetime", "timestamp", "timestamptz", "timestamp with time zone", "timestamp without time zone":
+		return true
+	}
+	return false
+}
+
 // scalar refuses unknown types instead of silently scanning into an incorrect type.
 func (c sqlColumn) scalar() (string, error) {
 	if c.Array || c.Slice {
@@ -279,7 +320,7 @@ func (c sqlColumn) scalar() (string, error) {
 		t = "int64"
 	case "bigint unsigned", "int unsigned":
 		t = "uint64"
-	case "text", "varchar", "char", "bpchar", "character varying", "longtext", "mediumtext", "tinytext", "uuid", "numeric", "decimal":
+	case "text", "var_string", "varchar", "char", "bpchar", "character varying", "longtext", "mediumtext", "tinytext", "uuid", "numeric", "decimal":
 		t = "string"
 	case "blob", "bytea", "binary", "varbinary", "mediumblob", "longblob", "tinyblob", "json", "jsonb":
 		t = "[]byte"
@@ -350,7 +391,7 @@ func (c sqlColumn) embeddedModel(models []model) (model, bool, error) {
 }
 
 // render puts each terminal operation on the generated query for its owning file.
-func (s sqlStatement) render(out *bytes.Buffer, m model, file, dialect string, models []model) error {
+func (s sqlStatement) render(out *sqlMethods, m model, file, dialect string, models []model) error {
 	one := s.Cmd == ":one"
 	execOnly := s.Cmd == ":exec" || s.Cmd == ":execrows"
 	if len(strings.Fields(s.Text)) == 0 {
@@ -434,9 +475,20 @@ func (s sqlStatement) render(out *bytes.Buffer, m model, file, dialect string, m
 	var params, args strings.Builder
 	var fields, types []string
 	named := len(s.Params) > 2
-	for _, p := range s.Params {
+	for i, p := range s.Params {
+		// MySQL binds anonymous placeholders in textual order. SQLite and
+		// PostgreSQL also accept numbered slots that can skip or reorder arguments.
+		if dialect != "mysql" && p.Number != i+1 {
+			return fmt.Errorf("parameter %d uses slot %d, use sequential placeholders or sqlc.arg throughout", i+1, p.Number)
+		}
 		owner, t := p.Column.storedField(models)
-		if owner == "" {
+		if owner == "" && p.Column.timeInput() {
+			out.needsTime = true
+			t = "time.Time"
+			if !p.Column.NotNull {
+				t = "*time.Time"
+			}
+		} else if owner == "" {
 			var err error
 			t, err = p.Column.scalar()
 			if err != nil {

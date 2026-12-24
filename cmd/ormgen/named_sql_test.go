@@ -63,9 +63,10 @@ func TestNamedSQLSync(t *testing.T) {
 	}
 	path := filepath.Join(dir, "account.sql")
 	for stmt, detail := range map[string]string{
-		"-- name: Summary :one\nSELECT missing FROM accounts;": "account.sql:2",
-		"-- name: ByID :one\nSELECT * FROM accounts;":          "method already exists",
-		"-- name: Remove :exec\nSELECT id FROM accounts;":      "expected INSERT",
+		"-- name: Mixed :many\nSELECT id FROM accounts WHERE id = sqlc.arg(id) LIMIT ?;": "use sequential placeholders",
+		"-- name: Summary :one\nSELECT missing FROM accounts;":                           "account.sql:2",
+		"-- name: ByID :one\nSELECT * FROM accounts;":                                    "method already exists",
+		"-- name: Remove :exec\nSELECT id FROM accounts;":                                "expected INSERT",
 	} {
 		if err := os.WriteFile(path, []byte(stmt), 0600); err != nil {
 			t.Fatal(err)
@@ -175,5 +176,28 @@ func TestSQLGroupSync(t *testing.T) {
 	write("queries_gen.go", []byte("package reporting\n"))
 	if err := schemaCommand("sync", flags); err == nil || !strings.Contains(err.Error(), "does not own") {
 		t.Fatal("expected ownership guard", err)
+	}
+}
+
+// TestSQLTimeInput keeps nullable cutoffs typed without changing the scan type of aggregates.
+func TestSQLTimeInput(t *testing.T) {
+	var col sqlColumn
+	col.Name = "cutoff"
+	col.Type.Name = "DATETIME"
+	stmt := sqlStatement{Name: "Remove", Text: "DELETE FROM reviews WHERE created_at < ?", Cmd: ":exec"}
+	stmt.Params = []sqlParam{{Number: 1, Column: col}}
+	var methods sqlMethods
+	if err := stmt.render(&methods, model{Name: "Reviews"}, "reviews.sql", "sqlite", nil); err != nil {
+		t.Fatal(err)
+	}
+	if !methods.needsTime || !strings.Contains(methods.String(), "cutoff *time.Time") {
+		t.Fatal(methods.String())
+	}
+	if _, err := col.scalar(); err == nil {
+		t.Fatal("timestamp result requires an explicit cast")
+	}
+	col.Array = true
+	if col.timeInput() {
+		t.Fatal("array treated as a scalar timestamp")
 	}
 }

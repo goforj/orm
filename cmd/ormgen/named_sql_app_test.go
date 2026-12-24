@@ -24,8 +24,9 @@ func TestNamedSQLApp(t *testing.T) {
 		}
 		prefix := fmt.Sprintf("orm_sql_%d_", time.Now().UnixNano())
 		for table, ddl := range map[string]string{
-			"people": "id BIGINT NOT NULL PRIMARY KEY, name TEXT NOT NULL, team_id BIGINT, payload TEXT NOT NULL",
-			"teams":  "id BIGINT NOT NULL PRIMARY KEY, title TEXT NOT NULL, labels TEXT NOT NULL",
+			"reviews": "created_at TIMESTAMP NOT NULL",
+			"people":  "id BIGINT NOT NULL PRIMARY KEY, name TEXT NOT NULL, team_id BIGINT, payload TEXT NOT NULL",
+			"teams":   "id BIGINT NOT NULL PRIMARY KEY, title TEXT NOT NULL, labels TEXT NOT NULL",
 		} {
 			if err := db.Exec("CREATE TABLE " + prefix + table + " (" + ddl + ")").Error; err != nil {
 				t.Fatal(err)
@@ -36,17 +37,20 @@ func TestNamedSQLApp(t *testing.T) {
 				}
 			})
 		}
+		if err := db.Exec("INSERT INTO " + prefix + "reviews (created_at) VALUES ('2026-01-01 12:00:00'), ('2026-01-03 12:00:00')").Error; err != nil {
+			t.Fatal(err)
+		}
 		dialect := db.Name()
-		cast := "INTEGER"
+		cast, textCast := "INTEGER", "TEXT"
 		if dialect == "mysql" {
-			cast = "SIGNED"
+			cast, textCast = "SIGNED", "CHAR"
 		}
 		for _, file := range []string{"models.go", "person.sql", "dashboard.sql", "app_test.go"} {
 			data, err := os.ReadFile(filepath.Join("testdata", "namedsql", file))
 			if err != nil {
 				t.Fatal(err)
 			}
-			src := strings.NewReplacer("fixture_", prefix, "RANK_TYPE", cast).Replace(string(data))
+			src := strings.NewReplacer("fixture_", prefix, "RANK_TYPE", cast, "TEXT_TYPE", textCast).Replace(string(data))
 			if err := os.WriteFile(filepath.Join(root, file), []byte(src), 0600); err != nil {
 				t.Fatal(err)
 			}
