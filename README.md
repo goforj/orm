@@ -18,13 +18,14 @@
   <a href="#generate-a-model-package">Generate models</a> ·
   <a href="#query-index">Query cookbook</a> ·
   <a href="#field-storage">Field storage</a> ·
+  <a href="#troubleshooting">Troubleshooting</a> ·
   <a href="#performance">Performance</a> ·
   <a href="https://pkg.go.dev/goforj.dev/orm">API reference</a>
 </p>
 
 ## Quick start
 
-Load a page of enabled monitors and their checks. The [dashboard example](integration/examples/quickstart/main.go) uses SQLite and returns up to 50 monitors, highest ID first.
+Load a page of enabled monitors and their checks. The [SQLite example](integration/examples/quickstart/main.go) uses an open `*sql.DB`, a request context, and the [dashboard models](dashboard). It returns up to 50 monitors, highest ID first.
 
 ```go
 db := orm.Open(pool, orm.Config{Dialect: orm.SQLite})
@@ -59,7 +60,7 @@ summaries, err := active.Report[Summary]().
 
 ### Run the example
 
-From the repository root, run the example with Go 1.27 or newer. It creates an in-memory SQLite database, records a successful check for Checkout, and verifies the count. The last two lines show [notes on the monitor and its check](#load-nested-relationships).
+With Go 1.27 or newer, run the example from the repository root. It creates an in-memory SQLite database, records a successful check for Checkout, and verifies the count. The last two lines show [notes on the monitor and its check](#load-nested-relationships).
 
 ```sh
 go -C integration run ./examples/quickstart
@@ -68,7 +69,16 @@ go -C integration run ./examples/quickstart
 # up HTTP 200
 ```
 
-To use your own database, [generate models from your tables](#generate-a-model-package). If you already use [sqlc or GORM](#use-an-existing-database-stack), you can share the pool and migrate one query at a time.
+### Where to start
+
+| What you have | Next step |
+| --- | --- |
+| A fresh ORM checkout | [Build a SQLite app](#generate-a-model-package) and [run its first query](#run-your-generated-models). |
+| Tables and an existing `*sql.DB` | [Generate models](#install-the-runtime-and-generator) and pass the pool to `orm.Open`. Your app still owns the pool. |
+| Go structs that already map to tables | [Install the tools](#install-the-runtime-and-generator), skip `make:model`, and declare any [relationships without foreign keys](#declare-relationships). |
+| A query written in SQL | [Scan into a Go struct](#use-explicit-sql) or [share a transaction with sqlc](SESSIONS.md#share-a-transaction-with-sqlc). |
+| An application using GORM | [Compare query methods](docs/gorm-queries.md) and [migrate one operation](SESSIONS.md#migrate-one-gorm-operation). |
+| An older GoForj ORM release | [Check the upgrade steps](GUIDE.md#existing-applications) before regenerating bindings. |
 
 ## Query index
 
@@ -79,11 +89,13 @@ To use your own database, [generate models from your tables](#generate-a-model-p
 | Find records | [Lookups](#find-one-or-many), [filters](#combine-predicates), [pagination and streaming](#page-and-stream) |
 | Follow relationships | [Nested loads and child filters](#load-relationships), [joins and subqueries](#subqueries-and-joins) |
 | Build reports | [Projections and distinct values](#select-fields-and-values), [grouping and aggregates](#aggregate-and-rank) |
-| Write rows | [Inserts](#insert-rows-and-children), [selected updates](#update-selected-fields), [conflict handling](#handle-conflicts) |
+| Write rows | [Choose a write method](#choose-a-write-method), [inserts](#insert-rows-and-children), [selected updates](#update-selected-fields), [conflict handling](#handle-conflicts) |
 | Coordinate changes | [Defaults and revisions](#defaults-and-concurrent-edits), [relationship edits](#edit-relationships-and-composite-keys), [deletion](#delete-and-restore) |
 | Control execution | [Transactions and locks](#transactions-and-locks), [tables without keys](#tables-without-keys), [routing](#route-a-read) |
+| Control which rows are visible | [Tenant policies](SESSIONS.md#enforce-visibility), [soft deletion and restore](#delete-and-restore) |
+| Customize model behavior | [Record hooks](#when-hooks-run), [session callbacks](SESSIONS.md#choose-callback-scope) |
 | Map stored values | [Compression and encryption](#compress-and-encrypt-fields), [JSON and custom codecs](#store-structs-maps-and-slices) |
-| Verify a query | [Test fixtures](#test-a-query), [SQL logging](SESSIONS.md#log-sql-statements), [query cost](#measure-query-cost) |
+| Verify a query | [Handle errors](#handle-query-errors), [test fixtures](#test-a-query), [SQL logging](#see-which-sql-ran), [query cost](#measure-query-cost) |
 | Use SQL directly | [Map SQL results to structs](#use-explicit-sql), [derived tables and unions](#queries-that-need-sql) |
 
 ## Write in a transaction
@@ -114,6 +126,25 @@ func RecordCheck(ctx context.Context, db orm.DB, monitorID int64, status string)
 If the monitor is missing, `UpdateOne` returns `sql.ErrNoRows` and the transaction rolls back the check. `LastStatus.Set(status)` writes only the status, even when the value is an empty string.
 
 For multiple rows, see [bulk inserts, upserts, and updates](GUIDE.md#write-records).
+
+### Choose a write method
+
+If a request changes one field, write that field explicitly. Saving a partially populated struct can replace other columns with Go zero values.
+
+| Intent | Method | Behavior |
+| --- | --- | --- |
+| Create a row | [`Insert`](#insert-rows-and-children) | Pass a pointer to receive the generated ID. Use `InsertReturning` to read back stored defaults. |
+| Save a complete model | [`Save`](#update-selected-fields) | An unset generated key inserts. An existing key must match a visible row. A missing row does not trigger a fallback insert. |
+| Change one row by key | [`UpdateOne`](#update-selected-fields) | Write only the assignments you supply. Use `SetNull()` to clear a nullable value. |
+| Change several rows | [`Filter(...).Update`](#update-selected-fields) | Apply one change to every match. Use `UpdateEach` for different changes per key. |
+| Create or update by a unique key | [`OnConflict`](#handle-conflicts) | Choose whether to keep the existing row, ignore a duplicate, or replace selected fields. |
+| Remove a row | [`DeleteRecord` or `Delete`](#delete-and-restore) | Use `DeleteRecord` for record callbacks. Use a filtered `Delete` for a set of rows. |
+
+### When hooks run
+
+Use [model callbacks](SESSIONS.md#choose-callback-scope) when a rule needs the whole record. For example, `BeforeSave` can inspect a second field before a create or save. An `AfterSave` error can still roll back the write.
+
+`UpdateOne` and filtered `Update` skip record callbacks. [Field storage rules](#field-storage) still apply to typed assignments. A field that always needs encryption belongs in `Fields`. If encryption depends on a second field, use a complete record and a hook for every write to that value.
 
 ## Test a query
 
@@ -164,31 +195,53 @@ This example runs four queries, one each for monitors, checks, check notes, and 
 
 ## Generate a model package
 
-The core package uses only the Go standard library. Keep your existing driver and `*sql.DB` for SQLite, PostgreSQL, MySQL, or MariaDB. From your application module, install the runtime and the generator with Go 1.27 or newer.
+The core package uses only the Go standard library and requires Go 1.27 or newer. Your app supplies the SQL driver and owns the connection pool. The generator reads a database where you have already applied your migrations.
+
+For a new example app, start at the root of the [ORM checkout](https://github.com/goforj/orm) with the `sqlite3` CLI installed. These commands create a temporary module and three empty tables. Keep the same shell for the rest of the walkthrough.
+
+```sh
+repo="$PWD"
+app=$(mktemp -d)
+cd "$app"
+go mod init example.com/app
+export ORM_DATABASE="$app/monitor.sqlite"
+sqlite3 "$ORM_DATABASE" < "$repo/dashboard/schema.sql"
+```
+
+For an existing application, start in its module root instead. Set `ORM_DATABASE` to the SQLite file or connection string for your migrated development database.
+
+### Install the runtime and generator
 
 ```sh
 go get goforj.dev/orm@v0.7.0
 go install goforj.dev/orm/cmd/ormgen@v0.5.0
 ```
 
-If you previously used a local checkout, remove its `replace` directive. See the [migration guide](GUIDE.md#existing-applications) for existing apps.
+Make sure the Go binary directory is on your `PATH`. Run `ormgen -h` to check the installation. The CLI and runtime have [separate module versions](MODULES.md).
 
 ### Start with your tables
 
-These commands assume `ormgen` is on your path and your SQLite database has the [example tables](dashboard/schema.sql). Skip `make:model` for models that already define a literal `TableName` method. See the [generator guide](GUIDE.md#generate-a-model-package) for PostgreSQL and MySQL connections.
+Match the runtime dialect to the database you use for generation. For a [server connection](GUIDE.md#generate-a-model-package), pass the driver flag to both `make:model` and `sync`.
+
+| Database | Generator flag | Runtime dialect |
+| --- | --- | --- |
+| SQLite | `-driver sqlite` (default) | `orm.SQLite` |
+| PostgreSQL | `-driver postgres` | `orm.Postgres` |
+| MySQL or MariaDB | `-driver mysql` | `orm.MySQL` |
+
+Create one Go model for each [example table](dashboard/schema.sql). If your models already define a literal `TableName() string` method, skip `make:model` for those tables.
 
 ```sh
-export ORM_DATABASE=/path/to/app.sqlite
-ormgen make:model -dir internal/uptime -table monitors
-ormgen make:model -dir internal/uptime -table checks
-ormgen make:model -dir internal/uptime -table notes
+ormgen make:model -dir internal/monitoring/dashboard -table monitors
+ormgen make:model -dir internal/monitoring/dashboard -table checks
+ormgen make:model -dir internal/monitoring/dashboard -table notes
 ```
 
 ### Declare relationships
 
 The generator infers supported foreign keys. Here, `checks.monitor_id` has no foreign key constraint. Use `HasMany` to link a monitor to its checks. For notes, `MorphMany` matches both the owner ID and the owner kind.
 
-Add `import "goforj.dev/orm"` to both model files. In `internal/uptime/monitor.go`, add the monitor relationships.
+Add `import "goforj.dev/orm"` to both model files. In `internal/monitoring/dashboard/monitor.go`, add the monitor relationships.
 
 ```go
 func (Monitor) Relationships(r orm.Relationships) {
@@ -197,7 +250,7 @@ func (Monitor) Relationships(r orm.Relationships) {
 }
 ```
 
-In `internal/uptime/check.go`, use the same note fields with the owner kind `"check"`.
+In `internal/monitoring/dashboard/check.go`, use the same note fields with the owner kind `"check"`.
 
 ```go
 func (Check) Relationships(r orm.Relationships) {
@@ -211,16 +264,16 @@ When two kinds point to the same owner type, give the second relationship its ow
 
 New models already include `//orm:columns`. For an existing model, place the directive above the struct and run sync to generate the plural selectors and `Columns()`. Sync identifies the model by its literal `TableName()` method. Ordinary result structs need neither.
 
-Run these commands from the app's module root. Review the diff before you apply it.
+From the module root, run the first command and review the diff. The second command writes the changes. If you are using the example module, keep `ORM_DATABASE` set for the program below.
 
 ```sh
-ormgen sync -dir internal/uptime -diff
-ormgen sync -dir internal/uptime
+ormgen sync -dir internal/monitoring/dashboard -diff
+ormgen sync -dir internal/monitoring/dashboard
 go mod tidy
-ormgen sync -dir internal/uptime -check
+ormgen sync -dir internal/monitoring/dashboard -check
 ```
 
-The [dashboard model](dashboard/monitor.go) shows which fields the generator maintains.
+The [dashboard model](dashboard/monitor.go) shows the two relationship fields that sync adds.
 
 ```go
 type Monitor struct {
@@ -238,7 +291,76 @@ type Monitor struct {
 
 Keep application fields and methods outside the markers. Sync owns the marked fields and one [queries_gen.go](dashboard/queries_gen.go) per package. That file provides `Query`, `WithChecks`, and `WithNotes`. The next sync removes it if you delete the last model.
 
-Import your module's `internal/uptime` package and use `uptime` in place of `dashboard` in the [quick start](#quick-start). Run `sync -check` in CI against a database with your migrations applied.
+### Run your generated models
+
+In the example module, save the following [program](testdata/nativeapp/firstquery/main.go) as `main.go`. It uses the unique index on `monitors.name` to find or create Checkout. The `ByID` call reads that monitor and loads its checks.
+
+```go
+// Command firstquery creates a monitor once and reads its check history.
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"log"
+	"os"
+
+	"example.com/app/internal/monitoring/dashboard"
+	"goforj.dev/orm"
+	"goforj.dev/sqlite"
+)
+
+// main reports errors after the application has closed its pool.
+func main() {
+	if err := run(context.Background()); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// run uses the same SQLite file that ormgen inspected.
+func run(ctx context.Context) error {
+	pool, err := sql.Open(sqlite.DriverName, os.Getenv("ORM_DATABASE"))
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	db := orm.Open(pool, orm.Config{Dialect: orm.SQLite})
+	monitors := db.Query[dashboard.Monitor]()
+	checkout, err := monitors.OnConflict(dashboard.Monitors().Name).
+		FindOrCreate(ctx, dashboard.Monitor{Name: "Checkout", Enabled: true})
+	if err != nil {
+		return err
+	}
+
+	row, err := monitors.WithChecks().ByID(ctx, checkout.ID)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%s has %d checks\n", row.Name, len(row.Checks))
+	// Checkout has 0 checks
+	return nil
+}
+```
+
+Install the example's SQLite driver and run the program twice. Each run prints the same line. The second run reuses the existing row.
+
+```sh
+go get goforj.dev/sqlite@v1.0.0
+go run .
+# Checkout has 0 checks
+go run .
+# Checkout has 0 checks
+```
+
+If you use another module path, change the `example.com/app` prefix in the import. In a server, open the pool once at startup, pass `orm.DB` to the code that runs queries, and close the pool at shutdown.
+
+### Keep models in sync
+
+After a migration, update the Go fields you want to map. A model can omit database columns. For a renamed column, rename the Go field or add a trailing mapping comment such as `//orm:column display_name`. Preview the diff, run `ormgen sync`, and commit the model and generated changes together.
+
+In CI, apply migrations to a test database and run `ormgen sync -dir internal/monitoring/dashboard -check` against it. The check reports stale bindings without editing files. See [assigned keys and tables without primary keys](GUIDE.md#assigned-keys-and-tables-without-primary-keys) for schemas without an auto-generated ID.
 
 ## Field storage
 
@@ -818,7 +940,7 @@ edited, err := monitors.UpdateEach(ctx,
 )
 ```
 
-Use a complete record for lifecycle callbacks. `Save` inserts when a generated ID is unset. An existing key must match a visible row.
+Use a complete record for [lifecycle callbacks](#when-hooks-run). `Save` inserts when a generated ID is unset. An existing key must match a visible row.
 
 ```go
 current, err := monitors.ByID(ctx, ids[0])
@@ -1176,6 +1298,46 @@ const attention = `SELECT COUNT(*) FROM (
 var services int64
 err = pool.QueryRowContext(ctx, attention, false, "down").Scan(&services)
 ```
+
+## Troubleshooting
+
+### Handle query errors
+
+Use `errors.Is(err, sql.ErrNoRows)` to recognize a missing result even when the error is wrapped. A filter, tenant policy, or soft delete can hide an existing row. Use `Exists` if you only need a yes or no.
+
+| Result | What to check |
+| --- | --- |
+| `sql.ErrNoRows` from `ByID` or `First` | No visible row matched. Use `All` for a list where zero matches is a normal result. |
+| `orm.ErrConflict` | The expected revision is no longer visible. [Reload the record](#defaults-and-concurrent-edits) before deciding whether to apply the change again. |
+| `orm.ErrScope` | The operation violates a [visibility rule](SESSIONS.md#enforce-visibility). Check the session, tenant, and values supplied by the application. |
+| `orm.ErrTxBusy` | Operations overlap on one transaction handle. Use the innermost callback's `tx` and finish each operation before starting another. |
+| `orm.ErrRecursion` | A [hook](#when-hooks-run) reentered its own operation on the same table. Check which query the hook calls. |
+
+For duplicate keys, foreign keys, and lock failures, the optional [dberrors module](plugins/dberrors/errors.go) classifies supported driver errors. It leaves retry decisions to your application.
+
+### See which SQL ran
+
+Use `Inspect(ctx)` to [preview the root statement](#combine-predicates) and count its arguments. To see the queries that actually run, add `Debug()` to the [quick start](#quick-start) query.
+
+```go
+monitors, err := active.Debug().WithChecks().All(ctx)
+```
+
+With no logger configured, this call logs to standard error. The original `active` query stays quiet. Look for a monitor query followed by a batched check query when monitors match.
+
+For application-wide logging, [configure a logger](SESSIONS.md#log-sql-statements) with `ShowCaller` to include the file and line number. The example below shows a successful statement, a slow statement, and an error. Bound arguments are hidden by default. SQL literals remain visible.
+
+![SQL logs with duration, row count, and caller location](docs/assets/query-logging.svg)
+
+### Diagnose common surprises
+
+| Symptom | Next step |
+| --- | --- |
+| A model has no `Query` method or a selector is missing | Check the literal `TableName()` method and `//orm:columns` directive. [Preview sync](#preview-and-apply-the-changes) against the migrated database. |
+| SQLite reports a missing table after you created it | Verify the database path. With `:memory:`, each connection has its own database. The [example](integration/examples/quickstart/main.go) uses `pool.SetMaxOpenConns(1)`. |
+| A write rejects a query that works for reads | Start with a fresh query. For a set update or delete, add a predicate. To change a page, select the IDs first and use `WhereIDs` without sorting, pagination, or eager loads. |
+| A partial update skips model validation | [Check the callback scope](SESSIONS.md#choose-callback-scope). Use `Save` with a complete record if the rule depends on record hooks. |
+| An encoded field fails after deployment | Check the [field declaration](#field-storage), generated bindings, configured providers, and stored format. Existing rows need a compatible decoder or a data migration. |
 
 ## Measure query cost
 
