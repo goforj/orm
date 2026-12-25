@@ -8,18 +8,28 @@ use Illuminate\Database\Capsule\Manager;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
-final class Monitor extends Model
+final class Blog extends Model
+{
+    public $timestamps = false;
+
+    public function posts(): HasMany
+    {
+        return $this->hasMany(Post::class);
+    }
+}
+
+final class Post extends Model
 {
     public $timestamps = false;
     protected $guarded = [];
 
-    public function checks(): HasMany
+    public function comments(): HasMany
     {
-        return $this->hasMany(Check::class);
+        return $this->hasMany(Comment::class);
     }
 }
 
-final class Check extends Model
+final class Comment extends Model
 {
     public $timestamps = false;
 }
@@ -28,49 +38,61 @@ function operation(string $op, int $id, bool $verify = false): int
 {
     switch ($op) {
         case 'find':
-            return Monitor::findOrFail($id)->id;
+            return Post::findOrFail($id)->id;
+        case 'nested':
+            $blog = Blog::with('posts.comments')->findOrFail(($id - 1) % 100 + 1);
+            if ($verify && ($blog->id !== 1 || $blog->name !== 'Blog 1' || !$blog->relationLoaded('posts'))) {
+                throw new RuntimeException('Unexpected blog');
+            }
+            $rows = $blog->posts;
+            break;
         case 'list':
         case 'related':
-            $query = Monitor::where('enabled', true)->where('id', '>=', $id)->orderBy('id')->limit(20);
+            $query = Post::where('published', true)->where('id', '>=', $id)->orderBy('id')->limit(20);
             if ($op === 'related') {
-                $query->with('checks');
+                $query->with('comments');
             }
             $rows = $query->get();
-            if ($verify) {
-                if ($rows->count() !== 20) {
-                    throw new RuntimeException('Incomplete page');
-                }
-                foreach ($rows as $i => $row) {
-                    $key = 2 * $i + 1;
-                    if ($row->id !== $key || $row->name !== 'site-'.$key || !$row->enabled ||
-                        $row->last_status !== 'up' || $row->owner_id !== null ||
-                        $row->relationLoaded('checks') !== ($op === 'related')) {
-                        throw new RuntimeException('Unexpected monitor');
-                    }
-                    if ($op === 'related' && ($row->checks->count() !== 2 ||
-                        $row->checks->pluck('monitor_id')->all() !== [$key, $key] ||
-                        $row->checks->sortBy('id')->pluck('status', 'id')->all() !== [2*$key-1 => 'up', 2*$key => 'down'])) {
-                        throw new RuntimeException('Unexpected checks');
-                    }
-                }
-            }
-            return $rows[19]->id + ($op === 'related' ? $rows[19]->checks->count() : 0);
+            break;
         case 'count':
-            return Monitor::where('enabled', true)->count();
+            return Post::where('published', true)->count();
         case 'insert':
-            return Monitor::create([
-                'name' => 'new-'.$id,
-                'enabled' => true,
-                'last_status' => 'up',
-                'owner_id' => null,
+            return Post::create([
+                'title' => 'New post '.$id,
+                'published' => true,
+                'category' => 'news',
+                'blog_id' => 1,
             ])->id;
         case 'update':
-            return Monitor::whereKey($id)->update(['last_status' => 'down']);
+            return Post::whereKey($id)->update(['category' => 'tech']);
         case 'delete':
-            return Monitor::whereKey($id)->delete();
+            return Post::whereKey($id)->delete();
         default:
             throw new InvalidArgumentException($op);
     }
+    if ($verify) {
+        if ($rows->count() !== 20) {
+            throw new RuntimeException('Incomplete page');
+        }
+        $page = $op === 'nested' ? $rows->sortBy('id')->values() : $rows;
+        foreach ($page as $i => $row) {
+            $key = $op === 'nested' ? $i + 1 : 2 * $i + 1;
+            if ($row->id !== $key || $row->title !== 'Post '.$key || (bool) $row->published !== ($key % 2 === 1) ||
+                $row->category !== 'news' || $row->blog_id !== intdiv($key-1, 20)+1 ||
+                $row->relationLoaded('comments') !== ($op !== 'list')) {
+                throw new RuntimeException('Unexpected post');
+            }
+            if ($op !== 'list' && ($row->comments->count() !== 2 ||
+                $row->comments->pluck('post_id')->all() !== [$key, $key] ||
+                $row->comments->sortBy('id')->pluck('body', 'id')->all() !== [2*$key-1 => 'First!', 2*$key => 'Thanks!'])) {
+                throw new RuntimeException('Unexpected comments');
+            }
+        }
+    }
+    if ($op === 'nested') {
+        return $blog->id + $rows->count() + $rows[0]->comments->count();
+    }
+    return $rows[19]->id + ($op === 'related' ? $rows[19]->comments->count() : 0);
 }
 
 $capsule = new Manager();
@@ -88,7 +110,7 @@ foreach (array_slice($argv, 2) as $op) {
     for ($id = 1; $id <= 32; $id++) {
         operation($op, $id, $id === 1);
     }
-    $pdo->exec('DROP TABLE checks; DROP TABLE monitors;'.$fixture);
+    $pdo->exec('DROP TABLE comments; DROP TABLE posts; DROP TABLE blogs;'.$fixture);
     $sum = 0;
     $start = hrtime(true);
     for ($id = 1; $id <= $n; $id++) {
@@ -97,6 +119,6 @@ foreach (array_slice($argv, 2) as $op) {
     $ns = hrtime(true) - $start;
     [$state, $engine] = $pdo->query(file_get_contents(__DIR__.($pg ? '/postgres-state.sql' : '/state.sql')))->fetch(PDO::FETCH_NUM);
     $out[$op] = compact('ns', 'sum', 'state', 'engine');
-    $pdo->exec('DROP TABLE checks; DROP TABLE monitors');
+    $pdo->exec('DROP TABLE comments; DROP TABLE posts; DROP TABLE blogs');
 }
 echo json_encode($out, JSON_THROW_ON_ERROR), PHP_EOL;

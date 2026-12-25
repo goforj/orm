@@ -20,13 +20,14 @@ const expected = {
   find: [sum, unchanged],
   list: [last, unchanged],
   related: [last + 2 * n, unchanged],
+  nested: [Array.from({ length: n }, (_, i) => i % 100 + 1 + 20 + 2).reduce((a, b) => a + b, 0), unchanged],
   count: [1000 * n, unchanged],
   insert: [2000 * n + sum, `${2000+n}/${2001000+2000*n+sum}/0/0/${n}`],
   update: [n, `2000/2001000/${n}/${sum}/0`],
   delete: [n, `${2000-n}/${2001000-sum}/0/0/0`],
 }
 const operations = Object.keys(expected)
-const inputs = ['Dockerfile', 'composer.json', 'composer.lock', 'go.mod', 'go.sum', 'fixture.sql', 'state.sql', 'postgres.sql', 'postgres-state.sql', 'main.go', 'eloquent.php', 'run.mjs']
+const inputs = ['Dockerfile', 'composer.json', 'composer.lock', 'go.mod', 'go.sum', 'fixture.sql', 'state.sql', 'postgres.sql', 'postgres-state.sql', 'blog/models.go', 'blog/queries_gen.go', 'main.go', 'eloquent.php', 'run.mjs']
 const hashInputs = load => createHash('sha256').update(JSON.stringify(inputs.map(load))).digest('hex')
 const fingerprint = hashInputs(read)
 const version = name => read('go.mod').split('\n').find(line => line.trim().startsWith(name + ' ')).trim().split(' ')[1]
@@ -143,5 +144,5 @@ function main([mode, path, extra]) {
 
 if (import.meta.main) {
   main(process.argv.slice(2))
-  console.log('Verified all 448 samples.')
+  console.log(`Verified all ${2 * rounds * clients.length * operations.length} samples.`)
 }

@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"os"
 	"testing"
+
+	"goforj.dev/orm/benchmarks/models/blog"
 )
 
-// TestModelOperations checks the Go clients without Docker or timing thresholds.
+// TestModelOperations comments the Go clients without Docker or timing thresholds.
 func TestModelOperations(t *testing.T) {
 	fixture := string(must(os.ReadFile("fixture.sql")))
 	const unchanged = "2000/2001000/0/0/0"
@@ -19,6 +21,7 @@ func TestModelOperations(t *testing.T) {
 		{"find", 15, unchanged},
 		{"list", 207, unchanged},
 		{"related", 217, unchanged},
+		{"nested", 125, unchanged},
 		{"count", 5000, unchanged},
 		{"insert", 10015, "2005/2011015/0/0/5"},
 		{"update", 5, "2000/2001000/5/15/0"},
@@ -29,7 +32,7 @@ func TestModelOperations(t *testing.T) {
 			t.Run(name+"/"+tc.op, func(t *testing.T) {
 				got := sample(client, tc.op, 5, fixture)
 				if got["sum"] != tc.sum || got["state"] != tc.state {
-					t.Fatalf("got %v, want checksum %d and state %s", got, tc.sum, tc.state)
+					t.Fatalf("got %v, want commentsum %d and state %s", got, tc.sum, tc.state)
 				}
 			})
 		}
@@ -40,15 +43,15 @@ func TestModelOperations(t *testing.T) {
 func TestVerifyPage(t *testing.T) {
 	for _, name := range []string{"short", "parent", "child", "missing", "unexpected"} {
 		t.Run(name, func(t *testing.T) {
-			page := make([]monitor, 20)
+			page := make([]blog.Post, 20)
 			for i := range page {
 				id := int64(2*i + 1)
-				page[i] = monitor{
-					ID:         id,
-					Name:       fmt.Sprintf("site-%d", id),
-					Enabled:    true,
-					LastStatus: "up",
-					Checks:     []check{{2*id - 1, id, "up"}, {2 * id, id, "down"}},
+				page[i] = blog.Post{
+					ID:        id,
+					Title:     fmt.Sprintf("Post %d", id),
+					Published: true,
+					Category:  "news", BlogID: (id-1)/20 + 1,
+					Comments: []blog.Comment{{ID: 2*id - 1, PostID: id, Body: "First!"}, {ID: 2 * id, PostID: id, Body: "Thanks!"}},
 				}
 			}
 			verifyPage(page, true)
@@ -56,11 +59,11 @@ func TestVerifyPage(t *testing.T) {
 			case "short":
 				page = page[:19]
 			case "parent":
-				page[2].Enabled = false
+				page[2].Published = false
 			case "child":
-				page[4].Checks[0].MonitorID = 1
+				page[4].Comments[0].PostID = 1
 			case "missing":
-				page[8].Checks = nil
+				page[8].Comments = nil
 			}
 			defer func() {
 				if recover() == nil {
@@ -68,6 +71,41 @@ func TestVerifyPage(t *testing.T) {
 				}
 			}()
 			verifyPage(page, name != "unexpected")
+		})
+	}
+}
+
+// TestBlogResult rejects a truncated archive or a duplicate post replacing a missing one.
+func TestBlogResult(t *testing.T) {
+	for _, name := range []string{"short", "duplicate", "outside"} {
+		t.Run(name, func(t *testing.T) {
+			b := blog.Blog{ID: 1, Name: "Blog 1", Posts: make([]blog.Post, 20)}
+			for i := range b.Posts {
+				id := int64(i + 1)
+				b.Posts[i] = blog.Post{
+					ID: id, Title: fmt.Sprintf("Post %d", id), BlogID: 1,
+					Category: "news", Published: id%2 == 1,
+					Comments: []blog.Comment{
+						{ID: 2*id - 1, PostID: id, Body: "First!"},
+						{ID: 2 * id, PostID: id, Body: "Thanks!"},
+					},
+				}
+			}
+			blogResult(b, true)
+			switch name {
+			case "short":
+				b.Posts = b.Posts[:19]
+			case "duplicate":
+				b.Posts[8] = b.Posts[2]
+			case "outside":
+				b.Posts[8].ID = 21
+			}
+			defer func() {
+				if recover() == nil {
+					t.Fatal("accepted incorrect archive")
+				}
+			}()
+			blogResult(b, true)
 		})
 	}
 }

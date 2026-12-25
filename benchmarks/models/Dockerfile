@@ -3,6 +3,7 @@ RUN apk add --no-cache gcc musl-dev sqlite-dev
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
+COPY blog/ ./blog/
 COPY main.go ./
 RUN go build -mod=readonly -tags libsqlite3 -o /models .
 
