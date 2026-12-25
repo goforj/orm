@@ -89,7 +89,9 @@ On PostgreSQL and MySQL, chain `ForUpdate().SkipLocked()` to skip claimed rows o
 
 ### Reuse statements across requests
 
-For repeated lookups, call `Prepared` once around the lifetime of the workers. Pass the callback session to the workers and wait for them to stop before returning. Here `serveRequests` runs the application until shutdown.
+If your application wires dependencies at startup, use [`db.WithStatementCache`](README.md#reuse-prepared-statements) to share prepared statements across requests. Pass a positive capacity and an unpinned, unprepared pool session. The cleanup function releases the statements and invalidates copies of the cached session. The original session still works. Transactions bypass the pool cache and can use `tx.Prepared` independently.
+
+If a callback owns the workers, call `Prepared` once around their lifetime. Pass the callback session to the workers and wait for them to stop before returning. Here `serveRequests` runs the application until shutdown.
 
 ```go
 return db.Prepared(16, func(session orm.DB) error {
@@ -99,7 +101,7 @@ return db.Prepared(16, func(session orm.DB) error {
 
 The cache holds up to 16 distinct pairs of SQL text and resolved pool in this example. Each pool may prepare a statement on multiple connections. Identical SQL on a replica and a writer uses separate statements. Overflow and requests racing the first prepare execute directly. The callback closes its statements on exit. Captured sessions then return `sql.ErrTxDone`.
 
-Transactions started inside a pool scope bypass its cache to keep every operation on the transaction connection. To reuse statements within one transaction, start with a regular session and call `tx.Prepared` as in the lock example. Nested prepared scopes return an error. [Lifetime tests](integration/session_test.go) cover routing, rollback, connection waits and cleanup.
+Transactions started inside a pool scope bypass its cache to keep every operation on the transaction connection. To reuse statements within one transaction, start with a regular session and call `tx.Prepared` as in the lock example. Calling `Prepared` inside another `Prepared` callback returns an error. [Lifetime tests](integration/session_test.go) cover routing, rollback, connection waits and cleanup.
 
 ## Route before querying
 
