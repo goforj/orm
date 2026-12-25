@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 const cwd = fileURLToPath(new URL('.', import.meta.url))
 const read = file => readFileSync(cwd + file, 'utf8')
 const docker = (...args) => execFileSync('docker', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim()
-const clients = ['raw', 'orm', 'gorm', 'eloquent']
+const clients = ['raw', 'orm', 'gorm', 'laravel']
 const rounds = 8
 const iterations = 1000
 const n = iterations
@@ -27,7 +27,7 @@ const expected = {
   delete: [n, `${2000-n}/${2001000-sum}/0/0/0`],
 }
 const operations = Object.keys(expected)
-const inputs = ['Dockerfile', 'composer.json', 'composer.lock', 'go.mod', 'go.sum', 'fixture.sql', 'state.sql', 'postgres.sql', 'postgres-state.sql', 'blog/models.go', 'blog/queries_gen.go', 'main.go', 'eloquent.php', 'run.mjs']
+const inputs = ['Dockerfile', 'go.mod', 'go.sum', 'fixture.sql', 'state.sql', 'postgres.sql', 'postgres-state.sql', 'blog/models.go', 'blog/queries_gen.go', 'main.go', 'laravel.go', 'run.mjs']
 const hashInputs = load => createHash('sha256').update(JSON.stringify(inputs.map(load))).digest('hex')
 const fingerprint = hashInputs(read)
 const version = name => read('go.mod').split('\n').find(line => line.trim().startsWith(name + ' ')).trim().split(' ')[1]
@@ -35,7 +35,7 @@ const versions = {
   go: read('Dockerfile').match(/golang:([\d.]+)/)[1],
   orm: version('goforj.dev/orm'),
   gorm: version('gorm.io/gorm'),
-  eloquent: JSON.parse(read('composer.lock')).packages.find(p => p.name === 'illuminate/database').version,
+  laravel: version('go.laravel.com'),
 }
 
 function order(round) {
@@ -54,7 +54,7 @@ export function verify(data) {
     assert.equal(data.database, 'sqlite')
     assert.match(data.engine, / [a-f0-9]{64}$/)
   }
-  for (const key of ['cpu', 'php', 'arch', 'sqlite', 'date']) assert.ok(data[key]?.trim())
+  for (const key of ['cpu', 'arch', 'sqlite', 'date']) assert.ok(data[key]?.trim())
   data.runs.forEach(verifyRun)
 }
 
@@ -71,15 +71,14 @@ function verifyRun({ client, round, results }, i) {
 
 function collect(image, database, network) {
   const run = (...args) => JSON.parse(docker('run', '--rm', '--network', network, '-e', 'MODEL_ENGINE=' + database, image, ...args))
-  const [php, sqlite, arch] = run('php', '-r', 'echo json_encode([PHP_VERSION, SQLite3::version()["versionString"], php_uname("m")]);')
-  const data = { database, date: new Date().toISOString().slice(0, 10), cpu: cpus()[0].model, arch, php, sqlite,
+  const [sqlite, arch] = run('models', 'version')
+  const data = { database, date: new Date().toISOString().slice(0, 10), cpu: cpus()[0].model, arch, sqlite,
     versions, fingerprint, iterations, runs: [] }
   for (let round = 0; round < rounds; round++) {
     const ops = round % 2 ? [...operations].reverse() : operations
     for (const client of order(round)) {
       console.log(`${database} round ${round + 1}/${rounds}  ${client}`)
-      const command = client === 'eloquent' ? ['php', 'eloquent.php'] : ['models', client]
-      const results = run(...command, String(iterations), ...ops)
+      const results = run('models', client, String(iterations), ...ops)
       for (const sample of Object.values(results)) {
         data.engine ??= sample.engine
         assert.equal(sample.engine, data.engine, 'Database version mismatch')

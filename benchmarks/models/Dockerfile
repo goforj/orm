@@ -4,15 +4,9 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY blog/ ./blog/
-COPY main.go ./
-RUN go build -mod=readonly -tags libsqlite3 -o /models .
+COPY main.go laravel.go ./
+RUN go build -mod=readonly -tags libsqlite3 -o /usr/local/bin/models .
 
-FROM composer:2@sha256:e9b7acaf51666397cca0df2e570b7e1bf01a3bb8154737244025b6e215baaa0e
-RUN apk add --no-cache libpq-dev && docker-php-ext-install pdo_pgsql
 WORKDIR /bench
-COPY composer.json composer.lock ./
-RUN composer install --no-dev --no-scripts --no-plugins --no-interaction --prefer-dist --classmap-authoritative
-COPY --from=build /models /usr/local/bin/models
-COPY eloquent.php *.sql ./
+COPY *.sql ./
 ENV GOMAXPROCS=1
-ENTRYPOINT []

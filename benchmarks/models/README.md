@@ -1,6 +1,6 @@
 # Model operation benchmarks
 
-Compare GoForj ORM, GORM, Laravel Eloquent and handwritten Go `database/sql` on [PostgreSQL and SQLite](https://goforj.dev/performance#bench-models). Use Docker with Linux containers and Node.js 22.22 or 24. Run on an idle machine with consistent Docker resource settings.
+Compare GoForj ORM, GORM, Laravel Go and handwritten Go `database/sql` on [PostgreSQL and SQLite](https://goforj.dev/performance#bench-models). Use Docker with Linux containers and Node.js 22.22 or 24. Run on an idle machine with consistent Docker resource settings.
 
 ## Refresh the performance page
 
@@ -61,7 +61,9 @@ The [PostgreSQL](postgres.sql) and [SQLite](fixture.sql) fixtures each create 10
 | Update | Change one post’s category from news to tech by primary key. |
 | Delete | Delete one post by primary key. The fixture has no cascading deletes. |
 
-[Go clients](main.go) share the same blog models and binary and use the same driver per database. [Eloquent](eloquent.php) uses Laravel’s database package with PDO. PostgreSQL runs over loopback in a private network namespace with fsync and synchronous commits enabled. SQLite runs in memory. All clients run in the same image with the same SQLite shared library. The runner checks the SQLite source ID on every sample. The image sets `GOMAXPROCS=1`. Each client executes serially on one connection. GORM skips its extra transaction wrapper so the database commits each write separately for all four clients. Models have no automatic timestamps. Updates and deletes use a key predicate without a preliminary read.
+All four clients run in one Go binary. [Laravel Go](laravel.go) uses [go.laravel.com/model](https://github.com/laravel/go-framework/tree/v0.3.0/model) for reads, writes and eager loading. Its structs map the same columns with Laravel Go’s relationship tags. A small `db.Driver` adapter supplies the same pool configuration and drivers as [the other clients](main.go), including go-sqlite3 in place of Laravel Go’s default SQLite driver. The adapter does no query building or scanning.
+
+PostgreSQL runs over loopback in a private network namespace with fsync and synchronous commits enabled. SQLite runs in memory. All clients run in the same image with the same SQLite shared library. The runner checks the SQLite source ID on every sample. The image sets `GOMAXPROCS=1`. Each client executes serially on one connection. GORM skips its extra transaction wrapper so the database commits each write separately for all four clients. Models have no automatic timestamps. Updates and deletes use a key predicate without a preliminary read.
 
 ## How to read the numbers
 
@@ -71,4 +73,4 @@ The first warmup page checks all parent values and child assignments. Timed read
 
 Time per operation is the median of the eight run averages. The whiskers show the smallest and largest run averages. Operations per second is the reciprocal of the displayed time before rounding. Overlapping ranges warrant another run before drawing conclusions about small differences.
 
-These results include language runtime, driver and model costs. They do not predict request latency, concurrent throughput or performance on a remote database. The raw baseline uses Go and includes scanning and relationship assembly. It cannot isolate Eloquent’s overhead relative to PHP’s PDO.
+These results include language runtime, driver and model costs. They do not predict request latency, concurrent throughput or performance on a remote database. The raw baseline uses Go and includes scanning and relationship assembly.
