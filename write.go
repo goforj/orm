@@ -157,7 +157,7 @@ func (q Query[T]) Insert(ctx context.Context, row *T) error {
 		return errors.New("missing row")
 	}
 	rows := []T{*row}
-	if err := q.InsertMany(ctx, rows); err != nil {
+	if err := insertRows(ctx, q, rows, false, nil, privateInsertRows); err != nil {
 		return err
 	}
 	*row = rows[0]
@@ -166,11 +166,19 @@ func (q Query[T]) Insert(ctx context.Context, row *T) error {
 
 // InsertMany retains input order without assuming consecutive generated IDs.
 func (q Query[T]) InsertMany(ctx context.Context, rows []T) error {
-	return insertRows(ctx, q, rows, false, nil)
+	return insertRows(ctx, q, rows, false, nil, borrowedInsertRows)
 }
 
+// insertOwnership distinguishes caller records from staging slices created by single-row APIs.
+type insertOwnership uint8
+
+const (
+	borrowedInsertRows insertOwnership = iota
+	privateInsertRows
+)
+
 // insertRows keeps optional readback inside the create transaction and hook boundary.
-func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, required []Constraint) error {
+func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, required []Constraint, ownership insertOwnership) error {
 	if err := checkWrite(q, false); err != nil || len(rows) == 0 {
 		return err
 	}
@@ -196,7 +204,10 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 		copy(rows, decoded)
 		return nil
 	}
-	pending := slices.Clone(rows)
+	pending := rows
+	if ownership == borrowedInsertRows {
+		pending = slices.Clone(rows)
+	}
 	if hooks {
 		dest := make([]any, len(q.model.Columns))
 		for i := range pending {
@@ -350,9 +361,10 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 		for i := range pending {
 			*q.model.ID(&decoded[i]) = *q.model.ID(&pending[i])
 		}
-		pending = decoded
+		copy(rows, decoded)
+	} else if ownership == borrowedInsertRows {
+		copy(rows, pending)
 	}
-	copy(rows, pending)
 	return nil
 }
 
@@ -506,6 +518,7 @@ func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op stri
 	filters := predicates(q)
 	var bound []any
 	var b strings.Builder
+	b.Grow(32 + len(name) + 2*columnWidth(cols))
 	if op == "delete" && len(cols) == 0 {
 		b.WriteString("DELETE FROM " + name)
 	} else {
@@ -517,14 +530,13 @@ func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op stri
 			if slices.Contains(cols[:i], col) {
 				return fmt.Errorf("update assigns %s more than once", col)
 			}
-			id, err := d.quote(col)
-			if err != nil {
-				return err
-			}
 			if i > 0 {
 				b.WriteByte(',')
 			}
-			b.WriteString(id + "=")
+			if err := d.writeIdentifier(&b, col); err != nil {
+				return err
+			}
+			b.WriteByte('=')
 			value := values[i]
 			field, typed := value.(Assignment[T])
 			if typed {
@@ -538,7 +550,10 @@ func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op stri
 				if typed && !q.model.numeric(col) {
 					return errors.New("expected numeric column")
 				}
-				b.WriteString(id + "+")
+				if err := d.writeIdentifier(&b, col); err != nil {
+					return err
+				}
+				b.WriteByte('+')
 				value = step.delta
 			}
 			codec, transform := q.model.Storage[col]
@@ -550,6 +565,7 @@ func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op stri
 				if add {
 					return errStoredExpression
 				}
+				var err error
 				codec, err = codec.resolve(d.cfg)
 				if err != nil {
 					return err

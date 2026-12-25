@@ -31,7 +31,7 @@ func TestSQLiteBatchKeys(t *testing.T) {
 			}
 			db := orm.Open(pool, orm.Config{Dialect: orm.SQLite, Table: func(string, string) (string, error) { return "mapped", nil }})
 			q := dashboard.Check{}.Query(db)
-			for _, n := range []int{7, 8, 31, 32, 129} {
+			for _, n := range []int{1, 7, 8, 31, 32, 129} {
 				rows := make([]dashboard.Check, n)
 				for i := range rows {
 					rows[i].MonitorID = int64(n*1000 + i)

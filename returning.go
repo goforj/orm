@@ -18,7 +18,7 @@ func (q Query[T]) InsertReturning(ctx context.Context, row T, defaults ...string
 // createReturning withholds generated values until hooks and transaction cleanup succeed.
 func createReturning[T any](ctx context.Context, q Query[T], row T, required []Constraint) (T, error) {
 	rows := []T{row}
-	if err := insertRows(ctx, q, rows, true, required); err != nil {
+	if err := insertRows(ctx, q, rows, true, required, privateInsertRows); err != nil {
 		var zero T
 		return zero, err
 	}
