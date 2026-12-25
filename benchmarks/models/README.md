@@ -23,7 +23,7 @@ Use `make benchmark-supplement` to refresh only these reports. Keep the inputs c
 
 - [SQLite batches, relationships and pools](extended/README.md) compares GoForj models and generated SQL with sqlc and handwritten SQL. The file-backed pool tests measure actual concurrent throughput and individual p95 latency.
 - [SQLite read APIs](alternatives/README.md) compares GoForj ORM and raw SQL with sqlx, Bob and XORM.
-- Release history comes from [paired measurements](../isolated/RESULTS.md) on a fixed in-memory driver. The importer checks both release tags and every native sample. To replace this pair, run `make bench-regression BASE=v0.7.0 CURRENT=v0.8.0` with the desired tags and pass the printed results directory as `HISTORY=/path/to/results` to the refresh command. Check both releases use the intended source before publishing.
+- Release history comes from [paired measurements](../isolated/RESULTS.md) on a fixed in-memory driver. The importer checks both release tags and every native sample. To replace this pair, run `make bench-regression BASE=v0.8.0 CURRENT=v0.9.0` with the desired tags and pass the printed results directory as `HISTORY=/path/to/results` to the refresh command. Check both releases use the intended source before publishing.
 
 For an isolated run, dispatch the [Database benchmark report](../../.github/workflows/database-benchmarks.yml) workflow on main. It requires a dedicated Linux runner labeled `orm-benchmarks` with the tools above and Docker access. Choose the previous root tag as the baseline. The workflow compares it with the pinned ORM release and uploads four JSON files for review. It never deploys the site.
 
@@ -33,7 +33,7 @@ The comparison uses the released ORM pinned in [go.mod](go.mod). To measure a ne
 
 ```sh
 for module in benchmarks/models benchmarks/models/extended benchmarks/models/alternatives; do
-  go -C "$module" get goforj.dev/orm@v0.8.0
+  go -C "$module" get goforj.dev/orm@v0.9.0
   go -C "$module" mod tidy
 done
 ```

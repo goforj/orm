@@ -33,7 +33,7 @@ Use the same Go API for record lookups, handwritten joins, and reports that span
 
 [Write a query in SQL](#write-queries-in-sql) and call it through `db.Query`. Attach it to a model or give a report its own result type. You can also [run inline SQL](#use-explicit-sql) or [share a transaction with sqlc](SESSIONS.md#share-a-transaction-with-sqlc).
 
-**[Performance](#performance)** · {{read_preview}} [Compare 19 workloads](benchmarks/isolated/RESULTS.md) or [see database timings](RESULTS.md).
+**[Performance](#performance)** · {{read_preview}} [Compare 19 workloads](benchmarks/isolated/RESULTS.md) or [compare six clients on four databases](https://goforj.dev/performance#bench-database).
 
 ## Quick start
 
@@ -1232,9 +1232,11 @@ How much time does the Go client spend building a query and reading rows? A [fix
 
 {{client_benchmarks}}
 
-Medians from six samples per workload on an Apple M4 Max with Go 1.27.5, four Go CPUs, GORM v1.31.2 and GoForj ORM v0.8.0. The full report includes v0.7.0 for comparison. Run `make bench` and open the printed URL for a local browser report.
+Medians from six samples per workload on an Apple M4 Max with Go 1.27.5, four Go CPUs, GORM v1.31.2 and GoForj ORM v0.9.0. The full report includes v0.8.0 for comparison. Run `make bench` and open the printed URL for a local browser report.
 
-**What changes with a real database?** The [SQLite, PostgreSQL and MySQL results](RESULTS.md) include database execution. In that earlier run, GoForj had lower median latency than GORM in 25 of 30 cases. GORM was faster for 32-row bulk inserts on all three engines. That run predates changes to generated key readback. [Compare inserts with and without generated IDs](benchmarks/README.md#compare-batch-inserts) before choosing a write path.
+**What changes with a real database?** [Compare time, throughput and allocations](https://goforj.dev/performance#bench-database) for GoForj ORM, GORM, Laravel Go, Bun, Ent and handwritten SQL on PostgreSQL, MySQL, MariaDB and SQLite.
+
+The [earlier three-database report](RESULTS.md) also covers bulk inserts. In that earlier run, GoForj had lower median latency than GORM in 25 of 30 cases. GORM was faster for 32-row bulk inserts on all three engines. That run predates changes to generated key readback. [Compare inserts with and without generated IDs](benchmarks/README.md#compare-batch-inserts) before choosing a write path.
 
 ## Development
 
