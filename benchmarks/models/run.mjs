@@ -53,16 +53,18 @@ export function verify(data) {
     assert.match(data.engine, / [a-f0-9]{64}$/)
   }
   for (const key of ['cpu', 'php', 'arch', 'sqlite', 'date']) assert.ok(data[key]?.trim())
-  data.runs.forEach(({ client, round, results }, i) => {
-    assert.equal(round, Math.floor(i / clients.length))
-    assert.equal(client, order(round)[i % clients.length])
-    assert.deepEqual(Object.keys(results).sort(), [...operations].sort())
-    for (const [op, { ns, sum, state }] of Object.entries(results)) {
-      const label = `${client} round ${round} ${op}`
-      assert.ok(Number.isSafeInteger(ns) && ns > 0, label)
-      assert.deepEqual([sum, state], expected[op], label)
-    }
-  })
+  data.runs.forEach(verifyRun)
+}
+
+function verifyRun({ client, round, results }, i) {
+  assert.equal(round, Math.floor(i / clients.length))
+  assert.equal(client, order(round)[i % clients.length])
+  assert.deepEqual(Object.keys(results).sort(), [...operations].sort())
+  for (const [op, { ns, sum, state }] of Object.entries(results)) {
+    const label = `${client} round ${round} ${op}`
+    assert.ok(Number.isSafeInteger(ns) && ns > 0, label)
+    assert.deepEqual([sum, state], expected[op], label)
+  }
 }
 
 function collect(image, database, network) {
@@ -81,7 +83,9 @@ function collect(image, database, network) {
         assert.equal(sample.engine, data.engine, 'Database version mismatch')
         delete sample.engine
       }
-      data.runs.push({ round, client, results })
+      const entry = { round, client, results }
+      verifyRun(entry, data.runs.length)
+      data.runs.push(entry)
     }
   }
   verify(data)

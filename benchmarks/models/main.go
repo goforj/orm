@@ -16,6 +16,7 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 // monitor gives GORM the same five mapped columns and child keys as dashboard.Monitor.
@@ -103,7 +104,11 @@ func gormClient(pool *sql.DB) run {
 	if pg {
 		driver = postgres.New(postgres.Config{Conn: pool})
 	}
-	db := must(gorm.Open(driver, &gorm.Config{SkipDefaultTransaction: true}))
+	db := must(gorm.Open(driver, &gorm.Config{
+		SkipDefaultTransaction: true,
+		// Keep slow-query diagnostics out of the machine-readable results.
+		Logger: logger.Discard,
+	}))
 	return func(op string, id int64, verify bool) int64 {
 		switch op {
 		case "find":

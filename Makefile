@@ -72,3 +72,7 @@ release-check:
 	python3 -B scripts/test_bench.py
 	$(MAKE) test-databases
 	$(MAKE) bench-regression
+
+.PHONY: benchmark-models
+benchmark-models:
+	node benchmarks/models/run.mjs --update $(if $(DOCS_DIR),"$(DOCS_DIR)")
