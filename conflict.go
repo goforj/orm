@@ -129,11 +129,25 @@ func upsertRows[T any](ctx context.Context, q Query[T], rows []T, c Conflict, sa
 			return err
 		}
 		args := make([]any, len(fields))
+		conn := d.conn()
+		_, cached := conn.(*preparedConn)
+		exec := conn.ExecContext
 		lookup := saved != nil || d.cfg.Dialect == MySQL
 		for i := range rows {
 			match, err := bindConflict(scoped, &rows[i], args, c.Columns, lookup)
 			if err != nil {
 				return err
+			}
+			// Prepare only after binding the first row so validation still precedes driver errors.
+			if i == 0 && len(rows) > 1 && d.cfg.Dialect == SQLite && !cached {
+				stmt, err := d.prepareBatch(ctx, insert)
+				if err != nil {
+					return err
+				}
+				defer stmt.Close()
+				exec = func(ctx context.Context, _ string, a ...any) (sql.Result, error) {
+					return stmt.ExecContext(ctx, a...)
+				}
 			}
 			var updated bool
 			if d.cfg.Dialect == MySQL {
@@ -143,7 +157,7 @@ func upsertRows[T any](ctx context.Context, q Query[T], rows []T, c Conflict, sa
 				}
 			}
 			if !updated {
-				result, err := d.execSQL(ctx, d.conn().ExecContext, insert, args...)
+				result, err := d.execSQL(ctx, exec, insert, args...)
 				if err != nil {
 					return err
 				}

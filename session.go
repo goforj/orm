@@ -34,7 +34,8 @@ func (d DB) WithStatementCache(capacity int) (DB, func() error) {
 	if capacity <= 0 || d.pinned || d.invalid || d.prepared != nil {
 		panic("orm: statement cache needs an unpinned pool session and positive capacity")
 	}
-	cache := &statements{capacity: capacity, items: make(map[statementKey]*sql.Stmt), shared: true}
+	cache := d.newStatements(capacity)
+	cache.shared = true
 	d.prepared = cache
 	return d, cache.close
 }
@@ -49,13 +50,24 @@ func (d DB) Prepared(capacity int, fn func(DB) error) (err error) {
 	if d.prepared != nil && d.prepared.closed.Load() {
 		return sql.ErrTxDone
 	}
-	cache := &statements{tx: d.tx, capacity: capacity, items: make(map[statementKey]*sql.Stmt)}
+	cache := d.newStatements(capacity)
 	d.prepared = cache
 	defer func() { err = errors.Join(err, cache.close()) }()
 	return fn(d)
 }
 
+// newStatements keeps the session's usual executor boxed once for all cache hits.
+func (d DB) newStatements(capacity int) *statements {
+	s := &statements{tx: d.tx, capacity: capacity, items: make(map[statementKey]*sql.Stmt)}
+	s.conn = preparedConn{executor: d.pool, cache: s}
+	if d.tx != nil {
+		s.conn.executor = d.tx
+	}
+	return s
+}
+
 type statements struct {
+	conn     preparedConn
 	shared   bool
 	closed   atomic.Bool
 	tx       *sql.Tx
@@ -166,7 +178,7 @@ func (d DB) scanDirect(ctx context.Context, text string, dest ...any) error {
 
 // fetchRow binds a single result on the selected pool or transaction.
 func (d DB) fetchRow(ctx context.Context, text string, args []any, dest ...any) error {
-	if c, ok := d.conn().(preparedConn); ok {
+	if c, ok := d.conn().(*preparedConn); ok {
 		stmt, err := c.lookup(ctx, text)
 		if err != nil {
 			return err

@@ -263,7 +263,9 @@ func measure(workload, api string, size, workers, samples, iterations int) (resu
 	if write && workload != "update" && api != "orm" {
 		r.Strategy += "; JSON-to-row batch, encoding included"
 	}
-	if write && workload != "update" && api == "orm" {
+	if workload == "upsert" && api == "orm" {
+		r.Strategy = "Typed model upsert with one execution per input row in one transaction"
+	} else if write && workload != "update" && api == "orm" {
 		r.Strategy += "; public batch API and internal chunking"
 	}
 	var durations []int64
@@ -499,7 +501,7 @@ func run(samples, iterations int) (report, error) {
 		Methodology: []string{
 			"SQLite file-backed local temporary database; WAL, synchronous NORMAL, busy timeout 5000ms. Database creation and fixture seeding excluded.",
 			"Samples use independent fixtures; pools are fully opened before timing; each operation includes client query construction, input allocation, JSON encoding where used, execution, and write commit. Write APIs are atomic per batch; reads run without explicit transaction.",
-			"SQL, sqlc, and orm_sql batch inserts/upserts use JSON-to-row SQL; ORM uses its public batch API with its own chunking. Strategies differ, so these are end-to-end workload comparisons, not isolated wrapper overhead.",
+			"SQL, sqlc and orm_sql use JSON-to-row SQL for batch inserts and upserts. The ORM batches inserts and executes one upsert per row. The timings include each client’s full workload.",
 			"orm_sql calls the actual ormgen-generated SQL methods from the same authoritative statements.sql used by sqlc. SQLStatement execution includes ORM transaction policy for writes. The orm client separately exercises typed fluent models and native relationships.",
 			"Generated-key cases verify every key against persisted name; no-key cases verify values and absent key assignment. All persistence verification is outside timing.",
 			"Relationship cases fully materialize root, children, and grandchildren. SQL, sqlc, and orm_sql manually assemble batched results; ORM uses a typed self-relationship. Projection returns only id and name.",

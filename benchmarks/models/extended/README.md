@@ -13,6 +13,8 @@ make run SAMPLES=5 ITERATIONS=20 OUT=report.json
 
 `make test` verifies all 76 client and workload combinations. The runner writes `report.json` after every operation passes verification. An error leaves the previous report unchanged. Reports are ignored by Git.
 
+To measure local ORM changes on the same fixtures, run `make bench-local SAMPLES=5`. The target uses a temporary module file and leaves the published version pin and report unchanged. It checks the fixture results before timing lookups, many-to-many loads and upserts. Only the `find_cached` case enables the shared statement cache.
+
 Run the race detector and static analysis separately.
 
 ```sh
@@ -39,7 +41,7 @@ Both generators read [namedsql/statements.sql](namedsql/statements.sql). Edit th
 | `sqlc` | sqlc-generated SQL methods through `database/sql`. |
 | `sql` | Handwritten SQL, scanning, and relationship attachment. |
 
-`orm_sql` and `sqlc` use the same SQL source. The SQL clients use JSON-to-row inserts and upserts, including JSON encoding in the timed operation. The native ORM client uses its batch API and internal chunking. Compare these as complete application workloads. Their results do not isolate wrapper overhead.
+`orm_sql` and `sqlc` use the same SQL source. The SQL clients use JSON-to-row inserts and upserts, including JSON encoding in the timed operation. The native ORM client uses its batch API. It can group inserts into chunks and executes upserts in input order, one row at a time. Compare these as complete application workloads. Their results do not isolate wrapper overhead.
 
 Named ORM SQL writes include ORM session transaction behavior. Each batch is atomic for every client. Generated-key operations return the generated keys and verify each key against its persisted name. No-key operations verify persisted values and confirm that the input records retain zero IDs.
 

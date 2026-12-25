@@ -528,3 +528,32 @@ func TestOwnerPages(t *testing.T) {
 		})
 	}
 }
+
+// TestSharedMemberships keeps each owner's ordered slice independent when a policy hides some links.
+func TestSharedMemberships(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		pool, db := catalogFor(t, dialect)
+		for _, stmt := range []string{
+			"INSERT INTO accounts VALUES (1,1,'one',1,NULL),(2,1,'two',1,NULL),(3,1,'three',1,NULL)",
+			"INSERT INTO tags VALUES ('a',1,'first'),('b',1,'second'),('c',2,'hidden')",
+			"INSERT INTO memberships VALUES (1,'a'),(1,'b'),(1,'c'),(2,'a'),(3,'c')",
+		} {
+			if _, err := pool.Exec(stmt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a := catalog.Account{}
+		rows, err := a.Query(db).OrderBy("id").With(a.WithTags().OrderBy("id")).All(t.Context())
+		if err != nil || len(rows) != 3 || len(rows[0].Tags) != 2 || len(rows[1].Tags) != 1 || rows[2].Tags != nil {
+			t.Fatal(rows, err)
+		}
+		if rows[0].Tags[0].ID != "a" || rows[0].Tags[1].ID != "b" {
+			t.Fatal(rows[0].Tags)
+		}
+		rows[0].Tags[0].Label = "changed"
+		rows[0].Tags = append(rows[0].Tags, catalog.Tag{})
+		if got := rows[1].Tags[0]; got.ID != "a" || got.Label != "first" {
+			t.Fatal(got)
+		}
+	})
+}
