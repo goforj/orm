@@ -624,7 +624,80 @@ err = monitors.Batches(ctx, 2, func(batch []dashboard.Monitor) error {
 
 ### Load relationships
 
-Load sibling paths and a nested path. Notes on a monitor and notes on a check share a table and use different owner kinds.
+Start with the model you want back. In the [blog example](benchmarks/models/blog/models.go), a blog has many posts and each post has many comments.
+
+For a public feed, start with published posts. The ORM loads the page in one query and the comments for all 20 posts in a second query.
+
+```go
+posts, err := db.Query[blog.Post]().
+	Filter(blog.Posts().Published.Eq(true)).
+	Sort(blog.Posts().ID.Desc()).
+	Limit(20).
+	WithComments().
+	All(ctx)
+```
+
+For an editor’s archive, start with one blog. This loads all its posts, including drafts, and attaches the comments to each post.
+
+```go
+archive, err := db.Query[blog.Blog]().
+	WithPosts(blog.Post{}.WithComments()).
+	ByID(ctx, blogID)
+```
+
+Read the discussion for a post from `archive.Posts[i].Comments`. The [relationship benchmarks](benchmarks/models/README.md#load-posts-and-comments) measure both query shapes on PostgreSQL and SQLite.
+
+#### Filter posts and comments
+
+Load the newest comment **per post**. The limit on the relationship applies separately to each post. Published posts with no comments stay in the feed.
+
+```go
+published := db.Query[blog.Post]().Filter(blog.Posts().Published.Eq(true))
+comments := blog.Post{}.WithComments()
+withLatest, err := published.
+	With(comments.Sort(blog.Comments().ID.Desc()).Limit(1)).
+	Sort(blog.Posts().ID.Desc()).
+	Limit(20).
+	All(ctx)
+```
+
+Find posts with at least two comments and load the discussion. Drop `WithComments()` if you only need the posts.
+
+```go
+discussed, err := published.
+	WhereHasAtLeast(comments, 2).
+	WithComments().
+	All(ctx)
+```
+
+Find posts still waiting for their first comment.
+
+```go
+unanswered, err := published.WhereMissing(comments).All(ctx)
+```
+
+To return the full discussion when one comment matches a search, filter the posts with `WhereHas` and load the unfiltered comments.
+
+```go
+matching := comments.Filter(blog.Comments().Body.Like("%Thanks%"))
+threads, err := published.
+	WhereHas(matching).
+	WithComments().
+	All(ctx)
+```
+
+Find blogs with at least one published post that has comments. This query returns blogs alone.
+
+```go
+activePosts := blog.Blog{}.WithPosts().
+	Filter(blog.Posts().Published.Eq(true)).
+	WhereHas(comments)
+blogs, err := db.Query[blog.Blog]().WhereHas(activePosts).All(ctx)
+```
+
+#### Combine sibling and nested loads
+
+In the dashboard example, notes on a monitor and notes on a check share a table and use different owner kinds.
 
 ```go
 graph, err := monitors.
@@ -634,44 +707,6 @@ graph, err := monitors.
 ```
 
 Repeated loads of the same path share a query and retain nested children. If filters, order, or limits conflict, build one path with the intended scope.
-
-Load the newest matching child **per parent**. The order and limit belong to the relationship. A parent with no match stays in the result.
-
-```go
-down := dashboard.Monitor{}.WithChecks().Filter(c.Status.Eq("down"))
-withLatest, err := active.
-	With(down.Sort(c.ID.Desc()).Limit(1)).
-	Sort(m.ID.Asc()).
-	All(ctx)
-```
-
-Filter parents by the number of matching children. Load the same path explicitly when the response also needs those children.
-
-```go
-unhealthy, err := active.WhereHasAtLeast(down, 2).With(down).All(ctx)
-```
-
-Find monitors without any checks. A filtered path would test only the matching children.
-
-```go
-untested, err := monitors.WhereMissing(dashboard.Monitor{}.WithChecks()).All(ctx)
-```
-
-To show all checks for public monitors with a failure, reuse `active` and the `down` path. The relationship supplies the join keys. Only the parent filter uses `down`.
-
-```go
-public := active.Filter(m.Name.NotLike("internal-%"))
-incidents, err := public.WhereHas(down).
-	Sort(m.ID.Desc()).Limit(32).
-	WithChecks().All(ctx)
-```
-
-Require a matching grandchild without loading the graph.
-
-```go
-annotated := down.WhereHas(dashboard.Check{}.WithNotes())
-flagged, err := monitors.WhereHas(annotated).All(ctx)
-```
 
 ### Subqueries and joins
 
@@ -783,6 +818,7 @@ type Overview struct {
 	Name     string
 	Failures int64
 }
+down := dashboard.Monitor{}.WithChecks().Filter(c.Status.Eq("down"))
 overview, err := active.
 	Sort(m.ID.Asc()).
 	Report[Overview]().
