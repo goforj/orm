@@ -15,4 +15,7 @@ ORM_DATABASE="$db" go -C cmd/ormgen run . sync -native -dir ../../integration/ca
 if command -v sqlc >/dev/null 2>&1; then
     ORM_DATABASE="$db" go -C cmd/ormgen run . sync -native -dir ../../integration/examples
 fi
+: > "$db"
+sqlite3 "$db" < benchmarks/models/fixture.sql
+ORM_DATABASE="$db" go -C cmd/ormgen run . sync -native -dir ../../benchmarks/models/blog
 python3 scripts/generate-readme.py

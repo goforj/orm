@@ -18,12 +18,14 @@ func TestRelationshipExamples(t *testing.T) {
 	db := orm.Open(pool, orm.Config{Dialect: orm.SQLite})
 	ctx := t.Context()
 
+	// readme:begin post_feed
 	posts, err := db.Query[blog.Post]().
 		Filter(blog.Posts().Published.Eq(true)).
 		Sort(blog.Posts().ID.Desc()).
 		Limit(20).
 		WithComments().
 		All(ctx)
+	// readme:end post_feed
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,9 +37,11 @@ func TestRelationshipExamples(t *testing.T) {
 	}
 
 	blogID := int64(1)
+	// readme:begin blog_archive
 	archive, err := db.Query[blog.Blog]().
 		WithPosts(blog.Post{}.WithComments()).
 		ByID(ctx, blogID)
+	// readme:end blog_archive
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,6 +50,7 @@ func TestRelationshipExamples(t *testing.T) {
 	// Leave the newest published post without a comment.
 	must(pool.Exec("DELETE FROM comments WHERE post_id = 1999"))
 
+	// readme:begin latest_comment
 	published := db.Query[blog.Post]().Filter(blog.Posts().Published.Eq(true))
 	comments := blog.Post{}.WithComments()
 	withLatest, err := published.
@@ -53,6 +58,7 @@ func TestRelationshipExamples(t *testing.T) {
 		Sort(blog.Posts().ID.Desc()).
 		Limit(20).
 		All(ctx)
+	// readme:end latest_comment
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,10 +71,12 @@ func TestRelationshipExamples(t *testing.T) {
 		}
 	}
 
+	// readme:begin discussed_posts
 	discussed, err := published.
 		WhereHasAtLeast(comments, 2).
 		WithComments().
 		All(ctx)
+	// readme:end discussed_posts
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +84,9 @@ func TestRelationshipExamples(t *testing.T) {
 		t.Fatal("unexpected discussed result")
 	}
 
+	// readme:begin unanswered_posts
 	unanswered, err := published.WhereMissing(comments).All(ctx)
+	// readme:end unanswered_posts
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,11 +94,13 @@ func TestRelationshipExamples(t *testing.T) {
 		t.Fatal("unexpected unanswered result")
 	}
 
+	// readme:begin threads
 	matching := comments.Filter(blog.Comments().Body.Like("%Thanks%"))
 	threads, err := published.
 		WhereHas(matching).
 		WithComments().
 		All(ctx)
+	// readme:end threads
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,10 +111,12 @@ func TestRelationshipExamples(t *testing.T) {
 	// Blog 1 now has comments on drafts only. Blog 2 has no published posts.
 	must(pool.Exec("DELETE FROM comments WHERE post_id <= 20 AND post_id % 2 = 1"))
 	must(pool.Exec("UPDATE posts SET published = false WHERE blog_id = 2"))
+	// readme:begin active_blogs
 	activePosts := blog.Blog{}.WithPosts().
 		Filter(blog.Posts().Published.Eq(true)).
 		WhereHas(comments)
 	blogs, err := db.Query[blog.Blog]().WhereHas(activePosts).All(ctx)
+	// readme:end active_blogs
 	if err != nil {
 		t.Fatal(err)
 	}

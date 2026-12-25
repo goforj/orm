@@ -708,6 +708,49 @@ graph, err := monitors.
 
 Repeated loads of the same path share a query and retain nested children. If filters, order, or limits conflict, build one path with the intended scope.
 
+<details>
+<summary>Apply the same filters to the monitoring dashboard</summary>
+
+Load the newest matching child **per parent**. The order and limit belong to the relationship. A parent with no match stays in the result.
+
+```go
+down := dashboard.Monitor{}.WithChecks().Filter(c.Status.Eq("down"))
+withLatest, err := active.
+	With(down.Sort(c.ID.Desc()).Limit(1)).
+	Sort(m.ID.Asc()).
+	All(ctx)
+```
+
+Filter parents by the number of matching children. Load the same path explicitly when the response also needs those children.
+
+```go
+unhealthy, err := active.WhereHasAtLeast(down, 2).With(down).All(ctx)
+```
+
+Find monitors without any checks. A filtered path would test only the matching children.
+
+```go
+untested, err := monitors.WhereMissing(dashboard.Monitor{}.WithChecks()).All(ctx)
+```
+
+To show all checks for public monitors with a failure, reuse `active` and the `down` path. The relationship supplies the join keys. Only the parent filter uses `down`.
+
+```go
+public := active.Filter(m.Name.NotLike("internal-%"))
+incidents, err := public.WhereHas(down).
+	Sort(m.ID.Desc()).Limit(32).
+	WithChecks().All(ctx)
+```
+
+Require a matching grandchild without loading the graph.
+
+```go
+annotated := down.WhereHas(dashboard.Check{}.WithNotes())
+flagged, err := monitors.WhereHas(annotated).All(ctx)
+```
+
+</details>
+
 ### Subqueries and joins
 
 Prefer `WhereHas` for a declared relationship. For independent queries on the same session, use a single-column membership subquery. The inner and outer columns must have compatible Go types.
@@ -811,14 +854,13 @@ distinct, err := m.OwnerID.From(active).CountDistinct(ctx)
 
 Use `Sum` or `Avg` on a numeric column. For example, `dashboard.Checks().ID.From(failed).Avg(ctx)` returns a `*float64`. For several aggregates in one statement, use a [grouped report](#defaults-and-concurrent-edits).
 
-Count failed checks without loading any checks. The database selects `Name` and counts matching checks in one statement. `Failures` is the only field outside the monitor model and has the exact count type, `int64`. Search stays in the result with a count of zero.
+Reuse the `down` path from the [dashboard example](#combine-sibling-and-nested-loads) to count failed checks without loading any checks. The database selects `Name` and counts matching checks in one statement. `Failures` is the only field outside the monitor model and has the exact count type, `int64`. Search stays in the result with a count of zero.
 
 ```go
 type Overview struct {
 	Name     string
 	Failures int64
 }
-down := dashboard.Monitor{}.WithChecks().Filter(c.Status.Eq("down"))
 overview, err := active.
 	Sort(m.ID.Asc()).
 	Report[Overview]().
