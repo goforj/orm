@@ -1,6 +1,6 @@
 # Model operation benchmarks
 
-Compare GoForj ORM, GORM, Laravel Go and handwritten Go `database/sql` on [PostgreSQL, MySQL, MariaDB and SQLite](https://goforj.dev/performance#bench-models). Use Docker with Linux containers and Node.js 22.22 or 24. Run on an idle machine with consistent Docker resource settings.
+Compare GoForj ORM, GORM, Laravel Go and handwritten Go `database/sql` on [PostgreSQL, MySQL, MariaDB and SQLite](https://goforj.dev/performance#bench-database). Use Docker with Linux containers and Node.js 22.22 or 24. Run on an idle machine with consistent Docker resource settings.
 
 ## Refresh the performance page
 
@@ -8,7 +8,7 @@ With the ORM and docs repositories checked out side by side as `orm` and `goforj
 
 ```sh
 make benchmark-models
-# Verified all 1024 samples.
+# Verified all 1152 samples.
 ```
 
 The runner builds the pinned clients, starts a disposable server for each network database, runs all four comparisons and replaces `goforj-docs/benchmarks/models/results.json` only after all checks pass. The page reads its charts, versions and source revision from this file. Review and commit the snapshot in the docs repository. The command does not publish it.
@@ -60,6 +60,7 @@ The [PostgreSQL](postgres.sql), [MySQL and MariaDB](mysql.sql), and [SQLite](fix
 | Insert | Publish a post with a unique title on the first blog and retrieve its generated ID. |
 | Update | Change one post’s category from news to tech by primary key. |
 | Delete | Delete one post by primary key. The fixture has no cascading deletes. |
+| 80/20 mix | Read four posts by ID, then update the fifth post’s category. Each statement counts as one operation. |
 
 All four clients run in one Go binary. [Laravel Go](laravel.go) uses [go.laravel.com/model](https://github.com/laravel/go-framework/tree/v0.3.0/model) for reads, writes and eager loading. Its structs map the same columns with Laravel Go’s relationship tags. A small `db.Driver` adapter supplies the same pool configuration and drivers as [the other clients](main.go), including go-sqlite3 in place of Laravel Go’s default SQLite driver. The adapter does no query building or scanning.
 
@@ -72,5 +73,7 @@ Each round starts a fresh process per client. Clients rotate through all four po
 The first warmup page checks all parent values and child assignments. Timed reads contribute IDs, relationship counts or aggregate counts to the checksum. Writes contribute generated IDs or affected row counts. A separate query for [PostgreSQL](postgres-state.sql), [MySQL and MariaDB](mysql-state.sql), or [SQLite](state.sql) verifies row counts, ID sums, changed categories and inserted values after the timer stops.
 
 Time per operation is the median of the eight run averages. The whiskers show the smallest and largest run averages. Operations per second is the reciprocal of the displayed time before rounding. Overlapping ranges warrant another run before drawing conclusions about small differences.
+
+For each run, the client reads Go’s process-wide `runtime.MemStats` immediately before starting and after stopping the timer. The page shows the median number of heap allocations (`Mallocs`) and allocated bytes (`TotalAlloc`) per operation across runs. Both include client and driver work. They exclude native allocations such as SQLite’s C heap and memory on database servers. Neither measures retained memory or peak usage.
 
 These results include language runtime, driver and model costs. They do not predict request latency, concurrent throughput or performance on a remote database. The raw baseline uses Go and includes scanning and relationship assembly.

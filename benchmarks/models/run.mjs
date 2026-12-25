@@ -14,6 +14,8 @@ const rounds = 8
 const iterations = 1000
 const n = iterations
 const sum = n * (n + 1) / 2
+const updates = Math.floor(n / 5)
+const updatedIDs = 5 * updates * (updates + 1) / 2
 const last = sum + 38 * n + Math.floor(n / 2)
 const unchanged = '2000/2001000/0/0/0'
 const expected = {
@@ -24,6 +26,7 @@ const expected = {
   count: [1000 * n, unchanged],
   insert: [2000 * n + sum, `${2000+n}/${2001000+2000*n+sum}/0/0/${n}`],
   update: [n, `2000/2001000/${n}/${sum}/0`],
+  mixed: [sum - updatedIDs + updates, `2000/2001000/${updates}/${updatedIDs}/0`],
   delete: [n, `${2000-n}/${2001000-sum}/0/0/0`],
 }
 const operations = Object.keys(expected)
@@ -59,9 +62,11 @@ function verifyRun({ client, round, results }, i) {
   assert.equal(round, Math.floor(i / clients.length))
   assert.equal(client, order(round)[i % clients.length])
   assert.deepEqual(Object.keys(results).sort(), [...operations].sort())
-  for (const [op, { ns, sum, state }] of Object.entries(results)) {
+  for (const [op, { ns, allocs, bytes, sum, state }] of Object.entries(results)) {
     const label = `${client} round ${round} ${op}`
     assert.ok(Number.isSafeInteger(ns) && ns > 0, label)
+    assert.ok(Number.isSafeInteger(allocs) && allocs > 0, label + ' allocations')
+    assert.ok(Number.isSafeInteger(bytes) && bytes >= allocs, label + ' allocated bytes')
     assert.deepEqual([sum, state], expected[op], label)
   }
 }

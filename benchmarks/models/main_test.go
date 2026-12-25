@@ -25,11 +25,15 @@ func TestModelOperations(t *testing.T) {
 		{"insert", 10015, "2005/2011015/0/0/5"},
 		{"update", 5, "2000/2001000/5/15/0"},
 		{"delete", 5, "1995/2000985/0/0/0"},
+		{"mixed", 11, "2000/2001000/1/5/0"},
 	}
 	for _, client := range []string{"raw", "orm", "gorm", "laravel"} {
 		for _, tc := range cases {
 			t.Run(client+"/"+tc.op, func(t *testing.T) {
 				got := sample(client, tc.op, 5, fixture)
+				if got["allocs"].(uint64) == 0 || got["bytes"].(uint64) == 0 {
+					t.Fatalf("missing allocation measurements: %v", got)
+				}
 				if got["sum"] != tc.sum || got["state"] != tc.state {
 					t.Fatalf("got %v, want checksum %d and state %s", got, tc.sum, tc.state)
 				}
