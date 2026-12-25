@@ -27,7 +27,8 @@ const expected = {
 }
 const operations = Object.keys(expected)
 const inputs = ['Dockerfile', 'composer.json', 'composer.lock', 'go.mod', 'go.sum', 'fixture.sql', 'state.sql', 'postgres.sql', 'postgres-state.sql', 'main.go', 'eloquent.php', 'run.mjs']
-const fingerprint = createHash('sha256').update(JSON.stringify(inputs.map(read))).digest('hex')
+const hashInputs = load => createHash('sha256').update(JSON.stringify(inputs.map(load))).digest('hex')
+const fingerprint = hashInputs(read)
 const version = name => read('go.mod').split('\n').find(line => line.trim().startsWith(name + ' ')).trim().split(' ')[1]
 const versions = {
   go: read('Dockerfile').match(/golang:([\d.]+)/)[1],
@@ -127,20 +128,20 @@ function main([mode, path, extra]) {
   const docs = path ?? resolve(cwd, '../../../goforj-docs')
   const output = update ? resolve(docs, 'benchmarks/models/results.json') : cwd + 'results.json'
   if (update) readFileSync(resolve(docs, 'benchmarks/models/charts.mjs'))
-  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
-  const revision = git('rev-parse', 'HEAD')
-  for (const file of inputs) {
-    assert.equal(git('show', 'HEAD:benchmarks/models/' + file), read(file).trim(), 'Commit benchmark inputs before recording results: ' + file)
-  }
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' })
+  const revision = git('rev-parse', 'HEAD').trim()
+  const committed = hashInputs(file => git('show', revision + ':benchmarks/models/' + file))
+  assert.equal(fingerprint, committed, 'Commit benchmark inputs before recording results.')
   const image = docker('build', '-q', '.')
   const data = { revision, postgres: postgres(image), sqlite: collect(image, 'sqlite', 'none') }
+  assert.equal(hashInputs(read), fingerprint, 'Benchmark inputs changed during the run.')
   const temp = output + '.' + process.pid
   writeFileSync(temp, JSON.stringify(data, null, 2) + '\n')
   renameSync(temp, output)
   console.log('Wrote ' + output)
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   main(process.argv.slice(2))
   console.log('Verified all 448 samples.')
 }
