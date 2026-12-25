@@ -142,7 +142,7 @@ func selectSQL[T any](ctx context.Context, q Query[T], d DB, projection string, 
 
 // selectFields binds related expressions before root filters so numbered parameters follow SQL order.
 func selectFields[T any](ctx context.Context, q Query[T], d DB, projection string, aggregate bool, cols []string, calculations []Calculation[T]) (string, []any, error) {
-	table, err := d.table(q.model.Name)
+	table, err := d.tableName(q.model.Name)
 	if err != nil {
 		return "", nil, err
 	}
@@ -174,9 +174,6 @@ func selectFields[T any](ctx context.Context, q Query[T], d DB, projection strin
 		}
 		b.WriteString(expr)
 	}
-	if len(calculations) > 0 {
-		table += " AS __orm_parent"
-	}
 	if q.partition != "" {
 		col, err := d.quote(q.partition)
 		if err != nil {
@@ -190,7 +187,10 @@ func selectFields[T any](ctx context.Context, q Query[T], d DB, projection strin
 		b.WriteString(") AS __orm_position")
 	}
 	b.WriteString(" FROM ")
-	b.WriteString(table)
+	d.writeQuotedIdentifier(&b, table)
+	if len(calculations) > 0 {
+		b.WriteString(" AS __orm_parent")
+	}
 	args, err = writeWhere(ctx, q.db, &b, predicates(q), args)
 	if err != nil {
 		return "", nil, err
@@ -438,7 +438,7 @@ func (q Query[T]) ByID(ctx context.Context, id int64) (T, error) {
 		var zero T
 		return zero, errors.New("incomplete key")
 	}
-	return q.Where(q.model.keys()[0]+" = ?", id).First(ctx)
+	return keyFilter(q, q.model.keys()[0], id).First(ctx)
 }
 
 // Count counts the entire filtered set.

@@ -343,10 +343,25 @@ func groupRelated[C any, K comparable](rows []C, remote func(*C) *K, parents int
 	}
 	spans := make(map[K]childSpan, min(len(rows), parents))
 	_, pack := any((*C)(nil)).(AfterFinder)
+	// Adjacent children share one map update, which matters for high-fanout graphs.
+	var previous K
+	var current childSpan
+	active := false
 	for i := range rows {
 		id := remote(&rows[i])
 		if id == nil {
+			if active {
+				spans[previous] = current
+				active = false
+			}
 			continue
+		}
+		if active && *id == previous {
+			current.end++
+			continue
+		}
+		if active {
+			spans[previous] = current
 		}
 		span, ok := spans[*id]
 		if !ok {
@@ -355,7 +370,10 @@ func groupRelated[C any, K comparable](rows []C, remote func(*C) *K, parents int
 			pack = true
 		}
 		span.end++
-		spans[*id] = span
+		previous, current, active = *id, span, true
+	}
+	if active {
+		spans[previous] = current
 	}
 	if !pack && cap(rows) <= 2*len(rows) {
 		return rows, spans

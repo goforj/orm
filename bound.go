@@ -63,7 +63,7 @@ func (b Bound[T, K, Q]) byKey(id K) Query[T] {
 		if len(q.model.Keys) == 0 {
 			return addFilter(q, predicate{column: keys[0], op: "= ?", args: predicateArgs([]any{id})})
 		}
-		return q.Where(keys[0]+" = ?", id)
+		return keyFilter(q, keys[0], id)
 	}
 	values := b.parts(id)
 	if len(keys) != len(values) {
@@ -71,9 +71,17 @@ func (b Bound[T, K, Q]) byKey(id K) Query[T] {
 		return q
 	}
 	for i, k := range keys {
-		q = q.Where(k+" = ?", values[i])
+		q = keyFilter(q, k, values[i])
 	}
 	return q
+}
+
+// keyFilter avoids parsing a fixed equality expression while preserving mapped key validation.
+func keyFilter[T any](q Query[T], column string, value any) Query[T] {
+	if !validIdentifier(column) || !slices.Contains(q.model.Columns, column) {
+		return q.Where(column+" = ?", value)
+	}
+	return addFilter(q, predicate{column: column, op: "= ?", args: predicateArgs([]any{value})})
 }
 
 // keys exposes scalar and compound key names in binding order.

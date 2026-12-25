@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://pkg.go.dev/goforj.dev/orm"><img src="https://pkg.go.dev/badge/goforj.dev/orm.svg" alt="Go Reference"></a>
-  <a href="https://github.com/goforj/orm/releases/tag/v0.8.0"><img src="https://img.shields.io/badge/version-v0.8.0-blue" alt="Version v0.8.0"></a>
+  <a href="https://github.com/goforj/orm/releases/tag/v0.9.0"><img src="https://img.shields.io/badge/version-v0.9.0-blue" alt="Version v0.9.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License MIT"></a>
   <a href="https://github.com/goforj/orm/actions/workflows/ci.yml"><img src="https://github.com/goforj/orm/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/goforj/orm/actions/workflows/security.yml"><img src="https://github.com/goforj/orm/actions/workflows/security.yml/badge.svg" alt="Security"></a>
@@ -178,7 +178,7 @@ For an existing application, start in its module root instead. Set `ORM_DATABASE
 ### Install the runtime and generator
 
 ```sh
-go get goforj.dev/orm@v0.8.0
+go get goforj.dev/orm@v0.9.0
 go install goforj.dev/orm/cmd/ormgen@v0.6.1
 ```
 
@@ -875,9 +875,21 @@ Restore the row by key.
 {{restore}}
 ```
 
+### Reuse prepared statements
+
+If requests repeat the same queries with different values, enable statement reuse once at startup. Pass `cached` to your services and call `closeCache` at shutdown after requests finish.
+
+```go
+{{statement_cache}}
+```
+
+This session keeps the first 64 combinations of SQL text and database pool. Additional queries run directly. Each pool can prepare a statement on multiple connections. Closing the cache leaves your pools and the original `db` open.
+
+Measure with your driver and workload before enabling reuse. It helps most when the driver would otherwise prepare the same statement on every call. Use the original session for SQL that your driver cannot prepare.
+
 ### Transactions and locks
 
-Keep prepared statements inside a transaction. A nested transaction uses a savepoint. Return an error to roll back its work.
+Transactions bypass the pool cache. To reuse statements inside a transaction, call `Prepared` on the transaction session. A nested transaction uses a savepoint. Return an error to roll back its work.
 
 ```go
 {{prepared}}
