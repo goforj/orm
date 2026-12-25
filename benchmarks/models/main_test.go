@@ -27,7 +27,7 @@ func TestModelOperations(t *testing.T) {
 		{"delete", 5, "1995/2000985/0/0/0"},
 		{"mixed", 11, "2000/2001000/1/5/0"},
 	}
-	for _, client := range []string{"raw", "orm", "gorm", "laravel"} {
+	for _, client := range []string{"raw", "orm", "gorm", "laravel", "bun", "ent"} {
 		for _, tc := range cases {
 			t.Run(client+"/"+tc.op, func(t *testing.T) {
 				got := sample(client, tc.op, 5, fixture)
