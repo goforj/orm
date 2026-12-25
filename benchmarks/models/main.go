@@ -1,4 +1,4 @@
-// Package main compares four Go clients on identical blog fixtures.
+// Package main compares six Go clients on identical blog fixtures.
 package main
 
 import (
@@ -66,7 +66,10 @@ func native(pool *sql.DB) run {
 			row := must(q.ByID(ctx, id))
 			return row.ID
 		case "list", "related":
-			q = q.Filter(p.Published.Eq(true), p.ID.Gte(id)).Sort(p.ID.Asc()).Limit(20)
+			q = q.Filter(
+				p.Published.Eq(true),
+				p.ID.Gte(id),
+			).Sort(p.ID.Asc()).Limit(20)
 			if op == "related" {
 				q = q.WithComments()
 			}
@@ -117,7 +120,9 @@ func gormClient(pool *sql.DB) run {
 			return row.ID
 		case "list", "related":
 			var rows []blog.Post
-			q := db.Where("published = ? AND id >= ?", true, id).Order("id").Limit(20)
+			q := db.Where("published = ? AND id >= ?", true, id).
+				Order("id").
+				Limit(20)
 			if op == "related" {
 				q = q.Preload("Comments")
 			}
@@ -255,12 +260,10 @@ func mixed(fn run) run {
 	}
 }
 
-// sample isolates each workload so a deletion cannot change the next read.
-func sample(client string, op string, n int, fixture string) map[string]any {
-	db := must(sql.Open(driverName, dsn))
-	defer db.Close()
-	db.SetMaxOpenConns(1)
-	must(db.Exec(fixture))
+const dropTables = "DROP TABLE comments; DROP TABLE posts; DROP TABLE blogs;"
+
+// openClient shares client setup between timing and statement verification.
+func openClient(client string, db *sql.DB) (run, func()) {
 	var fn run
 	switch client {
 	case "orm":
@@ -271,11 +274,25 @@ func sample(client string, op string, n int, fixture string) map[string]any {
 		fn = raw(db)
 	case "laravel":
 		runLaravel, conn := laravelClient(db)
-		defer conn.Close()
-		fn = runLaravel
+		return runLaravel, func() { conn.Close() }
+	case "bun":
+		fn = bunClient(db)
+	case "ent":
+		fn = entClient(db)
 	default:
 		panic(client)
 	}
+	return fn, func() {}
+}
+
+// sample isolates each workload so a deletion cannot change the next read.
+func sample(client string, op string, n int, fixture string) map[string]any {
+	db := must(sql.Open(driverName, dsn))
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	must(db.Exec(fixture))
+	fn, closeClient := openClient(client, db)
+	defer closeClient()
 	if op == "mixed" {
 		fn = mixed(fn)
 	}
@@ -283,7 +300,7 @@ func sample(client string, op string, n int, fixture string) map[string]any {
 	for i := int64(1); i <= 32; i++ {
 		fn(op, i, i == 1)
 	}
-	must(db.Exec("DROP TABLE comments; DROP TABLE posts; DROP TABLE blogs;" + fixture))
+	must(db.Exec(dropTables + fixture))
 	var sum int64
 	// Read process counters outside the timer, as in Go's benchmark runner.
 	var before, after runtime.MemStats
@@ -298,7 +315,7 @@ func sample(client string, op string, n int, fixture string) map[string]any {
 	if err := db.QueryRow(string(must(os.ReadFile(stateFile)))).Scan(&state, &engine); err != nil {
 		panic(err)
 	}
-	must(db.Exec("DROP TABLE comments; DROP TABLE posts; DROP TABLE blogs;"))
+	must(db.Exec(dropTables))
 	return map[string]any{
 		"ns":     elapsed,
 		"allocs": after.Mallocs - before.Mallocs,
@@ -332,8 +349,14 @@ func main() {
 		}
 		return
 	}
-	n := must(strconv.Atoi(os.Args[2]))
 	fixture := string(must(os.ReadFile(fixtureFile)))
+	if client == "trace" {
+		if err := json.NewEncoder(os.Stdout).Encode(traceClient(os.Args[2], fixture, os.Args[3:])); err != nil {
+			panic(err)
+		}
+		return
+	}
+	n := must(strconv.Atoi(os.Args[2]))
 	out := map[string]any{}
 	for _, op := range os.Args[3:] {
 		out[op] = sample(client, op, n, fixture)

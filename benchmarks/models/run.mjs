@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { implementation } from './examples.mjs'
+import { readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { cpus } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -9,8 +10,8 @@ import { fileURLToPath } from 'node:url'
 const cwd = fileURLToPath(new URL('.', import.meta.url))
 const read = file => readFileSync(cwd + file, 'utf8')
 const docker = (...args) => execFileSync('docker', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim()
-const clients = ['raw', 'orm', 'gorm', 'laravel']
-const rounds = 8
+const clients = ['raw', 'orm', 'gorm', 'laravel', 'bun', 'ent']
+const rounds = clients.length * 2
 const iterations = 1000
 const n = iterations
 const sum = n * (n + 1) / 2
@@ -30,7 +31,9 @@ const expected = {
   delete: [n, `${2000-n}/${2001000-sum}/0/0/0`],
 }
 const operations = Object.keys(expected)
-const inputs = ['Dockerfile', 'go.mod', 'go.sum', 'fixture.sql', 'state.sql', 'postgres.sql', 'postgres-state.sql', 'mysql.sql', 'mysql-state.sql', 'blog/models.go', 'blog/queries_gen.go', 'main.go', 'laravel.go', 'run.mjs']
+const inputs = ['Dockerfile', 'go.mod', 'go.sum', 'fixture.sql', 'state.sql', 'postgres.sql', 'postgres-state.sql', 'mysql.sql', 'mysql-state.sql', 'blog/models.go', 'blog/queries_gen.go', 'main.go', 'laravel.go', 'bun.go', 'ent.go', 'trace.go', 'examples.mjs', 'run.mjs',
+  ...readdirSync(cwd + 'ent', { recursive: true }).filter(name => name.endsWith('.go')).sort().map(name => 'ent/' + name),
+]
 const hashInputs = load => createHash('sha256').update(JSON.stringify(inputs.map(load))).digest('hex')
 const fingerprint = hashInputs(read)
 const version = name => read('go.mod').split('\n').find(line => line.trim().startsWith(name + ' ')).trim().split(' ')[1]
@@ -39,6 +42,29 @@ const versions = {
   orm: version('goforj.dev/orm'),
   gorm: version('gorm.io/gorm'),
   laravel: version('go.laravel.com'),
+  bun: version('github.com/uptrace/bun'),
+  ent: version('entgo.io/ent'),
+}
+
+const examples = Object.fromEntries(clients.map(client => [client,
+  Object.fromEntries(operations.map(op => [op, implementation(read, client, op)])),
+]))
+
+export function verifyStatements(database, statements) {
+  for (const client of clients) {
+    for (const op of operations) {
+      const queries = statements[client][op]
+      const readBack = client === 'laravel' && op === 'insert' && ['mysql', 'mariadb'].includes(database)
+      const count = readBack ? 2 : ({ related: 2, nested: 3, mixed: 5 }[op] ?? 1)
+      assert.equal(queries.length, count, client + '/' + op + ' statement count')
+      queries.forEach((sql, index) => {
+        const verb = readBack && index === 1 ? 'SELECT'
+          : op === 'mixed' && index === 4 ? 'UPDATE'
+          : ['insert', 'update', 'delete'].includes(op) ? op.toUpperCase() : 'SELECT'
+        assert.match(sql, new RegExp('^' + verb + '\\b', 'i'), client + '/' + op + ' SQL')
+      })
+    }
+  }
 }
 
 function order(round) {
@@ -55,6 +81,7 @@ export function verify(data) {
   assert.ok(databases.includes(data.database))
   assert.match(data.engine, engines[data.database].version)
   for (const key of ['cpu', 'arch', 'sqlite', 'date']) assert.ok(data[key]?.trim())
+  verifyStatements(data.database, data.statements)
   data.runs.forEach(verifyRun)
 }
 
@@ -71,11 +98,22 @@ function verifyRun({ client, round, results }, i) {
   }
 }
 
-function collect(image, database, network) {
+function collect(image, database, network, smoke) {
   const run = (...args) => JSON.parse(docker('run', '--rm', '--network', network, '-e', 'MODEL_ENGINE=' + database, image, ...args))
   const [sqlite, arch] = run('models', 'version')
   const data = { database, date: new Date().toISOString().slice(0, 10), cpu: cpus()[0].model, arch, sqlite,
     versions, fingerprint, iterations, runs: [] }
+  data.statements = Object.fromEntries(clients.map(client => [client, run('models', 'trace', client, ...operations)]))
+  verifyStatements(data.database, data.statements)
+  if (smoke) {
+    for (const client of clients) {
+      const results = run('models', client, '5', ...operations)
+      assert.match(results.find.engine, engines[database].version)
+      assert.equal(results.mixed.state, '2000/2001000/1/5/0')
+    }
+    console.log(database + ' preflight passed')
+    return
+  }
   for (let round = 0; round < rounds; round++) {
     const ops = round % 2 ? [...operations].reverse() : operations
     for (const client of order(round)) {
@@ -112,8 +150,8 @@ const engines = {
 }
 const databases = Object.keys(engines)
 
-function measure(image, database) {
-  if (database === 'sqlite') return collect(image, database, 'none')
+function measure(image, database, smoke) {
+  if (database === 'sqlite') return collect(image, database, 'none', smoke)
   const postgres = database === 'postgres'
   const env = postgres
     ? ['-e', 'POSTGRES_HOST_AUTH_METHOD=trust']
@@ -130,7 +168,7 @@ function measure(image, database) {
       : 'MYSQL_PWD="$MYSQL_PASSWORD" ' + database + ' -h 127.0.0.1 -umodels -Nse "SELECT @@innodb_flush_log_at_trx_commit"'
     const settings = docker('exec', id, 'sh', '-ec', `for i in $(seq 1 60); do ${probe} 2>/dev/null && exit 0; sleep 1; done; exit 1`)
     assert.equal(settings, postgres ? 'on\non' : '1')
-    return collect(image, database, 'container:' + id)
+    return collect(image, database, 'container:' + id, smoke)
   } finally {
     process.off('SIGINT', interrupt)
     process.off('SIGTERM', interrupt)
@@ -139,10 +177,17 @@ function measure(image, database) {
 }
 
 function main([mode, path, extra]) {
+  if (mode === '--smoke') {
+    assert.ok(!path && !extra, 'Usage: node run.mjs --smoke')
+    const image = docker('build', '-q', '.')
+    for (const database of databases) measure(image, database, true)
+    return
+  }
   const update = mode === '--update'
-  assert.ok(!extra && (update || mode === '--check' || (!mode && !path)), 'Usage: node run.mjs [--update [docs-root] | --check [results.json]]')
+  assert.ok(!extra && (update || mode === '--check' || (!mode && !path)), 'Usage: node run.mjs [--smoke | --update [docs-root] | --check [results.json]]')
   if (mode === '--check') {
     const snapshot = JSON.parse(readFileSync(path ?? cwd + 'results.json', 'utf8'))
+    assert.deepEqual(snapshot.examples, examples)
     for (const database of databases) {
       assert.equal(snapshot[database].database, database)
       verify(snapshot[database])
@@ -154,10 +199,12 @@ function main([mode, path, extra]) {
   if (update) readFileSync(resolve(docs, 'benchmarks/models/charts.mjs'))
   const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' })
   const revision = git('rev-parse', 'HEAD').trim()
+  const generated = git('ls-tree', '-r', '--name-only', revision, '--', 'ent').trim().split('\n').filter(name => name.endsWith('.go')).sort()
+  assert.deepEqual(inputs.filter(name => name.startsWith('ent/')), generated)
   const committed = hashInputs(file => git('show', revision + ':benchmarks/models/' + file))
   assert.equal(fingerprint, committed, 'Commit benchmark inputs before recording results.')
   const image = docker('build', '-q', '.')
-  const data = { revision }
+  const data = { revision, examples }
   for (const database of databases) data[database] = measure(image, database)
   assert.equal(hashInputs(read), fingerprint, 'Benchmark inputs changed during the run.')
   const temp = output + '.' + process.pid
@@ -168,5 +215,5 @@ function main([mode, path, extra]) {
 
 if (import.meta.main) {
   main(process.argv.slice(2))
-  console.log(`Verified all ${databases.length * rounds * clients.length * operations.length} samples.`)
+  if (process.argv[2] !== '--smoke') console.log(`Verified all ${databases.length * rounds * clients.length * operations.length} samples.`)
 }

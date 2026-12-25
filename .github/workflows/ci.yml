@@ -44,7 +44,9 @@ jobs:
       - name: Smoke test the benchmark runner and reports
         if: matrix.go == 'stable'
         run: |
+          node --test benchmarks/models/run.test.mjs
           python3 -B scripts/test_bench.py
+          python3 -B scripts/test_model_reports.py
           make bench-compare CURRENT=HEAD BASE=HEAD SAMPLES=1 BENCHTIME=1x
       - if: matrix.go == 'stable'
         run: make check-generated test-databases

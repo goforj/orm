@@ -4,7 +4,8 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY blog/ ./blog/
-COPY main.go laravel.go ./
+COPY ent/ ./ent/
+COPY main.go laravel.go bun.go ent.go trace.go ./
 RUN go build -mod=readonly -tags libsqlite3 -o /usr/local/bin/models .
 
 WORKDIR /bench
