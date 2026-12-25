@@ -170,6 +170,7 @@ Deletion,native,Restore selected rows,restore,DeletedReads,,,
 Deletion,excluded,Keep blanket policy bypass out of unscoped reads,,,Unscoped,,
 Transactions,native,Roll back a nested callback with a savepoint,savepoint,NativeContracts,Transaction SavePoint RollbackTo,,
 Transactions,native,Bind a caller-owned transaction,bind,SharedTransaction,Begin Commit Rollback,,
+Transactions,native,Reuse prepared statements across requests,statement_cache,StatementCacheLifetime,,,ConcurrentLookup
 Transactions,native,Keep a prepared session inside its lifetime,prepared,PreparedLifetime,,,
 Transactions,native,Cancel a wait for a prepared statement,,PrepareFailure,,,
 Transactions,partial,Use database/sql to pin an individual connection outside a transaction,,PoolPrepared,Connection,,

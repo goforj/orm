@@ -22,12 +22,32 @@ func Replicas(primary *sql.DB, readers ...*sql.DB) Resolver {
 	}
 }
 
+// WithStatementCache returns a pool session that shares prepared statements across calls.
+// Call it once during setup and pass the returned DB to application code. After callers
+// finish, call the returned function to release the statements. The original DB and
+// its pools remain usable. Copies of the cached session expire together.
+//
+// The first capacity distinct (pool, SQL) pairs are retained. Other queries run
+// directly. Transactions bypass pool statements and can use their own Prepared scope.
+// WithStatementCache panics for a nonpositive capacity or a pinned or prepared session.
+func (d DB) WithStatementCache(capacity int) (DB, func() error) {
+	if capacity <= 0 || d.pinned || d.invalid || d.prepared != nil {
+		panic("orm: statement cache needs an unpinned pool session and positive capacity")
+	}
+	cache := &statements{capacity: capacity, items: make(map[statementKey]*sql.Stmt), shared: true}
+	d.prepared = cache
+	return d, cache.close
+}
+
 // Prepared reuses up to capacity statements across resolved pools or on the current transaction.
 // Transactions opened within a pool scope bypass the pool cache.
 // Additional shapes execute directly. A captured session cannot be used after fn returns.
 func (d DB) Prepared(capacity int, fn func(DB) error) (err error) {
-	if d.invalid || fn == nil || d.prepared != nil || capacity <= 0 {
+	if d.invalid || fn == nil || capacity <= 0 || (d.prepared != nil && !d.prepared.shared) {
 		return errors.New("orm: prepared scope needs a callback and positive capacity")
+	}
+	if d.prepared != nil && d.prepared.closed.Load() {
+		return sql.ErrTxDone
 	}
 	cache := &statements{tx: d.tx, capacity: capacity, items: make(map[statementKey]*sql.Stmt)}
 	d.prepared = cache
@@ -36,6 +56,8 @@ func (d DB) Prepared(capacity int, fn func(DB) error) (err error) {
 }
 
 type statements struct {
+	shared   bool
+	closed   atomic.Bool
 	tx       *sql.Tx
 	mu       sync.Mutex
 	capacity int
@@ -45,6 +67,7 @@ type statements struct {
 // close invalidates the scope before returning control to the transaction owner.
 func (s *statements) close() error {
 	s.mu.Lock()
+	s.closed.Store(true)
 	items := s.items
 	s.items = nil
 	s.mu.Unlock()

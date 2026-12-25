@@ -334,3 +334,64 @@ func TestMissingCallbacks(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestStatementCacheLifetime checks shared application sessions across transaction boundaries.
+func TestStatementCacheLifetime(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		pool := poolFor(t, dialect)
+		db := orm.Open(pool, orm.Config{Dialect: dialect})
+		cached, closeCache := db.WithStatementCache(8)
+		defer closeCache()
+		m := dashboard.Monitor{Name: "live"}
+		if err := m.Query(cached).Insert(ctx, &m); err != nil {
+			t.Fatal(err)
+		}
+		q := m.Query(cached.Primary())
+		if _, err := q.ByID(ctx, m.ID); err != nil {
+			t.Fatal(err)
+		}
+		discard := errors.New("discard")
+		err := cached.Transaction(ctx, func(tx orm.DB) error {
+			if err := m.Query(tx).UpdateOne(ctx, m.ID, dashboard.Status{LastStatus: "trial"}); err != nil {
+				return err
+			}
+			return tx.Prepared(1, func(local orm.DB) error {
+				got, err := m.Query(local).ByID(ctx, m.ID)
+				if err != nil {
+					return err
+				}
+				if got.LastStatus != "trial" {
+					return errors.New("transaction read missed its write")
+				}
+				return discard
+			})
+		})
+		if !errors.Is(err, discard) {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				got, err := q.ByID(ctx, m.ID)
+				if err != nil || got.LastStatus != "" {
+					t.Error(got, err)
+				}
+			})
+		}
+		wg.Wait()
+		if err := closeCache(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := q.ByID(ctx, m.ID); !errors.Is(err, sql.ErrTxDone) {
+			t.Fatal(err)
+		}
+		if err := cached.Prepared(1, func(orm.DB) error { return nil }); !errors.Is(err, sql.ErrTxDone) {
+			t.Fatal(err)
+		}
+		if n, err := m.Query(db).Count(ctx); n != 1 || err != nil {
+			t.Fatal(n, err)
+		}
+	})
+}

@@ -131,13 +131,8 @@ func (d DB) pin(ctx context.Context, table string, write bool) (DB, error) {
 	if err := ctx.Err(); err != nil {
 		return d, err
 	}
-	if d.prepared != nil {
-		d.prepared.mu.Lock()
-		closed := d.prepared.items == nil
-		d.prepared.mu.Unlock()
-		if closed {
-			return d, sql.ErrTxDone
-		}
+	if d.prepared != nil && d.prepared.closed.Load() {
+		return d, sql.ErrTxDone
 	}
 	if d.invalid || write && d.readOnly || d.pinned && write && !d.primary {
 		return d, errors.New("orm: cannot reroute pinned session")
@@ -338,6 +333,12 @@ func (d DB) writeIdentifier(b *strings.Builder, name string) error {
 	if !validIdentifier(name) {
 		return fmt.Errorf("invalid identifier %q", name)
 	}
+	d.writeQuotedIdentifier(b, name)
+	return nil
+}
+
+// writeQuotedIdentifier appends names already checked at the statement boundary.
+func (d DB) writeQuotedIdentifier(b *strings.Builder, name string) {
 	delim := byte('"')
 	if d.cfg.Dialect == MySQL {
 		delim = '`'
@@ -345,7 +346,6 @@ func (d DB) writeIdentifier(b *strings.Builder, name string) error {
 	b.WriteByte(delim)
 	b.WriteString(name)
 	b.WriteByte(delim)
-	return nil
 }
 
 // quote rejects expressions where the compiler expects a single identifier.
@@ -356,8 +356,8 @@ func (d DB) quote(s string) (string, error) {
 	return b.String(), err
 }
 
-// table resolves physical names for every operation, including child loads.
-func (d DB) table(name string) (string, error) {
+// tableName resolves and validates physical names before statement construction.
+func (d DB) tableName(name string) (string, error) {
 	if d.cfg.Table != nil {
 		var err error
 		name, err = d.cfg.Table(d.shard, name)
@@ -365,7 +365,22 @@ func (d DB) table(name string) (string, error) {
 			return "", err
 		}
 	}
-	return d.quote(name)
+	if !validIdentifier(name) {
+		return "", fmt.Errorf("invalid identifier %q", name)
+	}
+	return name, nil
+}
+
+// table resolves physical names for every operation, including child loads.
+func (d DB) table(name string) (string, error) {
+	name, err := d.tableName(name)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	b.Grow(len(name) + 2)
+	d.writeQuotedIdentifier(&b, name)
+	return b.String(), nil
 }
 
 // param keeps numbered placeholders aligned with the argument slice.

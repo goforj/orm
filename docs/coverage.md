@@ -4,9 +4,9 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behaviors | Native | Partial | Explicit SQL | Missing | Excluded |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 214 | 190 | 6 | 11 | 3 | 4 |
+| 215 | 191 | 6 | 11 | 3 | 4 |
 
-26 rows link to direct comparisons and 39 to benchmarks. Links identify source code. They do not certify a passing run or support on every database. Empty cells indicate no separate evidence of that kind. Each example runs inside a cookbook test.
+26 rows link to direct comparisons and 40 to benchmarks. Links identify source code. They do not certify a passing run or support on every database. Empty cells indicate no separate evidence of that kind. Each example runs inside a cookbook test.
 
 ## Models
 
@@ -20,8 +20,8 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Look up a compound primary key | native | [composite](../integration/cookbook_test.go#L731) | [ScalarBinding](../integration/catalog_test.go#L293) | | |
 | Map existing fields and local scalar types | native | | [ExistingModels](../cmd/ormgen/existing_test.go#L18) | | |
 | Preserve a named string key through generation | native | | [StringKeys](../cmd/ormgen/string_keys_test.go#L19) | | |
-| Append records without inventing an identity | native | [appendonly](../integration/cookbook_test.go#L899) | [AppendOnly](../integration/append_test.go#L44) | | |
-| Remove matching duplicates with a keyless mapping | native | [cleanup](../integration/cookbook_test.go#L915) | [KeylessCleanup](../integration/append_test.go#L143) | | |
+| Append records without inventing an identity | native | [appendonly](../integration/cookbook_test.go#L909) | [AppendOnly](../integration/append_test.go#L44) | | |
+| Remove matching duplicates with a keyless mapping | native | [cleanup](../integration/cookbook_test.go#L925) | [KeylessCleanup](../integration/append_test.go#L143) | | |
 | Use flat mapped fields for embedded application data | partial | | [ExistingScalarValidation](../cmd/ormgen/existing_test.go#L82) | | |
 
 ## Predicates
@@ -111,7 +111,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Rank groups and filter by count | native | [rank](../integration/cookbook_test.go#L440) | [QueryShapes](../benchmarks/shapes_test.go#L15) | [QueryShapes](../benchmarks/shapes_test.go#L15) | [GroupedReport](../benchmarks/report_test.go#L65) |
 | Group by more than one field | native | [multiple](../integration/cookbook_test.go#L451) | [GroupedReport](../integration/group_test.go#L16) | | |
 | Read distinct combinations without a count | native | [pairs](../integration/cookbook_test.go#L458) | [DistinctGroups](../integration/scan_test.go#L248) | | |
-| Count duplicate keyless rows | native | [duplicates](../integration/cookbook_test.go#L908) | [AppendReports](../integration/append_test.go#L99) | | |
+| Count duplicate keyless rows | native | [duplicates](../integration/cookbook_test.go#L918) | [AppendReports](../integration/append_test.go#L99) | | |
 | Rank counts with a maximum using inferred fields | native | [summary](../integration/cookbook_test.go#L473) | [InferredReport](../integration/inferred_test.go#L13) | [QueryShapes](../benchmarks/shapes_test.go#L15) | [ReportBinding](../benchmarks/report_test.go#L191) |
 | Use a typed expression in scalar grouped and related aggregates | native | | [InferredExpressions](../integration/inferred_test.go#L261) | | |
 | Reject missing and ambiguous inferred measures | native | | [InferredErrors](../integration/inferred_test.go#L102) | | |
@@ -139,7 +139,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Filter by the absence of a relationship | native | [missing](../integration/cookbook_test.go#L249) | [RelationshipFilters](../integration/relationship_filter_test.go#L12) | | |
 | Filter by the number of related rows | native | [has](../integration/cookbook_test.go#L242) | [RelationshipFilters](../integration/relationship_filter_test.go#L12) | | |
 | Require a matching grandchild | native | [hasnested](../integration/cookbook_test.go#L272) | [ChildPredicates](../integration/composition_test.go#L17) | | |
-| Count groups from a derived table | sql | [derived](../integration/cookbook_test.go#L958) | | | |
+| Count groups from a derived table | sql | [derived](../integration/cookbook_test.go#L968) | | | |
 | Compose arbitrary correlated scalar subqueries | missing | | | | |
 
 ## Joins
@@ -150,8 +150,8 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Pair matching reports on typed keys | native | [inner](../integration/cookbook_test.go#L301) | [JoinVisibility](../benchmarks/shapes_test.go#L314) | [JoinVisibility](../benchmarks/shapes_test.go#L314) | |
 | Preserve unmatched and nullable right rows | native | [left](../integration/cookbook_test.go#L312) | [LeftJoinAs](../integration/left_join_test.go#L17) | [JoinVisibility](../benchmarks/shapes_test.go#L314) | |
 | Scope both inputs and exclude deleted rows | native | | [LeftJoinScopes](../integration/left_join_test.go#L104) | | |
-| Join a table twice with a non-equality condition | sql | [compound](../integration/cookbook_test.go#L983) | | | |
-| Count distinct pairs in a derived table | sql | [tuples](../integration/cookbook_test.go#L971) | | | |
+| Join a table twice with a non-equality condition | sql | [compound](../integration/cookbook_test.go#L993) | | | |
+| Count distinct pairs in a derived table | sql | [tuples](../integration/cookbook_test.go#L981) | | | |
 | Build a full outer join with typed projections | missing | | | | |
 
 ## Advanced SQL
@@ -163,8 +163,8 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Scan embedded models and apply storage rules in named SQL | sql | | [NamedSQLApp](../cmd/ormgen/named_sql_app_test.go#L16) | | |
 | Roll back named mutations on result conversion errors | sql | | [NamedMutations](../integration/model_sql_test.go#L202) | | |
 | Map SQL column labels to a result struct | sql | | [RawAs](../integration/raw_as_test.go#L16) | | [RawAs](../benchmarks/raw_as_test.go#L12) |
-| Rank rows in a common table expression | sql | [window](../integration/cookbook_test.go#L938) | [WindowReport](../benchmarks/shapes_test.go#L94) | [WindowReport](../benchmarks/shapes_test.go#L94) | |
-| Combine results with a union | sql | [union](../integration/cookbook_test.go#L996) | | | |
+| Rank rows in a common table expression | sql | [window](../integration/cookbook_test.go#L948) | [WindowReport](../benchmarks/shapes_test.go#L94) | [WindowReport](../benchmarks/shapes_test.go#L94) | |
+| Combine results with a union | sql | [union](../integration/cookbook_test.go#L1006) | | | |
 | Build a recursive common table expression | missing | | | | |
 | Keep free-form clause injection outside the typed builder | excluded | | | | |
 | Execute bound application SQL in a shared transaction | sql | | [SharedTransaction](../integration/sqlc_test.go#L13) | | |
@@ -266,9 +266,10 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
-| Roll back a nested callback with a savepoint | native | [savepoint](../integration/cookbook_test.go#L809) | [NativeContracts](../integration/db_test.go#L166) | | |
-| Bind a caller-owned transaction | native | [bind](../integration/cookbook_test.go#L832) | [SharedTransaction](../integration/sqlc_test.go#L13) | | |
-| Keep a prepared session inside its lifetime | native | [prepared](../integration/cookbook_test.go#L797) | [PreparedLifetime](../integration/session_test.go#L17) | | |
+| Roll back a nested callback with a savepoint | native | [savepoint](../integration/cookbook_test.go#L819) | [NativeContracts](../integration/db_test.go#L166) | | |
+| Bind a caller-owned transaction | native | [bind](../integration/cookbook_test.go#L842) | [SharedTransaction](../integration/sqlc_test.go#L13) | | |
+| Reuse prepared statements across requests | native | [statement_cache](../integration/cookbook_test.go#L797) | [StatementCacheLifetime](../integration/session_test.go#L339) | | [ConcurrentLookup](../benchmarks/native_test.go#L121) |
+| Keep a prepared session inside its lifetime | native | [prepared](../integration/cookbook_test.go#L807) | [PreparedLifetime](../integration/session_test.go#L17) | | |
 | Cancel a wait for a prepared statement | native | | [PrepareFailure](../integration/session_test.go#L289) | | |
 | Use database/sql to pin an individual connection outside a transaction | partial | | [PoolPrepared](../integration/session_test.go#L178) | | |
 
@@ -276,7 +277,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
-| Lock a queue page and skip locked rows | native | [lock](../integration/cookbook_test.go#L858) | [LockOwnership](../integration/session_test.go#L150) | | |
+| Lock a queue page and skip locked rows | native | [lock](../integration/cookbook_test.go#L868) | [LockOwnership](../integration/session_test.go#L150) | | |
 | Keep a lock until its caller transaction ends | native | | [LockOwnership](../integration/session_test.go#L150) | | |
 | Partition work across a shared pool | native | | [MonitorTraffic](../benchmarks/traffic_test.go#L225) | | [MonitorTraffic](../benchmarks/traffic_test.go#L238) |
 
@@ -304,7 +305,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
-| Route reads to replicas and pin writer reads | native | [route](../integration/cookbook_test.go#L927) | [Routes](../integration/db_test.go#L61) | | |
+| Route reads to replicas and pin writer reads | native | [route](../integration/cookbook_test.go#L937) | [Routes](../integration/db_test.go#L61) | | |
 | Pin a graph to one resolved reader | native | | [RoutedComposition](../integration/composition_test.go#L149) | | |
 | Resolve a shard and physical table | native | | [LeftJoinScopes](../integration/left_join_test.go#L104) | | |
 | Handle stale and unavailable PostgreSQL replicas | native | | [ReplicaEndpoints](../integration/session_test.go#L99) | | |

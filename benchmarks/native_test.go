@@ -140,17 +140,14 @@ func BenchmarkConcurrentLookup(b *testing.B) {
 				case "native", "native_prepared":
 					session := orm.Open(pool.DB, orm.Config{Dialect: orm.Dialect(d.Name())})
 					model := orm.Model[counterRow]{Name: name, Columns: []string{"id", "hits"}, Bind: func(r *counterRow, d []any) { d[0], d[1] = &r.ID, &r.Hits }}
-					run := func(db orm.DB) error {
-						measureLookups(b, pool, func() (counterRow, error) { return model.Query(db).Where("id = ?", "seed").First(ctx) })
-						return nil
-					}
 					if api == "native_prepared" {
-						if err := session.Prepared(1, run); err != nil {
-							b.Fatal(err)
-						}
-					} else {
-						run(session)
+						cached, closeCache := session.WithStatementCache(1)
+						defer closeCache()
+						session = cached
 					}
+					measureLookups(b, pool, func() (counterRow, error) {
+						return model.Query(session).Where("id = ?", "seed").First(ctx)
+					})
 				default:
 					measureLookups(b, pool, newWorkloadClient(ctx, db, pool, name, api).lookup)
 				}

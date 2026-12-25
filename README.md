@@ -1206,9 +1206,24 @@ Restore the row by key.
 restored, err := accounts.WhereID(archived.ID).Restore(ctx)
 ```
 
+### Reuse prepared statements
+
+If requests repeat the same queries with different values, enable statement reuse once at startup. Pass `cached` to your services and call `closeCache` at shutdown after requests finish.
+
+```go
+cached, closeCache := db.WithStatementCache(64)
+defer closeCache()
+
+row, err := cached.Query[catalog.Account]().ByID(ctx, account.ID)
+```
+
+This session keeps the first 64 combinations of SQL text and database pool. Additional queries run directly. Each pool can prepare a statement on multiple connections. Closing the cache leaves your pools and the original `db` open.
+
+Measure with your driver and workload before enabling reuse. It helps most when the driver would otherwise prepare the same statement on every call. Use the original session for SQL that your driver cannot prepare.
+
 ### Transactions and locks
 
-Keep prepared statements inside a transaction. A nested transaction uses a savepoint. Return an error to roll back its work.
+Transactions bypass the pool cache. To reuse statements inside a transaction, call `Prepared` on the transaction session. A nested transaction uses a savepoint. Return an error to roll back its work.
 
 ```go
 err = db.Transaction(ctx, func(tx orm.DB) error {

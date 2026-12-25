@@ -73,12 +73,34 @@ func missingInput(input any) bool {
 	return input == nil || v.Kind() == reflect.Pointer && v.IsNil()
 }
 
+// assignmentRef borrows an immutable captured field without boxing a copy.
+type assignmentRef[T any] *Assignment[T]
+
 // assignments validates the shape before a malformed update can reach a hook.
 func assignments[T any](change Change[T]) ([]string, []any, error) {
 	if missingInput(change) {
 		return nil, nil, errors.New("missing change")
 	}
-	cols, args := change.Assignments(nil)
+	var cols []string
+	var args []any
+	switch fields := change.(type) {
+	case Assignment[T]:
+		// Share a single allocation for the slices and reuse the boxed assignment.
+		single := &struct {
+			column [1]string
+			value  [1]any
+		}{}
+		single.column[0], single.value[0] = fields.name, change
+		return single.column[:], single.value[:], nil
+	case changes[T]:
+		cols, args = make([]string, len(fields)), make([]any, len(fields))
+		for i := range fields {
+			// The captured assignment slice is immutable and already owns these values.
+			cols[i], args[i] = fields[i].name, assignmentRef[T](&fields[i])
+		}
+	default:
+		cols, args = change.Assignments(nil)
+	}
 	if len(cols) == 0 || len(args) != len(cols) {
 		return nil, nil, errors.New("invalid change")
 	}
@@ -539,6 +561,9 @@ func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op stri
 			b.WriteByte('=')
 			value := values[i]
 			field, typed := value.(Assignment[T])
+			if pointer, ok := value.(assignmentRef[T]); ok {
+				field, typed = *pointer, true
+			}
 			if typed {
 				if field.model == nil || field.model != q.model || field.name != col {
 					return errColumn
@@ -583,7 +608,7 @@ func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op stri
 				}
 				bound[i] = arg
 			}
-			b.WriteString(d.param(i + 1))
+			d.writeParam(&b, i+1)
 		}
 	}
 	if bound == nil {

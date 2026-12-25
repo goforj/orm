@@ -794,6 +794,16 @@ func cookbookCatalog(t *testing.T, dialect orm.Dialect) {
 		t.Fatalf("restore failed, error %v", err)
 	}
 
+	// readme:begin statement_cache
+	cached, closeCache := db.WithStatementCache(64)
+	defer closeCache()
+
+	row, err := cached.Query[catalog.Account]().ByID(ctx, account.ID)
+	// readme:end statement_cache
+	if err != nil || row.ID != account.ID {
+		t.Fatalf("cached lookup got %v, error %v", row, err)
+	}
+
 	// readme:begin prepared
 	err = db.Transaction(ctx, func(tx orm.DB) error {
 		return tx.Prepared(4, func(session orm.DB) error {
