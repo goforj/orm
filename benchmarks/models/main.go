@@ -15,6 +15,7 @@ import (
 	"github.com/mattn/go-sqlite3"
 	"goforj.dev/orm"
 	"goforj.dev/orm/benchmarks/models/blog"
+	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -24,7 +25,8 @@ import (
 type run func(string, int64, bool) int64
 
 var (
-	pg                     = os.Getenv("MODEL_ENGINE") == "postgres"
+	engine                 = os.Getenv("MODEL_ENGINE")
+	pg                     = engine == "postgres"
 	dialect                = orm.SQLite
 	driverName, dsn        = "sqlite3", ":memory:"
 	fixtureFile, stateFile = "fixture.sql", "state.sql"
@@ -95,6 +97,8 @@ func gormClient(pool *sql.DB) run {
 	var driver gorm.Dialector = sqlite.Dialector{Conn: pool}
 	if pg {
 		driver = postgres.New(postgres.Config{Conn: pool})
+	} else if dialect == orm.MySQL {
+		driver = mysql.New(mysql.Config{Conn: pool})
 	}
 	db := must(gorm.Open(driver, &gorm.Config{
 		SkipDefaultTransaction: true,
@@ -283,10 +287,18 @@ func sample(client string, op string, n int, fixture string) map[string]any {
 
 // main emits one JSON object per client round for the shared verifier.
 func main() {
-	if pg {
+	switch engine {
+	case "", "sqlite":
+	case "postgres":
 		dialect = orm.Postgres
 		driverName, dsn = "pgx", "postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable"
 		fixtureFile, stateFile = "postgres.sql", "postgres-state.sql"
+	case "mysql", "mariadb":
+		dialect = orm.MySQL
+		driverName, dsn = "mysql", "models:models@tcp(127.0.0.1:3306)/models?multiStatements=true"
+		fixtureFile, stateFile = "mysql.sql", "mysql-state.sql"
+	default:
+		panic("unknown benchmark engine: " + engine)
 	}
 	client := os.Args[1]
 	if client == "version" {

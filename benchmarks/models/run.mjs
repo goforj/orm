@@ -27,7 +27,7 @@ const expected = {
   delete: [n, `${2000-n}/${2001000-sum}/0/0/0`],
 }
 const operations = Object.keys(expected)
-const inputs = ['Dockerfile', 'go.mod', 'go.sum', 'fixture.sql', 'state.sql', 'postgres.sql', 'postgres-state.sql', 'blog/models.go', 'blog/queries_gen.go', 'main.go', 'laravel.go', 'run.mjs']
+const inputs = ['Dockerfile', 'go.mod', 'go.sum', 'fixture.sql', 'state.sql', 'postgres.sql', 'postgres-state.sql', 'mysql.sql', 'mysql-state.sql', 'blog/models.go', 'blog/queries_gen.go', 'main.go', 'laravel.go', 'run.mjs']
 const hashInputs = load => createHash('sha256').update(JSON.stringify(inputs.map(load))).digest('hex')
 const fingerprint = hashInputs(read)
 const version = name => read('go.mod').split('\n').find(line => line.trim().startsWith(name + ' ')).trim().split(' ')[1]
@@ -49,11 +49,8 @@ export function verify(data) {
   assert.deepEqual(data.versions, versions)
   assert.equal(data.iterations, iterations)
   assert.equal(data.runs.length, rounds * clients.length)
-  if (data.database === 'postgres') assert.match(data.engine, /^16[.]\d+$/)
-  else {
-    assert.equal(data.database, 'sqlite')
-    assert.match(data.engine, / [a-f0-9]{64}$/)
-  }
+  assert.ok(databases.includes(data.database))
+  assert.match(data.engine, engines[data.database].version)
   for (const key of ['cpu', 'arch', 'sqlite', 'date']) assert.ok(data[key]?.trim())
   data.runs.forEach(verifyRun)
 }
@@ -93,20 +90,42 @@ function collect(image, database, network) {
   return data
 }
 
-const postgresImage = 'postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6'
+const engines = {
+  postgres: {
+    image: 'postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6',
+    version: /^16[.]\d+$/,
+  },
+  mysql: {
+    image: 'mysql:8.4@sha256:32e5836cf9530d670b55a27114f647c7d6bca27efacb87b47f83b41e7362c378',
+    version: /^8[.]4[.]\d+$/,
+  },
+  mariadb: {
+    image: 'mariadb:11.8@sha256:f9c8e1499321d4fef75cd16828bfa6e64a108710ab50c27a27e27812f22afc24',
+    version: /^11[.]8[.]\d+-MariaDB/,
+  },
+  sqlite: { version: / [a-f0-9]{64}$/ },
+}
+const databases = Object.keys(engines)
 
-function postgres(image) {
+function measure(image, database) {
+  if (database === 'sqlite') return collect(image, database, 'none')
+  const postgres = database === 'postgres'
+  const env = postgres
+    ? ['-e', 'POSTGRES_HOST_AUTH_METHOD=trust']
+    : ['-e', 'MYSQL_DATABASE=models', '-e', 'MYSQL_USER=models', '-e', 'MYSQL_PASSWORD=models', '-e', 'MYSQL_RANDOM_ROOT_PASSWORD=yes']
   // Only clients sharing this private network namespace can reach the disposable server.
-  const id = docker('run', '--rm', '-d', '--network', 'none', '-e', 'POSTGRES_HOST_AUTH_METHOD=trust', postgresImage)
+  const id = docker('run', '--rm', '-d', '--network', 'none', ...env, engines[database].image)
   const stop = () => docker('stop', '-t', '2', id)
   const interrupt = () => { stop(); process.exit(130) }
   process.once('SIGINT', interrupt)
   process.once('SIGTERM', interrupt)
   try {
-    docker('exec', id, 'sh', '-ec', 'for i in $(seq 1 60); do pg_isready -h 127.0.0.1 -U postgres && exit 0; sleep 1; done; exit 1')
-    const settings = docker('exec', id, 'psql', '-U', 'postgres', '-Atc', 'SHOW fsync; SHOW synchronous_commit;')
-    assert.equal(settings, 'on\non')
-    return collect(image, 'postgres', 'container:' + id)
+    const probe = postgres
+      ? 'psql -h 127.0.0.1 -U postgres -Atc "SHOW fsync; SHOW synchronous_commit;"'
+      : 'MYSQL_PWD="$MYSQL_PASSWORD" ' + database + ' -h 127.0.0.1 -umodels -Nse "SELECT @@innodb_flush_log_at_trx_commit"'
+    const settings = docker('exec', id, 'sh', '-ec', `for i in $(seq 1 60); do ${probe} 2>/dev/null && exit 0; sleep 1; done; exit 1`)
+    assert.equal(settings, postgres ? 'on\non' : '1')
+    return collect(image, database, 'container:' + id)
   } finally {
     process.off('SIGINT', interrupt)
     process.off('SIGTERM', interrupt)
@@ -119,7 +138,7 @@ function main([mode, path, extra]) {
   assert.ok(!extra && (update || mode === '--check' || (!mode && !path)), 'Usage: node run.mjs [--update [docs-root] | --check [results.json]]')
   if (mode === '--check') {
     const snapshot = JSON.parse(readFileSync(path ?? cwd + 'results.json', 'utf8'))
-    for (const database of ['postgres', 'sqlite']) {
+    for (const database of databases) {
       assert.equal(snapshot[database].database, database)
       verify(snapshot[database])
     }
@@ -133,7 +152,8 @@ function main([mode, path, extra]) {
   const committed = hashInputs(file => git('show', revision + ':benchmarks/models/' + file))
   assert.equal(fingerprint, committed, 'Commit benchmark inputs before recording results.')
   const image = docker('build', '-q', '.')
-  const data = { revision, postgres: postgres(image), sqlite: collect(image, 'sqlite', 'none') }
+  const data = { revision }
+  for (const database of databases) data[database] = measure(image, database)
   assert.equal(hashInputs(read), fingerprint, 'Benchmark inputs changed during the run.')
   const temp = output + '.' + process.pid
   writeFileSync(temp, JSON.stringify(data, null, 2) + '\n')
@@ -143,5 +163,5 @@ function main([mode, path, extra]) {
 
 if (import.meta.main) {
   main(process.argv.slice(2))
-  console.log(`Verified all ${2 * rounds * clients.length * operations.length} samples.`)
+  console.log(`Verified all ${databases.length * rounds * clients.length * operations.length} samples.`)
 }

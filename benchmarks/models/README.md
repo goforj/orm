@@ -1,6 +1,6 @@
 # Model operation benchmarks
 
-Compare GoForj ORM, GORM, Laravel Go and handwritten Go `database/sql` on [PostgreSQL and SQLite](https://goforj.dev/performance#bench-models). Use Docker with Linux containers and Node.js 22.22 or 24. Run on an idle machine with consistent Docker resource settings.
+Compare GoForj ORM, GORM, Laravel Go and handwritten Go `database/sql` on [PostgreSQL, MySQL, MariaDB and SQLite](https://goforj.dev/performance#bench-models). Use Docker with Linux containers and Node.js 22.22 or 24. Run on an idle machine with consistent Docker resource settings.
 
 ## Refresh the performance page
 
@@ -8,10 +8,10 @@ With the ORM and docs repositories checked out side by side as `orm` and `goforj
 
 ```sh
 make benchmark-models
-# Verified all 512 samples.
+# Verified all 1024 samples.
 ```
 
-The runner builds the pinned clients, starts a disposable PostgreSQL server, runs both comparisons and replaces `goforj-docs/benchmarks/models/results.json` only after all checks pass. The page reads its charts, versions and source revision from this file. Review and commit the snapshot in the docs repository. The command does not publish it.
+The runner builds the pinned clients, starts a disposable server for each network database, runs all four comparisons and replaces `goforj-docs/benchmarks/models/results.json` only after all checks pass. The page reads its charts, versions and source revision from this file. Review and commit the snapshot in the docs repository. The command does not publish it.
 
 To use a different docs checkout, run `node benchmarks/models/run.mjs --update /path/to/docs`. To keep the results local, omit `--update`. Check a saved run offline with `node benchmarks/models/run.mjs --check path/to/results.json`.
 
@@ -48,7 +48,7 @@ Each post carries its own comments in `archive.Posts[i].Comments`. The fixtures 
 
 ## What each operation includes
 
-The [PostgreSQL](postgres.sql) and [SQLite](fixture.sql) fixtures each create 100 blogs, 2,000 posts and 4,000 comments. Posts with odd IDs are published. The runner advances the input ID from 1 to 1,000, cycles through 100 blogs for the archive and repeats the same predicate for the count.
+The [PostgreSQL](postgres.sql), [MySQL and MariaDB](mysql.sql), and [SQLite](fixture.sql) fixtures each create 100 blogs, 2,000 posts and 4,000 comments. Posts with odd IDs are published. The runner advances the input ID from 1 to 1,000, cycles through 100 blogs for the archive and repeats the same predicate for the count.
 
 | Operation | Work per iteration |
 | --- | --- |
@@ -63,13 +63,13 @@ The [PostgreSQL](postgres.sql) and [SQLite](fixture.sql) fixtures each create 10
 
 All four clients run in one Go binary. [Laravel Go](laravel.go) uses [go.laravel.com/model](https://github.com/laravel/go-framework/tree/v0.3.0/model) for reads, writes and eager loading. Its structs map the same columns with Laravel Go’s relationship tags. A small `db.Driver` adapter supplies the same pool configuration and drivers as [the other clients](main.go), including go-sqlite3 in place of Laravel Go’s default SQLite driver. The adapter does no query building or scanning.
 
-PostgreSQL runs over loopback in a private network namespace with fsync and synchronous commits enabled. SQLite runs in memory. All clients run in the same image with the same SQLite shared library. The runner checks the SQLite source ID on every sample. The image sets `GOMAXPROCS=1`. Each client executes serially on one connection. GORM skips its extra transaction wrapper so the database commits each write separately for all four clients. Models have no automatic timestamps. Updates and deletes use a key predicate without a preliminary read.
+Each server runs over loopback in a private network namespace. The runner checks that PostgreSQL enables fsync and synchronous commits and that MySQL and MariaDB use InnoDB with `innodb_flush_log_at_trx_commit=1`. Other server settings use the pinned images’ defaults. Compare clients within a database because server defaults and storage costs differ. SQLite runs in memory. All clients run in the same image with the same SQLite shared library. The runner checks the SQLite source ID on every sample. The image sets `GOMAXPROCS=1`. Each client executes serially on one connection. GORM skips its extra transaction wrapper so the database commits each write separately for all four clients. Models have no automatic timestamps. Updates and deletes use a key predicate without a preliminary read.
 
 ## How to read the numbers
 
 Each round starts a fresh process per client. Clients rotate through all four positions twice. The second set reverses client order, and alternate rounds reverse workload order. Each workload warms up for 32 iterations and resets the fixture before timing 1,000 operations. Timing includes query construction, execution, result handling and a running checksum. It excludes process startup, fixture setup and verification.
 
-The first warmup page checks all parent values and child assignments. Timed reads contribute IDs, relationship counts or aggregate counts to the checksum. Writes contribute generated IDs or affected row counts. A separate [PostgreSQL](postgres-state.sql) or [SQLite](state.sql) query verifies row counts, ID sums, changed categories and inserted values after the timer stops.
+The first warmup page checks all parent values and child assignments. Timed reads contribute IDs, relationship counts or aggregate counts to the checksum. Writes contribute generated IDs or affected row counts. A separate query for [PostgreSQL](postgres-state.sql), [MySQL and MariaDB](mysql-state.sql), or [SQLite](state.sql) verifies row counts, ID sums, changed categories and inserted values after the timer stops.
 
 Time per operation is the median of the eight run averages. The whiskers show the smallest and largest run averages. Operations per second is the reciprocal of the displayed time before rounding. Overlapping ranges warrant another run before drawing conclusions about small differences.
 
