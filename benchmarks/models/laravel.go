@@ -19,7 +19,12 @@ func (poolDriver) Schemes() []string { return []string{"fixture"} }
 
 // Open preserves the fixture's SQL dialect for Laravel's query builder.
 func (d poolDriver) Open(db.Config) (*sql.DB, db.Dialect, error) {
-	if pg {
+	switch engine {
+	case "mysql":
+		return d.pool, db.MySQL, nil
+	case "mariadb":
+		return d.pool, db.MariaDB, nil
+	case "postgres":
 		return d.pool, db.Postgres, nil
 	}
 	return d.pool, db.SQLite, nil
