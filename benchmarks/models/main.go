@@ -1,4 +1,4 @@
-// Package main measures model operations against the same fixture as Eloquent.
+// Package main compares four Go clients on identical blog fixtures.
 package main
 
 import (
@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"time"
 
+	"github.com/mattn/go-sqlite3"
 	"goforj.dev/orm"
 	"goforj.dev/orm/benchmarks/models/blog"
 	"gorm.io/driver/postgres"
@@ -240,12 +242,26 @@ func raw(db *sql.DB) run {
 }
 
 // sample isolates each workload so a deletion cannot change the next read.
-func sample(client func(*sql.DB) run, op string, n int, fixture string) map[string]any {
+func sample(client string, op string, n int, fixture string) map[string]any {
 	db := must(sql.Open(driverName, dsn))
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	must(db.Exec(fixture))
-	fn := client(db)
+	var fn run
+	switch client {
+	case "orm":
+		fn = native(db)
+	case "gorm":
+		fn = gormClient(db)
+	case "raw":
+		fn = raw(db)
+	case "laravel":
+		runLaravel, conn := laravelClient(db)
+		defer conn.Close()
+		fn = runLaravel
+	default:
+		panic(client)
+	}
 	// Reset writes after warming the statements and model metadata.
 	for i := int64(1); i <= 32; i++ {
 		fn(op, i, i == 1)
@@ -272,7 +288,14 @@ func main() {
 		driverName, dsn = "pgx", "postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable"
 		fixtureFile, stateFile = "postgres.sql", "postgres-state.sql"
 	}
-	client := map[string]func(*sql.DB) run{"raw": raw, "gorm": gormClient, "orm": native}[os.Args[1]]
+	client := os.Args[1]
+	if client == "version" {
+		version, _, _ := sqlite3.Version()
+		if err := json.NewEncoder(os.Stdout).Encode([]string{version, runtime.GOARCH}); err != nil {
+			panic(err)
+		}
+		return
+	}
 	n := must(strconv.Atoi(os.Args[2]))
 	fixture := string(must(os.ReadFile(fixtureFile)))
 	out := map[string]any{}

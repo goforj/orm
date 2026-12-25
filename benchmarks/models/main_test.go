@@ -1,7 +1,6 @@
 package main
 
 import (
-	"database/sql"
 	"fmt"
 	"os"
 	"testing"
@@ -9,7 +8,7 @@ import (
 	"goforj.dev/orm/benchmarks/models/blog"
 )
 
-// TestModelOperations comments the Go clients without Docker or timing thresholds.
+// TestModelOperations checks the Go clients without Docker or timing thresholds.
 func TestModelOperations(t *testing.T) {
 	fixture := string(must(os.ReadFile("fixture.sql")))
 	const unchanged = "2000/2001000/0/0/0"
@@ -27,12 +26,12 @@ func TestModelOperations(t *testing.T) {
 		{"update", 5, "2000/2001000/5/15/0"},
 		{"delete", 5, "1995/2000985/0/0/0"},
 	}
-	for name, client := range map[string]func(*sql.DB) run{"raw": raw, "orm": native, "gorm": gormClient} {
+	for _, client := range []string{"raw", "orm", "gorm", "laravel"} {
 		for _, tc := range cases {
-			t.Run(name+"/"+tc.op, func(t *testing.T) {
+			t.Run(client+"/"+tc.op, func(t *testing.T) {
 				got := sample(client, tc.op, 5, fixture)
 				if got["sum"] != tc.sum || got["state"] != tc.state {
-					t.Fatalf("got %v, want commentsum %d and state %s", got, tc.sum, tc.state)
+					t.Fatalf("got %v, want checksum %d and state %s", got, tc.sum, tc.state)
 				}
 			})
 		}
