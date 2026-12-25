@@ -311,7 +311,6 @@ The table shows medians for 32 inserts from five samples of 160 operations with 
 
 | Engine | Operation | Data statements | µs/op | Bytes/op | Allocs/op |
 | --- | --- | ---: | ---: | ---: | ---: |
-| How do model reads and writes compare with GORM, Eloquent and raw SQL? | [Run the PostgreSQL and SQLite comparison](models/README.md) |
 | SQLite | GoForj loop | 32 | 357.2 | 231,613 | 3,642 |
 | SQLite | GoForj InsertMany | 32 | 487.0 | 209,997 | 3,111 |
 | SQLite | GORM Create | 1 | 67.4 | 24,717 | 331 |
