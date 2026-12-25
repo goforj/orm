@@ -154,3 +154,43 @@ func TestIgnoreVisibility(t *testing.T) {
 		}
 	})
 }
+
+// TestSQLiteBatchUpsert preserves row order and rolls back earlier replacements after a trigger skips a row.
+func TestSQLiteBatchUpsert(t *testing.T) {
+	pool := poolFor(t, orm.SQLite)
+	ctx := t.Context()
+	q := dashboard.Monitor{}.Query(orm.Open(pool, orm.Config{Dialect: orm.SQLite}))
+	rows := []dashboard.Monitor{{Name: "shared", LastStatus: "first"}, {Name: "shared", LastStatus: "last"}}
+	if err := q.UpsertMany(ctx, rows, "name", "last_status"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec("CREATE TRIGGER skip_monitor BEFORE INSERT ON monitors WHEN NEW.name = 'skip' BEGIN SELECT RAISE(IGNORE); END"); err != nil {
+		t.Fatal(err)
+	}
+	rows[1].Name = "skip"
+	if err := q.UpsertMany(ctx, rows, "name", "last_status"); !errors.Is(err, orm.ErrScope) {
+		t.Fatalf("skipped row returned %v", err)
+	}
+	if got, err := q.All(ctx); err != nil || len(got) != 1 || got[0].LastStatus != "last" {
+		t.Fatal(got, err)
+	}
+	if err := orm.Open(pool, orm.Config{Dialect: orm.SQLite}).Transaction(ctx, func(tx orm.DB) error {
+		return tx.Prepared(1, func(cached orm.DB) error {
+			rows[1].Name = "shared"
+			for range 2 {
+				if err := rows[0].Query(cached).UpsertMany(ctx, rows, "name", "last_status"); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec("DROP TABLE monitors"); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.UpsertMany(ctx, rows, "name", "last_status"); err == nil {
+		t.Fatal("missing table accepted")
+	}
+}

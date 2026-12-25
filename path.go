@@ -450,7 +450,8 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 				ids[i] = parent(&group[i])
 			}
 			linked := ownedSet(join.Query(d), left, ids, false)
-			owners := make(map[B][]A)
+			var owners map[B][]A
+			var counts map[A]int
 			var rows []C
 			var err error
 			targets := q
@@ -459,24 +460,19 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 			}
 			targets = membership(targets, right, linked, joinRight)
 			if direct && limit > 0 {
+				owners = make(map[B][]A)
 				rows, err = limitedTargets(ctx, linked, targets, owners, limit, readOwner, readTarget, key)
 			} else {
 				links, linkErr := readModels(ctx, linked, nil, left, joinRight)
 				if linkErr != nil {
 					return linkErr
 				}
-				for i := range links {
-					k, err := readTarget(&links[i])
-					if err != nil {
-						return err
-					}
-					owner, err := readOwner(&links[i])
-					if err != nil {
-						return err
-					}
-					owners[k] = append(owners[k], owner)
+				owners, counts, err = indexLinks(links, readOwner, readTarget)
+				if err != nil {
+					return err
 				}
 				if len(links) > 0 && limit != 0 {
+					targets.hint = min(len(owners), 1000)
 					rows, err = readModels(ctx, targets, nil, right)
 				}
 			}
@@ -486,8 +482,17 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 			matches := make(map[A][]C, len(group))
 			for i := range rows {
 				for _, id := range owners[key(&rows[i])] {
-					if limit < 0 || len(matches[id]) < limit {
-						matches[id] = append(matches[id], rows[i])
+					list := matches[id]
+					if list == nil && counts[id] > 1 {
+						// A scoped target query can return fewer rows than the pivot suggests.
+						n := min(counts[id], len(rows), 1000)
+						if limit > 0 {
+							n = min(n, limit)
+						}
+						list = make([]C, 0, n)
+					}
+					if limit < 0 || len(list) < limit {
+						matches[id] = append(list, rows[i])
 					}
 				}
 			}
@@ -498,6 +503,32 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 		return nil
 	}
 	return p
+}
+
+// indexLinks reserves one slot per link so single-owner targets need no separate allocation.
+// Clipping each slice keeps additional owners from overwriting the next target's slot.
+func indexLinks[J any, A, B comparable](links []J, source func(*J) (A, error), dest func(*J) (B, error)) (map[B][]A, map[A]int, error) {
+	// A popular target can appear once for every parent in the group.
+	owners := make(map[B][]A, min(len(links), 1000))
+	counts := make(map[A]int)
+	slots := make([]A, len(links))
+	for i := range links {
+		k, err := dest(&links[i])
+		if err != nil {
+			return nil, nil, err
+		}
+		owner, err := source(&links[i])
+		if err != nil {
+			return nil, nil, err
+		}
+		counts[owner]++
+		list := owners[k]
+		if list == nil {
+			list = slots[i : i : i+1]
+		}
+		owners[k] = append(list, owner)
+	}
+	return owners, counts, nil
 }
 
 // limitedTargets retains each visible target once, even when several owners need it.

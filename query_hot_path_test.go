@@ -76,3 +76,24 @@ func TestSelectTableResolution(t *testing.T) {
 		}
 	}
 }
+
+// TestIndexLinks preserves repeated pairs, shared targets and both key decoding failures.
+func TestIndexLinks(t *testing.T) {
+	type link struct{ owner, target int }
+	links := []link{{1, 8}, {2, 9}, {3, 8}, {1, 8}}
+	source := func(l *link) (int, error) { return l.owner, nil }
+	dest := func(l *link) (int, error) { return l.target, nil }
+	owners, counts, err := indexLinks(links, source, dest)
+	if err != nil || !reflect.DeepEqual(owners, map[int][]int{8: {1, 3, 1}, 9: {2}}) ||
+		!reflect.DeepEqual(counts, map[int]int{1: 2, 2: 1, 3: 1}) {
+		t.Fatal(owners, counts, err)
+	}
+	badKey := errors.New("invalid link key")
+	reject := func(*link) (int, error) { return 0, badKey }
+	if _, _, err := indexLinks(links, reject, dest); !errors.Is(err, badKey) {
+		t.Fatal(err)
+	}
+	if _, _, err := indexLinks(links, source, reject); !errors.Is(err, badKey) {
+		t.Fatal(err)
+	}
+}

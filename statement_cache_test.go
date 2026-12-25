@@ -109,3 +109,37 @@ func TestStatementCacheSetup(t *testing.T) {
 		}()
 	}
 }
+
+// TestStatementCachePools keeps the same SQL on different pools bound to its own driver.
+func TestStatementCachePools(t *testing.T) {
+	first, second := &cacheConn{}, &cacheConn{}
+	a := sql.OpenDB(batchConnector{conn: first})
+	defer a.Close()
+	b := sql.OpenDB(batchConnector{conn: second})
+	defer b.Close()
+	db := Open(a, Config{Dialect: SQLite, Resolve: func(_ context.Context, route Route) (*sql.DB, error) {
+		if route.Shard == "second" {
+			return b, nil
+		}
+		return a, nil
+	}})
+	cached, closeCache := db.WithStatementCache(2)
+	defer closeCache()
+	for _, shard := range []string{"first", "second", "second", "first"} {
+		pinned, err := cached.Shard(shard).pin(t.Context(), "items", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pinned.conn().ExecContext(t.Context(), "update", 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := closeCache(); err != nil {
+		t.Fatal(err)
+	}
+	for _, conn := range []*cacheConn{first, second} {
+		if conn.prepares != 1 || conn.executions != 2 || conn.closes != 1 {
+			t.Fatalf("unexpected pool usage: %+v", conn)
+		}
+	}
+}

@@ -168,7 +168,11 @@ func (d DB) conn() executor {
 		owner = d.tx
 	}
 	if d.prepared != nil && d.prepared.tx == d.tx {
-		return preparedConn{owner, d.prepared}
+		if d.prepared.conn.executor == owner {
+			return &d.prepared.conn
+		}
+		// A resolver may select another pool for this graph.
+		return &preparedConn{owner, d.prepared}
 	}
 	return owner
 }
