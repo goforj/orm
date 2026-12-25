@@ -245,6 +245,16 @@ func raw(db *sql.DB) run {
 	}
 }
 
+// mixed uses the same point reads and committed updates as the individual workloads.
+func mixed(fn run) run {
+	return func(_ string, id int64, verify bool) int64 {
+		if id%5 == 0 {
+			return fn("update", id, verify)
+		}
+		return fn("find", id, verify)
+	}
+}
+
 // sample isolates each workload so a deletion cannot change the next read.
 func sample(client string, op string, n int, fixture string) map[string]any {
 	db := must(sql.Open(driverName, dsn))
@@ -266,23 +276,37 @@ func sample(client string, op string, n int, fixture string) map[string]any {
 	default:
 		panic(client)
 	}
+	if op == "mixed" {
+		fn = mixed(fn)
+	}
 	// Reset writes after warming the statements and model metadata.
 	for i := int64(1); i <= 32; i++ {
 		fn(op, i, i == 1)
 	}
 	must(db.Exec("DROP TABLE comments; DROP TABLE posts; DROP TABLE blogs;" + fixture))
 	var sum int64
+	// Read process counters outside the timer, as in Go's benchmark runner.
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
 	start := time.Now()
 	for i := int64(1); i <= int64(n); i++ {
 		sum += fn(op, i, false)
 	}
 	elapsed := time.Since(start).Nanoseconds()
+	runtime.ReadMemStats(&after)
 	var state, engine string
 	if err := db.QueryRow(string(must(os.ReadFile(stateFile)))).Scan(&state, &engine); err != nil {
 		panic(err)
 	}
 	must(db.Exec("DROP TABLE comments; DROP TABLE posts; DROP TABLE blogs;"))
-	return map[string]any{"ns": elapsed, "sum": sum, "state": state, "engine": engine}
+	return map[string]any{
+		"ns":     elapsed,
+		"allocs": after.Mallocs - before.Mallocs,
+		"bytes":  after.TotalAlloc - before.TotalAlloc,
+		"sum":    sum,
+		"state":  state,
+		"engine": engine,
+	}
 }
 
 // main emits one JSON object per client round for the shared verifier.
