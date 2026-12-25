@@ -2,6 +2,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 go -C gorm generate ./...
+go -C benchmarks/models generate ./ent
 db=$(mktemp)
 trap 'rm -f "$db"' EXIT
 sqlite3 "$db" < gorm/examples/dashboard/schema.sql
@@ -14,6 +15,7 @@ sqlite3 "$db" < integration/catalog/schema.sql
 ORM_DATABASE="$db" go -C cmd/ormgen run . sync -native -dir ../../integration/catalog
 if command -v sqlc >/dev/null 2>&1; then
     ORM_DATABASE="$db" go -C cmd/ormgen run . sync -native -dir ../../integration/examples
+    SQLC="$(command -v sqlc)" ./benchmarks/models/extended/generate.sh
 fi
 : > "$db"
 sqlite3 "$db" < benchmarks/models/fixture.sql

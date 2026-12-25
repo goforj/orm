@@ -1,0 +1,5 @@
+ent/** linguist-generated=true
+ent/schema/*.go linguist-generated=false
+ent/generate.go linguist-generated=false
+extended/sqlcgen/** linguist-generated=true
+extended/namedsql/queries_gen.go linguist-generated=true

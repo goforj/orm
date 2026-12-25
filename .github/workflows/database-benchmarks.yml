@@ -1,0 +1,49 @@
+name: Database benchmark report
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Previous root ORM tag, for example v0.7.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: database-benchmark-host
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, linux, orm-benchmarks]
+    timeout-minutes: 240
+    env:
+      GOWORK: 'off'
+      GOTOOLCHAIN: go1.27.5
+      BASE: ${{ inputs.base }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare released runtimes with the same in-memory driver
+        shell: bash
+        run: |
+          set -euo pipefail
+          current=$(go -C benchmarks/models list -m -f '{{.Version}}' goforj.dev/orm)
+          [[ "$BASE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$current" != "$BASE" ]]
+          mkdir -p "$RUNNER_TEMP/report"
+          SAMPLES=12 python3 -B scripts/bench.py --check --base "$BASE" --current "$current" | tee "$RUNNER_TEMP/bench.log"
+          echo "HISTORY=$(awk '/^Results / {print $2; exit}' "$RUNNER_TEMP/bench.log")" >> "$GITHUB_ENV"
+      - name: Measure database workloads in sequence
+        run: |
+          node benchmarks/models/run.mjs
+          mv benchmarks/models/results.json "$RUNNER_TEMP/report/"
+          python3 -B scripts/model_reports.py --history "$HISTORY" "$RUNNER_TEMP/report"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: database-benchmarks-${{ github.run_id }}
+          path: ${{ runner.temp }}/report/*.json
+          if-no-files-found: error

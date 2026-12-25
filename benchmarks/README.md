@@ -2,7 +2,7 @@
 
 | Question | Evidence |
 | --- | --- |
-| How do model reads and writes compare with GORM, Laravel Go and raw SQL? | [Compare PostgreSQL, MySQL, MariaDB and SQLite](models/README.md) |
+| How do model reads and writes compare with GORM, Laravel Go, Bun, Ent and raw SQL? | [Compare PostgreSQL, MySQL, MariaDB and SQLite](models/README.md) |
 | How does v0.8.0 compare with handwritten SQL, GORM and v0.7.0? | [19 client workloads](isolated/RESULTS.md) and [individual measurements](isolated/samples.csv) |
 | How much does database execution change the comparison? | [Earlier SQLite, PostgreSQL and MySQL run](../RESULTS.md), including the [raw measurements](../measurements.csv) |
 | What does my change cost? | [Compare two commits](#compare-a-change) with the same driver and fixtures |

@@ -1,6 +1,6 @@
 # Model operation benchmarks
 
-Compare GoForj ORM, GORM, Laravel Go and handwritten Go `database/sql` on [PostgreSQL, MySQL, MariaDB and SQLite](https://goforj.dev/performance#bench-database). Use Docker with Linux containers and Node.js 22.22 or 24. Run on an idle machine with consistent Docker resource settings.
+Compare GoForj ORM, GORM, Laravel Go, Bun, Ent and handwritten Go `database/sql` on [PostgreSQL, MySQL, MariaDB and SQLite](https://goforj.dev/performance#bench-database). Use Docker with Linux containers and Node.js 22.22 or 24. The supplemental suites also need Python 3.9+, Go 1.27, a C compiler and local Git tags. Run on an idle machine with consistent Docker resource settings.
 
 ## Refresh the performance page
 
@@ -8,16 +8,37 @@ With the ORM and docs repositories checked out side by side as `orm` and `goforj
 
 ```sh
 make benchmark-models
-# Verified all 1152 samples.
+# Verified all 2592 samples.
 ```
 
 The runner builds the pinned clients, starts a disposable server for each network database, runs all four comparisons and replaces `goforj-docs/benchmarks/models/results.json` only after all checks pass. The page reads its charts, versions and source revision from this file. Review and commit the snapshot in the docs repository. The command does not publish it.
 
-To use a different docs checkout, run `node benchmarks/models/run.mjs --update /path/to/docs`. To keep the results local, omit `--update`. Check a saved run offline with `node benchmarks/models/run.mjs --check path/to/results.json`.
+Use `make benchmark-models DOCS_DIR=/path/to/docs` for a different checkout. Run just the main comparison with `node benchmarks/models/run.mjs --update /path/to/docs`. To keep the results local, omit `--update`. Check a saved run offline with `node benchmarks/models/run.mjs --check path/to/results.json`.
+
+Run `node benchmarks/models/run.mjs --smoke` to test the four engines without recording timings. A separate process captures SQL through the driver before measurement. Each client must issue one statement for a find, two for a feed with comments, three for a blog archive and five for a mixed cycle. Laravel Go issues a second statement to read the inserted row on MySQL and MariaDB. The other insert paths use one statement. The page shows these differences alongside the corresponding Go branches extracted from the client functions.
+
+### Supplemental measurements
+
+Use `make benchmark-supplement` to refresh only these reports. Keep the inputs committed so the page can link to the measured revision.
+
+- [SQLite batches, relationships and pools](extended/README.md) compares GoForj models and generated SQL with sqlc and handwritten SQL. The file-backed pool tests measure actual concurrent throughput and individual p95 latency.
+- [SQLite read APIs](alternatives/README.md) compares GoForj ORM and raw SQL with sqlx, Bob and XORM.
+- Release history comes from [paired measurements](../isolated/RESULTS.md) on a fixed in-memory driver. The importer checks both release tags and every native sample. To replace this pair, run `make bench-regression BASE=v0.7.0 CURRENT=v0.8.0` with the desired tags and pass the printed results directory as `HISTORY=/path/to/results` to the refresh command. Check both releases use the intended source before publishing.
+
+For an isolated run, dispatch the [Database benchmark report](../../.github/workflows/database-benchmarks.yml) workflow on main. It requires a dedicated Linux runner labeled `orm-benchmarks` with the tools above and Docker access. Choose the previous root tag as the baseline. The workflow compares it with the pinned ORM release and uploads four JSON files for review. It never deploys the site.
 
 ## Change a dependency
 
-The comparison uses the released ORM pinned in [go.mod](go.mod). To measure a newer release, run `go -C benchmarks/models get goforj.dev/orm@latest` and `go -C benchmarks/models mod tidy`. Commit the dependency changes before refreshing. The runner records the Git revision and verifies that the measured inputs match it. Keep the ORM revision accessible when publishing the results.
+The comparison uses the released ORM pinned in [go.mod](go.mod). To measure a newer release, run these commands from the ORM root with your chosen version.
+
+```sh
+for module in benchmarks/models benchmarks/models/extended benchmarks/models/alternatives; do
+  go -C "$module" get goforj.dev/orm@v0.8.0
+  go -C "$module" mod tidy
+done
+```
+
+After changing the Ent schema, run `go -C benchmarks/models generate ./ent` to regenerate the client. The generated package stays inside the benchmark module. Commit the dependency changes before refreshing. The runner records the Git revision and verifies that the measured inputs match it. Keep the ORM revision accessible when publishing the results.
 
 ## Load posts and comments
 
@@ -62,17 +83,19 @@ The [PostgreSQL](postgres.sql), [MySQL and MariaDB](mysql.sql), and [SQLite](fix
 | Delete | Delete one post by primary key. The fixture has no cascading deletes. |
 | 80/20 mix | Read four posts by ID, then update the fifth post’s category. Each statement counts as one operation. |
 
-All four clients run in one Go binary. [Laravel Go](laravel.go) uses [go.laravel.com/model](https://github.com/laravel/go-framework/tree/v0.3.0/model) for reads, writes and eager loading. Its structs map the same columns with Laravel Go’s relationship tags. A small `db.Driver` adapter supplies the same pool configuration and drivers as [the other clients](main.go), including go-sqlite3 in place of Laravel Go’s default SQLite driver. The adapter does no query building or scanning.
+All six clients run in one Go binary. [Laravel Go](laravel.go) uses [go.laravel.com/model](https://github.com/laravel/go-framework/tree/v0.3.0/model) for reads, writes and eager loading. Its structs map the same columns with Laravel Go’s relationship tags. A small `db.Driver` adapter supplies the same pool configuration and drivers as [the other clients](main.go), including go-sqlite3 in place of Laravel Go’s default SQLite driver. The adapter does no query building or scanning.
 
-Each server runs over loopback in a private network namespace. The runner checks that PostgreSQL enables fsync and synchronous commits and that MySQL and MariaDB use InnoDB with `innodb_flush_log_at_trx_commit=1`. Other server settings use the pinned images’ defaults. Compare clients within a database because server defaults and storage costs differ. SQLite runs in memory. All clients run in the same image with the same SQLite shared library. The runner checks the SQLite source ID on every sample. The image sets `GOMAXPROCS=1`. Each client executes serially on one connection. GORM skips its extra transaction wrapper so the database commits each write separately for all four clients. Models have no automatic timestamps. Updates and deletes use a key predicate without a preliminary read.
+Each server runs over loopback in a private network namespace. The runner checks that PostgreSQL enables fsync and synchronous commits and that MySQL and MariaDB use InnoDB with `innodb_flush_log_at_trx_commit=1`. Other server settings use the pinned images’ defaults. Compare clients within a database because server defaults and storage costs differ. SQLite runs in memory. All clients run in the same image with the same SQLite shared library. The runner checks the SQLite source ID on every sample. The image sets `GOMAXPROCS=1`. Each client executes serially on one connection. GORM skips its extra transaction wrapper so the database commits each write separately for all six clients. Models have no automatic timestamps. Updates and deletes use a key predicate without a preliminary read.
 
 ## How to read the numbers
 
-Each round starts a fresh process per client. Clients rotate through all four positions twice. The second set reverses client order, and alternate rounds reverse workload order. Each workload warms up for 32 iterations and resets the fixture before timing 1,000 operations. Timing includes query construction, execution, result handling and a running checksum. It excludes process startup, fixture setup and verification.
+Each round starts a fresh process per client. Clients rotate through all six positions twice. The second set reverses client order, and alternate rounds reverse workload order. Each workload warms up for 32 iterations and resets the fixture before timing 1,000 operations. Timing includes query construction, execution, result handling and a running checksum. It excludes process startup, fixture setup and verification.
 
 The first warmup page checks all parent values and child assignments. Timed reads contribute IDs, relationship counts or aggregate counts to the checksum. Writes contribute generated IDs or affected row counts. A separate query for [PostgreSQL](postgres-state.sql), [MySQL and MariaDB](mysql-state.sql), or [SQLite](state.sql) verifies row counts, ID sums, changed categories and inserted values after the timer stops.
 
-Time per operation is the median of the eight run averages. The whiskers show the smallest and largest run averages. Operations per second is the reciprocal of the displayed time before rounding. Overlapping ranges warrant another run before drawing conclusions about small differences.
+The page flags a coefficient of variation over 10% for the selected metric. Deltas compare medians. The timing interval estimates the geometric mean ratio of same-round measurements using a Student t interval on log ratios. The two estimates can differ. These intervals describe individual comparisons without correction for multiple comparisons.
+
+Time per operation is the median of the twelve run averages. The whiskers show the smallest and largest run averages. Operations per second is the reciprocal of the displayed time before rounding. Overlapping ranges warrant another run before drawing conclusions about small differences.
 
 For each run, the client reads Go’s process-wide `runtime.MemStats` immediately before starting and after stopping the timer. The page shows the median number of heap allocations (`Mallocs`) and allocated bytes (`TotalAlloc`) per operation across runs. Both include client and driver work. They exclude native allocations such as SQLite’s C heap and memory on database servers. Neither measures retained memory or peak usage.
 

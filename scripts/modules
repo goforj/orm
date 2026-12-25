@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 export GOWORK=off
-for module in . cmd/ormgen gorm integration plugins/* benchmarks benchmarks/models; do
+for module in . cmd/ormgen gorm integration plugins/* benchmarks benchmarks/models benchmarks/models/extended benchmarks/models/alternatives; do
     echo "==> $module"
     go -C "$module" "$@"
 done

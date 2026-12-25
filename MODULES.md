@@ -13,6 +13,9 @@ The native ORM uses generic methods for typed reports, joins and related inserts
 | `plugins/prometheus` | Optional metrics | `plugins/prometheus/vX.Y.Z` |
 | `integration` | SQL drivers, catalog and sqlc tests | Test only |
 | `benchmarks` | GORM, GoForj, SQL and native comparisons | Test only |
+| `benchmarks/models` | Six clients on four database engines | Test only |
+| `benchmarks/models/extended` | SQLite batches, relations, generated SQL and pooled queries | Test only |
+| `benchmarks/models/alternatives` | SQLite reads with sqlx, Bob and XORM | Test only |
 
 The CLI remains installable independently. Local relative replacements let sibling modules test this checkout. A consumer ignores replacements inside dependencies. For local plugin development add a replacement for the core and one for the selected plugin in the application. For a released plugin, use `go get goforj.dev/orm/plugins/otel@v0.4.0` without replacements.
 
