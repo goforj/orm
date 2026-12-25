@@ -76,6 +76,7 @@ def render(template, destination, **blocks):
 
 
 cookbook = (root / "integration/cookbook_test.go").read_text()
+cookbook += "\n" + (root / "benchmarks/models/examples_test.go").read_text()
 recipes = {name: snippet(cookbook, name) for name in re.findall(r"// readme:begin (\w+)", cookbook)}
 example = (root / "integration/examples/quickstart/main.go").read_text()
 named = (root / "integration/named_sql_example_test.go").read_text()

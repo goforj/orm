@@ -624,7 +624,80 @@ err = monitors.Batches(ctx, 2, func(batch []dashboard.Monitor) error {
 
 ### Load relationships
 
-Load sibling paths and a nested path. Notes on a monitor and notes on a check share a table and use different owner kinds.
+Start with the model you want back. In the [blog example](benchmarks/models/blog/models.go), a blog has many posts and each post has many comments.
+
+For a public feed, start with published posts. The ORM loads the page in one query and the comments for all 20 posts in a second query.
+
+```go
+posts, err := db.Query[blog.Post]().
+	Filter(blog.Posts().Published.Eq(true)).
+	Sort(blog.Posts().ID.Desc()).
+	Limit(20).
+	WithComments().
+	All(ctx)
+```
+
+For an editor’s archive, start with one blog. This loads all its posts, including drafts, and attaches the comments to each post.
+
+```go
+archive, err := db.Query[blog.Blog]().
+	WithPosts(blog.Post{}.WithComments()).
+	ByID(ctx, blogID)
+```
+
+Read the discussion for a post from `archive.Posts[i].Comments`. The [relationship benchmarks](benchmarks/models/README.md#load-posts-and-comments) measure both query shapes on PostgreSQL and SQLite.
+
+#### Filter posts and comments
+
+Load the newest comment **per post**. The limit on the relationship applies separately to each post. Published posts with no comments stay in the feed.
+
+```go
+published := db.Query[blog.Post]().Filter(blog.Posts().Published.Eq(true))
+comments := blog.Post{}.WithComments()
+withLatest, err := published.
+	With(comments.Sort(blog.Comments().ID.Desc()).Limit(1)).
+	Sort(blog.Posts().ID.Desc()).
+	Limit(20).
+	All(ctx)
+```
+
+Find posts with at least two comments and load the discussion. Drop `WithComments()` if you only need the posts.
+
+```go
+discussed, err := published.
+	WhereHasAtLeast(comments, 2).
+	WithComments().
+	All(ctx)
+```
+
+Find posts still waiting for their first comment.
+
+```go
+unanswered, err := published.WhereMissing(comments).All(ctx)
+```
+
+To return the full discussion when one comment matches a search, filter the posts with `WhereHas` and load the unfiltered comments.
+
+```go
+matching := comments.Filter(blog.Comments().Body.Like("%Thanks%"))
+threads, err := published.
+	WhereHas(matching).
+	WithComments().
+	All(ctx)
+```
+
+Find blogs with at least one published post that has comments. This query returns blogs alone.
+
+```go
+activePosts := blog.Blog{}.WithPosts().
+	Filter(blog.Posts().Published.Eq(true)).
+	WhereHas(comments)
+blogs, err := db.Query[blog.Blog]().WhereHas(activePosts).All(ctx)
+```
+
+#### Combine sibling and nested loads
+
+In the dashboard example, notes on a monitor and notes on a check share a table and use different owner kinds.
 
 ```go
 graph, err := monitors.
@@ -634,6 +707,9 @@ graph, err := monitors.
 ```
 
 Repeated loads of the same path share a query and retain nested children. If filters, order, or limits conflict, build one path with the intended scope.
+
+<details>
+<summary>Apply the same filters to the monitoring dashboard</summary>
 
 Load the newest matching child **per parent**. The order and limit belong to the relationship. A parent with no match stays in the result.
 
@@ -672,6 +748,8 @@ Require a matching grandchild without loading the graph.
 annotated := down.WhereHas(dashboard.Check{}.WithNotes())
 flagged, err := monitors.WhereHas(annotated).All(ctx)
 ```
+
+</details>
 
 ### Subqueries and joins
 
@@ -776,7 +854,7 @@ distinct, err := m.OwnerID.From(active).CountDistinct(ctx)
 
 Use `Sum` or `Avg` on a numeric column. For example, `dashboard.Checks().ID.From(failed).Avg(ctx)` returns a `*float64`. For several aggregates in one statement, use a [grouped report](#defaults-and-concurrent-edits).
 
-Count failed checks without loading any checks. The database selects `Name` and counts matching checks in one statement. `Failures` is the only field outside the monitor model and has the exact count type, `int64`. Search stays in the result with a count of zero.
+Reuse the `down` path from the [dashboard example](#combine-sibling-and-nested-loads) to count failed checks without loading any checks. The database selects `Name` and counts matching checks in one statement. `Failures` is the only field outside the monitor model and has the exact count type, `int64`. Search stays in the result with a count of zero.
 
 ```go
 type Overview struct {

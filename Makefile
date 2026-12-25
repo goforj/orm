@@ -24,7 +24,7 @@ generate:
 check-generated: generate
 	go -C benchmarks test -count=1 ./contract
 	python3 scripts/check-query-docs.py
-	git diff --exit-code -- README.md gorm/README.md gorm/examples gorm/internal/testapp/models dashboard integration/catalog integration/examples
+	git diff --exit-code -- README.md gorm/README.md gorm/examples gorm/internal/testapp/models dashboard benchmarks/models/blog integration/catalog integration/examples
 
 .PHONY: example
 example:
@@ -72,3 +72,7 @@ release-check:
 	python3 -B scripts/test_bench.py
 	$(MAKE) test-databases
 	$(MAKE) bench-regression
+
+.PHONY: benchmark-models
+benchmark-models:
+	node benchmarks/models/run.mjs --update $(if $(DOCS_DIR),"$(DOCS_DIR)")
