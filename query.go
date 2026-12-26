@@ -26,6 +26,7 @@ type Model[T any] struct {
 type Query[T any] struct {
 	db          DB
 	model       *Model[T]
+	plans       *modelSQL
 	prefix      *filterBlock
 	filters     []predicate
 	loads       []Load[T]
@@ -146,6 +147,13 @@ func selectFields[T any](ctx context.Context, q Query[T], d DB, projection strin
 	if err != nil {
 		return "", nil, err
 	}
+	slot := q.readSlot(d.cfg.Dialect, projection, aggregate, cols, calculations)
+	if slot != nil {
+		f := q.filters[0]
+		if plan := slot.Load(); plan.matches(d, table, f.column, "", cols) {
+			return plan.text, slices.Clip(f.args), nil
+		}
+	}
 	var b strings.Builder
 	b.Grow(80 + len(projection) + columnWidth(cols))
 	b.WriteString("SELECT ")
@@ -217,6 +225,9 @@ func selectFields[T any](ctx context.Context, q Query[T], d DB, projection strin
 				b.WriteString(" NOWAIT")
 			}
 		}
+	}
+	if slot != nil {
+		remember(slot, d, table, q.filters[0].column, "", cols, b.String())
 	}
 	return b.String(), args, nil
 }
