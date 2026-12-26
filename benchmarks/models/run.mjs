@@ -11,25 +11,30 @@ const cwd = fileURLToPath(new URL('.', import.meta.url))
 const read = file => readFileSync(cwd + file, 'utf8')
 const docker = (...args) => execFileSync('docker', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim()
 const clients = ['raw', 'orm', 'gorm', 'laravel', 'bun', 'ent']
-const rounds = clients.length * 2
+const rounds = clients.length * 4
+const schedule = 'workload-first-v1'
 const iterations = 1000
-const n = iterations
-const sum = n * (n + 1) / 2
-const updates = Math.floor(n / 5)
-const updatedIDs = 5 * updates * (updates + 1) / 2
-const last = sum + 38 * n + Math.floor(n / 2)
-const unchanged = '2000/2001000/0/0/0'
-const expected = {
-  find: [sum, unchanged],
-  list: [last, unchanged],
-  related: [last + 2 * n, unchanged],
-  nested: [Array.from({ length: n }, (_, i) => i % 100 + 1 + 20 + 2).reduce((a, b) => a + b, 0), unchanged],
-  count: [1000 * n, unchanged],
-  insert: [2000 * n + sum, `${2000+n}/${2001000+2000*n+sum}/0/0/${n}`],
-  update: [n, `2000/2001000/${n}/${sum}/0`],
-  mixed: [sum - updatedIDs + updates, `2000/2001000/${updates}/${updatedIDs}/0`],
-  delete: [n, `${2000-n}/${2001000-sum}/0/0/0`],
+
+function expectedResults(n) {
+  const sum = n * (n + 1) / 2
+  const updates = Math.floor(n / 5)
+  const updatedIDs = 5 * updates * (updates + 1) / 2
+  const last = sum + 38 * n + Math.floor(n / 2)
+  const unchanged = '2000/2001000/0/0/0'
+  return {
+    find: [sum, unchanged],
+    list: [last, unchanged],
+    related: [last + 2 * n, unchanged],
+    nested: [Array.from({ length: n }, (_, i) => i % 100 + 1 + 20 + 2).reduce((a, b) => a + b, 0), unchanged],
+    count: [1000 * n, unchanged],
+    insert: [2000 * n + sum, `${2000+n}/${2001000+2000*n+sum}/0/0/${n}`],
+    update: [n, `2000/2001000/${n}/${sum}/0`],
+    mixed: [sum - updatedIDs + updates, `2000/2001000/${updates}/${updatedIDs}/0`],
+    delete: [n, `${2000-n}/${2001000-sum}/0/0/0`],
+  }
 }
+
+const expected = expectedResults(iterations)
 const operations = Object.keys(expected)
 const inputs = ['Dockerfile', 'go.mod', 'go.sum', 'fixture.sql', 'state.sql', 'postgres.sql', 'postgres-state.sql', 'mysql.sql', 'mysql-state.sql', 'blog/models.go', 'blog/queries_gen.go', 'main.go', 'laravel.go', 'bun.go', 'ent.go', 'trace.go', 'examples.mjs', 'run.mjs',
   ...readdirSync(cwd + 'ent', { recursive: true }).filter(name => name.endsWith('.go')).sort().map(name => 'ent/' + name),
@@ -67,67 +72,99 @@ export function verifyStatements(database, statements) {
   }
 }
 
-function order(round) {
-  const offset = round % clients.length
-  const sequence = [...clients.slice(offset), ...clients.slice(0, offset)]
-  return round < clients.length ? sequence : sequence.reverse()
+// The five successive differences modulo six are 1, 4, 3, 2 and 5.
+// Shifting this row puts each client after every other client once per six rounds.
+export function clientOrder(round, op) {
+  const workload = operations.indexOf(op)
+  assert.ok(workload >= 0, 'Unknown workload ' + op)
+  const offset = round + workload
+  return [0, 1, 5, 2, 4, 3].map(index => clients[(index + offset) % clients.length])
+}
+
+function workloadOrder(round) {
+  // Flip the starting direction each cycle so every position sees both directions.
+  const cycle = Math.floor(round / clients.length)
+  return (round + cycle) % 2 ? [...operations].reverse() : operations
 }
 
 export function verify(data) {
   assert.equal(data.fingerprint, fingerprint, 'Benchmark sources changed. Rerun the comparison.')
   assert.deepEqual(data.versions, versions)
   assert.equal(data.iterations, iterations)
+  assert.equal(data.schedule, schedule)
   assert.equal(data.runs.length, rounds * clients.length)
   assert.ok(databases.includes(data.database))
   assert.match(data.engine, engines[data.database].version)
   for (const key of ['cpu', 'arch', 'sqlite', 'date']) assert.ok(data[key]?.trim())
   verifyStatements(data.database, data.statements)
-  data.runs.forEach(verifyRun)
+  data.runs.forEach((entry, index) => verifyRun(entry, index, expected))
 }
 
-function verifyRun({ client, round, results }, i) {
+function verifyRun({ client, round, results }, i, checks) {
   assert.equal(round, Math.floor(i / clients.length))
-  assert.equal(client, order(round)[i % clients.length])
-  assert.deepEqual(Object.keys(results).sort(), [...operations].sort())
+  assert.equal(client, clients[i % clients.length])
+  assert.deepEqual(Object.keys(results), workloadOrder(round))
   for (const [op, { ns, allocs, bytes, sum, state }] of Object.entries(results)) {
     const label = `${client} round ${round} ${op}`
+    assert.equal(results[op].position, clientOrder(round, op).indexOf(client), label + ' client order')
     assert.ok(Number.isSafeInteger(ns) && ns > 0, label)
     assert.ok(Number.isSafeInteger(allocs) && allocs > 0, label + ' allocations')
     assert.ok(Number.isSafeInteger(bytes) && bytes >= allocs, label + ' allocated bytes')
-    assert.deepEqual([sum, state], expected[op], label)
+    assert.deepEqual([sum, state], checks[op], label)
   }
+}
+
+// Run a separate process per sample inside a single container for this workload.
+// Positional arguments keep client names out of the shell program.
+function measureWorkload(image, database, network, op, sequence, count) {
+  const lines = docker('run', '--rm', '--network', network, '-e', 'MODEL_ENGINE=' + database, image,
+    'sh', '-ec', 'op=$1; n=$2; shift 2; for client do printf "%s " "$client"; models "$client" "$n" "$op"; done',
+    'measure', op, String(count), ...sequence).split('\n')
+  assert.equal(lines.length, sequence.length, op + ' sample count')
+  return lines.map(line => {
+    const boundary = line.indexOf(' ')
+    const result = JSON.parse(line.slice(boundary + 1))
+    assert.deepEqual(Object.keys(result), [op])
+    return { client: line.slice(0, boundary), sample: result[op] }
+  })
+}
+
+export function collectRound(data, round, measure) {
+  const entries = new Map(clients.map(client => [client, { round, client, results: {} }]))
+  for (const op of workloadOrder(round)) {
+    const sequence = clientOrder(round, op)
+    const samples = measure(op, [...sequence])
+    assert.deepEqual(samples.map(row => row.client), sequence, op + ' client order')
+    samples.forEach(({ client, sample }, position) => {
+      const { engine, ...metrics } = sample
+      assert.match(engine, engines[data.database].version)
+      data.engine ??= engine
+      assert.equal(engine, data.engine, 'Database version mismatch')
+      entries.get(client).results[op] = { ...metrics, position }
+    })
+  }
+  const runs = [...entries.values()]
+  const checks = expectedResults(data.iterations)
+  runs.forEach((entry, index) => verifyRun(entry, data.runs.length + index, checks))
+  data.runs.push(...runs)
 }
 
 function collect(image, database, network, smoke) {
   const run = (...args) => JSON.parse(docker('run', '--rm', '--network', network, '-e', 'MODEL_ENGINE=' + database, image, ...args))
   const [sqlite, arch] = run('models', 'version')
   const data = { database, date: new Date().toISOString().slice(0, 10), cpu: cpus()[0].model, arch, sqlite,
-    versions, fingerprint, iterations, runs: [] }
+    versions, fingerprint, schedule, iterations: smoke ? 5 : iterations, runs: [] }
   data.statements = Object.fromEntries(clients.map(client => [client, run('models', 'trace', client, ...operations)]))
   verifyStatements(data.database, data.statements)
+  for (let round = 0; round < (smoke ? 1 : rounds); round++) {
+    collectRound(data, round, (op, sequence) => {
+      if (!smoke) console.log(`${database} round ${round + 1}/${rounds}  ${op}`)
+      return measureWorkload(image, database, network, op, sequence, data.iterations)
+    })
+  }
   if (smoke) {
-    for (const client of clients) {
-      const results = run('models', client, '5', ...operations)
-      assert.match(results.find.engine, engines[database].version)
-      assert.equal(results.mixed.state, '2000/2001000/1/5/0')
-    }
     console.log(database + ' preflight passed')
     return
-  }
-  for (let round = 0; round < rounds; round++) {
-    const ops = round % 2 ? [...operations].reverse() : operations
-    for (const client of order(round)) {
-      console.log(`${database} round ${round + 1}/${rounds}  ${client}`)
-      const results = run('models', client, String(iterations), ...ops)
-      for (const sample of Object.values(results)) {
-        data.engine ??= sample.engine
-        assert.equal(sample.engine, data.engine, 'Database version mismatch')
-        delete sample.engine
-      }
-      const entry = { round, client, results }
-      verifyRun(entry, data.runs.length)
-      data.runs.push(entry)
-    }
   }
   verify(data)
   return data
