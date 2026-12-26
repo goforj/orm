@@ -44,7 +44,8 @@ func (*hookedChild) AfterFind(context.Context, DB) error { return nil }
 func TestHookedAttachment(t *testing.T) {
 	id := 1
 	rows := []hookedChild{{&id}, {nil}}
-	grouped, spans := groupRelated(rows, func(c *hookedChild) *int { return c.parent }, 2)
+	spans := make(map[int]childSpan)
+	grouped := groupRelated(rows, func(c *hookedChild) *int { return c.parent }, spans)
 	if len(grouped) != 1 || &grouped[0] == &rows[0] || spans[id] != (childSpan{0, 1}) {
 		t.Fatal(grouped, spans)
 	}
