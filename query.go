@@ -147,24 +147,13 @@ func selectFields[T any](ctx context.Context, q Query[T], d DB, projection strin
 	if err != nil {
 		return "", nil, err
 	}
-	slot := q.readSlot(projection, aggregate, cols, calculations)
-	if slot != nil && q.db.cfg.Dialect == d.cfg.Dialect {
+	slot := q.readSlot(d.cfg.Dialect, projection, aggregate, cols, calculations)
+	if slot != nil {
 		f := q.filters[0]
 		if plan := slot.Load(); plan.matches(d, table, f.column, "", cols) {
 			return plan.text, slices.Clip(f.args), nil
 		}
-		text, args, err := buildSelect(ctx, q, d, table, projection, aggregate, cols, calculations)
-		if err == nil {
-			remember(slot, d, table, f.column, "", cols, text)
-		}
-		return text, args, err
 	}
-	return buildSelect(ctx, q, d, table, projection, aggregate, cols, calculations)
-}
-
-// buildSelect renders the complete statement for uncached queries and new shapes.
-func buildSelect[T any](ctx context.Context, q Query[T], d DB, table, projection string, aggregate bool, cols []string, calculations []Calculation[T]) (string, []any, error) {
-	var err error
 	var b strings.Builder
 	b.Grow(80 + len(projection) + columnWidth(cols))
 	b.WriteString("SELECT ")
@@ -236,6 +225,9 @@ func buildSelect[T any](ctx context.Context, q Query[T], d DB, table, projection
 				b.WriteString(" NOWAIT")
 			}
 		}
+	}
+	if slot != nil {
+		remember(slot, d, table, q.filters[0].column, "", cols, b.String())
 	}
 	return b.String(), args, nil
 }

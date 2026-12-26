@@ -35,7 +35,11 @@ func remember(slot *atomic.Pointer[sqlShape], d DB, table, column, field string,
 	for i, col := range cols {
 		names[i] = strings.Clone(col)
 	}
-	slot.CompareAndSwap(nil, &sqlShape{d.cfg.Dialect, strings.Clone(table), strings.Clone(column), strings.Clone(field), names, text})
+	slot.CompareAndSwap(nil, &sqlShape{
+		dialect: Dialect(strings.Clone(string(d.cfg.Dialect))),
+		table:   strings.Clone(table), column: strings.Clone(column), field: strings.Clone(field),
+		columns: names, text: text,
+	})
 }
 
 // equality selects one ordinary comparison after policies and visibility filters have run.
@@ -45,8 +49,8 @@ func (q *Query[T]) equality() bool {
 
 // readSlot admits lookups and counts whose only variable SQL parts are the
 // resolved table, projection, dialect and one comparison column.
-func (q *Query[T]) readSlot(projection string, aggregate bool, cols []string, calculations []Calculation[T]) *atomic.Pointer[sqlShape] {
-	if !q.equality() || q.distinct || q.partition != "" || q.order != "" || q.lock || q.offset != 0 || len(calculations) > 0 {
+func (q *Query[T]) readSlot(dialect Dialect, projection string, aggregate bool, cols []string, calculations []Calculation[T]) *atomic.Pointer[sqlShape] {
+	if !q.equality() || q.db.cfg.Dialect != dialect || q.distinct || q.partition != "" || q.order != "" || q.lock || q.offset != 0 || len(calculations) > 0 {
 		return nil
 	}
 	if aggregate && projection == "COUNT(*)" && len(cols) == 0 {
@@ -101,7 +105,7 @@ func (q *Query[T]) singleInsert(name string, returning bool) (string, error) {
 		}
 		suffix = " RETURNING " + quoted
 	}
-	text, err := insertInto(q.model, d, name, 1, suffix)
+	text, err := d.insertSQL(name, cols, q.model.ID != nil, 1, suffix)
 	if err == nil && q.plans != nil && len(cols) > 0 {
 		remember(&q.plans.insert, d, name, key, "", cols, text)
 	}

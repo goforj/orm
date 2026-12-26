@@ -401,9 +401,13 @@ func insertResult(result sql.Result, id *int64) error {
 
 // insertInto reuses a single resolved table name throughout a batch.
 func insertInto[T any](model *Model[T], d DB, name string, n int, suffix string) (string, error) {
-	cols := model.insertColumns()
+	return d.insertSQL(name, model.insertColumns(), model.ID != nil, n, suffix)
+}
+
+// insertSQL renders the exact column list already checked for reuse.
+func (d DB) insertSQL(name string, cols []string, generated bool, n int, suffix string) (string, error) {
 	if len(cols) == 0 {
-		if n != 1 || model.ID == nil {
+		if n != 1 || !generated {
 			return "", errors.New("default insert requires one generated-key row")
 		}
 		if d.cfg.Dialect == MySQL {

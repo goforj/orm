@@ -134,6 +134,14 @@ func TestInsertPlans(t *testing.T) {
 	if q.plans.insert.Load() == nil {
 		t.Fatal("missing insert SQL")
 	}
+	m.Keys = []string{"alternate"}
+	if text, err := q.singleInsert(`"items"`, true); err != nil || !strings.HasSuffix(text, ` RETURNING "alternate"`) {
+		t.Fatal(text, err)
+	}
+	m.Keys = nil
+	if text, err := q.singleInsert(`"other"`, true); err != nil || !strings.HasPrefix(text, `INSERT INTO "other" `) {
+		t.Fatal(text, err)
+	}
 	m.InsertColumns = []string{"a"}
 	text, err := q.singleInsert(`"items"`, false)
 	if err != nil || text != `INSERT INTO "items" ("a") VALUES ($1)` {
@@ -146,6 +154,32 @@ func TestInsertPlans(t *testing.T) {
 	m.Keys = []string{"id", "b"}
 	if _, err := q.singleInsert(`"items"`, true); err == nil {
 		t.Fatal("ambiguous key")
+	}
+}
+
+// TestWarmChanges checks that a new field or filter cannot reuse the previous binding order.
+func TestWarmChanges(t *testing.T) {
+	m := Model[int]{Name: "items", Columns: []string{"id", "a", "b"}}
+	start := m.PrepareQuery[int, planQuery](nil)
+	conn := &writeCaptureConn{}
+	pool := sql.OpenDB(batchConnector{conn: conn})
+	defer pool.Close()
+	d := Open(pool, Config{Dialect: Postgres})
+	a, b := BindColumn[int, int](&m, 1), BindColumn[int, int](&m, 2)
+	if _, err := start(d).WhereID(1).Update(t.Context(), a.Set(2)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := start(d).WhereID(3).Update(t.Context(), b.Set(4)); err != nil || conn.query != `UPDATE "items" SET "b"=$1 WHERE "id" = $2` {
+		t.Fatal(conn.query, err)
+	}
+	if _, err := start(d).Where("b = ?", 5).Update(t.Context(), a.Set(6)); err != nil || conn.query != `UPDATE "items" SET "a"=$1 WHERE "b" = $2` {
+		t.Fatal(conn.query, err)
+	}
+	if _, err := start(d).WhereID(7).Update(t.Context(), a.Set(8).And(b.Set(9))); err != nil || conn.query != `UPDATE "items" SET "a"=$1,"b"=$2 WHERE "id" = $3` {
+		t.Fatal(conn.query, err)
+	}
+	if len(conn.args) != 3 || conn.args[0].Value != int64(8) || conn.args[1].Value != int64(9) || conn.args[2].Value != int64(7) {
+		t.Fatal(conn.args)
 	}
 }
 
