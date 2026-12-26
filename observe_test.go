@@ -52,3 +52,50 @@ func TestObserverPanic(t *testing.T) {
 		})
 	}
 }
+
+// TestOperationObservers checks that every observer sees the final outcome and row count.
+func TestOperationObservers(t *testing.T) {
+	for _, mode := range []string{"none", "hook", "observer", "both"} {
+		t.Run(mode, func(t *testing.T) {
+			for _, outcome := range []error{nil, context.Canceled} {
+				cfg := &Config{}
+				want := Event{Route: Route{Table: "items", Shard: "east"}, Operation: "select", Rows: 3}
+				var completed, expected int
+				if mode == "observer" || mode == "both" {
+					expected++
+					cfg.Observers = []Observer{func(ctx context.Context, initial Event) (context.Context, func(Event, time.Duration, bool)) {
+						if initial.Rows != 0 {
+							t.Fatal(initial)
+						}
+						return ctx, func(got Event, _ time.Duration, ok bool) {
+							completed++
+							if got != want || ok != (outcome == nil) {
+								t.Fatal(got, ok)
+							}
+						}
+					}}
+				}
+				if mode == "hook" || mode == "both" {
+					expected++
+					cfg.Hooks.Observe = func(got Event, _ time.Duration, err error) {
+						completed++
+						if got != want || err != outcome {
+							t.Fatal(got, err)
+						}
+					}
+				}
+				db := DB{cfg: cfg, shard: "east"}
+				err := db.run(t.Context(), "items", "select", false, false, func(_ context.Context, d DB, event *Event) error {
+					if !d.pinned {
+						t.Fatal("unresolved operation")
+					}
+					event.Rows = 3
+					return outcome
+				})
+				if completed != expected || err != outcome {
+					t.Fatal(completed, expected, err)
+				}
+			}
+		})
+	}
+}

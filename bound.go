@@ -61,7 +61,7 @@ func (b Bound[T, K, Q]) byKey(id K) Query[T] {
 			return q
 		}
 		if len(q.model.Keys) == 0 {
-			return addFilter(q, predicate{column: keys[0], op: "= ?", args: predicateArgs([]any{id})})
+			return valueFilter(q, keys[0], "= ?", id)
 		}
 		return keyFilter(q, keys[0], id)
 	}
@@ -81,7 +81,7 @@ func keyFilter[T any](q Query[T], column string, value any) Query[T] {
 	if !validIdentifier(column) || !slices.Contains(q.model.Columns, column) {
 		return q.Where(column+" = ?", value)
 	}
-	return addFilter(q, predicate{column: column, op: "= ?", args: predicateArgs([]any{value})})
+	return valueFilter(q, column, "= ?", value)
 }
 
 // keys exposes scalar and compound key names in binding order.
