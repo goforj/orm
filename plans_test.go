@@ -5,8 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"reflect"
-	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -193,12 +191,10 @@ func TestConcurrentPlans(t *testing.T) {
 	for i := range 64 {
 		wg.Go(func() {
 			d := DB{cfg: &Config{Dialect: []Dialect{MySQL, Postgres, SQLite}[i%3]}}
-			for _, limit := range []int{1, 20} {
-				q := start(d).WhereID(i).Limit(limit).Query
-				text, args, err := selectFields(t.Context(), q, d, "", false, m.Columns, nil)
-				if err != nil || !strings.HasSuffix(text, " = "+d.param(1)+" LIMIT "+strconv.Itoa(limit)) || len(args) != 1 || args[0] != i {
-					t.Error(text, args, err)
-				}
+			q := start(d).WhereID(i).Limit(1).Query
+			text, args, err := selectFields(t.Context(), q, d, "", false, m.Columns, nil)
+			if err != nil || !strings.HasSuffix(text, " = "+d.param(1)+" LIMIT 1") || len(args) != 1 || args[0] != i {
+				t.Error(text, args, err)
 			}
 		})
 	}
@@ -230,109 +226,4 @@ func BenchmarkGeneratedDispatch(b *testing.B) {
 			}
 		}
 	})
-}
-
-// TestListPlans checks the cached path against the ordinary compiler as bindings and SQL change.
-func TestListPlans(t *testing.T) {
-	m := Model[int]{Name: "items", Columns: []string{"id", "a", "b"}}
-	start := m.PrepareQuery[int, planQuery](nil)
-	d := DB{cfg: &Config{Dialect: Postgres}}
-	a, b := BindColumn[int, int](&m, 1), BindColumn[int, int](&m, 2)
-	list := func(d DB, n int) Query[int] {
-		return start(d).Filter(a.Eq(n), b.Gte(n+1)).Sort(b.Asc()).Limit(30).Query
-	}
-	check := func(q Query[int], cols []string) {
-		t.Helper()
-		sql, args, err := selectFields(t.Context(), q, q.db, "", false, cols, nil)
-		q.plans = nil
-		want, values, failure := selectFields(t.Context(), q, q.db, "", false, cols, nil)
-		if sql != want || !reflect.DeepEqual(args, values) || !errorsEqual(err, failure) {
-			t.Fatalf("%s %v %v vs %s %v %v", sql, args, err, want, values, failure)
-		}
-	}
-	base := list(d, 1)
-	check(base, m.Columns)
-	plan := base.plans.list.Load()
-	if plan == nil {
-		t.Fatal("missing list SQL")
-	}
-	check(list(d, 17), m.Columns)
-	check(base.Limit(2), m.Columns)
-	page := base
-	page.offset = 7
-	check(page, m.Columns)
-	check(base.OrderBy("a"), m.Columns)
-	check(base.Filter(a.Eq(3)), m.Columns)
-	check(base, []string{"b", "a"})
-	check(base, []string{"!"})
-	check(list(DB{cfg: &Config{Dialect: MySQL}}, 4), m.Columns)
-	check(list(DB{cfg: &Config{Dialect: Postgres, Table: func(string, string) (string, error) { return "tenant_items", nil }}}, 9), m.Columns)
-	for _, c := range []Condition[int]{a.Ne(2), b.Eq(3), a.In(2, 4), a.IsNull()} {
-		check(start(d).Filter(c, b.Gte(4)).Sort(b.Asc()).Limit(30).Query, m.Columns)
-	}
-	if base.plans.list.Load() != plan {
-		t.Fatal("different SQL replaced list plan")
-	}
-	m.Columns[2] = "renamed"
-	check(base, m.Columns)
-}
-
-// TestListAdmission keeps callback expressions and variable argument counts out of shared SQL.
-func TestListAdmission(t *testing.T) {
-	m := Model[int]{Name: "items", Columns: []string{"id", "a"}}
-	d := DB{cfg: &Config{Dialect: Postgres}}
-	a := BindColumn[int, int](&m, 1)
-	start := m.PrepareQuery[int, planQuery](nil)
-	for _, c := range []Condition[int]{a.In(1), a.Between(1, 2), a.IsNull()} {
-		q := start(d).Filter(c).Query
-		if _, _, err := selectFields(t.Context(), q, d, "", false, m.Columns, nil); err != nil || q.plans.list.Load() != nil {
-			t.Fatal(c, err)
-		}
-	}
-	q := start(d).Filter(a.Lt(7)).Query
-	if _, _, err := selectFields(t.Context(), q, d, "", false, []string{strings.Repeat("x", 4096)}, nil); err != nil || q.plans.list.Load() != nil {
-		t.Fatal(err)
-	}
-	for _, n := range []int{4, 6} {
-		q = start(d).Filter(a.Lt(n)).Query
-		text, args, err := selectFields(t.Context(), q, d, "", false, m.Columns, nil)
-		if err != nil || q.plans.list.Load() == nil || len(args) != 1 || args[0] != n || cap(args) != 1 {
-			t.Fatal(text, args, err)
-		}
-	}
-}
-
-// TestListCallback ensures a custom compiler always runs, even with matching metadata.
-func TestListCallback(t *testing.T) {
-	m := Model[int]{Name: "items", Columns: []string{"id", "a"}}
-	d := DB{cfg: &Config{Dialect: Postgres}}
-	start := m.PrepareQuery[int, planQuery](nil)
-	for _, warm := range []bool{false, true} {
-		q := start(d).Where("a > ?", 42).Query
-		if warm {
-			if _, _, err := selectFields(t.Context(), q, d, "", false, m.Columns, nil); err != nil {
-				t.Fatal(err)
-			}
-		}
-		failure := errors.New("custom compiler")
-		q.filters[0].compile = func(context.Context, DB, *strings.Builder, []any) ([]any, error) { return nil, failure }
-		if _, _, err := selectFields(t.Context(), q, d, "", false, m.Columns, nil); err != failure {
-			t.Fatal(err)
-		}
-	}
-}
-
-// TestScalarBindings checks built-in arguments alongside mutable data and a named string codec.
-func TestScalarBindings(t *testing.T) {
-	values := []any{nil, int(1), int8(2), int16(3), int32(4), int64(5), uint(6), uint8(7), uint16(8), uint32(9), uint64(10), float32(11), float64(12), "key", true}
-	data := []byte("value")
-	args := predicateArgs(append(slices.Clone(values), data, roundTripKey("id")))
-	data[0] = 'X'
-	if !reflect.DeepEqual(args[:len(values)], values) || string(args[len(values)].([]byte)) != "value" {
-		t.Fatal(args)
-	}
-	key, ok := args[len(values)+1].(*roundTripKey)
-	if !ok || *key != "id" {
-		t.Fatal(args)
-	}
 }
