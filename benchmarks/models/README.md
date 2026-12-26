@@ -8,7 +8,7 @@ With the ORM and docs repositories checked out side by side as `orm` and `goforj
 
 ```sh
 make benchmark-models
-# Verified all 2592 samples.
+# Verified all 5184 samples.
 ```
 
 The runner builds the pinned clients, starts a disposable server for each network database, runs all four comparisons and replaces `goforj-docs/benchmarks/models/results.json` only after all checks pass. The page reads its charts, versions and source revision from this file. Review and commit the snapshot in the docs repository. The command does not publish it.
@@ -89,7 +89,11 @@ Each server runs over loopback in a private network namespace. The runner checks
 
 ## How to read the numbers
 
-Each round starts a fresh process per client. Clients rotate through all six positions twice. The second set reverses client order, and alternate rounds reverse workload order. Each workload warms up for 32 iterations and resets the fixture before timing 1,000 operations. Timing includes query construction, execution, result handling and a running checksum. It excludes process startup, fixture setup and verification.
+The runner measures all six clients on one workload before moving to the next. For example, all six delete samples run back-to-back. This reduces the time between measurements that share a round.
+
+Each database runs 24 rounds. For each workload, every client takes each position four times and immediately follows each other client four times. Half the rounds run the workloads in reverse order. The snapshot records the zero-based client position on each sample.
+
+Each client starts a fresh process for each workload, warms up for 32 iterations and resets the fixture before timing 1,000 operations. Timing includes query construction, execution, result handling and a running checksum. It excludes process startup, fixture setup and verification.
 
 GoForj ORM v0.10.1 can reuse SQL text that it builds during warmup. Each generated model constructor keeps at most one statement for each of five operations (lookup, count, insert, update and delete). Each call binds fresh values.
 
@@ -99,7 +103,7 @@ The first warmup page checks all parent values and child assignments. Timed read
 
 The page flags a coefficient of variation over 10% for the selected metric. Deltas compare medians. The timing interval estimates the geometric mean ratio of same-round measurements using a Student t interval on log ratios. The two estimates can differ. These intervals describe individual comparisons without correction for multiple comparisons.
 
-Time per operation is the median of the twelve run averages. The whiskers show the smallest and largest run averages. Operations per second is the reciprocal of the displayed time before rounding. Overlapping ranges warrant another run before drawing conclusions about small differences.
+Time per operation is the median of the 24 run averages. The whiskers show the smallest and largest run averages. Operations per second is the reciprocal of the displayed time before rounding. Overlapping ranges warrant another run before drawing conclusions about small differences.
 
 For each run, the client reads Go’s process-wide `runtime.MemStats` immediately before starting and after stopping the timer. The page shows the median number of heap allocations (`Mallocs`) and allocated bytes (`TotalAlloc`) per operation across runs. Both include client and driver work. They exclude native allocations such as SQLite’s C heap and memory on database servers. Neither measures retained memory or peak usage.
 
