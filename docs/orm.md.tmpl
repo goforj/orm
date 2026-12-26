@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://pkg.go.dev/goforj.dev/orm"><img src="https://pkg.go.dev/badge/goforj.dev/orm.svg" alt="Go Reference"></a>
-  <a href="https://github.com/goforj/orm/releases/tag/v0.9.1"><img src="https://img.shields.io/badge/version-v0.9.1-blue" alt="Version v0.9.1"></a>
+  <a href="https://github.com/goforj/orm/releases/tag/v0.9.2"><img src="https://img.shields.io/badge/version-v0.9.2-blue" alt="Version v0.9.2"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License MIT"></a>
   <a href="https://github.com/goforj/orm/actions/workflows/ci.yml"><img src="https://github.com/goforj/orm/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/goforj/orm/actions/workflows/security.yml"><img src="https://github.com/goforj/orm/actions/workflows/security.yml/badge.svg" alt="Security"></a>
@@ -178,7 +178,7 @@ For an existing application, start in its module root instead. Set `ORM_DATABASE
 ### Install the runtime and generator
 
 ```sh
-go get goforj.dev/orm@v0.9.1
+go get goforj.dev/orm@v0.9.2
 go install goforj.dev/orm/cmd/ormgen@v0.6.1
 ```
 
@@ -1232,7 +1232,7 @@ How much time does the Go client spend building a query and reading rows? A [fix
 
 {{client_benchmarks}}
 
-Medians from six samples per workload on an Apple M4 Max with Go 1.27.5, four Go CPUs, GORM v1.31.2 and GoForj ORM v0.9.1. The full report includes v0.9.0 for comparison. Run `make bench` and open the printed URL for a local browser report.
+Medians from six samples per workload on an Apple M4 Max with Go 1.27.5, four Go CPUs, GORM v1.31.2 and GoForj ORM v0.9.2. The full report includes v0.9.1 for comparison. Run `make bench` and open the printed URL for a local browser report.
 
 **What changes with a real database?** [Compare time, throughput and allocations](https://goforj.dev/performance#bench-database) for GoForj ORM, GORM, Laravel Go, Bun, Ent and handwritten SQL on PostgreSQL, MySQL, MariaDB and SQLite.
 
