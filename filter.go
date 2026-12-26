@@ -76,6 +76,11 @@ func captureArgs(out []any) []any {
 // before database/sql invokes the encoder, just like a typed comparison.
 func predicateArgs(out []any) []any {
 	for i, v := range out {
+		// Exact built-in scalars cannot implement codecs or alias mutable storage.
+		switch v.(type) {
+		case nil, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64, string, bool:
+			continue
+		}
 		out[i] = typedArgument(scannedArgument(v))
 	}
 	return out

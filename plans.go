@@ -9,6 +9,7 @@ import (
 // modelSQL belongs to one generated constructor. Each slot remembers only the
 // first successful shape, so dynamic tables and projections cannot grow a map.
 type modelSQL struct {
+	list                                  atomic.Pointer[listSQL]
 	lookup, count, insert, update, remove atomic.Pointer[sqlShape]
 }
 
@@ -31,15 +32,21 @@ func remember(slot *atomic.Pointer[sqlShape], d DB, table, column, field string,
 	if len(text) > 4096 || slot.Load() != nil {
 		return
 	}
+	shape := newSQLShape(d, table, column, field, cols, text)
+	slot.CompareAndSwap(nil, &shape)
+}
+
+// newSQLShape owns its identifiers even if the caller later replaces the mapping.
+func newSQLShape(d DB, table, column, field string, cols []string, text string) sqlShape {
 	names := make([]string, len(cols))
 	for i, col := range cols {
 		names[i] = strings.Clone(col)
 	}
-	slot.CompareAndSwap(nil, &sqlShape{
+	return sqlShape{
 		dialect: Dialect(strings.Clone(string(d.cfg.Dialect))),
 		table:   strings.Clone(table), column: strings.Clone(column), field: strings.Clone(field),
 		columns: names, text: text,
-	})
+	}
 }
 
 // equality selects one ordinary comparison after policies and visibility filters have run.
@@ -110,4 +117,73 @@ func (q *Query[T]) singleInsert(name string, returning bool) (string, error) {
 		remember(&q.plans.insert, d, name, key, "", cols, text)
 	}
 	return text, err
+}
+
+// listSQL retains one ordered filter shape without holding caller arguments.
+type listSQL struct {
+	sqlShape
+	order         string
+	limit, offset int
+	terms         []listTerm
+}
+
+// listTerm excludes closures and variadic operands from reusable list SQL.
+type listTerm struct{ column, op string }
+
+// listCandidate excludes projections and clauses with their own compilation rules.
+func (q *Query[T]) listCandidate(d DB, projection string, aggregate bool, calculations []Calculation[T]) bool {
+	return q.plans != nil && !aggregate && projection == "" && len(calculations) == 0 &&
+		q.prefix == nil && !q.distinct && q.partition == "" && !q.lock &&
+		q.db.cfg.Dialect == d.cfg.Dialect && len(q.filters) > 0
+}
+
+// listArgs binds only the current invocation, preserving the compiler's argument order.
+func listArgs(filters []predicate) []any {
+	if len(filters) == 1 {
+		return slices.Clip(filters[0].args)
+	}
+	args := make([]any, len(filters))
+	for i, f := range filters {
+		args[i] = f.args[0]
+	}
+	return args
+}
+
+// matchesList checks each SQL input after policy and routing decisions.
+func (s *listSQL) matchesList(d DB, table string, cols []string, filters []predicate, order string, limit, offset int) bool {
+	if s.limit != limit || s.offset != offset || s.order != order || len(s.terms) != len(filters) || !s.matches(d, table, "", "", cols) {
+		return false
+	}
+	for i, f := range filters {
+		if f.compile != nil || len(f.args) != 1 || f.column != s.terms[i].column || f.op != s.terms[i].op {
+			return false
+		}
+	}
+	return true
+}
+
+// rememberList admits only simple scalar comparisons whose SQL never depends on their values.
+func (q *Query[T]) rememberList(d DB, table string, cols []string, text string) {
+	if len(text) > 4096 {
+		return
+	}
+	for _, f := range q.filters {
+		if f.compile != nil || len(f.args) != 1 {
+			return
+		}
+		switch f.op {
+		case "= ?", "<> ?", "< ?", "> ?", "<= ?", ">= ?":
+		default:
+			return
+		}
+	}
+	s := &listSQL{
+		sqlShape: newSQLShape(d, table, "", "", cols, text),
+		order:    strings.Clone(q.order), limit: q.limit, offset: q.offset,
+		terms: make([]listTerm, len(q.filters)),
+	}
+	for i, f := range q.filters {
+		s.terms[i] = listTerm{strings.Clone(f.column), strings.Clone(f.op)}
+	}
+	q.plans.list.CompareAndSwap(nil, s)
 }

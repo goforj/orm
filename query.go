@@ -147,11 +147,19 @@ func selectFields[T any](ctx context.Context, q Query[T], d DB, projection strin
 	if err != nil {
 		return "", nil, err
 	}
+	saveList := false
 	slot := q.readSlot(d.cfg.Dialect, projection, aggregate, cols, calculations)
 	if slot != nil {
 		f := q.filters[0]
 		if plan := slot.Load(); plan.matches(d, table, f.column, "", cols) {
 			return plan.text, slices.Clip(f.args), nil
+		}
+	} else if q.listCandidate(d, projection, aggregate, calculations) {
+		plan := q.plans.list.Load()
+		if plan == nil {
+			saveList = true
+		} else if plan.matchesList(d, table, cols, q.filters, q.order, q.limit, q.offset) {
+			return plan.text, listArgs(q.filters), nil
 		}
 	}
 	var b strings.Builder
@@ -228,6 +236,8 @@ func selectFields[T any](ctx context.Context, q Query[T], d DB, projection strin
 	}
 	if slot != nil {
 		remember(slot, d, table, q.filters[0].column, "", cols, b.String())
+	} else if saveList {
+		q.rememberList(d, table, cols, b.String())
 	}
 	return b.String(), args, nil
 }
