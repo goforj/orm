@@ -146,10 +146,11 @@ func modifyRowsChecked[T any](ctx context.Context, q Query[T], op string, cols [
 		if err != nil {
 			return err
 		}
-		table, err := d.table(q.model.Name)
+		name, err := d.tableName(q.model.Name)
 		if err != nil {
 			return err
 		}
+		table := d.quotedName(name)
 		if lock {
 			if err := lockRow(ctx, q, table); err != nil {
 				return err
@@ -542,9 +543,12 @@ func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op stri
 	var b strings.Builder
 	b.Grow(32 + len(name) + 2*columnWidth(cols))
 	if op == "delete" && len(cols) == 0 {
-		b.WriteString("DELETE FROM " + name)
+		b.WriteString("DELETE FROM ")
+		b.WriteString(name)
 	} else {
-		b.WriteString("UPDATE " + name + " SET ")
+		b.WriteString("UPDATE ")
+		b.WriteString(name)
+		b.WriteString(" SET ")
 		for i, col := range cols {
 			if protectedColumn(q, col) || op == "update" && !q.model.writable(col) {
 				return q.model.updateColumnError(col)

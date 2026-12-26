@@ -12,11 +12,14 @@ func TestKeyFilter(t *testing.T) {
 	model := Model[int]{Columns: []string{"id", "tenant"}}
 	base := model.Query(DB{}).Where("tenant = ?", 3)
 	key := roundTripKey("first")
+	single := keyFilter(model.Query(DB{}), "id", key)
 	query := keyFilter(base, "id", key)
 	key = "changed"
-	value, err := query.filters[1].args[0].(driver.Valuer).Value()
-	if err != nil || value != ":first" || len(base.filters) != 1 {
-		t.Fatal(value, err, base.filters)
+	for i, q := range []Query[int]{single, query} {
+		value, err := q.filters[i].args[0].(driver.Valuer).Value()
+		if err != nil || value != ":first" || len(base.filters) != 1 {
+			t.Fatal(value, err, base.filters)
+		}
 	}
 	for _, column := range []string{"id", "unknown", "id OR tenant"} {
 		for _, stored := range []bool{false, true} {
@@ -24,6 +27,12 @@ func TestKeyFilter(t *testing.T) {
 				model.Storage = map[string]FieldStorage{column: {}}
 			} else {
 				model.Storage = nil
+			}
+			if stored && column == "id" {
+				got := keyFilter(model.Query(DB{}), column, 1)
+				if !errors.Is(got.err, errStoredExpression) || len(got.filters) != 0 {
+					t.Fatal(got.err, got.filters)
+				}
 			}
 			got := keyFilter(base, column, 1)
 			want := base.Where(column+" = ?", 1)
@@ -95,5 +104,29 @@ func TestIndexLinks(t *testing.T) {
 	}
 	if _, _, err := indexLinks(links, source, reject); !errors.Is(err, badKey) {
 		t.Fatal(err)
+	}
+}
+
+// TestStandaloneValueFilter keeps caller buffers and sibling predicates independent.
+func TestStandaloneValueFilter(t *testing.T) {
+	model := Model[int]{Name: "items", Columns: []string{"id", "name"}}
+	for _, dialect := range []Dialect{SQLite, MySQL, Postgres} {
+		db := DB{cfg: &Config{Dialect: dialect}}
+		input := []byte("first")
+		args := []any{input}
+		base := model.Query(db).Where("name = ?", args...)
+		args[0] = nil
+		input[0] = 'X'
+		left, right := keyFilter(base, "id", 1), keyFilter(base, "id", 2)
+		for i, q := range []Query[int]{base, left, right, base} {
+			_, values, err := selectFields(t.Context(), q, db, "", false, model.Columns, nil)
+			want := []any{[]byte("first")}
+			if i == 1 || i == 2 {
+				want = append(want, i)
+			}
+			if err != nil || !reflect.DeepEqual(values, want) {
+				t.Fatalf("%s branch %d: got %v, %v", dialect, i, values, err)
+			}
+		}
 	}
 }

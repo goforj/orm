@@ -256,23 +256,31 @@ func (d DB) nested(ctx context.Context, fn func(DB) error) (err error) {
 }
 
 // run encloses mutating hooks in the same transaction as their operation.
-func (d DB) run(ctx context.Context, table, op string, write, atomic bool, fn func(context.Context, DB, *Event) error) (err error) {
+func (d DB) run(ctx context.Context, table, op string, write, atomic bool, fn func(context.Context, DB, *Event) error) error {
 	for f := d.frame; f != nil; f = f.parent {
 		if f.table == table && f.op == op {
 			return ErrRecursion
 		}
 	}
-	h := d.cfg.Hooks
 	event := Event{Route: Route{table, d.shard, write}, Operation: op}
+	if len(d.cfg.Observers) == 0 && d.cfg.Hooks.Observe == nil {
+		return d.execute(ctx, &event, atomic, fn)
+	}
+	return d.runObserved(ctx, &event, atomic, fn)
+}
+
+// runObserved confines deferred error and panic tracking to sessions with observers.
+func (d DB) runObserved(ctx context.Context, event *Event, atomic bool, fn func(context.Context, DB, *Event) error) (err error) {
+	h := d.cfg.Hooks
 	if len(d.cfg.Observers) > 0 {
 		start := time.Now()
 		for _, begin := range d.cfg.Observers {
-			next, end := begin(ctx, event)
+			next, end := begin(ctx, *event)
 			ctx = next
 			// A later observer can panic during setup or teardown, outside the query itself.
 			defer func() {
 				v := recover()
-				end(event, time.Since(start), v == nil && err == nil)
+				end(*event, time.Since(start), v == nil && err == nil)
 				if v != nil {
 					panic(v)
 				}
@@ -281,7 +289,7 @@ func (d DB) run(ctx context.Context, table, op string, write, atomic bool, fn fu
 	}
 	if h.Observe != nil {
 		start := time.Now()
-		defer func() { h.Observe(event, time.Since(start), err) }()
+		defer func() { h.Observe(*event, time.Since(start), err) }()
 		defer func() {
 			if v := recover(); v != nil {
 				err = errors.New("orm: operation panicked")
@@ -289,25 +297,31 @@ func (d DB) run(ctx context.Context, table, op string, write, atomic bool, fn fu
 			}
 		}()
 	}
-	d, err = d.pin(ctx, table, write)
+	return d.execute(ctx, event, atomic, fn)
+}
+
+// execute pins the route before callbacks and shares their transaction with the operation.
+func (d DB) execute(ctx context.Context, event *Event, atomic bool, fn func(context.Context, DB, *Event) error) error {
+	h := d.cfg.Hooks
+	d, err := d.pin(ctx, event.Table, event.Write)
 	if err != nil {
 		return err
 	}
 	work := func(tx DB) error {
 		if h.Before != nil {
-			if e := h.Before(ctx, tx.callback(event), event); e != nil {
+			if e := h.Before(ctx, tx.callback(*event), *event); e != nil {
 				return e
 			}
 		}
-		if e := fn(ctx, tx, &event); e != nil {
+		if e := fn(ctx, tx, event); e != nil {
 			return e
 		}
 		if h.After != nil {
-			return h.After(ctx, tx.callback(event), event)
+			return h.After(ctx, tx.callback(*event), *event)
 		}
 		return nil
 	}
-	if write && (atomic || h.Before != nil || h.After != nil) {
+	if event.Write && (atomic || h.Before != nil || h.After != nil) {
 		return d.Transaction(ctx, work)
 	}
 	if d.tx != nil {
@@ -381,10 +395,15 @@ func (d DB) table(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var b strings.Builder
-	b.Grow(len(name) + 2)
-	d.writeQuotedIdentifier(&b, name)
-	return b.String(), nil
+	return d.quotedName(name), nil
+}
+
+// quotedName lets short validated names stay on the stack when consumed immediately.
+func (d DB) quotedName(name string) string {
+	if d.cfg.Dialect == MySQL {
+		return "`" + name + "`"
+	}
+	return `"` + name + `"`
 }
 
 // param keeps numbered placeholders aligned with the argument slice.

@@ -130,3 +130,45 @@ func TestSingleAssignmentReuse(t *testing.T) {
 		t.Fatal(nextCols, nextArgs, err)
 	}
 }
+
+// TestWriteTableResolution ensures each mutation quotes its resolved table exactly once.
+func TestWriteTableResolution(t *testing.T) {
+	model := Model[int]{Name: "items", Columns: []string{"id", "price"}}
+	for _, dialect := range []Dialect{SQLite, Postgres, MySQL} {
+		t.Run(string(dialect), func(t *testing.T) {
+			conn := &writeCaptureConn{}
+			pool := sql.OpenDB(batchConnector{conn: conn})
+			defer pool.Close()
+			var calls int
+			name := "order"
+			db := Open(pool, Config{Dialect: dialect, Table: func(shard, table string) (string, error) {
+				calls++
+				if shard != "east" || table != "items" {
+					t.Fatal(shard, table)
+				}
+				return name, nil
+			}}).Shard("east")
+			q := model.Query(db).Where("id = ?", 5)
+			quote, first, second := `"`, "?", "?"
+			if dialect == MySQL {
+				quote = "`"
+			}
+			if dialect == Postgres {
+				first, second = "$1", "$2"
+			}
+			table := quote + name + quote
+			where := " WHERE " + quote + "id" + quote + " = "
+			want := "UPDATE " + table + " SET " + quote + "price" + quote + "=" + first + where + second
+			if _, err := q.Update(t.Context(), BindColumn[int, int](&model, 1).Set(7)); err != nil || conn.query != want || calls != 1 {
+				t.Fatal(conn.query, calls, err)
+			}
+			if _, err := q.Delete(t.Context()); err != nil || conn.query != "DELETE FROM "+table+where+first || calls != 2 {
+				t.Fatal(conn.query, calls, err)
+			}
+			name, conn.query = "invalid.name", ""
+			if _, err := q.Delete(t.Context()); err == nil || conn.query != "" || calls != 3 {
+				t.Fatal(conn.query, calls, err)
+			}
+		})
+	}
+}

@@ -53,6 +53,9 @@ func (q Query[T]) Where(expr string, args ...any) Query[T] {
 		q.err = fmt.Errorf("unsupported predicate %q", expr)
 		return q
 	}
+	if len(args) == 1 {
+		return valueFilter(q, col, op, args[0])
+	}
 	return addFilter(q, predicate{column: col, op: op, args: predicateArgs(slices.Clone(args))})
 }
 
@@ -132,6 +135,22 @@ func predicates[T any](q Query[T]) []predicate {
 		copy(result[block.total-len(block.terms):], block.terms)
 	}
 	return result
+}
+
+// valueFilter keeps a standalone comparison and its captured operand in one allocation.
+// Longer chains still use reserveFilters to keep sibling queries independent.
+func valueFilter[T any](q Query[T], column, op string, value any) Query[T] {
+	if len(q.filters) != 0 || q.prefix != nil || q.model.transformed(column) {
+		return addFilter(q, predicate{column: column, op: op, args: predicateArgs([]any{value})})
+	}
+	var first struct {
+		term [1]predicate
+		arg  [1]any
+	}
+	first.arg[0] = value
+	first.term[0] = predicate{column: column, op: op, args: predicateArgs(first.arg[:])}
+	q.filters = first.term[:]
+	return q
 }
 
 // addFilter keeps sibling queries independent even when a parent has spare capacity.
