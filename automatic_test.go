@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -32,12 +33,12 @@ func TestReadCacheBudget(t *testing.T) {
 			if entry == nil {
 				t.Fatal(i, j)
 			}
-			c.release(entry)
+			c.release(entry, false)
 			hit := c.acquire(t.Context(), pool, name)
 			if hit != entry {
 				t.Fatal("failed to reuse")
 			}
-			c.release(hit)
+			c.release(hit, false)
 		}
 		for range 3 {
 			if c.acquire(t.Context(), pool, "overflow") != nil {
@@ -77,6 +78,9 @@ type readProbe struct {
 // Prepare simulates a server that cannot cache a particular statement.
 func (c *readProbe) Prepare(text string) (driver.Stmt, error) {
 	c.prepares++
+	if text == "panic" {
+		panic("prepare")
+	}
 	if text == "bad" {
 		return nil, errors.New("unsupported")
 	}
@@ -145,15 +149,21 @@ func TestAutomaticReads(t *testing.T) {
 		t.Fatal(err, conn)
 	}
 	conn.fail = false
+	if conn.closes != 1 {
+		t.Fatal("failed statement retained", conn)
+	}
+	if err := db.scanRow(ctx, "select ?", []any{5}, &n); err != nil || n != 5 || conn.direct != 4 {
+		t.Fatal(err, n, conn)
+	}
 	entry := db.automaticRead(ctx, "select ?", []any{1})
 	if entry == nil {
 		t.Fatal("expected warm entry")
 	}
 	mysqlReads.expire(time.Now().Add(time.Hour))
-	if conn.closes != 0 {
+	if conn.closes != 1 {
 		t.Fatal("closed in use")
 	}
-	mysqlReads.release(entry)
+	mysqlReads.release(entry, false)
 	rows, err := db.modelRows(ctx, "select ?", 7)
 	if err != nil {
 		t.Fatal(err)
@@ -163,7 +173,7 @@ func TestAutomaticReads(t *testing.T) {
 	if !rows.Next() || rows.Scan(&n) != nil || n != 7 {
 		t.Fatal(rows.Err(), n)
 	}
-	if err := rows.Close(); err != nil || conn.closes != 1 {
+	if err := rows.Close(); err != nil || conn.closes != 2 {
 		t.Fatal(err, conn)
 	}
 }
@@ -178,7 +188,7 @@ func TestAutomaticReadIsolation(t *testing.T) {
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 	for range 3 {
-		for _, other := range []DB{explicit, db.BindTx(new(sql.Tx)), Open(pool, Config{Dialect: Postgres}), Open(pool, Config{Dialect: SQLite})} {
+		for _, other := range []DB{db.WithoutAutomaticStatementReuse(), explicit, db.BindTx(new(sql.Tx)), Open(pool, Config{Dialect: Postgres}), Open(pool, Config{Dialect: SQLite})} {
 			if other.automaticRead(t.Context(), "select ?", []any{1}) != nil {
 				t.Fatal("crossed session boundary")
 			}
@@ -216,4 +226,125 @@ func TestAutomaticReadConcurrency(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+// TestReadCacheTimer verifies that an active borrower survives a sweep and the timer stops after cleanup.
+func TestReadCacheTimer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		conn := &cacheConn{}
+		pool := sql.OpenDB(batchConnector{conn: conn})
+		defer pool.Close()
+		c := readCache{items: make(map[readKey]*readStatement), counts: make(map[*sql.DB]int), seed: maphash.MakeSeed()}
+		c.acquire(t.Context(), pool, "select ?")
+		entry := c.acquire(t.Context(), pool, "select ?")
+		time.Sleep(2 * readIdle)
+		synctest.Wait()
+		if !c.scheduled || conn.closes != 0 {
+			t.Fatal("active statement expired")
+		}
+		c.release(entry, false)
+		time.Sleep(2 * readIdle)
+		synctest.Wait()
+		if c.scheduled || len(c.items) != 0 || len(c.counts) != 0 || conn.closes != 1 {
+			t.Fatal("idle statement retained")
+		}
+	})
+}
+
+// TestReadCacheReservation ensures a blocked prepare cannot stall another query or leak capacity.
+func TestReadCacheReservation(t *testing.T) {
+	pool := sql.OpenDB(batchConnector{conn: &readProbe{}})
+	defer pool.Close()
+	pool.SetMaxOpenConns(1)
+	c := readCache{items: make(map[readKey]*readStatement), counts: make(map[*sql.DB]int), seed: maphash.MakeSeed()}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	conn, err := pool.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	c.acquire(ctx, pool, "select ?")
+	wait, stop := context.WithCancel(ctx)
+	defer stop()
+	done := make(chan *readStatement, 1)
+	go func() { done <- c.acquire(wait, pool, "select ?") }()
+	for pool.Stats().WaitCount == 0 {
+		if ctx.Err() != nil {
+			t.Fatal(ctx.Err())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if c.acquire(ctx, pool, "select ?") != nil {
+		t.Fatal("duplicate prepare")
+	}
+	stop()
+	if <-done != nil || len(c.items) != 0 || len(c.counts) != 0 {
+		t.Fatal("cancelled prepare retained")
+	}
+}
+
+// TestReadCachePreparePanic protects the shared budget even when a driver panics.
+func TestReadCachePreparePanic(t *testing.T) {
+	pool := sql.OpenDB(batchConnector{conn: &readProbe{}})
+	defer pool.Close()
+	c := readCache{items: make(map[readKey]*readStatement), counts: make(map[*sql.DB]int), seed: maphash.MakeSeed()}
+	c.acquire(t.Context(), pool, "panic")
+	defer func() {
+		if recover() != "prepare" || len(c.items) != 0 || len(c.counts) != 0 {
+			t.Fatal("prepare panic lost or reservation retained")
+		}
+	}()
+	c.acquire(t.Context(), pool, "panic")
+}
+
+// TestReadCacheDrain waits for other users before closing a failed statement.
+func TestReadCacheDrain(t *testing.T) {
+	conn := &readProbe{}
+	pool := sql.OpenDB(batchConnector{conn: conn})
+	defer pool.Close()
+	db := Open(pool, Config{Dialect: MySQL})
+	ctx := t.Context()
+	const query = "select ? as value"
+	var result int
+	if err := db.scanRow(ctx, query, []any{1}, &result); err != nil {
+		t.Fatal(err)
+	}
+	hold := db.automaticRead(ctx, query, []any{2})
+	if hold == nil {
+		t.Fatal("missing statement")
+	}
+	if err := db.scanRow(ctx, query, []any{nil}, &result); err != sql.ErrNoRows {
+		t.Fatal(err)
+	}
+	conn.fail = true
+	if err := db.scanRow(ctx, query, []any{3}, &result); err != io.ErrUnexpectedEOF || conn.executions != 2 || conn.direct != 1 {
+		t.Fatal(err, conn)
+	}
+	if err := db.scanRow(ctx, query, []any{4}, &result); err != nil || result != 4 || conn.direct != 2 || conn.closes != 0 {
+		t.Fatal(err, conn)
+	}
+	mysqlReads.release(hold, false)
+	if conn.closes != 1 {
+		t.Fatal("failed statement retained")
+	}
+}
+
+// TestDirectReads keeps the driver's behavior on one session even when another has a warm statement.
+func TestDirectReads(t *testing.T) {
+	conn := &readProbe{}
+	pool := sql.OpenDB(batchConnector{conn: conn})
+	defer pool.Close()
+	defer mysqlReads.expire(time.Now().Add(time.Hour))
+	db := Open(pool, Config{Dialect: MySQL})
+	direct := db.WithoutAutomaticStatementReuse()
+	var result int
+	for i, session := range []DB{db, db, direct, direct, db} {
+		if err := session.scanRow(t.Context(), "select ? as id", []any{i}, &result); err != nil || result != i {
+			t.Fatal(result, err)
+		}
+	}
+	if conn.direct != 3 || conn.prepares != 1 || conn.executions != 2 {
+		t.Fatal(conn)
+	}
 }

@@ -254,8 +254,7 @@ type statementRows struct {
 func (d DB) modelRows(ctx context.Context, text string, args ...any) (statementRows, error) {
 	trace := d.traceSQL(ctx, text, args)
 	if entry := d.automaticRead(ctx, text, args); entry != nil {
-		defer mysqlReads.release(entry)
-		rows, err := entry.stmt.QueryContext(ctx, args...)
+		rows, err := entry.query(ctx, args)
 		return tracedRows(trace, rows, err)
 	}
 	rows, err := d.conn().QueryContext(ctx, text, args...)

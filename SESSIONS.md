@@ -89,7 +89,13 @@ On PostgreSQL and MySQL, chain `ForUpdate().SkipLocked()` to skip claimed rows o
 
 ### Reuse statements across requests
 
-If your application wires dependencies at startup, use [`db.WithStatementCache`](README.md#reuse-prepared-statements) to share prepared statements across requests. Pass a positive capacity and an unpinned, unprepared pool session. The cleanup function releases the statements and invalidates copies of the cached session. The original session still works. Transactions bypass the pool cache and can use `tx.Prepared` independently.
+MySQL and MariaDB sessions automatically reuse repeated model reads with bound parameters and SQL text up to 4,096 bytes. Reads on different pools never share a statement. Writes, raw SQL, named SQL and transactions bypass automatic reuse. A full cache, a concurrent prepare or a rejected prepare leaves the read to the driver. If execution fails, the ORM returns the error without replaying the query.
+
+The automatic cache holds up to 16 distinct SQL statements per pool and 128 across the process. Each connection may prepare a separate copy. The ORM checks once a minute and closes statements idle for more than a minute. An open cursor can finish reading its rows. Your application still owns the pool.
+
+Use `db = db.WithoutAutomaticStatementReuse()` to leave preparation to the driver on that session. Other copies of the original session can still reuse statements. This setting leaves explicit caches available.
+
+To control capacity and cleanup yourself, use [`db.WithStatementCache`](README.md#reuse-prepared-statements) to share prepared statements across requests. Pass a positive capacity and an unpinned, unprepared pool session. The cleanup function releases the statements and invalidates copies of the cached session. The original session still works. Transactions bypass the pool cache and can use `tx.Prepared` independently.
 
 If a callback owns the workers, call `Prepared` once around their lifetime. Pass the callback session to the workers and wait for them to stop before returning. Here `serveRequests` runs the application until shutdown.
 

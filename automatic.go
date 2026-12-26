@@ -40,9 +40,11 @@ type readCache struct {
 
 // readStatement stays reserved while preparing or starting a cursor.
 type readStatement struct {
-	stmt  *sql.Stmt
-	users int
-	last  time.Time
+	key    readKey
+	failed bool
+	stmt   *sql.Stmt
+	users  int
+	last   time.Time
 }
 
 // acquire avoids keeping single-use queries and never holds a lock during driver calls.
@@ -50,7 +52,7 @@ func (c *readCache) acquire(ctx context.Context, pool *sql.DB, text string) *rea
 	key := readKey{pool, text}
 	c.mu.Lock()
 	if entry := c.items[key]; entry != nil {
-		if entry.stmt == nil {
+		if entry.stmt == nil || entry.failed {
 			c.mu.Unlock()
 			return nil
 		}
@@ -72,18 +74,26 @@ func (c *readCache) acquire(ctx context.Context, pool *sql.DB, text string) *rea
 		return nil
 	}
 	*slot = 0
-	entry := &readStatement{users: 1}
+	entry := &readStatement{key: key, users: 1}
 	c.items[key] = entry
 	c.counts[pool]++
 	c.mu.Unlock()
 
+	// A driver panic must not permanently consume a slot.
+	var stmt *sql.Stmt
+	defer func() {
+		if stmt == nil {
+			c.mu.Lock()
+			c.remove(key)
+			c.mu.Unlock()
+		}
+	}()
 	stmt, err := pool.PrepareContext(ctx, text)
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if err != nil {
-		c.remove(key)
 		return nil
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	entry.stmt = stmt
 	if !c.scheduled {
 		c.scheduled = true
@@ -103,11 +113,38 @@ func (c *readCache) remove(key readKey) {
 }
 
 // release ends the borrow after QueryContext. database/sql holds the statement for open rows.
-func (c *readCache) release(entry *readStatement) {
+func (c *readCache) release(entry *readStatement, failed bool) {
 	c.mu.Lock()
 	entry.users--
-	entry.last = time.Now()
+	entry.failed = entry.failed || failed
+	retire := entry.failed && entry.users == 0
+	if retire {
+		c.remove(entry.key)
+	} else {
+		entry.last = time.Now()
+	}
 	c.mu.Unlock()
+	if retire {
+		entry.stmt.Close()
+	}
+}
+
+// query retires a failed statement without replaying the operation.
+func (entry *readStatement) query(ctx context.Context, args []any) (*sql.Rows, error) {
+	failed := true
+	defer func() { mysqlReads.release(entry, failed) }()
+	rows, err := entry.stmt.QueryContext(ctx, args...)
+	failed = err != nil
+	return rows, err
+}
+
+// scan keeps an empty result eligible for reuse.
+func (entry *readStatement) scan(ctx context.Context, args, dest []any) error {
+	failed := true
+	defer func() { mysqlReads.release(entry, failed) }()
+	err := entry.stmt.QueryRowContext(ctx, args...).Scan(dest...)
+	failed = err != nil && err != sql.ErrNoRows
+	return err
 }
 
 // sweep stops scheduling work once all idle pools have been released.
@@ -139,8 +176,15 @@ func (c *readCache) expire(before time.Time) {
 
 // automaticRead leaves explicit scopes, transactions and statements without bindings alone.
 func (d DB) automaticRead(ctx context.Context, text string, args []any) *readStatement {
-	if d.cfg.Dialect != MySQL || d.tx != nil || d.prepared != nil || len(args) == 0 || len(text) > maxReadBytes || ctx.Err() != nil {
+	if d.cfg.Dialect != MySQL || d.directReads || d.tx != nil || d.prepared != nil || len(args) == 0 || len(text) > maxReadBytes || ctx.Err() != nil {
 		return nil
 	}
 	return mysqlReads.acquire(ctx, d.pool, text)
+}
+
+// WithoutAutomaticStatementReuse returns a session that leaves MySQL model reads
+// to the driver. It does not close shared statements or disable explicit caches.
+func (d DB) WithoutAutomaticStatementReuse() DB {
+	d.directReads = true
+	return d
 }
