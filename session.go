@@ -178,6 +178,10 @@ func (d DB) scanDirect(ctx context.Context, text string, dest ...any) error {
 
 // fetchRow binds a single result on the selected pool or transaction.
 func (d DB) fetchRow(ctx context.Context, text string, args []any, dest ...any) error {
+	if entry := d.automaticRead(ctx, text, args); entry != nil {
+		defer mysqlReads.release(entry)
+		return entry.stmt.QueryRowContext(ctx, args...).Scan(dest...)
+	}
 	if c, ok := d.conn().(*preparedConn); ok {
 		stmt, err := c.lookup(ctx, text)
 		if err != nil {

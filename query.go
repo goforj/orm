@@ -345,7 +345,7 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 		if err != nil {
 			return err
 		}
-		rows, err := d.querySQL(ctx, d.conn(), query, args...)
+		rows, err := d.modelRows(ctx, query, args...)
 		if err != nil {
 			return err
 		}

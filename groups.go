@@ -134,7 +134,7 @@ func readGroups[T, S, R any](ctx context.Context, g Report[T, S], plan func(DB) 
 		if err != nil {
 			return err
 		}
-		rows, err := d.querySQL(ctx, d.conn(), text, args...)
+		rows, err := d.modelRows(ctx, text, args...)
 		if err != nil {
 			return err
 		}
