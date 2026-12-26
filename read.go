@@ -115,7 +115,7 @@ func eachRow[T any](ctx context.Context, q Query[T], scratch *T, visit func(*T) 
 		if err != nil {
 			return err
 		}
-		rows, err := d.querySQL(ctx, d.conn(), query, args...)
+		rows, err := d.modelRows(ctx, query, args...)
 		if err != nil {
 			return err
 		}

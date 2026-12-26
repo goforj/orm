@@ -340,7 +340,7 @@ func joinRows[A, B, L, R any](ctx context.Context, l Query[L], local string, r Q
 			return err
 		}
 		b.WriteString(") AS b ON a." + a + "=b." + c)
-		rows, err := d.querySQL(ctx, d.conn(), b.String(), args...)
+		rows, err := d.modelRows(ctx, b.String(), args...)
 		if err != nil {
 			return err
 		}
@@ -431,7 +431,7 @@ func RelatedAggregate[V any, K comparable, P, C any](ctx context.Context, parent
 		if err != nil {
 			return err
 		}
-		rows, err := d.querySQL(ctx, d.conn(), text+" GROUP BY "+key, args...)
+		rows, err := d.modelRows(ctx, text+" GROUP BY "+key, args...)
 		if err != nil {
 			return err
 		}

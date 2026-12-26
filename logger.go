@@ -250,10 +250,26 @@ type statementRows struct {
 	trace *statement
 }
 
+// modelRows tracks preparation inside the same trace as the read it serves.
+func (d DB) modelRows(ctx context.Context, text string, args ...any) (statementRows, error) {
+	trace := d.traceSQL(ctx, text, args)
+	if entry := d.automaticRead(ctx, text, args); entry != nil {
+		rows, err := entry.query(ctx, args)
+		return tracedRows(trace, rows, err)
+	}
+	rows, err := d.conn().QueryContext(ctx, text, args...)
+	return tracedRows(trace, rows, err)
+}
+
 // querySQL defers timing until the cursor is exhausted or explicitly closed.
 func (d DB) querySQL(ctx context.Context, c executor, text string, args ...any) (statementRows, error) {
 	s := d.traceSQL(ctx, text, args)
 	rows, err := c.QueryContext(ctx, text, args...)
+	return tracedRows(s, rows, err)
+}
+
+// tracedRows leaves successful reads open until the caller consumes the cursor.
+func tracedRows(s *statement, rows *sql.Rows, err error) (statementRows, error) {
 	if err != nil {
 		s.finish(err)
 		return statementRows{}, err

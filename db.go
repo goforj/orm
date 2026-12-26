@@ -65,7 +65,7 @@ type DB struct {
 	prepared                        *statements
 	cfg                             *Config
 	frame                           *frame
-	readOnly                        bool
+	readOnly, directReads           bool
 	pool                            *sql.DB
 	tx                              *sql.Tx
 	scope                           *txScope
@@ -74,6 +74,8 @@ type DB struct {
 }
 
 // Open wraps caller-owned pools without changing their connection settings.
+// MySQL sessions can reuse statements for repeated parameterized model reads.
+// Use WithoutAutomaticStatementReuse to leave preparation to the driver.
 func Open(pool *sql.DB, config Config) DB {
 	if config.Dialect != SQLite && config.Dialect != Postgres && config.Dialect != MySQL {
 		panic("unknown dialect")

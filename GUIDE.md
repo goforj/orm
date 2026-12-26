@@ -7,7 +7,7 @@
 Use Go 1.27 or newer for native models. In your application module, install the runtime and generator shown below. Put the Go binary directory on your path and set `ORM_DATABASE` to a SQLite database with the [dashboard tables](dashboard/schema.sql).
 
 ```sh
-go get goforj.dev/orm@v0.9.2
+go get goforj.dev/orm@v0.10.0
 go install goforj.dev/orm/cmd/ormgen@v0.6.1
 export ORM_DATABASE=/path/to/app.sqlite
 ormgen make:model -dir internal/uptime -table monitors
@@ -48,11 +48,15 @@ Start with [one operation on the existing pool](SESSIONS.md#migrate-one-gorm-ope
 
 For performance comparisons, keep the driver, schema, indexes, data and transaction boundaries the same. If a migration also changes the driver, measure that change separately. The [benchmark guide](benchmarks/README.md) separates client work from database execution.
 
+#### Upgrade from v0.9.x
+
+Run `go get goforj.dev/orm@v0.10.0`. Existing bindings and database schemas still work. On MySQL and MariaDB, repeated model reads can now hold prepared statements between requests. Check your server's statement budget across connections and application instances. To keep the previous behavior, call `db = db.WithoutAutomaticStatementReuse()` at startup. [Explicit caches](SESSIONS.md#reuse-statements-across-requests) keep their existing capacity and lifetime.
+
 #### Upgrade from v0.8.0
 
 Run `go get goforj.dev/orm@v0.9.0`. You can keep your existing bindings and database schema. The runtime applies the query, update and relationship improvements automatically.
 
-[Statement reuse](README.md#reuse-prepared-statements) is optional. If you enable it, pass the returned session to your services and close the cache after your workers stop. Measure repeated queries with your driver before adopting it.
+An [explicit statement cache](README.md#reuse-prepared-statements) is optional. If you enable it, pass the returned session to your services and close the cache after your workers stop. Measure repeated queries with your driver before adopting it.
 
 #### Upgrade from v0.7.0
 
