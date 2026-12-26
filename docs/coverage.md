@@ -52,7 +52,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | --- | --- | --- | --- | --- | --- |
 | Read a record by key | native | [key](../integration/cookbook_test.go#L57) | [ColumnReads](../benchmarks/shapes_test.go#L373) | [ColumnReads](../benchmarks/shapes_test.go#L373) | [Dispatch](../benchmarks/isolated/workload_test.go#L153) |
 | Choose the first or last record by explicit ordering | native | [first](../integration/cookbook_test.go#L64) | [QuerySemantics](../benchmarks/shapes_test.go#L233) | [QuerySemantics](../benchmarks/shapes_test.go#L233) | |
-| Fetch a sorted set of IDs | native | [ids](../integration/cookbook_test.go#L71) | [KeyListValidation](../binding_test.go#L65) | | [NativeKeyLists](../integration/filter_test.go#L72) |
+| Fetch a sorted set of IDs | native | [ids](../integration/cookbook_test.go#L71) | [KeyListValidation](../binding_test.go#L66) | | [NativeKeyLists](../integration/filter_test.go#L72) |
 | Test existence without returning a record | native | [exists](../integration/cookbook_test.go#L82) | | [WriteParity](../benchmarks/shapes_test.go#L470) | |
 | Stream one row at a time | native | [each](../integration/cookbook_test.go#L193) | [EachBindingOwnership](../integration/read_test.go#L231) | | |
 | Read bounded batches | native | [batches](../integration/cookbook_test.go#L203) | [NativeCursors](../integration/cursor_test.go#L18) | | [NativeBatches](../integration/cursor_test.go#L317) |
