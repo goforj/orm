@@ -3,19 +3,19 @@
 | Question | Evidence |
 | --- | --- |
 | How do model reads and writes compare with GORM, Laravel Go, Bun, Ent and raw SQL? | [Compare PostgreSQL, MySQL, MariaDB and SQLite](models/README.md) |
-| How does v0.9.1 compare with handwritten SQL, GORM and v0.9.0? | [19 client workloads](isolated/RESULTS.md) and [individual measurements](isolated/samples.csv) |
+| How does v0.9.2 compare with handwritten SQL, GORM and v0.9.1? | [19 client workloads](isolated/RESULTS.md) and [individual measurements](isolated/samples.csv) |
 | How much does database execution change the comparison? | [Earlier SQLite, PostgreSQL and MySQL run](../RESULTS.md), including the [raw measurements](../measurements.csv) |
 | What does my change cost? | [Compare two commits](#compare-a-change) with the same driver and fixtures |
 
-## Reproduce the v0.9.1 results
+## Reproduce the v0.9.2 results
 
-Run this command from the repository root with Go 1.27 or newer, Python 3, Make, Git, tar and both release tags available locally. The [recorded run](isolated/RESULTS.md) used Go 1.27.5 and the [benchmark harness at 7dbe8f8](https://github.com/goforj/orm/tree/7dbe8f81b874c62c602c8d467442b519fa72d009/benchmarks). The harness alternates which revision runs first. Each client reads the same fixture and checks its results.
+Run this command from the repository root with Go 1.27 or newer, Python 3, Make, Git, tar and both release tags available locally. The [recorded run](isolated/RESULTS.md) used Go 1.27.5 and the [benchmark harness at d95012d](https://github.com/goforj/orm/tree/d95012d4912ffd83382c7afa023ba12a55ea9266/benchmarks). The harness alternates which revision runs first. Each client reads the same fixture and checks its results.
 
 ```sh
-make bench-compare CURRENT=v0.9.1 BASE=v0.9.0 SAMPLES=6 BENCHTIME=200ms BENCHCPU=4
+make bench-compare CURRENT=v0.9.2 BASE=v0.9.1 SAMPLES=6 BENCHTIME=200ms BENCHCPU=4
 ```
 
-In the [report](isolated/RESULTS.md), **Native** means GoForj ORM v0.9.1 and **Base native** means v0.9.0. Lower times and allocation counts are better. A win compares GoForj ORM with GORM in a single paired sample. For example, `Read/graph-2x4` loads eight parents with four children each. The SQL control uses handwritten scans. A missing SQL time means the case measures an ORM operation such as building a filter.
+In the [report](isolated/RESULTS.md), **Native** means GoForj ORM v0.9.2 and **Base native** means v0.9.1. Lower times and allocation counts are better. A win compares GoForj ORM with GORM in a single paired sample. For example, `Read/graph-2x4` loads eight parents with four children each. The SQL control uses handwritten scans. A missing SQL time means the case measures an ORM operation such as building a filter.
 
 To refresh the published results, copy the report’s `summary.md` to `benchmarks/isolated/RESULTS.md` and `samples.csv` to `benchmarks/isolated/samples.csv`. Update the release names and machine details in this guide and `docs/orm.md.tmpl`, then run `python3 scripts/generate-readme.py`. It calculates the README medians from the six samples for each selected case.
 
