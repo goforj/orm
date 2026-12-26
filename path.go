@@ -300,6 +300,9 @@ func Related[P, C any, K comparable](target *Model[C], column string, local func
 			var dest []any
 			if len(ids) > 0 && limit != 0 {
 				q.hint = len(group) * 2
+				if limit == 1 {
+					q.hint = len(group)
+				}
 				if limit > 0 {
 					q.partition = column
 					q.perParent = limit
@@ -314,7 +317,9 @@ func Related[P, C any, K comparable](target *Model[C], column string, local func
 			if err != nil {
 				return err
 			}
-			rows, spans := groupRelated(rows, childKey, len(group))
+			// Keep small grouping maps local to the attachment instead of returning them.
+			spans := newChildSpans[K](len(rows), len(group))
+			rows = groupRelated(rows, childKey, spans)
 			for i := range group {
 				var out []C
 				if id := parentKey(&group[i]); id != nil {
@@ -335,13 +340,20 @@ func Related[P, C any, K comparable](target *Model[C], column string, local func
 
 type childSpan struct{ start, end int }
 
+// newChildSpans leaves empty loads without a map, while still letting callers clear stale children.
+func newChildSpans[K comparable](rows, parents int) map[K]childSpan {
+	if rows == 0 {
+		return nil
+	}
+	return make(map[K]childSpan, min(rows, parents))
+}
+
 // groupRelated reuses adjacent child rows and packs interleaved rows in their original order.
 // A full slice expression at attachment keeps appends from overwriting another parent's rows.
-func groupRelated[C any, K comparable](rows []C, remote func(*C) *K, parents int) ([]C, map[K]childSpan) {
+func groupRelated[C any, K comparable](rows []C, remote func(*C) *K, spans map[K]childSpan) []C {
 	if len(rows) == 0 {
-		return nil, nil
+		return nil
 	}
-	spans := make(map[K]childSpan, min(len(rows), parents))
 	_, pack := any((*C)(nil)).(AfterFinder)
 	// Adjacent children share one map update, which matters for high-fanout graphs.
 	var previous K
@@ -376,7 +388,7 @@ func groupRelated[C any, K comparable](rows []C, remote func(*C) *K, parents int
 		spans[previous] = current
 	}
 	if !pack && cap(rows) <= 2*len(rows) {
-		return rows, spans
+		return rows
 	}
 	// Reserve a disjoint range per key. Never expose spare capacity or hook-owned rows.
 	size := 0
@@ -393,7 +405,7 @@ func groupRelated[C any, K comparable](rows []C, remote func(*C) *K, parents int
 			spans[*id] = span
 		}
 	}
-	return packed, spans
+	return packed
 }
 
 // Through reads association keys once per group before loading shared targets.

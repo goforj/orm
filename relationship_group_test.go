@@ -33,7 +33,11 @@ func TestRelatedGrouping(t *testing.T) {
 		for _, spare := range []int{0, len(rows) * 3} {
 			input := make([]relationshipChild, len(rows), len(rows)+spare)
 			copy(input, rows)
-			got, spans := groupRelated(input, relationshipChildKey, 2)
+			spans := newChildSpans[int](len(input), 2)
+			if len(input) == 0 && spans != nil {
+				t.Fatal("unexpected map for empty load")
+			}
+			got := groupRelated(input, relationshipChildKey, spans)
 			if len(spans) != len(want) {
 				t.Fatalf("owners %v: spans %v", owners, spans)
 			}
@@ -55,6 +59,7 @@ func BenchmarkRelatedGrouping(b *testing.B) {
 		parents, children int
 		interleaved       bool
 	}{
+		{"Empty", 20, 0, false}, {"Single", 1, 20, false}, {"Small", 8, 2, false},
 		{"Grouped", 500, 20, false}, {"Interleaved", 500, 20, true}, {"Deep", 32, 2, false},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
@@ -68,11 +73,29 @@ func BenchmarkRelatedGrouping(b *testing.B) {
 			}
 			b.ReportAllocs()
 			for b.Loop() {
-				grouped, spans := groupRelated(rows, relationshipChildKey, tc.parents)
-				if len(grouped) != len(rows) || len(spans) != tc.parents {
+				spans := newChildSpans[int](len(rows), tc.parents)
+				grouped := groupRelated(rows, relationshipChildKey, spans)
+				if len(grouped) != len(rows) || len(spans) != min(len(rows), tc.parents) {
 					b.Fatal("incomplete grouping")
 				}
 			}
 		})
+	}
+}
+
+// BenchmarkWideRelationshipKeys checks grouping costs for large comparable application keys.
+func BenchmarkWideRelationshipKeys(b *testing.B) {
+	type key [128]byte
+	rows := make([]key, 8)
+	for i := range rows {
+		rows[i][0] = byte(i)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		spans := newChildSpans[key](len(rows), len(rows))
+		grouped := groupRelated(rows, func(k *key) *key { return k }, spans)
+		if len(grouped) != len(rows) || len(spans) != len(rows) {
+			b.Fatal("incomplete grouping")
+		}
 	}
 }
