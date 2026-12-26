@@ -268,15 +268,8 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 				return nil
 			}
 		}
-		var returning string
-		if q.model.ID != nil && d.cfg.Dialect != MySQL {
-			key, err := d.quote(q.model.generatedColumn())
-			if err != nil {
-				return err
-			}
-			returning = " RETURNING " + key
-		}
-		query, err := insertInto(q.model, d, name, 1, returning)
+		returning := q.model.ID != nil && d.cfg.Dialect != MySQL
+		query, err := q.singleInsert(name, returning)
 		if err != nil {
 			return err
 		}
@@ -323,7 +316,7 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 			if err := encodeInsert(q, args); err != nil {
 				return err
 			}
-			if returning == "" {
+			if !returning {
 				result, err := d.execSQL(ctx, exec, query, args...)
 				if err != nil {
 					return err
@@ -539,6 +532,18 @@ func execBatch(ctx context.Context, d DB, query string, args []any, size int) er
 func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op string, cols []string, values []any, stored bool) error {
 	d := q.db
 	filters := predicates(q)
+	slot, field := q.changeSlot(op, cols, values)
+	if slot != nil {
+		f := filters[0]
+		if plan := slot.Load(); plan.matches(d, name, f.column, field.name, nil) {
+			if len(cols) == 0 {
+				return execChange(ctx, d, e, plan.text, slices.Clip(f.args))
+			}
+			if !protectedColumn(q, field.name) && q.model.writable(field.name) {
+				return execChange(ctx, d, e, plan.text, []any{scannedArgument(field.value), f.args[0]})
+			}
+		}
+	}
 	var bound []any
 	var b strings.Builder
 	b.Grow(32 + len(name) + 2*columnWidth(cols))
@@ -622,7 +627,15 @@ func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op stri
 	if err != nil {
 		return err
 	}
-	result, err := d.execSQL(ctx, d.conn().ExecContext, b.String(), args...)
+	if slot != nil {
+		remember(slot, d, name, filters[0].column, field.name, nil, b.String())
+	}
+	return execChange(ctx, d, e, b.String(), args)
+}
+
+// execChange preserves logging and affected-row checks on both compilation paths.
+func execChange(ctx context.Context, d DB, e *Event, text string, args []any) error {
+	result, err := d.execSQL(ctx, d.conn().ExecContext, text, args...)
 	if err != nil {
 		return err
 	}

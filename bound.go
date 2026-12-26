@@ -22,9 +22,12 @@ func Bind[T any, K comparable, Q any](db DB, m *Model[T], parts func(K) []any, w
 // PrepareQuery builds a session-free constructor for generated query types.
 // Keep the adapter on the mapping so starting a query never allocates a closure.
 func (m *Model[T]) PrepareQuery[K comparable, Q ~struct{ Bound[T, K, Q] }](parts func(K) []any) func(DB) Q {
+	plans := new(modelSQL)
 	wrap := func(b Bound[T, K, Q]) Q { return Q{b} }
 	return func(db DB) Q {
-		return Q{Bound[T, K, Q]{m.Query(db), wrap, parts}}
+		q := m.Query(db)
+		q.plans = plans
+		return Q{Bound[T, K, Q]{q, wrap, parts}}
 	}
 }
 
