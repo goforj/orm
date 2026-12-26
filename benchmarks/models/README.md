@@ -23,7 +23,7 @@ Use `make benchmark-supplement` to refresh only these reports. Keep the inputs c
 
 - [SQLite batches, relationships and pools](extended/README.md) compares GoForj models and generated SQL with sqlc and handwritten SQL. The file-backed pool tests measure actual concurrent throughput and individual p95 latency.
 - [SQLite read APIs](alternatives/README.md) compares GoForj ORM and raw SQL with sqlx, Bob and XORM.
-- Release history comes from [paired measurements](../isolated/RESULTS.md) on a fixed in-memory driver. The importer checks both release tags and every native sample. To replace this pair, run `make bench-regression BASE=v0.9.1 CURRENT=v0.9.2` with the desired tags and pass the printed results directory as `HISTORY=/path/to/results` to the refresh command. Check both releases use the intended source before publishing.
+- Release history comes from [paired measurements](../isolated/RESULTS.md) on a fixed in-memory driver. The importer checks both release tags and every native sample. To replace this pair, run `make bench-regression BASE=v0.9.2 CURRENT=v0.10.0` with the desired tags and pass the printed results directory as `HISTORY=/path/to/results` to the refresh command. Check both releases use the intended source before publishing.
 
 For an isolated run, dispatch the [Database benchmark report](../../.github/workflows/database-benchmarks.yml) workflow on main. It requires a dedicated Linux runner labeled `orm-benchmarks` with the tools above and Docker access. Choose the previous root tag as the baseline. The workflow compares it with the pinned ORM release and uploads four JSON files for review. It never deploys the site.
 
@@ -33,7 +33,7 @@ The comparison uses the released ORM pinned in [go.mod](go.mod). To measure a ne
 
 ```sh
 for module in benchmarks/models benchmarks/models/extended benchmarks/models/alternatives; do
-  go -C "$module" get goforj.dev/orm@v0.9.2
+  go -C "$module" get goforj.dev/orm@v0.10.0
   go -C "$module" mod tidy
 done
 ```
@@ -90,6 +90,8 @@ Each server runs over loopback in a private network namespace. The runner checks
 ## How to read the numbers
 
 Each round starts a fresh process per client. Clients rotate through all six positions twice. The second set reverses client order, and alternate rounds reverse workload order. Each workload warms up for 32 iterations and resets the fixture before timing 1,000 operations. Timing includes query construction, execution, result handling and a running checksum. It excludes process startup, fixture setup and verification.
+
+On MySQL and MariaDB, GoForj ORM v0.10.0 can prepare repeated model reads during warmup and reuse those statements during timing. Each read still queries the server with its current parameters. The benchmark uses the default session. To compare with driver-managed reads in your application, use `db.WithoutAutomaticStatementReuse()`.
 
 The first warmup page checks all parent values and child assignments. Timed reads contribute IDs, relationship counts or aggregate counts to the checksum. Writes contribute generated IDs or affected row counts. A separate query for [PostgreSQL](postgres-state.sql), [MySQL and MariaDB](mysql-state.sql), or [SQLite](state.sql) verifies row counts, ID sums, changed categories and inserted values after the timer stops.
 

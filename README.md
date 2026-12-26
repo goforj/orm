@@ -33,7 +33,7 @@ Use the same Go API for record lookups, handwritten joins, and reports that span
 
 [Write a query in SQL](#write-queries-in-sql) and call it through `db.Query`. Attach it to a model or give a report its own result type. You can also [run inline SQL](#use-explicit-sql) or [share a transaction with sqlc](SESSIONS.md#share-a-transaction-with-sqlc).
 
-**[Performance](#performance)** · With a fixed in-memory driver, reading 100 rows took 13.06 µs with GoForj ORM, 11.95 µs with handwritten SQL and 48.49 µs with GORM. [Compare 19 workloads](benchmarks/isolated/RESULTS.md) or [compare six clients on four databases](https://goforj.dev/performance#bench-database).
+**[Performance](#performance)** · With a fixed in-memory driver, reading 100 rows took 12.56 µs with GoForj ORM, 11.19 µs with handwritten SQL and 47.15 µs with GORM. [Compare 19 workloads](benchmarks/isolated/RESULTS.md) or [compare six clients on four databases](https://goforj.dev/performance#bench-database).
 
 ## Quick start
 
@@ -1742,13 +1742,13 @@ How much time does the Go client spend building a query and reading rows? A [fix
 
 | Client work | database/sql | GORM | GoForj ORM | Allocations per op, GORM / GoForj |
 |---|---:|---:|---:|---:|
-| Look up one record | 678 ns | 2.41 µs | 1.17 µs | 52 / 17 |
-| Read 100 rows | 11.95 µs | 48.49 µs | 13.06 µs | 634 / 22 |
-| Read 1,000 rows | 92.50 µs | 417.73 µs | 97.80 µs | 6,040 / 26 |
-| Load 8 parents with 4 children each | 5.70 µs | 27.58 µs | 6.25 µs | 431 / 40 |
-| Dispatch an update | 128 ns | 1.78 µs | 510 ns | 44 / 8 |
+| Look up one record | 664 ns | 2.37 µs | 1.23 µs | 52 / 18 |
+| Read 100 rows | 11.19 µs | 47.15 µs | 12.56 µs | 634 / 22 |
+| Read 1,000 rows | 89.98 µs | 410.40 µs | 94.77 µs | 6,040 / 26 |
+| Load 8 parents with 4 children each | 5.60 µs | 26.40 µs | 6.27 µs | 431 / 41 |
+| Dispatch an update | 128 ns | 1.84 µs | 545 ns | 44 / 8 |
 
-Medians from six samples per workload on an Apple M4 Max with Go 1.27.5, four Go CPUs, GORM v1.31.2 and GoForj ORM v0.9.2. The full report includes v0.9.1 for comparison. Run `make bench` and open the printed URL for a local browser report.
+Medians from six samples per workload on an Apple M4 Max with Go 1.27.5, four Go CPUs, GORM v1.31.2 and GoForj ORM v0.10.0. The full report includes v0.9.2 for comparison. Run `make bench` and open the printed URL for a local browser report.
 
 **What changes with a real database?** [Compare time, throughput and allocations](https://goforj.dev/performance#bench-database) for GoForj ORM, GORM, Laravel Go, Bun, Ent and handwritten SQL on PostgreSQL, MySQL, MariaDB and SQLite.
 
