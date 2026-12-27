@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { implementation } from './examples.mjs'
-import { clientOrder, collectRound, verifyStatements } from './run.mjs'
+import { clientOrder, collectRound, verifyStatements, withClientContainer } from './run.mjs'
 
 const clients = ['raw', 'orm', 'gorm', 'laravel', 'bun', 'ent']
 const statements = {
@@ -122,5 +123,53 @@ test('a partial, misordered or invalid round cannot enter the results', () => {
       return rows
     }))
     assert.deepEqual(data.runs, [])
+  }
+})
+
+test('the engine reuses one client container while each command starts a new process', () => {
+  const calls = []
+  const command = (...args) => {
+    calls.push(args)
+    return args[0] === 'run' ? 'worker' : 'result'
+  }
+  const result = withClientContainer('image', 'postgres', 'container:db', exec => {
+    exec('models', 'version')
+    return exec('models', 'orm', '1000', 'update')
+  }, command)
+  assert.equal(result, 'result')
+  assert.deepEqual(calls, [
+    ['run', '--rm', '-d', '--network', 'container:db', '-e', 'MODEL_ENGINE=postgres', 'image', 'sleep', 'infinity'],
+    ['exec', 'worker', 'models', 'version'],
+    ['exec', 'worker', 'models', 'orm', '1000', 'update'],
+    ['stop', '-t', '2', 'worker'],
+  ])
+})
+
+test('a failed client command cleans up the isolated SQLite worker', () => {
+  const calls = []
+  const command = (...args) => {
+    calls.push(args)
+    if (args[0] === 'exec') throw new Error('failed sample')
+    return 'worker'
+  }
+  assert.throws(() => withClientContainer('image', 'sqlite', 'none', exec => exec('models'), command), /failed sample/)
+  assert.equal(calls[0][4], 'none')
+  assert.deepEqual(calls.at(-1), ['stop', '-t', '2', 'worker'])
+})
+
+test('interrupting a nested run stops the client before the server', () => {
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import { withClientContainer } from './run.mjs'
+      const command = (...args) => {
+        if (args[0] === 'stop') console.log(args.at(-1))
+        return args[7]
+      }
+      withClientContainer('server', 'postgres', 'none', () =>
+        withClientContainer('worker', 'postgres', 'container:server', () =>
+          process.emit('${signal}'), command), command)
+    `], { cwd: new URL('.', import.meta.url), encoding: 'utf8' })
+    assert.equal(child.status, 130, child.stderr)
+    assert.equal(child.stdout, 'worker\nserver\n')
   }
 })

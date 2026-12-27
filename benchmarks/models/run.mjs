@@ -114,10 +114,10 @@ function verifyRun({ client, round, results }, i, checks) {
   }
 }
 
-// Run a separate process per sample inside a single container for this workload.
+// Run a separate process per sample inside the engine’s shared client container.
 // Positional arguments keep client names out of the shell program.
-function measureWorkload(image, database, network, op, sequence, count) {
-  const lines = docker('run', '--rm', '--network', network, '-e', 'MODEL_ENGINE=' + database, image,
+function measureWorkload(exec, op, sequence, count) {
+  const lines = exec(
     'sh', '-ec', 'op=$1; n=$2; shift 2; for client do printf "%s " "$client"; models "$client" "$n" "$op"; done',
     'measure', op, String(count), ...sequence).split('\n')
   assert.equal(lines.length, sequence.length, op + ' sample count')
@@ -149,8 +149,33 @@ export function collectRound(data, round, measure) {
   data.runs.push(...runs)
 }
 
-function collect(image, database, network, smoke) {
-  const run = (...args) => JSON.parse(docker('run', '--rm', '--network', network, '-e', 'MODEL_ENGINE=' + database, image, ...args))
+// Nested containers must stop in reverse order, including on process.exit.
+function withContainer(args, work, command) {
+  const id = command('run', '--rm', '-d', '--network', ...args)
+  const stop = () => command('stop', '-t', '2', id)
+  const interrupt = () => process.exit(130)
+  process.prependOnceListener('exit', stop)
+  process.once('SIGINT', interrupt)
+  process.once('SIGTERM', interrupt)
+  try {
+    return work(id)
+  } finally {
+    process.off('SIGINT', interrupt)
+    process.off('SIGTERM', interrupt)
+    process.off('exit', stop)
+    stop()
+  }
+}
+
+// Keep container filesystem setup out of the workload rotation. Each exec
+// still starts fresh processes, so clients share no Go state or connections.
+export function withClientContainer(image, database, network, collect, command = docker) {
+  const args = [network, '-e', 'MODEL_ENGINE=' + database, image, 'sleep', 'infinity']
+  return withContainer(args, id => collect((...args) => command('exec', id, ...args)), command)
+}
+
+function collect(exec, database, smoke) {
+  const run = (...args) => JSON.parse(exec(...args))
   const [sqlite, arch] = run('models', 'version')
   const data = { database, date: new Date().toISOString().slice(0, 10), cpu: cpus()[0].model, arch, sqlite,
     versions, fingerprint, schedule, iterations: smoke ? 5 : iterations, runs: [] }
@@ -159,7 +184,7 @@ function collect(image, database, network, smoke) {
   for (let round = 0; round < (smoke ? 1 : rounds); round++) {
     collectRound(data, round, (op, sequence) => {
       if (!smoke) console.log(`${database} round ${round + 1}/${rounds}  ${op}`)
-      return measureWorkload(image, database, network, op, sequence, data.iterations)
+      return measureWorkload(exec, op, sequence, data.iterations)
     })
   }
   if (smoke) {
@@ -188,29 +213,21 @@ const engines = {
 const databases = Object.keys(engines)
 
 function measure(image, database, smoke) {
-  if (database === 'sqlite') return collect(image, database, 'none', smoke)
+  const run = network => withClientContainer(image, database, network, exec => collect(exec, database, smoke))
+  if (database === 'sqlite') return run('none')
   const postgres = database === 'postgres'
   const env = postgres
     ? ['-e', 'POSTGRES_HOST_AUTH_METHOD=trust']
     : ['-e', 'MYSQL_DATABASE=models', '-e', 'MYSQL_USER=models', '-e', 'MYSQL_PASSWORD=models', '-e', 'MYSQL_RANDOM_ROOT_PASSWORD=yes']
   // Only clients sharing this private network namespace can reach the disposable server.
-  const id = docker('run', '--rm', '-d', '--network', 'none', ...env, engines[database].image)
-  const stop = () => docker('stop', '-t', '2', id)
-  const interrupt = () => { stop(); process.exit(130) }
-  process.once('SIGINT', interrupt)
-  process.once('SIGTERM', interrupt)
-  try {
+  return withContainer(['none', ...env, engines[database].image], id => {
     const probe = postgres
       ? 'psql -h 127.0.0.1 -U postgres -Atc "SHOW fsync; SHOW synchronous_commit;"'
       : 'MYSQL_PWD="$MYSQL_PASSWORD" ' + database + ' -h 127.0.0.1 -umodels -Nse "SELECT @@innodb_flush_log_at_trx_commit"'
     const settings = docker('exec', id, 'sh', '-ec', `for i in $(seq 1 60); do ${probe} 2>/dev/null && exit 0; sleep 1; done; exit 1`)
     assert.equal(settings, postgres ? 'on\non' : '1')
-    return collect(image, database, 'container:' + id, smoke)
-  } finally {
-    process.off('SIGINT', interrupt)
-    process.off('SIGTERM', interrupt)
-    stop()
-  }
+    return run('container:' + id)
+  }, docker)
 }
 
 function main([mode, path, extra]) {
