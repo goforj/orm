@@ -20,8 +20,12 @@ func (m *Model[T]) insertDecoder(required []Constraint) (fields func(*T) error, 
 	if m.Bind == nil {
 		return nil, nil
 	}
-	dest := make([]any, len(m.Columns))
-	m.Bind(new(T), dest)
+	probe, buf := insertBuffer[T](len(m.Columns))
+	if buf == nil {
+		buf = make([]any, len(m.Columns))
+	}
+	dest := buf
+	m.Bind(&probe[0], dest)
 	var indices []int
 	for i, field := range dest {
 		if _, ok := field.(fieldCodec); !ok || requiredColumn(required, m.Columns[i]) || m.Storage[m.Columns[i]].serialized() {

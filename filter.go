@@ -54,7 +54,8 @@ func (q Query[T]) Where(expr string, args ...any) Query[T] {
 		return q
 	}
 	if len(args) == 1 {
-		return valueFilter(q, col, op, args[0])
+		valueFilter(&q, col, op, args[0])
+		return q
 	}
 	return addFilter(q, predicate{column: col, op: op, args: predicateArgs(slices.Clone(args))})
 }
@@ -142,11 +143,23 @@ func predicates[T any](q Query[T]) []predicate {
 	return result
 }
 
-// valueFilter keeps a standalone comparison and its captured operand in one allocation.
-// Longer chains still use reserveFilters to keep sibling queries independent.
-func valueFilter[T any](q Query[T], column, op string, value any) Query[T] {
+// valueFilter shares an operand allocation with up to two captured predicates.
+// Callers pass their local query copy so fluent branches remain independent.
+func valueFilter[T any](q *Query[T], column, op string, value any) {
+	if len(q.filters) == 1 && q.prefix == nil && !q.model.transformed(column) {
+		var next struct {
+			term [2]predicate
+			arg  [1]any
+		}
+		next.arg[0] = value
+		next.term[0] = q.filters[0]
+		next.term[1] = predicate{column: column, op: op, args: predicateArgs(next.arg[:])}
+		q.filters = next.term[:]
+		return
+	}
 	if len(q.filters) != 0 || q.prefix != nil || q.model.transformed(column) {
-		return addFilter(q, predicate{column: column, op: op, args: predicateArgs([]any{value})})
+		*q = addFilter(*q, predicate{column: column, op: op, args: predicateArgs([]any{value})})
+		return
 	}
 	var first struct {
 		term [1]predicate
@@ -155,7 +168,6 @@ func valueFilter[T any](q Query[T], column, op string, value any) Query[T] {
 	first.arg[0] = value
 	first.term[0] = predicate{column: column, op: op, args: predicateArgs(first.arg[:])}
 	q.filters = first.term[:]
-	return q
 }
 
 // addFilter keeps sibling queries independent even when a parent has spare capacity.

@@ -175,13 +175,61 @@ func modifyRowsChecked[T any](ctx context.Context, q Query[T], op string, cols [
 	return n, nil
 }
 
+// insertBlock pairs a single model with its exact-width argument array.
+type insertBlock[T, A any] struct {
+	row  [1]T
+	args A
+}
+
+// insertBuffer keeps the record and its binding array together for small mappings.
+// The decoder uses a separate allocation so retaining its probe cannot keep the
+// pending record alive. Each callback receives only its own exact-width slice.
+func insertBuffer[T any](width int) ([]T, []any) {
+	switch width {
+	case 1:
+		buf := new(insertBlock[T, [1]any])
+		return buf.row[:], buf.args[:]
+	case 2:
+		buf := new(insertBlock[T, [2]any])
+		return buf.row[:], buf.args[:]
+	case 3:
+		buf := new(insertBlock[T, [3]any])
+		return buf.row[:], buf.args[:]
+	case 4:
+		buf := new(insertBlock[T, [4]any])
+		return buf.row[:], buf.args[:]
+	case 5:
+		buf := new(insertBlock[T, [5]any])
+		return buf.row[:], buf.args[:]
+	case 6:
+		buf := new(insertBlock[T, [6]any])
+		return buf.row[:], buf.args[:]
+	case 7:
+		buf := new(insertBlock[T, [7]any])
+		return buf.row[:], buf.args[:]
+	case 8:
+		buf := new(insertBlock[T, [8]any])
+		return buf.row[:], buf.args[:]
+	default:
+		return make([]T, 1), nil
+	}
+}
+
 // Insert publishes the generated key only after the operation succeeds.
 func (q Query[T]) Insert(ctx context.Context, row *T) error {
 	if row == nil {
 		return errors.New("missing row")
 	}
-	rows := []T{*row}
-	if err := insertRows(ctx, q, rows, false, nil, privateInsertRows); err != nil {
+	width := 0
+	if q.model != nil && q.model.ID != nil {
+		width = len(q.model.Columns) - 1
+		if q.model.InsertColumns != nil {
+			width = len(q.model.InsertColumns)
+		}
+	}
+	rows, buf := insertBuffer[T](width)
+	rows[0] = *row
+	if err := insertRows(ctx, q, rows, false, nil, privateInsertRows, buf); err != nil {
 		return err
 	}
 	*row = rows[0]
@@ -190,7 +238,7 @@ func (q Query[T]) Insert(ctx context.Context, row *T) error {
 
 // InsertMany retains input order without assuming consecutive generated IDs.
 func (q Query[T]) InsertMany(ctx context.Context, rows []T) error {
-	return insertRows(ctx, q, rows, false, nil, borrowedInsertRows)
+	return insertRows(ctx, q, rows, false, nil, borrowedInsertRows, nil)
 }
 
 // insertOwnership distinguishes caller records from staging slices created by single-row APIs.
@@ -202,7 +250,7 @@ const (
 )
 
 // insertRows keeps optional readback inside the create transaction and hook boundary.
-func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, required []Constraint, ownership insertOwnership) error {
+func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, required []Constraint, ownership insertOwnership, buf []any) error {
 	if err := checkWrite(q, false); err != nil || len(rows) == 0 {
 		return err
 	}
@@ -252,10 +300,11 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 			q.rules = append(q.rules, r)
 			q = q.Where(r.Column+" = ?", r.Value)
 		}
-		name, err := d.table(q.model.Name)
+		physical, err := d.tableName(q.model.Name)
 		if err != nil {
 			return err
 		}
+		name := d.quotedName(physical)
 		if len(pending) > 1 && !hooks && !d.mysqlBatches() {
 			done, err := insertGenerated(ctx, q, d, name, pending)
 			if err != nil {
@@ -284,7 +333,13 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 			}
 			return nil
 		}
-		args := make([]any, len(q.model.insertColumns()))
+		width := len(q.model.insertColumns())
+		var args []any
+		if width == len(buf) && buf != nil {
+			args = buf
+		} else {
+			args = make([]any, width)
+		}
 		exec := d.executeChange
 		if d.cfg.Dialect == MySQL && len(rows) > 1 {
 			stmt, err := d.prepareBatch(ctx, query)
