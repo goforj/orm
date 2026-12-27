@@ -132,7 +132,7 @@ func TestAutomaticReads(t *testing.T) {
 	pool := sql.OpenDB(batchConnector{conn: conn})
 	pool.SetMaxOpenConns(1)
 	defer pool.Close()
-	defer mysqlReads.expire(time.Now().Add(time.Hour))
+	defer mysqlStatements.expire(time.Now().Add(time.Hour))
 	db := Open(pool, Config{Dialect: MySQL})
 	ctx := t.Context()
 	var n int
@@ -155,21 +155,21 @@ func TestAutomaticReads(t *testing.T) {
 	if err := db.scanRow(ctx, "select ?", []any{5}, &n); err != nil || n != 5 || conn.direct != 4 {
 		t.Fatal(err, n, conn)
 	}
-	entry := db.automaticRead(ctx, "select ?", []any{1})
+	entry := db.automaticStatement(ctx, "select ?", []any{1})
 	if entry == nil {
 		t.Fatal("expected warm entry")
 	}
-	mysqlReads.expire(time.Now().Add(time.Hour))
+	mysqlStatements.expire(time.Now().Add(time.Hour))
 	if conn.closes != 1 {
 		t.Fatal("closed in use")
 	}
-	mysqlReads.release(entry, false)
+	mysqlStatements.release(entry, false)
 	rows, err := db.modelRows(ctx, "select ?", 7)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rows.Close()
-	mysqlReads.expire(time.Now().Add(time.Hour))
+	mysqlStatements.expire(time.Now().Add(time.Hour))
 	if !rows.Next() || rows.Scan(&n) != nil || n != 7 {
 		t.Fatal(rows.Err(), n)
 	}
@@ -189,11 +189,11 @@ func TestAutomaticReadIsolation(t *testing.T) {
 	cancel()
 	for range 3 {
 		for _, other := range []DB{db.WithoutAutomaticStatementReuse(), explicit, db.BindTx(new(sql.Tx)), Open(pool, Config{Dialect: Postgres}), Open(pool, Config{Dialect: SQLite})} {
-			if other.automaticRead(t.Context(), "select ?", []any{1}) != nil {
+			if other.automaticStatement(t.Context(), "select ?", []any{1}) != nil {
 				t.Fatal("crossed session boundary")
 			}
 		}
-		if db.automaticRead(t.Context(), "select 1", nil) != nil || db.automaticRead(canceled, "select ?", []any{1}) != nil || db.automaticRead(t.Context(), strings.Repeat("a", maxReadBytes+1), []any{1}) != nil {
+		if db.automaticStatement(t.Context(), "select 1", nil) != nil || db.automaticStatement(canceled, "select ?", []any{1}) != nil || db.automaticStatement(t.Context(), strings.Repeat("a", maxReadBytes+1), []any{1}) != nil {
 			t.Fatal("ineligible query")
 		}
 	}
@@ -204,7 +204,7 @@ func TestAutomaticReadConcurrency(t *testing.T) {
 	pool := sql.OpenDB(batchConnector{conn: &readProbe{}})
 	pool.SetMaxOpenConns(1)
 	defer pool.Close()
-	defer mysqlReads.expire(time.Now().Add(time.Hour))
+	defer mysqlStatements.expire(time.Now().Add(time.Hour))
 	db := Open(pool, Config{Dialect: MySQL})
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -213,7 +213,7 @@ func TestAutomaticReadConcurrency(t *testing.T) {
 		wg.Go(func() {
 			for j := range 50 {
 				if i == 0 {
-					mysqlReads.expire(time.Now().Add(time.Hour))
+					mysqlStatements.expire(time.Now().Add(time.Hour))
 					continue
 				}
 				var got int
@@ -310,7 +310,7 @@ func TestReadCacheDrain(t *testing.T) {
 	if err := db.scanRow(ctx, query, []any{1}, &result); err != nil {
 		t.Fatal(err)
 	}
-	hold := db.automaticRead(ctx, query, []any{2})
+	hold := db.automaticStatement(ctx, query, []any{2})
 	if hold == nil {
 		t.Fatal("missing statement")
 	}
@@ -324,7 +324,7 @@ func TestReadCacheDrain(t *testing.T) {
 	if err := db.scanRow(ctx, query, []any{4}, &result); err != nil || result != 4 || conn.direct != 2 || conn.closes != 0 {
 		t.Fatal(err, conn)
 	}
-	mysqlReads.release(hold, false)
+	mysqlStatements.release(hold, false)
 	if conn.closes != 1 {
 		t.Fatal("failed statement retained")
 	}
@@ -335,7 +335,7 @@ func TestDirectReads(t *testing.T) {
 	conn := &readProbe{}
 	pool := sql.OpenDB(batchConnector{conn: conn})
 	defer pool.Close()
-	defer mysqlReads.expire(time.Now().Add(time.Hour))
+	defer mysqlStatements.expire(time.Now().Add(time.Hour))
 	db := Open(pool, Config{Dialect: MySQL})
 	direct := db.WithoutAutomaticStatementReuse()
 	var result int
@@ -345,6 +345,62 @@ func TestDirectReads(t *testing.T) {
 		}
 	}
 	if conn.direct != 3 || conn.prepares != 1 || conn.executions != 2 {
+		t.Fatal(conn)
+	}
+}
+
+// TestAutomaticDeletes checks admission and opt-out through the public mutation path.
+func TestAutomaticDeletes(t *testing.T) {
+	conn := &cacheConn{}
+	pool := sql.OpenDB(batchConnector{conn: conn})
+	defer pool.Close()
+	defer mysqlStatements.expire(time.Now().Add(time.Hour))
+	db := Open(pool, Config{Dialect: MySQL})
+	m := Model[int]{Name: "items", Columns: []string{"id"}}
+	for i, session := range []DB{db, db, db, db.WithoutAutomaticStatementReuse()} {
+		n, err := m.Query(session).Where("id = ?", i+1).Delete(t.Context())
+		if err != nil || n != 1 {
+			t.Fatal(n, err)
+		}
+	}
+	if conn.direct != 2 || conn.prepares != 1 || conn.executions != 2 {
+		t.Fatal(conn)
+	}
+}
+
+// failedChangeConn simulates losing the response after the server accepts a write.
+type failedChangeConn struct{ cacheConn }
+
+// Prepare allows the first direct call to succeed before a prepared execution fails.
+func (c *failedChangeConn) Prepare(string) (driver.Stmt, error) {
+	c.prepares++
+	return &failedChangeStmt{cacheStmt{conn: &c.cacheConn}}, nil
+}
+
+// failedChangeStmt distinguishes an ambiguous write failure from a prepare error.
+type failedChangeStmt struct{ cacheStmt }
+
+// Exec records the attempt so the test can detect a replay.
+func (s *failedChangeStmt) Exec([]driver.Value) (driver.Result, error) {
+	s.conn.executions++
+	return nil, io.ErrUnexpectedEOF
+}
+
+// TestAutomaticChangeFailure guards against applying a mutation twice on failure.
+func TestAutomaticChangeFailure(t *testing.T) {
+	conn := &failedChangeConn{}
+	pool := sql.OpenDB(batchConnector{conn: conn})
+	defer pool.Close()
+	defer mysqlStatements.expire(time.Now().Add(time.Hour))
+	db := Open(pool, Config{Dialect: MySQL})
+	const query = "update items set count = count + 1 where id = ?"
+	if _, err := db.executeChange(t.Context(), query, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.executeChange(t.Context(), query, 2); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatal(err)
+	}
+	if conn.direct != 1 || conn.executions != 1 || conn.closes != 1 {
 		t.Fatal(conn)
 	}
 }

@@ -639,7 +639,7 @@ func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op stri
 
 // execChange preserves logging and affected-row checks on both compilation paths.
 func execChange(ctx context.Context, d DB, e *Event, text string, args []any) error {
-	result, err := d.execSQL(ctx, d.conn().ExecContext, text, args...)
+	result, err := d.execSQL(ctx, d.executeChange, text, args...)
 	if err != nil {
 		return err
 	}
