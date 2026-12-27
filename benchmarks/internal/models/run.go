@@ -77,12 +77,12 @@ func Run(ctx context.Context, root string, args []string) error {
 			return err
 		}
 		cpu := hostCPU()
-		for _, t := range s.targets() {
+		err = measure(ctx, cmd, image, s.targets(), func(t target, exec execute) error {
 			*t.data = report{Database: t.name, Versions: pins, Fingerprint: hash, CPU: cpu}
-			err = measure(ctx, cmd, image, t.name, func(exec execute) error { return t.data.collect(exec, smoke) })
-			if err != nil {
-				return fmt.Errorf("%s: %w", t.name, err)
-			}
+			return t.data.collect(exec, smoke)
+		})
+		if err != nil {
+			return err
 		}
 		if smoke {
 			return nil

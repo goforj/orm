@@ -41,7 +41,7 @@ func docker(dir string) command {
 }
 
 // withContainer keeps cleanup independent of the measurement deadline and
-// unwinds nested workers before their network namespace disappears.
+// stops nested servers before their network namespace disappears.
 func withContainer(ctx context.Context, cmd command, args []string, work func(string) error) (err error) {
 	if err = ctx.Err(); err != nil {
 		return err
@@ -68,25 +68,34 @@ func withContainer(ctx context.Context, cmd command, args []string, work func(st
 	return work(id)
 }
 
-// measure shares a private network with the server and a client container
-// across workloads. Every measured sample still runs in a fresh process.
-func measure(ctx context.Context, cmd command, image, db string, collect func(execute) error) error {
-	worker := func(network string) error {
-		args := []string{network, "-e", "MODEL_ENGINE=" + db, image, "sleep", "infinity"}
-		return withContainer(ctx, cmd, args, func(id string) error {
-			return collect(func(args ...string) (string, error) {
-				return cmd(ctx, append([]string{"exec", id}, args...)...)
-			})
-		})
-	}
+// measure starts one worker for the entire comparison. Each server joins its
+// loopback network only for its turn, so MySQL and MariaDB can share port 3306.
+func measure(ctx context.Context, cmd command, image string, targets []target, collect func(target, execute) error) error {
+	return withContainer(ctx, cmd, []string{"none", image, "sleep", "infinity"}, func(worker string) error {
+		for _, t := range targets {
+			exec := func(args ...string) (string, error) {
+				return cmd(ctx, append([]string{"exec", "-e", "MODEL_ENGINE=" + t.name, worker}, args...)...)
+			}
+			err := withServer(ctx, cmd, worker, t.name, func() error { return collect(t, exec) })
+			if err != nil {
+				return fmt.Errorf("%s: %w", t.name, err)
+			}
+		}
+		return nil
+	})
+}
+
+// withServer checks durability before letting any client use the shared network.
+func withServer(ctx context.Context, cmd command, worker, db string, work func() error) error {
 	if db == "sqlite" {
-		return worker("none")
+		return work()
 	}
-	args := []string{"none", "-e", "POSTGRES_HOST_AUTH_METHOD=trust"}
+	network := "container:" + worker
+	args := []string{network, "-e", "POSTGRES_HOST_AUTH_METHOD=trust"}
 	probe := `psql -h 127.0.0.1 -U postgres -Atc "SHOW fsync; SHOW synchronous_commit;"`
 	want := "on\non"
 	if db != "postgres" {
-		args = []string{"none", "-e", "MYSQL_DATABASE=models", "-e", "MYSQL_USER=models", "-e", "MYSQL_PASSWORD=models", "-e", "MYSQL_RANDOM_ROOT_PASSWORD=yes"}
+		args = []string{network, "-e", "MYSQL_DATABASE=models", "-e", "MYSQL_USER=models", "-e", "MYSQL_PASSWORD=models", "-e", "MYSQL_RANDOM_ROOT_PASSWORD=yes"}
 		probe = `MYSQL_PWD="$MYSQL_PASSWORD" ` + db + ` -h 127.0.0.1 -umodels -Nse "SELECT @@innodb_flush_log_at_trx_commit"`
 		want = "1"
 	}
@@ -98,6 +107,6 @@ func measure(ctx context.Context, cmd command, image, db string, collect func(ex
 		if settings != want {
 			return fmt.Errorf("unexpected %s durability settings %q", db, settings)
 		}
-		return worker("container:" + id)
+		return work()
 	})
 }

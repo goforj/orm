@@ -9,57 +9,71 @@ import (
 	"testing"
 )
 
-// TestContainerLifecycle verifies private networking, session reuse and nested cleanup.
+// TestContainerLifecycle requires one worker for all engines and serial servers.
 func TestContainerLifecycle(t *testing.T) {
-	for _, db := range []string{"postgres", "mysql", "mariadb", "sqlite"} {
-		t.Run(db, func(t *testing.T) {
-			var calls []string
-			cmd := func(ctx context.Context, args ...string) (string, error) {
+	var calls []string
+	cmd := func(ctx context.Context, args ...string) (string, error) {
+		switch args[0] {
+		case "run":
+			if args[4] == "none" {
 				calls = append(calls, strings.Join(args, " "))
-				if args[0] == "run" {
-					if slices.Contains(args, "MODEL_ENGINE="+db) {
-						return "worker", nil
-					}
-					return "server", nil
-				}
-				if args[0] == "exec" && args[1] == "server" {
-					if db == "postgres" {
-						return "on\non", nil
-					}
-					return "1", nil
-				}
-				return "", nil
+				return "worker", nil
 			}
-			err := measure(t.Context(), cmd, "image", db, func(exec execute) error {
-				if _, err := exec("models", "version"); err != nil {
-					return err
+			if args[4] != "container:worker" {
+				t.Fatal(args)
+			}
+			for db, engine := range engines {
+				if engine.image == args[len(args)-1] {
+					calls = append(calls, "start "+db)
+					return db, nil
 				}
-				_, err := exec("models", "trace", "orm")
-				return err
-			})
-			if err != nil {
-				t.Fatal(err)
 			}
-			network := "container:server"
-			if db == "sqlite" {
-				network = "none"
-			} else {
-				if len(calls) != 7 || !strings.HasPrefix(calls[0], "run --rm -d --network none ") || !strings.Contains(calls[0], engines[db].image) || !strings.HasPrefix(calls[1], "exec server ") || calls[6] != "stop -t 2 server" {
-					t.Fatal(calls)
+			t.Fatal("unknown server", args)
+		case "exec":
+			if args[1] != "-e" {
+				calls = append(calls, "probe "+args[1])
+				if args[1] == "postgres" {
+					return "on\non", nil
 				}
-				calls = calls[2:6]
+				return "1", nil
 			}
-			want := []string{"run --rm -d --network " + network + " -e MODEL_ENGINE=" + db + " image sleep infinity", "exec worker models version", "exec worker models trace orm", "stop -t 2 worker"}
-			if !slices.Equal(calls, want) {
-				t.Fatal(calls)
-			}
-		})
+			calls = append(calls, strings.Join(args, " "))
+		case "stop":
+			calls = append(calls, "stop "+args[len(args)-1])
+		}
+		return "", nil
+	}
+	var s snapshot
+	err := measure(t.Context(), cmd, "image", s.targets(), func(_ target, exec execute) error {
+		if _, err := exec("models", "version"); err != nil {
+			return err
+		}
+		_, err := exec("models", "trace", "orm")
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"run --rm -d --network none image sleep infinity"}
+	for _, db := range []string{"postgres", "mysql", "mariadb", "sqlite"} {
+		if db != "sqlite" {
+			want = append(want, "start "+db, "probe "+db)
+		}
+		prefix := "exec -e MODEL_ENGINE=" + db + " worker models "
+		want = append(want, prefix+"version", prefix+"trace orm")
+		if db != "sqlite" {
+			want = append(want, "stop "+db)
+		}
+	}
+	want = append(want, "stop worker")
+	if !slices.Equal(calls, want) {
+		t.Fatalf("got %v, want %v", calls, want)
 	}
 }
 
 // TestContainerFailure preserves the measurement error even when cleanup also fails.
 func TestContainerFailure(t *testing.T) {
-	for _, failure := range []string{"start", "empty", "probe", "durability", "worker", "collect", "cancel", "cancel-start", "cleanup"} {
+	for _, failure := range []string{"start", "empty", "probe", "durability", "server", "collect", "cancel", "cancel-start", "cleanup"} {
 		t.Run(failure, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -81,12 +95,12 @@ func TestContainerFailure(t *testing.T) {
 						if failure == "cancel-start" {
 							cancel()
 						}
-						return "server", nil
+						return "worker", nil
 					}
-					if failure == "worker" {
+					if failure == "server" {
 						return "", failed
 					}
-					return "worker", nil
+					return "server", nil
 				case "exec":
 					if failure == "probe" {
 						return "", failed
@@ -98,13 +112,13 @@ func TestContainerFailure(t *testing.T) {
 				case "stop":
 					id := args[len(args)-1]
 					stopped = append(stopped, id)
-					if failure == "cleanup" && id == "worker" {
+					if failure == "cleanup" && id == "server" {
 						return "", failed
 					}
 				}
 				return "", nil
 			}
-			err := measure(ctx, cmd, "image", "postgres", func(execute) error {
+			err := measure(ctx, cmd, "image", new(snapshot).targets(), func(_ target, _ execute) error {
 				if failure == "cancel" {
 					cancel()
 					return ctx.Err()
@@ -117,11 +131,11 @@ func TestContainerFailure(t *testing.T) {
 			if failure == "cleanup" && (!errors.Is(err, failed) || !strings.Contains(err.Error(), "sample error")) {
 				t.Fatal(err)
 			}
-			want := []string{"worker", "server"}
+			want := []string{"server", "worker"}
 			switch failure {
 			case "start", "empty":
 				want = nil
-			case "probe", "durability", "worker", "cancel-start":
+			case "server", "cancel-start":
 				want = want[1:]
 			}
 			if !slices.Equal(stopped, want) {
