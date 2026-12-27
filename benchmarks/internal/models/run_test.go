@@ -1,0 +1,147 @@
+package models
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// TestRoundCollection rejects partial output before it can affect the schedule.
+func TestRoundCollection(t *testing.T) {
+	for _, fault := range []string{"", "failed", "short", "order", "malformed", "workload", "version", "checksum", "state"} {
+		t.Run("fault="+fault, func(t *testing.T) {
+			r := report{Database: "postgres", Iterations: 5}
+			exec := func(args ...string) (string, error) {
+				op := args[4]
+				var lines []string
+				for _, c := range args[6:] {
+					m := expectedResults(5)[op]
+					m.NS, m.Bytes, m.Allocs, m.Engine = 12, 24, 1, "16.16"
+					if op == "delete" && c == "orm" {
+						switch fault {
+						case "failed":
+							return "", errors.New("failed")
+						case "short":
+							continue
+						case "order":
+							c = "raw"
+						case "malformed":
+							lines = append(lines, c+" {")
+							continue
+						case "workload":
+							op = "find"
+						case "version":
+							m.Engine = "16.15"
+						case "checksum":
+							m.Sum++
+						case "state":
+							m.State = "wrong"
+						}
+					}
+					data, err := json.Marshal(map[string]sample{op: m})
+					if err != nil {
+						t.Fatal(err)
+					}
+					lines = append(lines, c+" "+string(data))
+				}
+				return strings.Join(lines, "\n"), nil
+			}
+			err := r.collectRound(exec, 0)
+			if fault != "" {
+				if err == nil || len(r.Runs) != 0 {
+					t.Fatalf("accepted %q: %v", fault, r.Runs)
+				}
+			} else if err != nil || len(r.Runs) != len(clients) {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// TestOfflineCheck exercises the full snapshot shape without requiring a Docker daemon.
+func TestOfflineCheck(t *testing.T) {
+	root, err := filepath.Abs("../../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "benchmarks/models")
+	hash, err := fingerprint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pins, err := versions(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := examples(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := snapshot{Revision: strings.Repeat("a", 40), Examples: src}
+	engines := map[string]string{"postgres": "16.16", "mysql": "8.4.1", "mariadb": "11.8.1-MariaDB", "sqlite": "2026-01-01 " + strings.Repeat("a", 64)}
+	for _, db := range s.targets() {
+		r := db.data
+		*r = report{Database: db.name, CPU: "cpu", Arch: "arm64", SQLite: "3.50", Date: "2026-01-01", Versions: pins, Fingerprint: hash, Schedule: schedule, Iterations: iterations, Statements: validStatements(db.name), Engine: engines[db.name]}
+		for i := 0; i < rounds*len(clients); i++ {
+			r.Runs = append(r.Runs, validRun(i, iterations))
+		}
+	}
+	path := filepath.Join(t.TempDir(), "results.json")
+	if err := save(path, &s); err != nil {
+		t.Fatal(err)
+	}
+	check := func() error { return Run(t.Context(), root, []string{"--check", path}) }
+	if err := check(); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*report){
+		"inputs":   func(r *report) { r.Fingerprint = "old" },
+		"schedule": func(r *report) { r.Schedule = "old" },
+		"engine":   func(r *report) { r.Engine = "unknown" },
+		"empty":    func(r *report) { r.Arch = " " },
+		"sql":      func(r *report) { r.Statements = nil },
+		"missing":  func(r *report) { r.Runs = r.Runs[1:] },
+		"order":    func(r *report) { r.Runs[0].Client = "orm" },
+	} {
+		copy := s.Postgres
+		copy.Runs = append([]run(nil), copy.Runs...)
+		change(&copy)
+		if err := copy.verify("postgres", hash, pins); err == nil {
+			t.Errorf("accepted %s", name)
+		}
+	}
+	s.Revision = "not a revision"
+	if err := save(path, &s); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(); err == nil {
+		t.Fatal("invalid revision accepted")
+	}
+}
+
+// TestOptions checks paths before expensive measurements begin.
+func TestOptions(t *testing.T) {
+	root := t.TempDir()
+	for _, args := range [][]string{{"--smoke", "path"}, {"--bad"}, {"--update"}, {"--check", "a", "b"}} {
+		if _, _, err := options(root, args); err == nil {
+			t.Errorf("accepted %v", args)
+		}
+	}
+	dir := filepath.Join(root, "benchmarks/models")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "charts.mjs"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{nil, {"--check"}, {"--update", root}, {"--smoke"}} {
+		mode, path, err := options(root, args)
+		if err != nil || mode != "--smoke" && path != filepath.Join(dir, "results.json") {
+			t.Fatal(fmt.Sprint(args), path, err)
+		}
+	}
+}

@@ -35,13 +35,13 @@ jobs:
           current=$(go -C benchmarks/models list -m -f '{{.Version}}' goforj.dev/orm)
           [[ "$BASE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$current" != "$BASE" ]]
           mkdir -p "$RUNNER_TEMP/report"
-          SAMPLES=12 python3 -B scripts/bench.py --check --base "$BASE" --current "$current" | tee "$RUNNER_TEMP/bench.log"
+          SAMPLES=12 go -C benchmarks run ./cmd/bench isolated --check --base "$BASE" --current "$current" | tee "$RUNNER_TEMP/bench.log"
           echo "HISTORY=$(awk '/^Results / {print $2; exit}' "$RUNNER_TEMP/bench.log")" >> "$GITHUB_ENV"
       - name: Measure database workloads in sequence
         run: |
-          node benchmarks/models/run.mjs
+          go -C benchmarks run ./cmd/bench models
           mv benchmarks/models/results.json "$RUNNER_TEMP/report/"
-          python3 -B scripts/model_reports.py --history "$HISTORY" "$RUNNER_TEMP/report"
+          go -C benchmarks run ./cmd/bench supplement --history "$HISTORY" "$RUNNER_TEMP/report"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: database-benchmarks-${{ github.run_id }}

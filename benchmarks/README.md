@@ -9,7 +9,7 @@
 
 ## Reproduce the v0.10.5 results
 
-Run this command from the repository root with Go 1.27 or newer, Python 3, Make, Git, tar and both release tags available locally. The [recorded run](isolated/RESULTS.md) used Go 1.27.5 and the [benchmark harness at e3b04f3](https://github.com/goforj/orm/tree/e3b04f399c644a1cce4b247740729c0c3a86d670/benchmarks). The harness alternates which revision runs first. Each client reads the same fixture and checks its results.
+Run this command from the repository root with Go 1.27 or newer, Make, Git, tar, and both release tags available locally. The [recorded run](isolated/RESULTS.md) used Go 1.27.5 and the [benchmark harness at e3b04f3](https://github.com/goforj/orm/tree/e3b04f399c644a1cce4b247740729c0c3a86d670/benchmarks). The harness alternates which revision runs first. Each client reads the same fixture and checks its results.
 
 ```sh
 make bench-compare CURRENT=v0.10.5 BASE=v0.10.4 SAMPLES=6 BENCHTIME=200ms BENCHCPU=4
@@ -21,7 +21,7 @@ To refresh the published results, copy the report’s `summary.md` to `benchmark
 
 ## Measure client overhead
 
-Run the 19 client workloads from the repository root with Go 1.27 or newer, Make, Git and Python 3. The driver runs in memory, so you can run this suite without Docker or a database server.
+Run the 19 client workloads from the repository root with Go 1.27 or newer, Make, and Git. The driver runs in memory, so you can run this suite without Docker or a database server.
 
 ```sh
 make bench
