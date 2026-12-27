@@ -84,10 +84,11 @@ func upsertRows[T any](ctx context.Context, q Query[T], rows []T, c Conflict, sa
 				return ErrScope
 			}
 		}
-		table, err := d.table(q.model.Name)
+		name, err := d.tableName(q.model.Name)
 		if err != nil {
 			return err
 		}
+		table := d.quotedName(name)
 		suffix := ""
 		if d.cfg.Dialect == MySQL {
 			batch, err := mysqlConflict(ctx, scoped, table, c.Columns)
@@ -151,7 +152,7 @@ func upsertRows[T any](ctx context.Context, q Query[T], rows []T, c Conflict, sa
 			}
 			var updated bool
 			if d.cfg.Dialect == MySQL {
-				updated, err = replaceExisting(ctx, match, table, c.Update, args)
+				updated, err = replaceExisting(ctx, match, name, table, c.Update, args)
 				if err != nil {
 					return err
 				}
@@ -180,7 +181,7 @@ func upsertRows[T any](ctx context.Context, q Query[T], rows []T, c Conflict, sa
 
 // replaceExisting avoids MySQL's implicit choice of any conflicting unique index.
 // A concurrent insert or a hidden key can fail the following INSERT, never redirect it.
-func replaceExisting[T any](ctx context.Context, q Query[T], table string, cols []string, args []any) (bool, error) {
+func replaceExisting[T any](ctx context.Context, q Query[T], name, table string, cols []string, args []any) (bool, error) {
 	exists, err := conflictExists(ctx, q, table)
 	if err != nil || !exists {
 		return false, err
@@ -189,7 +190,7 @@ func replaceExisting[T any](ctx context.Context, q Query[T], table string, cols 
 	for i, col := range cols {
 		vals[i] = args[slices.Index(q.model.insertColumns(), col)]
 	}
-	return true, changeTable(ctx, q, &Event{}, table, "update", cols, vals, storedBindings)
+	return true, changeTable(ctx, q, &Event{}, name, "update", cols, vals, storedBindings)
 }
 
 // MySQLBatchConflicts opts this query into MySQL duplicate-key statements.

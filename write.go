@@ -60,7 +60,7 @@ func checkWrite[T any](q Query[T], filtered bool) error {
 
 // Update accepts only mapped non-key fields.
 func (q Query[T]) Update(ctx context.Context, change Change[T]) (int64, error) {
-	cols, args, err := assignments(change)
+	cols, args, err := assignments(change, q.filterBindings())
 	if err != nil {
 		return 0, err
 	}
@@ -77,7 +77,7 @@ func missingInput(input any) bool {
 type assignmentRef[T any] *Assignment[T]
 
 // assignments validates the shape before a malformed update can reach a hook.
-func assignments[T any](change Change[T]) ([]string, []any, error) {
+func assignments[T any](change Change[T], filterArgs int) ([]string, []any, error) {
 	if missingInput(change) {
 		return nil, nil, errors.New("missing change")
 	}
@@ -94,7 +94,8 @@ func assignments[T any](change Change[T]) ([]string, []any, error) {
 		single.column[0], single.value[0] = fields.name, change
 		return single.column[:], single.value[:1], nil
 	case changes[T]:
-		cols, args = make([]string, len(fields)), make([]any, len(fields))
+		// Leave room for the current predicates. Policies can add more during execution.
+		cols, args = make([]string, len(fields)), make([]any, len(fields), len(fields)+filterArgs)
 		for i := range fields {
 			// The captured assignment slice is immutable and already owns these values.
 			cols[i], args[i] = fields[i].name, assignmentRef[T](&fields[i])
@@ -134,7 +135,7 @@ func modifyRowsChecked[T any](ctx context.Context, q Query[T], op string, cols [
 	if err := checkWrite(q, true); err != nil {
 		return 0, err
 	}
-	if filterScope(predicates(q)) == "all" {
+	if q.predicateScope() == "all" {
 		return 0, errors.New("write requires a restrictive predicate")
 	}
 	q.deletedOnly = op == "restore"
@@ -151,13 +152,12 @@ func modifyRowsChecked[T any](ctx context.Context, q Query[T], op string, cols [
 		if err != nil {
 			return err
 		}
-		table := d.quotedName(name)
 		if lock {
-			if err := lockRow(ctx, q, table); err != nil {
+			if err := lockRow(ctx, q, d.quotedName(name)); err != nil {
 				return err
 			}
 		}
-		if err := changeTable(ctx, q, e, table, op, cols, values, binding); err != nil {
+		if err := changeTable(ctx, q, e, name, op, cols, values, binding); err != nil {
 			return err
 		}
 		n = e.Rows
@@ -597,15 +597,17 @@ const (
 	storedBindings
 )
 
-// changeBindingFor permits mutation only for the private slices created for one assignment.
+// changeBindingFor permits mutation only for private slices created by internal changes.
 func changeBindingFor[T any](change Change[T]) changeBinding {
-	if _, ok := change.(Assignment[T]); ok {
+	switch change.(type) {
+	case Assignment[T], changes[T]:
 		return ownedBindings
 	}
 	return borrowedBindings
 }
 
-// changeTable writes to the physical table selected before any row lock or record callback.
+// changeTable uses the validated physical name selected before locks and callbacks.
+// Quoting directly into new statements avoids rebuilding the name on a plan hit.
 func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op string, cols []string, values []any, binding changeBinding) error {
 	d := q.db
 	filters := predicates(q)
@@ -627,13 +629,13 @@ func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op stri
 	}
 	var bound []any
 	var b strings.Builder
-	b.Grow(32 + len(name) + 2*columnWidth(cols))
+	b.Grow(34 + len(name) + 2*columnWidth(cols))
 	if op == "delete" && len(cols) == 0 {
 		b.WriteString("DELETE FROM ")
-		b.WriteString(name)
+		d.writeQuotedIdentifier(&b, name)
 	} else {
 		b.WriteString("UPDATE ")
-		b.WriteString(name)
+		d.writeQuotedIdentifier(&b, name)
 		b.WriteString(" SET ")
 		for i, col := range cols {
 			if protectedColumn(q, col) || op == "update" && !q.model.writable(col) {

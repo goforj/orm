@@ -29,7 +29,7 @@ func (b Bound[T, K, Q]) CompareAndSwap(ctx context.Context, key K, column string
 	if !b.model.numeric(column) {
 		return errors.New("expected numeric revision")
 	}
-	cols, values, err := assignments(change)
+	cols, values, err := assignments(change, 0)
 	if err != nil {
 		return err
 	}
@@ -40,7 +40,11 @@ func (b Bound[T, K, Q]) CompareAndSwap(ctx context.Context, key K, column string
 
 // UpdateOne applies a typed change to a visible key, returning sql.ErrNoRows if it is missing.
 func (b Bound[T, K, Q]) UpdateOne(ctx context.Context, id K, change Change[T]) error {
-	cols, values, err := assignments(change)
+	keys := 1
+	if fields, ok := change.(changes[T]); ok && len(fields) > 0 && b.parts != nil {
+		keys = max(1, len(b.model.Keys))
+	}
+	cols, values, err := assignments(change, b.filterBindings()+keys)
 	if err != nil {
 		return err
 	}

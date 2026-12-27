@@ -527,11 +527,14 @@ func readScalar[T any](ctx context.Context, q Query[T], mode scalarMode, column 
 		if exists {
 			query += " LIMIT 1"
 		}
-		err = d.scanRow(ctx, query, args, &n)
+		// Reuse the event's row count, but publish only a completed scan.
+		// If the driver or logger panics, observers must still see zero.
+		defer func() { e.Rows = n }()
+		err = d.scanRow(ctx, query, args, &e.Rows)
 		if exists && errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
-		e.Rows = n
+		n = e.Rows
 		return err
 	})
 	if err != nil {

@@ -1,11 +1,159 @@
 package orm
 
 import (
+	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"io"
+	"log/slog"
 	"reflect"
 	"testing"
+	"time"
 )
+
+// TestAggregateResultOwnership keeps the scanned count stable across hooks and pooled events.
+func TestAggregateResultOwnership(t *testing.T) {
+	model := Model[int]{Name: "items", Columns: []string{"id"}}
+	pool := sql.OpenDB(batchConnector{conn: &readProbe{}})
+	defer pool.Close()
+	var observations []Event
+	var outcomes []error
+	rejected := errors.New("rejected after scan")
+	db := Open(pool, Config{Dialect: Postgres, Hooks: Hooks{
+		Before: func(_ context.Context, _ DB, event Event) error {
+			if event.Rows != 0 {
+				t.Fatal("prior count leaked into next query", event)
+			}
+			return nil
+		},
+		After: func(_ context.Context, _ DB, event Event) error {
+			if event.Rows == 42 {
+				return rejected
+			}
+			return nil
+		},
+		Observe: func(event Event, _ time.Duration, err error) {
+			observations = append(observations, event)
+			outcomes = append(outcomes, err)
+		},
+	}})
+	q := model.Query(db)
+	if n, err := q.Where("id = ?", 8).Count(t.Context()); err != nil || n != 8 {
+		t.Fatal(n, err)
+	}
+	if n, err := q.Where("id = ?", 42).Count(t.Context()); !errors.Is(err, rejected) || n != 0 {
+		t.Fatal(n, err)
+	}
+	if found, err := q.Where("id = ?", nil).Exists(t.Context()); err != nil || found {
+		t.Fatal(found, err)
+	}
+	if n, err := q.Where("id = ?", "bad count").Count(t.Context()); err == nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	if found, err := q.Where("id = ?", 1).Exists(t.Context()); err != nil || !found {
+		t.Fatal(found, err)
+	}
+	if len(observations) != 5 {
+		t.Fatal(observations)
+	}
+	if outcomes[0] != nil || outcomes[1] != rejected || outcomes[2] != nil || outcomes[3] == nil || outcomes[4] != nil {
+		t.Fatal(outcomes)
+	}
+	for i, want := range []int64{8, 42, 0, 0, 1} {
+		if got := observations[i]; got.Operation != "aggregate" || got.Rows != want {
+			t.Fatal(i, got, want)
+		}
+	}
+}
+
+// TestAggregatePanic distinguishes a scan interrupted by logging from an after-hook failure.
+func TestAggregatePanic(t *testing.T) {
+	model := Model[int]{Name: "items", Columns: []string{"id"}}
+	pool := sql.OpenDB(batchConnector{conn: &readProbe{}})
+	defer pool.Close()
+	for _, stage := range []string{"log", "after"} {
+		t.Run(stage, func(t *testing.T) {
+			fail := true
+			want := int64(7)
+			if stage == "log" {
+				want = 0
+			}
+			handler := slog.NewTextHandler(io.Discard, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+				if fail && stage == "log" {
+					panic(stage)
+				}
+				return a
+			}})
+			var hooks, spans int
+			db := Open(pool, Config{
+				Dialect: Postgres, Logger: NewLogger(slog.New(handler)),
+				Hooks: Hooks{
+					After: func(context.Context, DB, Event) error {
+						if fail && stage == "after" {
+							panic(stage)
+						}
+						return nil
+					},
+					Observe: func(event Event, _ time.Duration, err error) {
+						hooks++
+						if event.Rows != want || (err != nil) != fail {
+							t.Error(event, err)
+						}
+					},
+				},
+				Observers: []Observer{func(ctx context.Context, initial Event) (context.Context, func(Event, time.Duration, bool)) {
+					if initial.Rows != 0 {
+						t.Error(initial)
+					}
+					return ctx, func(event Event, _ time.Duration, ok bool) {
+						spans++
+						if event.Rows != want || ok == fail {
+							t.Error(event, ok)
+						}
+					}
+				}},
+			})
+			func() {
+				defer func() {
+					if got := recover(); got != stage {
+						t.Fatalf("panic = %v, want %s", got, stage)
+					}
+				}()
+				model.Query(db).Where("id = ?", 7).Count(t.Context())
+			}()
+			fail, want = false, 3
+			if n, err := model.Query(db).Where("id = ?", 3).Count(t.Context()); err != nil || n != want || hooks != 2 || spans != 2 {
+				t.Fatal(n, err, hooks, spans)
+			}
+		})
+	}
+}
+
+// TestPredicateScope compares each shared prefix and branch with the flat write guard.
+func TestPredicateScope(t *testing.T) {
+	model := Model[int]{Name: "items", Columns: []string{"id"}}
+	base := model.Query(DB{})
+	for i := range 12 {
+		for _, term := range []string{"all", "empty", "= ?"} {
+			q := addFilter(base, predicate{op: term})
+			for range 6 {
+				if got, want := q.predicateScope(), filterScope(predicates(q)); got != want {
+					t.Fatal(i, term, got, want)
+				}
+				q = addFilter(q, predicate{op: "all"})
+			}
+			restricted := addFilter(q, predicate{op: "= ?"})
+			if got, want := restricted.predicateScope(), filterScope(predicates(restricted)); got != want {
+				t.Fatal(i, term, got, want)
+			}
+		}
+		base = addFilter(base, predicate{op: "all"})
+	}
+	if _, err := base.Delete(t.Context()); err == nil || err.Error() != "write requires a restrictive predicate" {
+		t.Fatal("all-row delete escaped the write guard", err)
+	}
+}
 
 // TestKeyFilter retains equality validation and codec snapshots on direct key lookups.
 func TestKeyFilter(t *testing.T) {

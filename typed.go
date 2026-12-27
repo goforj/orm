@@ -54,11 +54,32 @@ func (c Column[T, V]) NotIn(values ...V) Condition[T] {
 
 // compare snapshots the operands before the caller can reuse an IN list.
 func (c Column[T, V]) compare(op string, values ...V) Condition[T] {
+	if len(values) == 1 {
+		return Condition[T]{model: c.model, left: c.name, op: op, args: singleOperand(c.argument(values[0]))}
+	}
 	args := make([]any, len(values))
 	for i, value := range values {
 		args[i] = c.argument(value)
 	}
 	return Condition[T]{model: c.model, left: c.name, op: op, args: args}
+}
+
+// Boolean operands have only two possible bindings. These immutable slices never
+// contain caller data and have no spare capacity for a later predicate to reuse.
+var (
+	trueOperand  = []any{true}
+	falseOperand = []any{false}
+)
+
+// singleOperand shares only exact booleans after the column applies its encoding rules.
+func singleOperand(value any) []any {
+	if bit, ok := value.(bool); ok {
+		if bit {
+			return trueOperand
+		}
+		return falseOperand
+	}
+	return []any{value}
 }
 
 // argument retains pointer-only encoders when callers supply ordinary values.
