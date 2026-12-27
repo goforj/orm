@@ -29,6 +29,14 @@ type recordingConn struct {
 	record *recorder
 }
 
+// CheckNamedValue preserves driver-specific arguments such as PostgreSQL arrays.
+func (c *recordingConn) CheckNamedValue(arg *driver.NamedValue) error {
+	if checker, ok := c.Conn.(driver.NamedValueChecker); ok {
+		return checker.CheckNamedValue(arg)
+	}
+	return driver.ErrSkip
+}
+
 // recordSQL ignores requests that database/sql retries as prepared statements.
 func (c *recordingConn) recordSQL(query string, err error) {
 	if err == nil {
@@ -71,6 +79,14 @@ type recordingStmt struct {
 	driver.Stmt
 	conn  *recordingConn
 	query string
+}
+
+// CheckNamedValue gives the statement first choice, matching database/sql.
+func (s *recordingStmt) CheckNamedValue(arg *driver.NamedValue) error {
+	if checker, ok := s.Stmt.(driver.NamedValueChecker); ok {
+		return checker.CheckNamedValue(arg)
+	}
+	return s.conn.CheckNamedValue(arg)
 }
 
 // Exec records executions rather than the number of times a statement was prepared.

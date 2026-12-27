@@ -30,7 +30,7 @@ func TestModelOperations(t *testing.T) {
 	for _, client := range []string{"raw", "orm", "gorm", "laravel", "bun", "ent"} {
 		for _, tc := range cases {
 			t.Run(client+"/"+tc.op, func(t *testing.T) {
-				got := sample(client, tc.op, 5, fixture)
+				got := sample(client, tc.op, 5, fixture, dsn, nil)
 				if got["allocs"].(uint64) == 0 || got["bytes"].(uint64) == 0 {
 					t.Fatalf("missing allocation measurements: %v", got)
 				}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql/driver"
 	"os"
 	"strings"
 	"testing"
@@ -37,5 +38,35 @@ func TestClientStatements(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// arrayConn represents a PostgreSQL connection that accepts array bindings.
+type arrayConn struct{ driver.Conn }
+
+// CheckNamedValue preserves arrays that the default SQL converter would reject.
+func (arrayConn) CheckNamedValue(*driver.NamedValue) error { return nil }
+
+// bindingStmt distinguishes a statement override from the connection fallback.
+type bindingStmt struct{ driver.Stmt }
+
+// CheckNamedValue returns a sentinel that the recorder must forward unchanged.
+func (bindingStmt) CheckNamedValue(*driver.NamedValue) error { return driver.ErrRemoveArgument }
+
+// TestTraceBindings checks dispatch before PostgreSQL eager loads reach the driver.
+func TestTraceBindings(t *testing.T) {
+	arg := driver.NamedValue{Ordinal: 1, Value: []any{int64(1), int64(3)}}
+	conn := &recordingConn{}
+	stmt := &recordingStmt{conn: conn}
+	if conn.CheckNamedValue(&arg) != driver.ErrSkip || stmt.CheckNamedValue(&arg) != driver.ErrSkip {
+		t.Fatal("expected database/sql conversion")
+	}
+	conn.Conn = arrayConn{}
+	if conn.CheckNamedValue(&arg) != nil || stmt.CheckNamedValue(&arg) != nil {
+		t.Fatal("lost driver support for array bindings")
+	}
+	stmt.Stmt = bindingStmt{}
+	if stmt.CheckNamedValue(&arg) != driver.ErrRemoveArgument {
+		t.Fatal("ignored statement checker")
 	}
 }

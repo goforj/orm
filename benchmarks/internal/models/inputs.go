@@ -87,7 +87,16 @@ func versions(dir string) (map[string]string, error) {
 		return nil, err
 	}
 	pins := map[string]string{"go": string(match[1])}
-	names := map[string]string{"goforj.dev/orm": "orm", "gorm.io/gorm": "gorm", "go.laravel.com": "laravel", "github.com/uptrace/bun": "bun", "entgo.io/ent": "ent"}
+	names := map[string]string{
+		"goforj.dev/orm":                 "orm",
+		"gorm.io/gorm":                   "gorm",
+		"go.laravel.com":                 "laravel",
+		"github.com/uptrace/bun":         "bun",
+		"entgo.io/ent":                   "ent",
+		"github.com/jackc/pgx/v5":        "pgx",
+		"github.com/go-sql-driver/mysql": "mysql",
+		"github.com/mattn/go-sqlite3":    "sqlite3",
+	}
 	for line := range strings.SplitSeq(string(mod), "\n") {
 		words := strings.Fields(line)
 		if len(words) >= 2 && names[words[0]] != "" {

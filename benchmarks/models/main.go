@@ -285,9 +285,9 @@ func openClient(client string, db *sql.DB) (run, func()) {
 	return fn, func() {}
 }
 
-// sample isolates each workload so a deletion cannot change the next read.
-func sample(client string, op string, n int, fixture string) map[string]any {
-	db := must(sql.Open(driverName, dsn))
+// sample times only active operations, keeping warmup and turn handoffs outside the clock.
+func sample(client, op string, n int, fixture, source string, yield func()) map[string]any {
+	db := must(sql.Open(driverName, source))
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	must(db.Exec(fixture))
@@ -301,16 +301,30 @@ func sample(client string, op string, n int, fixture string) map[string]any {
 		fn(op, i, i == 1)
 	}
 	must(db.Exec(dropTables + fixture))
-	var sum int64
+	var sum, elapsed int64
+	step := n
+	if yield != nil {
+		step = turnSize
+		yield()
+	}
 	// Read process counters outside the timer, as in Go's benchmark runner.
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	start := time.Now()
-	for i := int64(1); i <= int64(n); i++ {
-		sum += fn(op, i, false)
+	for offset := 0; offset < n; offset += step {
+		if offset > 0 {
+			yield()
+		}
+		end := int64(min(offset+step, n))
+		start := time.Now()
+		for i := int64(offset + 1); i <= end; i++ {
+			sum += fn(op, i, false)
+		}
+		elapsed += time.Since(start).Nanoseconds()
 	}
-	elapsed := time.Since(start).Nanoseconds()
 	runtime.ReadMemStats(&after)
+	if yield != nil {
+		yield()
+	}
 	var state, engine string
 	if err := db.QueryRow(string(must(os.ReadFile(stateFile)))).Scan(&state, &engine); err != nil {
 		panic(err)
@@ -342,6 +356,14 @@ func main() {
 		panic("unknown benchmark engine: " + engine)
 	}
 	client := os.Args[1]
+	if client == "turns" {
+		must(os.Stdout.Write(runTurns(os.Args[2], must(strconv.Atoi(os.Args[3])), os.Args[4], os.Args[5:])))
+		return
+	}
+	if client == "slot" {
+		runSlot(os.Args[2:])
+		return
+	}
 	if client == "version" {
 		version, _, _ := sqlite3.Version()
 		if err := json.NewEncoder(os.Stdout).Encode([]string{version, runtime.GOARCH}); err != nil {
@@ -359,7 +381,7 @@ func main() {
 	n := must(strconv.Atoi(os.Args[2]))
 	out := map[string]any{}
 	for _, op := range os.Args[3:] {
-		out[op] = sample(client, op, n, fixture)
+		out[op] = sample(client, op, n, fixture, dsn, nil)
 	}
 	if err := json.NewEncoder(os.Stdout).Encode(out); err != nil {
 		panic(err)
