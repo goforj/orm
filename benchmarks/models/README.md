@@ -1,6 +1,6 @@
 # Model operation benchmarks
 
-Compare GoForj ORM, GORM, Laravel Go, Bun, Ent and handwritten Go `database/sql` on [PostgreSQL, MySQL, MariaDB and SQLite](https://goforj.dev/performance#bench-database). Use Docker with Linux containers and Node.js 22.22 or 24. The supplemental suites also need Python 3.9+, Go 1.27, a C compiler and local Git tags. Run on an idle machine with consistent Docker resource settings.
+Compare GoForj ORM, GORM, Laravel Go, Bun, Ent and handwritten Go `database/sql` on [PostgreSQL, MySQL, MariaDB and SQLite](https://goforj.dev/performance#bench-database). Use Go 1.27 or newer, Git, and Docker with Linux containers. The supplemental suites also need a C compiler and local Git tags. Run on an idle machine with consistent Docker resource settings.
 
 ## Refresh the performance page
 
@@ -13,9 +13,11 @@ make benchmark-models
 
 The runner builds the pinned clients, starts a disposable server for each network database, runs all four comparisons and replaces `goforj-docs/benchmarks/models/results.json` only after all checks pass. The page reads its charts, versions and source revision from this file. Review and commit the snapshot in the docs repository. The command does not publish it.
 
-Use `make benchmark-models DOCS_DIR=/path/to/docs` for a different checkout. Run just the main comparison with `node benchmarks/models/run.mjs --update /path/to/docs`. To keep the results local, omit `--update`. Check a saved run offline with `node benchmarks/models/run.mjs --check path/to/results.json`.
+Use `make benchmark-models DOCS_DIR=/path/to/docs` for a different checkout. Run these commands from the ORM root. The runner resolves relative paths from that directory.
 
-Run `node benchmarks/models/run.mjs --smoke` to test the four engines without recording timings. A separate process captures SQL through the driver before measurement. Each client must issue one statement for a find, two for a feed with comments, three for a blog archive and five for a mixed cycle. Laravel Go issues a second statement to read the inserted row on MySQL and MariaDB. The other insert paths use one statement. The page shows these differences alongside the corresponding Go branches extracted from the client functions.
+Run just the main comparison with `go -C benchmarks run ./cmd/bench models --update /path/to/docs`. To keep the results local, omit `--update`. Check a saved run offline with `go -C benchmarks run ./cmd/bench models --check path/to/results.json`.
+
+Run `go -C benchmarks run ./cmd/bench models --smoke` to test the four engines without recording timings. A separate process captures SQL through the driver before measurement. Each client must issue one statement for a find, two for a feed with comments, three for a blog archive and five for a mixed cycle. Laravel Go issues a second statement to read the inserted row on MySQL and MariaDB. The other insert paths use one statement. The page shows these differences alongside the corresponding Go branches extracted from the client functions.
 
 ### Supplemental measurements
 

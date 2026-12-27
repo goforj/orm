@@ -32,11 +32,11 @@ example:
 
 .PHONY: bench bench-compare
 bench:
-	python3 scripts/bench.py
+	go -C benchmarks run ./cmd/bench isolated
 
 bench-compare:
 	@test -n "$$BASE" || { echo 'Usage: make bench-compare BASE=<git-revision>'; exit 1; }
-	python3 scripts/bench.py --base "$$BASE" --current "$$CURRENT"
+	go -C benchmarks run ./cmd/bench isolated --base "$$BASE" --current "$$CURRENT"
 
 .PHONY: coverage check-dx parity bench-regression release-check
 
@@ -63,20 +63,20 @@ test-mariadb:
 
 bench-regression:
 	@test -n "$$BASE" || { echo 'Usage: make bench-regression BASE=<git-revision>'; exit 1; }
-	SAMPLES="$${SAMPLES:-10}" python3 -B scripts/bench.py --check --base "$$BASE" --current "$$CURRENT"
+	SAMPLES="$${SAMPLES:-10}" go -C benchmarks run ./cmd/bench isolated --check --base "$$BASE" --current "$$CURRENT"
 
 release-check:
 	@test -n "$$BASE" || { echo 'Usage: make release-check BASE=<git-revision>'; exit 1; }
 	$(MAKE) check-generated check-dx vet test-race security
 	./scripts/test-native-modules
-	python3 -B scripts/test_bench.py
+	go -C benchmarks test ./internal/isolated
 	$(MAKE) test-databases
 	$(MAKE) bench-regression
 
 .PHONY: benchmark-models benchmark-supplement
 benchmark-models:
-	node benchmarks/models/run.mjs --update $(if $(DOCS_DIR),"$(DOCS_DIR)")
+	go -C benchmarks run ./cmd/bench models --update $(if $(DOCS_DIR),"$(DOCS_DIR)")
 	$(MAKE) benchmark-supplement
 
 benchmark-supplement:
-	python3 -B scripts/model_reports.py "$(if $(DOCS_DIR),$(DOCS_DIR),../goforj-docs)/benchmarks/models" $(if $(HISTORY),--history "$(HISTORY)")
+	go -C benchmarks run ./cmd/bench supplement "$(if $(DOCS_DIR),$(DOCS_DIR),../goforj-docs)/benchmarks/models" $(if $(HISTORY),--history "$(HISTORY)")
