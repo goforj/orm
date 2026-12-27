@@ -178,7 +178,7 @@ func (d DB) scanDirect(ctx context.Context, text string, dest ...any) error {
 
 // fetchRow binds a single result on the selected pool or transaction.
 func (d DB) fetchRow(ctx context.Context, text string, args []any, dest ...any) error {
-	if entry := d.automaticRead(ctx, text, args); entry != nil {
+	if entry := d.automaticStatement(ctx, text, args); entry != nil {
 		return entry.scan(ctx, args, dest)
 	}
 	if c, ok := d.conn().(*preparedConn); ok {

@@ -89,7 +89,7 @@ On PostgreSQL and MySQL, chain `ForUpdate().SkipLocked()` to skip claimed rows o
 
 ### Reuse statements across requests
 
-MySQL and MariaDB sessions automatically reuse repeated model reads with bound parameters and SQL text up to 4,096 bytes. Reads on different pools never share a statement. Writes, raw SQL, named SQL and transactions bypass automatic reuse. A full cache, a concurrent prepare or a rejected prepare leaves the read to the driver. If execution fails, the ORM returns the error without replaying the query.
+MySQL and MariaDB sessions automatically reuse repeated model reads, updates and deletes with bound parameters and SQL text up to 4,096 bytes. Pools never share a statement. Inserts, raw SQL, named SQL and transactions bypass automatic reuse. A full cache, a concurrent prepare or a rejected prepare leaves execution to the driver. If execution fails, the ORM returns the error without replaying the query.
 
 The automatic cache holds up to 16 distinct SQL statements per pool and 128 across the process. Each connection may prepare a separate copy. The ORM checks once a minute and closes statements idle for more than a minute. An open cursor can finish reading its rows. Your application still owns the pool.
 

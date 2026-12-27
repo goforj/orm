@@ -253,7 +253,7 @@ type statementRows struct {
 // modelRows tracks preparation inside the same trace as the read it serves.
 func (d DB) modelRows(ctx context.Context, text string, args ...any) (statementRows, error) {
 	trace := d.traceSQL(ctx, text, args)
-	if entry := d.automaticRead(ctx, text, args); entry != nil {
+	if entry := d.automaticStatement(ctx, text, args); entry != nil {
 		rows, err := entry.query(ctx, args)
 		return tracedRows(trace, rows, err)
 	}

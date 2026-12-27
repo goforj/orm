@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// mysqlReads limits logical statements. database/sql can prepare each on multiple connections.
-var mysqlReads = readCache{
+// mysqlStatements limits logical statements. database/sql can prepare each on multiple connections.
+var mysqlStatements = readCache{
 	items:  make(map[readKey]*readStatement),
 	counts: make(map[*sql.DB]int),
 	seed:   maphash.MakeSeed(),
@@ -112,7 +112,7 @@ func (c *readCache) remove(key readKey) {
 	}
 }
 
-// release ends the borrow after QueryContext. database/sql holds the statement for open rows.
+// release ends the borrow after execution starts or finishes. database/sql holds the statement for open rows.
 func (c *readCache) release(entry *readStatement, failed bool) {
 	c.mu.Lock()
 	entry.users--
@@ -132,7 +132,7 @@ func (c *readCache) release(entry *readStatement, failed bool) {
 // query retires a failed statement without replaying the operation.
 func (entry *readStatement) query(ctx context.Context, args []any) (*sql.Rows, error) {
 	failed := true
-	defer func() { mysqlReads.release(entry, failed) }()
+	defer func() { mysqlStatements.release(entry, failed) }()
 	rows, err := entry.stmt.QueryContext(ctx, args...)
 	failed = err != nil
 	return rows, err
@@ -141,7 +141,7 @@ func (entry *readStatement) query(ctx context.Context, args []any) (*sql.Rows, e
 // scan keeps an empty result eligible for reuse.
 func (entry *readStatement) scan(ctx context.Context, args, dest []any) error {
 	failed := true
-	defer func() { mysqlReads.release(entry, failed) }()
+	defer func() { mysqlStatements.release(entry, failed) }()
 	err := entry.stmt.QueryRowContext(ctx, args...).Scan(dest...)
 	failed = err != nil && err != sql.ErrNoRows
 	return err
@@ -174,17 +174,30 @@ func (c *readCache) expire(before time.Time) {
 	}
 }
 
-// automaticRead leaves explicit scopes, transactions and statements without bindings alone.
-func (d DB) automaticRead(ctx context.Context, text string, args []any) *readStatement {
-	if d.cfg.Dialect != MySQL || d.directReads || d.tx != nil || d.prepared != nil || len(args) == 0 || len(text) > maxReadBytes || ctx.Err() != nil {
+// automaticStatement leaves explicit scopes, transactions and statements without bindings alone.
+func (d DB) automaticStatement(ctx context.Context, text string, args []any) *readStatement {
+	if d.cfg.Dialect != MySQL || d.directStatements || d.tx != nil || d.prepared != nil || len(args) == 0 || len(text) > maxReadBytes || ctx.Err() != nil {
 		return nil
 	}
-	return mysqlReads.acquire(ctx, d.pool, text)
+	return mysqlStatements.acquire(ctx, d.pool, text)
 }
 
-// WithoutAutomaticStatementReuse returns a session that leaves MySQL model reads
+// WithoutAutomaticStatementReuse returns a session that leaves MySQL statement preparation
 // to the driver. It does not close shared statements or disable explicit caches.
 func (d DB) WithoutAutomaticStatementReuse() DB {
-	d.directReads = true
+	d.directStatements = true
 	return d
+}
+
+// executeChange shares the cache budget with reads and never retries an attempted mutation.
+func (d DB) executeChange(ctx context.Context, text string, args ...any) (sql.Result, error) {
+	entry := d.automaticStatement(ctx, text, args)
+	if entry == nil {
+		return d.conn().ExecContext(ctx, text, args...)
+	}
+	failed := true
+	defer func() { mysqlStatements.release(entry, failed) }()
+	result, err := entry.stmt.ExecContext(ctx, args...)
+	failed = err != nil
+	return result, err
 }
