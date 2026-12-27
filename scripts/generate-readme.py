@@ -10,13 +10,18 @@ root = Path(__file__).resolve().parents[1]
 
 def client_benchmarks():
     """Derive the README table from the published release samples."""
-    with (root / "benchmarks/isolated/samples.csv").open(newline="") as stream:
+    source = root / "benchmarks/isolated"
+    counts = re.findall(r"^- ([1-9][0-9]*) samples,", (source / "RESULTS.md").read_text(), re.MULTILINE)
+    if len(counts) != 1 or int(counts[0]) < 6:
+        raise ValueError("Expected one release report with at least six samples")
+    count = int(counts[0])
+    with (source / "samples.csv").open(newline="") as stream:
         current = [row for row in csv.DictReader(stream) if row["version"] == "current"]
 
     def measure(workload, metric):
         rows = [row for row in current if row["workload"] == workload]
-        if sorted(int(row["sample"]) for row in rows) != list(range(1, 7)):
-            raise ValueError(f"Expected six distinct samples for {workload}")
+        if len(rows) != count or sorted(int(row["sample"]) for row in rows) != list(range(1, count + 1)):
+            raise ValueError(f"Expected {count} distinct samples for {workload}")
         return median(float(row[metric]) for row in rows)
 
     lines = [
@@ -39,7 +44,7 @@ def client_benchmarks():
     sql, gorm, native = timings["Read/rows-100"]
     preview = (f"With a fixed in-memory driver, reading 100 rows took {native} with GoForj ORM, "
                f"{sql} with handwritten SQL and {gorm} with GORM.")
-    return preview, "\n".join(lines)
+    return preview, "\n".join(lines), str(count)
 
 
 def snippet(source, name):
@@ -91,7 +96,7 @@ def statements(path):
     }
 
 
-preview, comparison = client_benchmarks()
+preview, comparison, sample_count = client_benchmarks()
 accounts = statements("integration/examples/modelsql/account.sql")
 people = statements("cmd/ormgen/testdata/namedsql/person.sql")
 reports = statements("cmd/ormgen/testdata/namedsql/dashboard.sql")
@@ -100,6 +105,7 @@ render(
     "docs/orm.md.tmpl", "README.md",
     read_preview=preview,
     client_benchmarks=comparison,
+    benchmark_samples=sample_count,
     **recipes,
     **{name: snippet(named, name) for name in re.findall(r"// readme:begin (\w+)", named)},
     dashboard_sql=(root / "integration/examples/analytics/dashboard.sql").read_text().rstrip(),

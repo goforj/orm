@@ -7,7 +7,7 @@
 Use Go 1.27 or newer for native models. In your application module, install the runtime and generator shown below. Put the Go binary directory on your path and set `ORM_DATABASE` to a SQLite database with the [dashboard tables](dashboard/schema.sql).
 
 ```sh
-go get goforj.dev/orm@v0.10.5
+go get goforj.dev/orm@v0.10.6
 go install goforj.dev/orm/cmd/ormgen@v0.6.1
 export ORM_DATABASE=/path/to/app.sqlite
 ormgen make:model -dir internal/uptime -table monitors
@@ -48,25 +48,29 @@ Start with [one operation on the existing pool](SESSIONS.md#migrate-one-gorm-ope
 
 For performance comparisons, keep the driver, schema, indexes, data and transaction boundaries the same. If a migration also changes the driver, measure that change separately. The [benchmark guide](benchmarks/README.md) separates client work from database execution.
 
+#### Upgrade from v0.10.5
+
+Run `go get goforj.dev/orm@v0.10.6`. Boolean filters, counts and writes with several filters can allocate less memory. Keep your current generated bindings, schema and connection settings.
+
 #### Upgrade from v0.10.4
 
-Run `go get goforj.dev/orm@v0.10.5`. Single-row inserts and queries with two scalar filters allocate less often. Keep your current generated bindings, schema and connection settings.
+Run `go get goforj.dev/orm@v0.10.6`. Single-row inserts and queries with two scalar filters allocate less often. Keep your current generated bindings, schema and connection settings.
 
 #### Upgrade from v0.10.2 or v0.10.3
 
-Run `go get goforj.dev/orm@v0.10.5`. MySQL and MariaDB sessions can reuse statements for repeated updates and deletes starting in v0.10.3 and single-row inserts with generated keys starting in v0.10.4. Reads and writes share the [same statement limits](SESSIONS.md#reuse-statements-across-requests). Use `db = db.WithoutAutomaticStatementReuse()` to leave preparation to the driver. Your schema and generated bindings can stay the same.
+Run `go get goforj.dev/orm@v0.10.6`. MySQL and MariaDB sessions can reuse statements for repeated updates and deletes starting in v0.10.3 and single-row inserts with generated keys starting in v0.10.4. Reads and writes share the [same statement limits](SESSIONS.md#reuse-statements-across-requests). Use `db = db.WithoutAutomaticStatementReuse()` to leave preparation to the driver. Your schema and generated bindings can stay the same.
 
 #### Upgrade from v0.10.1
 
-Run `go get goforj.dev/orm@v0.10.5`. The ORM skips reflection for built-in scalar predicate arguments and uses less memory to group related rows. You can keep your generated bindings, schema and connection settings.
+Run `go get goforj.dev/orm@v0.10.6`. The ORM skips reflection for built-in scalar predicate arguments and uses less memory to group related rows. You can keep your generated bindings, schema and connection settings.
 
 #### Upgrade from v0.10.0
 
-Run `go get goforj.dev/orm@v0.10.5`. Generated queries can reuse SQL text for repeated lookups, counts, inserts, updates and deletes. Each call still applies your policies, binds the current values and runs the query. You can keep your existing bindings, database schema and connection settings.
+Run `go get goforj.dev/orm@v0.10.6`. Generated queries can reuse SQL text for repeated lookups, counts, inserts, updates and deletes. Each call still applies your policies, binds the current values and runs the query. You can keep your existing bindings, database schema and connection settings.
 
 #### Upgrade from v0.9.x
 
-Run `go get goforj.dev/orm@v0.10.5`. Existing bindings and database schemas still work. On MySQL and MariaDB, repeated model reads and writes can now hold prepared statements between requests. Check your server's statement budget across connections and application instances. To keep the previous behavior, call `db = db.WithoutAutomaticStatementReuse()` at startup. [Explicit caches](SESSIONS.md#reuse-statements-across-requests) keep their existing capacity and lifetime.
+Run `go get goforj.dev/orm@v0.10.6`. Existing bindings and database schemas still work. On MySQL and MariaDB, repeated model reads and writes can now hold prepared statements between requests. Check your server's statement budget across connections and application instances. To keep the previous behavior, call `db = db.WithoutAutomaticStatementReuse()` at startup. [Explicit caches](SESSIONS.md#reuse-statements-across-requests) keep their existing capacity and lifetime.
 
 #### Upgrade from v0.8.0
 
