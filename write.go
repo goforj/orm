@@ -64,7 +64,7 @@ func (q Query[T]) Update(ctx context.Context, change Change[T]) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return modifyRows(ctx, q, "update", cols, args)
+	return modifyRowsChecked(ctx, q, "update", cols, args, countRows, changeBindingFor(change))
 }
 
 // missingInput catches typed nil pointers before invoking a generated value receiver.
@@ -86,12 +86,13 @@ func assignments[T any](change Change[T]) ([]string, []any, error) {
 	switch fields := change.(type) {
 	case Assignment[T]:
 		// Share a single allocation for the slices and reuse the boxed assignment.
+		// Reserve one filter operand so the private value buffer can be bound in place.
 		single := &struct {
 			column [1]string
-			value  [1]any
+			value  [2]any
 		}{}
 		single.column[0], single.value[0] = fields.name, change
-		return single.column[:], single.value[:], nil
+		return single.column[:], single.value[:1], nil
 	case changes[T]:
 		cols, args = make([]string, len(fields)), make([]any, len(fields))
 		for i := range fields {
@@ -117,7 +118,7 @@ func (q Query[T]) Delete(ctx context.Context) (int64, error) {
 
 // modifyRows passes affected counts to policy hooks before committing.
 func modifyRows[T any](ctx context.Context, q Query[T], op string, cols []string, values []any) (int64, error) {
-	return modifyRowsChecked(ctx, q, op, cols, values, countRows)
+	return modifyRowsChecked(ctx, q, op, cols, values, countRows, borrowedBindings)
 }
 
 type writeExpectation uint8
@@ -129,7 +130,7 @@ const (
 )
 
 // modifyRowsChecked resolves missing keys and conflicts before success hooks or commit.
-func modifyRowsChecked[T any](ctx context.Context, q Query[T], op string, cols []string, values []any, expect writeExpectation) (int64, error) {
+func modifyRowsChecked[T any](ctx context.Context, q Query[T], op string, cols []string, values []any, expect writeExpectation, binding changeBinding) (int64, error) {
 	if err := checkWrite(q, true); err != nil {
 		return 0, err
 	}
@@ -156,7 +157,7 @@ func modifyRowsChecked[T any](ctx context.Context, q Query[T], op string, cols [
 				return err
 			}
 		}
-		if err := changeTable(ctx, q, e, table, op, cols, values, false); err != nil {
+		if err := changeTable(ctx, q, e, table, op, cols, values, binding); err != nil {
 			return err
 		}
 		n = e.Rows
@@ -284,7 +285,7 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 			return nil
 		}
 		args := make([]any, len(q.model.insertColumns()))
-		exec := d.conn().ExecContext
+		exec := d.executeChange
 		if d.cfg.Dialect == MySQL && len(rows) > 1 {
 			stmt, err := d.prepareBatch(ctx, query)
 			if err != nil {
@@ -532,8 +533,25 @@ func execBatch(ctx context.Context, d DB, query string, args []any, size int) er
 	return nil
 }
 
+// changeBinding distinguishes reusable inputs from private buffers and encoded storage values.
+type changeBinding uint8
+
+const (
+	borrowedBindings changeBinding = iota
+	ownedBindings
+	storedBindings
+)
+
+// changeBindingFor permits mutation only for the private slices created for one assignment.
+func changeBindingFor[T any](change Change[T]) changeBinding {
+	if _, ok := change.(Assignment[T]); ok {
+		return ownedBindings
+	}
+	return borrowedBindings
+}
+
 // changeTable writes to the physical table selected before any row lock or record callback.
-func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op string, cols []string, values []any, stored bool) error {
+func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op string, cols []string, values []any, binding changeBinding) error {
 	d := q.db
 	filters := predicates(q)
 	slot, field := q.changeSlot(op, cols, values)
@@ -544,6 +562,10 @@ func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op stri
 				return execChange(ctx, d, e, plan.text, slices.Clip(f.args))
 			}
 			if !protectedColumn(q, field.name) && q.model.writable(field.name) {
+				if binding == ownedBindings {
+					values[0] = scannedArgument(field.value)
+					return execChange(ctx, d, e, plan.text, append(values, f.args[0]))
+				}
 				return execChange(ctx, d, e, plan.text, []any{scannedArgument(field.value), f.args[0]})
 			}
 		}
@@ -599,7 +621,7 @@ func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op stri
 			if !transform {
 				arg = scannedArgument(value)
 			}
-			if transform && !stored {
+			if transform && binding != storedBindings {
 				if add {
 					return errStoredExpression
 				}
@@ -616,8 +638,12 @@ func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op stri
 			if transform || typed || add || reflect.TypeOf(arg) != reflect.TypeOf(value) {
 				// Change implementations may lend the same arguments to several writes.
 				if bound == nil {
-					bound = make([]any, len(values), len(values)+filterArgCount(filters))
-					copy(bound, values)
+					if binding == ownedBindings {
+						bound = values
+					} else {
+						bound = make([]any, len(values), len(values)+filterArgCount(filters))
+						copy(bound, values)
+					}
 				}
 				bound[i] = arg
 			}

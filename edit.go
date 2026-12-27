@@ -34,7 +34,7 @@ func (b Bound[T, K, Q]) CompareAndSwap(ctx context.Context, key K, column string
 		return err
 	}
 	q := b.byKey(key).Where(column+" = ?", revision)
-	_, err = modifyRowsChecked(ctx, q, "update", append(slices.Clip(cols), column), append(slices.Clip(values), increment{int64(1)}), requireRevision)
+	_, err = modifyRowsChecked(ctx, q, "update", append(slices.Clip(cols), column), append(slices.Clip(values), increment{int64(1)}), requireRevision, borrowedBindings)
 	return err
 }
 
@@ -44,7 +44,7 @@ func (b Bound[T, K, Q]) UpdateOne(ctx context.Context, id K, change Change[T]) e
 	if err != nil {
 		return err
 	}
-	_, err = modifyRowsChecked(ctx, b.byKey(id), "update", cols, values, requireRow)
+	_, err = modifyRowsChecked(ctx, b.byKey(id), "update", cols, values, requireRow, changeBindingFor(change))
 	return err
 }
 
@@ -128,7 +128,7 @@ func (b Bound[T, K, Q]) UpdateByID(ctx context.Context, id K, values map[string]
 	for i, k := range cols {
 		args[i] = values[k]
 	}
-	_, err := modifyRowsChecked(ctx, b.byKey(id), "update", cols, args, requireRow)
+	_, err := modifyRowsChecked(ctx, b.byKey(id), "update", cols, args, requireRow, borrowedBindings)
 	return err
 }
 

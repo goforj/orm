@@ -99,3 +99,34 @@ func TestOperationObservers(t *testing.T) {
 		})
 	}
 }
+
+// TestNestedOperationEvents keeps outer row counts and retained observer copies independent.
+func TestNestedOperationEvents(t *testing.T) {
+	var seen []Event
+	db := DB{cfg: &Config{Hooks: Hooks{Observe: func(e Event, _ time.Duration, _ error) {
+		seen = append(seen, e)
+	}}}}
+	outer := Event{Route: Route{Table: "parents"}, Operation: "select", Rows: 7}
+	inner := Event{Route: Route{Table: "children"}, Operation: "aggregate", Rows: 3}
+	for range 2 {
+		err := db.run(t.Context(), outer.Table, outer.Operation, false, false, func(ctx context.Context, d DB, e *Event) error {
+			if e.Rows != 0 {
+				t.Fatal(*e)
+			}
+			e.Rows = outer.Rows
+			return d.run(ctx, inner.Table, inner.Operation, false, false, func(_ context.Context, _ DB, child *Event) error {
+				if child.Rows != 0 {
+					t.Fatal(*child)
+				}
+				child.Rows = inner.Rows
+				return nil
+			})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(seen) != 4 || seen[0] != inner || seen[1] != outer || seen[2] != inner || seen[3] != outer {
+		t.Fatal(seen)
+	}
+}

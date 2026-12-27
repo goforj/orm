@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -74,7 +75,7 @@ type DB struct {
 }
 
 // Open wraps caller-owned pools without changing their connection settings.
-// MySQL sessions can reuse statements for repeated parameterized model reads, updates and deletes.
+// MySQL sessions can reuse statements for repeated parameterized model reads, single-row inserts, updates and deletes.
 // Use WithoutAutomaticStatementReuse to leave preparation to the driver.
 func Open(pool *sql.DB, config Config) DB {
 	if config.Dialect != SQLite && config.Dialect != Postgres && config.Dialect != MySQL {
@@ -257,6 +258,9 @@ func (d DB) nested(ctx context.Context, fn func(DB) error) (err error) {
 	return
 }
 
+// operationEvents reuses internal metadata. Hooks and observers receive value copies.
+var operationEvents = sync.Pool{New: func() any { return new(Event) }}
+
 // run encloses mutating hooks in the same transaction as their operation.
 func (d DB) run(ctx context.Context, table, op string, write, atomic bool, fn func(context.Context, DB, *Event) error) error {
 	for f := d.frame; f != nil; f = f.parent {
@@ -264,11 +268,16 @@ func (d DB) run(ctx context.Context, table, op string, write, atomic bool, fn fu
 			return ErrRecursion
 		}
 	}
-	event := Event{Route: Route{table, d.shard, write}, Operation: op}
+	event := operationEvents.Get().(*Event)
+	defer func() {
+		*event = Event{}
+		operationEvents.Put(event)
+	}()
+	*event = Event{Route: Route{table, d.shard, write}, Operation: op}
 	if len(d.cfg.Observers) == 0 && d.cfg.Hooks.Observe == nil {
-		return d.execute(ctx, &event, atomic, fn)
+		return d.execute(ctx, event, atomic, fn)
 	}
-	return d.runObserved(ctx, &event, atomic, fn)
+	return d.runObserved(ctx, event, atomic, fn)
 }
 
 // runObserved confines deferred error and panic tracking to sessions with observers.
