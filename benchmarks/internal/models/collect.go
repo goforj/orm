@@ -92,6 +92,9 @@ func (r *report) collect(exec execute, smoke bool) error {
 	}
 	if smoke {
 		fmt.Println(r.Database, "preflight passed")
+	} else {
+		// Keep server teardown outside the final workload's host monitoring window.
+		fmt.Println(r.Database, "rounds complete")
 	}
 	return nil
 }

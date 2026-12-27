@@ -4,5 +4,5 @@ go 1.27.0
 
 require (
 	github.com/mattn/go-sqlite3 v1.14.55
-	goforj.dev/orm v0.10.5
+	goforj.dev/orm v0.10.6
 )
