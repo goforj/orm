@@ -59,7 +59,7 @@ func BenchmarkWriteHotPath(b *testing.B) {
 		for b.Loop() {
 			cols, args, err := assignments(fields)
 			if err == nil {
-				err = changeTable(b.Context(), q, &Event{}, `"items"`, "update", cols, args, false)
+				err = changeTable(b.Context(), q, &Event{}, `"items"`, "update", cols, args, borrowedBindings)
 			}
 			if err != nil {
 				b.Fatal(err)
@@ -79,7 +79,7 @@ func TestWriteAssignmentReuse(t *testing.T) {
 	for range 2 {
 		cols, args, err := assignments(fields)
 		if err == nil {
-			err = changeTable(t.Context(), q, &Event{}, `"items"`, "update", cols, args, false)
+			err = changeTable(t.Context(), q, &Event{}, `"items"`, "update", cols, args, borrowedBindings)
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -92,7 +92,7 @@ func TestWriteAssignmentReuse(t *testing.T) {
 		}
 	}
 	values := []any{4, "spare"}
-	if err := changeTable(t.Context(), q, &Event{}, `"items"`, "update", []string{"a"}, values[:1], false); err != nil {
+	if err := changeTable(t.Context(), q, &Event{}, `"items"`, "update", []string{"a"}, values[:1], borrowedBindings); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(values, []any{4, "spare"}) {
@@ -108,7 +108,7 @@ func TestWriteAssignmentPointerRejects(t *testing.T) {
 	defer pool.Close()
 	q := m.Query(Open(pool, Config{Dialect: Postgres})).Where("id = ?", 7)
 	field := BindColumn[int, int](&m, 1).Set(2)
-	if err := changeTable(t.Context(), q, &Event{}, `"items"`, "update", []string{"a"}, []any{&field}, false); err == nil {
+	if err := changeTable(t.Context(), q, &Event{}, `"items"`, "update", []string{"a"}, []any{&field}, borrowedBindings); err == nil {
 		t.Fatal("accepted an unsupported assignment pointer")
 	}
 	if conn.query != "" {

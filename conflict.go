@@ -189,7 +189,7 @@ func replaceExisting[T any](ctx context.Context, q Query[T], table string, cols 
 	for i, col := range cols {
 		vals[i] = args[slices.Index(q.model.insertColumns(), col)]
 	}
-	return true, changeTable(ctx, q, &Event{}, table, "update", cols, vals, true)
+	return true, changeTable(ctx, q, &Event{}, table, "update", cols, vals, storedBindings)
 }
 
 // MySQLBatchConflicts opts this query into MySQL duplicate-key statements.
