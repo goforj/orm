@@ -153,8 +153,16 @@ export function collectRound(data, round, measure) {
 function withContainer(args, work, command) {
   const id = command('run', '--rm', '-d', '--network', ...args)
   const stop = () => command('stop', '-t', '2', id)
+  const stopOnExit = () => {
+    try {
+      stop()
+    } catch (error) {
+      // An unavailable client must not prevent the server's exit listener.
+      console.error('Could not stop benchmark container', id, error.message)
+    }
+  }
   const interrupt = () => process.exit(130)
-  process.prependOnceListener('exit', stop)
+  process.prependOnceListener('exit', stopOnExit)
   process.once('SIGINT', interrupt)
   process.once('SIGTERM', interrupt)
   try {
@@ -162,7 +170,7 @@ function withContainer(args, work, command) {
   } finally {
     process.off('SIGINT', interrupt)
     process.off('SIGTERM', interrupt)
-    process.off('exit', stop)
+    process.off('exit', stopOnExit)
     stop()
   }
 }

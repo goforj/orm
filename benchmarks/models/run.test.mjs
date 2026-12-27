@@ -158,11 +158,14 @@ test('a failed client command cleans up the isolated SQLite worker', () => {
 })
 
 test('interrupting a nested run stops the client before the server', () => {
-  for (const signal of ['SIGINT', 'SIGTERM']) {
+  for (const [signal, failed] of [['SIGINT', false], ['SIGTERM', false], ['SIGINT', true]]) {
     const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
       import { withClientContainer } from './run.mjs'
       const command = (...args) => {
-        if (args[0] === 'stop') console.log(args.at(-1))
+        if (args[0] === 'stop') {
+          console.log(args.at(-1))
+          if (${failed} && args.at(-1) === 'worker') throw new Error('already removed')
+        }
         return args[7]
       }
       withClientContainer('server', 'postgres', 'none', () =>
@@ -170,6 +173,8 @@ test('interrupting a nested run stops the client before the server', () => {
           process.emit('${signal}'), command), command)
     `], { cwd: new URL('.', import.meta.url), encoding: 'utf8' })
     assert.equal(child.status, 130, child.stderr)
+    if (failed) assert.match(child.stderr, /worker already removed/)
+    else assert.equal(child.stderr, '')
     assert.equal(child.stdout, 'worker\nserver\n')
   }
 })
