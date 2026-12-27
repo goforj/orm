@@ -218,7 +218,7 @@ func membershipPredicate[C any](columns []string, local string, c Query[C], colu
 		return args, nil
 	}}
 	// Preserve the subquery for policy checks, even when its ID list is explicitly empty.
-	if filterScope(predicates(c)) == "empty" {
+	if c.predicateScope() == "empty" {
 		test.op = "empty"
 		if minimum == 0 {
 			test.op = "all"

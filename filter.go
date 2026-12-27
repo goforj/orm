@@ -322,6 +322,17 @@ func filterScope(filters []predicate) string {
 	return scope
 }
 
+// predicateScope checks shared AND blocks without building a second copy of the SQL bindings.
+func (q *Query[T]) predicateScope() string {
+	scope := filterScope(q.filters)
+	for block := q.prefix; block != nil && scope != "empty"; block = block.previous {
+		if prior := filterScope(block.terms); prior != "all" {
+			scope = prior
+		}
+	}
+	return scope
+}
+
 // groupScope combines AND branches under OR before applying an optional NOT.
 func groupScope(groups [][]predicate, negate bool) string {
 	scope := "empty"
@@ -387,8 +398,17 @@ func writeWhere(ctx context.Context, d DB, b *strings.Builder, filters []predica
 // filterArgCount counts known bindings so a write can reserve space for all IDs in an IN list.
 func filterArgCount(filters []predicate) int {
 	n := 0
-	for _, p := range filters {
-		n += len(p.args)
+	for i := range filters {
+		n += len(filters[i].args)
+	}
+	return n
+}
+
+// filterBindings sizes private write buffers without flattening shared predicates.
+func (q *Query[T]) filterBindings() int {
+	n := filterArgCount(q.filters)
+	for block := q.prefix; block != nil; block = block.previous {
+		n += filterArgCount(block.terms)
 	}
 	return n
 }

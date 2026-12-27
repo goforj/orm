@@ -230,11 +230,11 @@ func writeRecord[T any](ctx context.Context, q Query[T], row *T, op string) erro
 		if err != nil {
 			return err
 		}
-		table, err := d.table(scoped.model.Name)
+		name, err := d.tableName(scoped.model.Name)
 		if err != nil {
 			return err
 		}
-		if err := lockRow(ctx, scoped, table); err != nil {
+		if err := lockRow(ctx, scoped, d.quotedName(name)); err != nil {
 			return err
 		}
 		if recordHooks(&pending, op) {
@@ -269,7 +269,7 @@ func writeRecord[T any](ctx context.Context, q Query[T], row *T, op string) erro
 			cols = []string{col}
 			values = []any{time.Now().UTC()}
 		}
-		if err := changeTable(ctx, scoped, e, table, op, cols, values, borrowedBindings); err != nil {
+		if err := changeTable(ctx, scoped, e, name, op, cols, values, borrowedBindings); err != nil {
 			return err
 		}
 		if e.Rows != 1 && !(d.cfg.Dialect == MySQL && op == "update" && e.Rows == 0) {
