@@ -99,7 +99,20 @@ func withServer(ctx context.Context, cmd command, worker, db string, work func()
 		probe = `MYSQL_PWD="$MYSQL_PASSWORD" ` + db + ` -h 127.0.0.1 -umodels -Nse "SELECT @@innodb_flush_log_at_trx_commit"`
 		want = "1"
 	}
-	return withContainer(ctx, cmd, append(args, engines[db].image), func(id string) error {
+	// Provision each namespace once, using the pinned image's initialization hook.
+	// A reconnect still selects the same fixture through the client's DSN.
+	var initSQL strings.Builder
+	for i := range clients {
+		if db == "postgres" {
+			fmt.Fprintf(&initSQL, "CREATE SCHEMA models%d;\n", i)
+		} else {
+			fmt.Fprintf(&initSQL, "CREATE DATABASE models%d; GRANT ALL ON models%d.* TO 'models'@'%%';\n", i, i)
+		}
+	}
+	const setup = `printf '%s' "$1" > /docker-entrypoint-initdb.d/fixtures.sql; exec docker-entrypoint.sh "$2"`
+	server := map[string]string{"postgres": "postgres", "mysql": "mysqld", "mariadb": "mariadbd"}
+	args = append(args, "--entrypoint", "sh", engines[db].image, "-ec", setup, "init", initSQL.String(), server[db])
+	return withContainer(ctx, cmd, args, func(id string) error {
 		settings, err := cmd(ctx, "exec", id, "sh", "-ec", "for i in $(seq 1 60); do "+probe+" 2>/dev/null && exit 0; sleep 1; done; exit 1")
 		if err != nil {
 			return err

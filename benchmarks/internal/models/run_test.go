@@ -6,9 +6,27 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
+
+// TestWorkloadCommand keeps reads and in-memory SQLite free of coordination overhead.
+func TestWorkloadCommand(t *testing.T) {
+	for database := range engines {
+		for _, op := range operations {
+			args := workloadCommand(database, op, 1000, 0)
+			writes := slices.Contains([]string{"insert", "update", "delete", "mixed"}, op)
+			if database != "sqlite" && writes {
+				if !slices.Equal(args, []string{"models", "turns", op, "1000", turnOrder(0, op, 1000)}) {
+					t.Fatal(database, args)
+				}
+			} else if args[0] != "sh" || !slices.Equal(args[4:], []string{op, "1000"}) {
+				t.Fatal(database, args)
+			}
+		}
+	}
+}
 
 // TestRoundCollection rejects partial output before it can affect the schedule.
 func TestRoundCollection(t *testing.T) {
@@ -16,9 +34,12 @@ func TestRoundCollection(t *testing.T) {
 		t.Run("fault="+fault, func(t *testing.T) {
 			r := report{Database: "postgres", Iterations: 5}
 			exec := func(args ...string) (string, error) {
-				op := args[4]
+				if args[0] == "sh" {
+					args = args[2:]
+				}
+				op := args[2]
 				var lines []string
-				for _, c := range args[6:] {
+				for _, c := range args[len(args)-len(clients):] {
 					m := expectedResults(5)[op]
 					m.NS, m.Bytes, m.Allocs, m.Engine = 12, 24, 1, "16.16"
 					if op == "delete" && c == "orm" {
@@ -76,6 +97,11 @@ func TestOfflineCheck(t *testing.T) {
 	pins, err := versions(dir)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, name := range []string{"pgx", "mysql", "sqlite3"} {
+		if !strings.HasPrefix(pins[name], "v") {
+			t.Fatal("missing driver version", name)
+		}
 	}
 	src, err := examples(dir)
 	if err != nil {

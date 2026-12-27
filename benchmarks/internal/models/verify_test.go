@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// TestExpectedResults checks the JavaScript runner's smoke and full-size checksums.
+// TestExpectedResults checks one cycle, the smoke test, and the full comparison.
 func TestExpectedResults(t *testing.T) {
 	const unchanged = "2000/2001000/0/0/0"
 	for _, test := range []struct {
@@ -23,6 +23,15 @@ func TestExpectedResults(t *testing.T) {
 			"update": {Sum: 5, State: "2000/2001000/5/15/0"},
 			"mixed":  {Sum: 11, State: "2000/2001000/1/5/0"},
 			"delete": {Sum: 5, State: "1995/2000985/0/0/0"},
+		}},
+		{10, map[string]sample{
+			"find": {Sum: 55, State: unchanged}, "list": {Sum: 440, State: unchanged},
+			"related": {Sum: 460, State: unchanged}, "nested": {Sum: 275, State: unchanged},
+			"count":  {Sum: 10000, State: unchanged},
+			"insert": {Sum: 20055, State: "2010/2021055/0/0/10"},
+			"update": {Sum: 10, State: "2000/2001000/10/55/0"},
+			"mixed":  {Sum: 42, State: "2000/2001000/2/15/0"},
+			"delete": {Sum: 10, State: "1990/2000945/0/0/0"},
 		}},
 		{1000, map[string]sample{
 			"find": {Sum: 500500, State: unchanged}, "list": {Sum: 539000, State: unchanged},
@@ -42,6 +51,51 @@ func TestExpectedResults(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestTurnOrder checks every handoff, including the transition between two cycles.
+func TestTurnOrder(t *testing.T) {
+	for _, op := range []string{"insert", "update", "delete", "mixed"} {
+		positions := make(map[[2]int]int)
+		neighbors := make(map[[2]int]int)
+		for round := range rounds {
+			start := clientOrder(round, op)
+			slots := turnOrder(round, op, iterations)
+			if len(slots) != 1200 || slots[:6] != "012345" {
+				t.Fatal(op, round, slots)
+			}
+			var local [6][6]int
+			prev := -1
+			for i := range slots {
+				curr := slices.Index(clients, start[slots[i]-'0'])
+				pos := i % len(clients)
+				local[curr][pos]++
+				positions[[2]int{curr, pos}]++
+				if prev >= 0 {
+					neighbors[[2]int{prev, curr}]++
+				}
+				prev = curr
+			}
+			for _, row := range local {
+				for _, count := range row {
+					if count != 33 && count != 34 {
+						t.Fatal(op, round, row)
+					}
+				}
+			}
+		}
+		for i := range clients {
+			for j := range clients {
+				if positions[[2]int{i, j}] != 800 {
+					t.Fatal(op, positions)
+				}
+				n := neighbors[[2]int{i, j}]
+				if i == j && n != 0 || i != j && n != 959 && n != 960 {
+					t.Fatal(op, neighbors)
+				}
+			}
+		}
 	}
 }
 
@@ -109,7 +163,7 @@ func TestScheduleBalance(t *testing.T) {
 	clientOrder(0, "unknown")
 }
 
-// validStatements mirrors the JavaScript preflight fixture for each client.
+// validStatements models the required SQL sequence for each client.
 func validStatements(database string) map[string]map[string][]string {
 	statements := make(map[string]map[string][]string)
 	for _, client := range clients {

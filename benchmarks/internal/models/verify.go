@@ -14,7 +14,7 @@ var operations = []string{"find", "list", "related", "nested", "count", "insert"
 const (
 	rounds     = 24
 	iterations = 1000
-	schedule   = "workload-first-v1"
+	schedule   = "network-write-turns-v2"
 )
 
 // run retains result order because workload direction is part of the schedule.

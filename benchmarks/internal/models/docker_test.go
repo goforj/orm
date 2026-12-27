@@ -23,7 +23,17 @@ func TestContainerLifecycle(t *testing.T) {
 				t.Fatal(args)
 			}
 			for db, engine := range engines {
-				if engine.image == args[len(args)-1] {
+				if engine.image != "" && slices.Contains(args, engine.image) {
+					setup := args[len(args)-2]
+					for i := range clients {
+						want := fmt.Sprintf("CREATE SCHEMA models%d;", i)
+						if db != "postgres" {
+							want = fmt.Sprintf("CREATE DATABASE models%d; GRANT ALL ON models%d.* TO 'models'@'%%';", i, i)
+						}
+						if !strings.Contains(setup, want) {
+							t.Fatalf("%s missing %q in %s", db, want, setup)
+						}
+					}
 					calls = append(calls, "start "+db)
 					return db, nil
 				}

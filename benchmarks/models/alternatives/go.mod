@@ -4,11 +4,11 @@ go 1.27.0
 
 require (
 	github.com/jmoiron/sqlx v1.4.0
-	github.com/mattn/go-sqlite3 v1.14.32
+	github.com/mattn/go-sqlite3 v1.14.55
 	github.com/stephenafamo/bob v0.51.0
-	github.com/stephenafamo/scan v0.9.0
+	github.com/stephenafamo/scan v0.10.0
 	goforj.dev/orm v0.10.5
-	xorm.io/xorm v1.5.0
+	xorm.io/xorm v1.6.0
 )
 
 require (

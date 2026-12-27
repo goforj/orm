@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 )
@@ -66,7 +67,8 @@ func (r *report) collect(exec execute, smoke bool) error {
 	r.Schedule, r.Iterations = schedule, iterations
 	count := rounds
 	if smoke {
-		count, r.Iterations = 1, 5
+		// Exercise the handoff between two complete read/write cycles.
+		count, r.Iterations = 1, 10
 	}
 	r.Statements = make(map[string]map[string][]string)
 	for _, c := range clients {
@@ -105,8 +107,7 @@ func (r *report) collectRound(exec execute, round int) error {
 			fmt.Printf("%s round %d/%d  %s\n", r.Database, round+1, rounds, op)
 		}
 		order := clientOrder(round, op)
-		const script = `op=$1; n=$2; shift 2; for client do printf "%s " "$client"; models "$client" "$n" "$op"; done`
-		args := []string{"sh", "-ec", script, "measure", op, fmt.Sprint(r.Iterations)}
+		args := workloadCommand(r.Database, op, r.Iterations, round)
 		out, err := exec(append(args, order...)...)
 		if err != nil {
 			return fmt.Errorf("%s: %w", op, err)
@@ -120,7 +121,7 @@ func (r *report) collectRound(exec execute, round int) error {
 			if !ok || c != order[pos] {
 				return fmt.Errorf("%s client out of order at position %d", op, pos)
 			}
-			// Workers omit position. Only the orchestrator observes the actual order.
+			// Position identifies the starting order, before any turn rotations.
 			type measurement sample
 			var result map[string]measurement
 			if err := json.Unmarshal([]byte(body), &result); err != nil {
@@ -149,4 +150,37 @@ func (r *report) collectRound(exec execute, round int) error {
 		r.Runs = append(r.Runs, entries[c])
 	}
 	return nil
+}
+
+// workloadCommand interleaves durable writes so all clients see the same periods of disk activity.
+func workloadCommand(database, op string, n, round int) []string {
+	if database != "sqlite" {
+		switch op {
+		case "insert", "update", "delete", "mixed":
+			return []string{"models", "turns", op, fmt.Sprint(n), turnOrder(round, op, n)}
+		}
+	}
+	const script = `op=$1; n=$2; shift 2; for client do printf "%s " "$client"; models "$client" "$n" "$op"; done`
+	return []string{"sh", "-ec", script, "measure", op, fmt.Sprint(n)}
+}
+
+// turnOrder encodes each five-operation turn as the slot of its warmed worker.
+// Each row is a translation of the initial Williams order. A cyclic rotation
+// instead would give some client pairs more than 50% more handoffs than others.
+func turnOrder(round int, op string, n int) string {
+	// Each row occurs five times. The 30 transitions contain each of the
+	// five non-self predecessor differences six times, including wraparound.
+	rows := [...]int{0, 0, 2, 1, 3, 3, 5, 4, 5, 3, 2, 1, 5, 3, 4, 4, 0, 0, 2, 3, 1, 1, 5, 4, 5, 4, 0, 1, 2, 2}
+	// The final 20 cycles leave one fewer transition. Distribute that
+	// remainder across the four blocks of six rounds.
+	phase := [...]int{25, 27, 26, 20}[round/len(clients)]
+	start := clientOrder(round, op)
+	var order strings.Builder
+	for cycle := 0; cycle*5 < n; cycle++ {
+		shift := rows[(phase+cycle)%len(rows)] - rows[phase]
+		for _, c := range clientOrder(round+len(clients)+shift, op) {
+			order.WriteByte('0' + byte(slices.Index(start, c)))
+		}
+	}
+	return order.String()
 }
