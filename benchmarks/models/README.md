@@ -19,6 +19,29 @@ Run just the main comparison with `go -C benchmarks run ./cmd/bench models --upd
 
 Run `go -C benchmarks run ./cmd/bench models --smoke` to test the four engines without recording timings. A separate process captures SQL through the driver before measurement. Each client must issue one statement for a find, two for a feed with comments, three for a blog archive and five for a mixed cycle. Laravel Go issues a second statement to read the inserted row on MySQL and MariaDB. The other insert paths use one statement. The page shows these differences alongside the corresponding Go branches extracted from the client functions.
 
+### Isolate client work
+
+To investigate a slow PostgreSQL count, update or delete, run the [dispatch benchmark](dispatch_test.go) from the ORM root. It uses the six clients from the chart and a local `database/sql` driver. Each client builds its usual PostgreSQL query and receives a fixed count or one affected row. You can run it without Docker.
+
+```sh
+go -C benchmarks/models test -run '^$' -bench '^BenchmarkPostgresDispatch$' -benchmem -benchtime=100ms -cpu=1 .
+```
+
+Use `-bench '^BenchmarkPostgresDispatch$/^update$/^orm$'` to profile one path. By default the benchmark uses the release pinned in [go.mod](go.mod). To check a local change without editing the pins, use a temporary module file.
+
+```sh
+(
+  set -eu
+  work=$(mktemp -d)
+  trap 'rm -f "$work/go.mod" "$work/go.sum" && rmdir "$work"' EXIT
+  cp benchmarks/models/go.mod benchmarks/models/go.sum "$work/"
+  go -C benchmarks/models mod edit -modfile="$work/go.mod" -replace="goforj.dev/orm=$PWD"
+  go -C benchmarks/models test -modfile="$work/go.mod" -run '^$' -bench '^BenchmarkPostgresDispatch$' -benchmem -benchtime=100ms -cpu=1 .
+)
+```
+
+The diagnostic includes query construction, argument binding and result handling. The driver accepts the same argument types as pgx and skips wire encoding, network traffic, server execution and commit waits. Use repeated samples to assess small changes. Only the full comparison produces database timings for the performance page.
+
 ### Supplemental measurements
 
 Use `make benchmark-supplement` to refresh only these reports. Keep the inputs committed so the page can link to the measured revision.
