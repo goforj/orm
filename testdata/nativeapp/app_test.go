@@ -94,6 +94,9 @@ func TestNullableFields(t *testing.T) {
 		t.Fatal(stored, err)
 	}
 	f := audit.Events()
+	if n, err := events.WhereID(event.ID).Filter(orm.IsFalse(f.Enabled)).Count(ctx); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
 	if n, err := events.WhereID(event.ID).Select(f.Temperature, f.SeenAt).Update(ctx, audit.Event{}); err != nil || n != 1 {
 		t.Fatal(n, err)
 	}
@@ -107,6 +110,9 @@ func TestNullableFields(t *testing.T) {
 	cleared, err := events.ByID(ctx, event.ID)
 	if err != nil || cleared.Description != nil || cleared.Attempts != nil || cleared.Enabled != nil || cleared.SeenAt != nil || cleared.Temperature != nil {
 		t.Fatal(cleared, err)
+	}
+	if n, err := events.WhereID(event.ID).Filter(orm.IsTrue(f.Enabled).Or(orm.IsFalse(f.Enabled))).Count(ctx); err != nil || n != 0 {
+		t.Fatal(n, err)
 	}
 	if err := events.UpdateOne(ctx, event.ID, f.Description.Set("").And(f.Attempts.Set(0), f.Enabled.Set(false))); err != nil {
 		t.Fatal(err)

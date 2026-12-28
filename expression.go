@@ -129,7 +129,7 @@ func expressionWhere[T any](q Query[T], c Condition[T]) Query[T] {
 			b.WriteString(" AND ")
 			d.writeParam(b, len(preceding)+2)
 		} else {
-			b.WriteString(op)
+			b.WriteString(d.filterOperator(op))
 		}
 		if len(preceding) == 0 {
 			return slices.Clip(args), nil

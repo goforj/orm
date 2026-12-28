@@ -11,6 +11,7 @@ Models,native,Append records without inventing an identity,appendonly,AppendOnly
 Models,native,Remove matching duplicates with a keyless mapping,cleanup,KeylessCleanup,,,
 Models,partial,Use flat mapped fields for embedded application data,,ExistingScalarValidation,,,
 Predicates,native,Compare nullable IDs without allocating pointers,ownerids,ColumnErgonomics,,,
+Predicates,native,Select a fixed Boolean value without matching NULL,boolean,NullableBooleanFilters,,,
 Predicates,native,Match correlated pairs without crossing keys,paired,WideConditions,,,
 Predicates,native,Compose grouped predicates without a query per branch,,ConditionGroups,,,
 Predicates,native,Transform nullable text without losing NULL,,ColumnErgonomics,,,

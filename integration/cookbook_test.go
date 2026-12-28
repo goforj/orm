@@ -95,6 +95,18 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 		t.Fatalf("count failed, error %v", err)
 	}
 
+	// readme:begin boolean
+	enabled := dashboard.Monitors().Enabled
+	running := monitors.Filter(orm.IsTrue(enabled))
+	paused := monitors.Filter(orm.IsFalse(enabled))
+	// readme:end boolean
+	if n, err := running.Count(ctx); err != nil || n != 2 {
+		t.Fatal(n, err)
+	}
+	if row, err := paused.First(ctx); err != nil || row.Name != "Worker" {
+		t.Fatal(row, err)
+	}
+
 	// readme:begin predicates
 	m := dashboard.Monitors()
 	checkoutName := m.ID.Between(1, 2).And(m.Name.Like("Che%"))
