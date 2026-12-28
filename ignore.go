@@ -69,7 +69,7 @@ func insertVisible[T any](ctx context.Context, q Query[T], e *Event, table strin
 	}
 	args := make([]any, len(q.model.insertColumns()))
 	for i := range rows {
-		match, err := bindConflict(q, &rows[i], args, columns, true)
+		match, err := conflictLookup(q, &rows[i], args, columns)
 		if err != nil {
 			return err
 		}

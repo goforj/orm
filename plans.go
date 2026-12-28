@@ -6,13 +6,47 @@ import (
 	"sync/atomic"
 )
 
-// modelSQL belongs to one generated constructor. Each slot remembers only the
-// first successful shape, so dynamic tables and projections cannot grow a map.
+// tablePlans limits the number of handwritten mappings retained by a session.
+// Slots keep only names and SQL templates, never model pointers or bound values.
+type tablePlans [8]atomic.Pointer[tablePlan]
+
+// tablePlan uses the logical name only to choose a slot. Each SQL template also
+// checks the resolved physical table, dialect and complete statement shape.
+type tablePlan struct {
+	name  string
+	plans modelSQL
+}
+
+// forTable returns an existing entry or admits a bounded name on first use.
+// Excess mappings use the ordinary compiler without evicting a hot entry.
+func (p *tablePlans) forTable(name string) *modelSQL {
+	if name == "" || len(name) > 256 {
+		return nil
+	}
+	for i := range p {
+		entry := p[i].Load()
+		if entry == nil {
+			next := &tablePlan{name: strings.Clone(name), plans: modelSQL{shared: true}}
+			if p[i].CompareAndSwap(nil, next) {
+				return &next.plans
+			}
+			entry = p[i].Load()
+		}
+		if entry.name == name {
+			return &entry.plans
+		}
+	}
+	return nil
+}
+
+// modelSQL remembers the first successful shape per operation. Handwritten
+// mappings share a set per Open, so hook metadata must come from the current
+// type. Generated mappings have a separate set for each constructor.
 type modelSQL struct {
 	lookup, count, insert, update, remove atomic.Pointer[sqlShape]
 	positive, negative                    atomic.Pointer[booleanPlan]
 	read                                  atomic.Pointer[readPlan]
-	createHooks                           bool
+	createHooks, shared                   bool
 }
 
 // booleanPlan keeps a fixed comparison and its count SQL separate from bound equality.

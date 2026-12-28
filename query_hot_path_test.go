@@ -201,8 +201,9 @@ func TestKeyFilter(t *testing.T) {
 	model := Model[int]{Columns: []string{"id", "tenant"}}
 	base := model.Query(DB{}).Where("tenant = ?", 3)
 	key := roundTripKey("first")
-	single := keyFilter(model.Query(DB{}), "id", key)
-	query := keyFilter(base, "id", key)
+	single, query := model.Query(DB{}), base
+	addKeyFilter(&single, "id", key)
+	addKeyFilter(&query, "id", key)
 	key = "changed"
 	for i, q := range []Query[int]{single, query} {
 		value, err := q.filters[i].args[0].(driver.Valuer).Value()
@@ -218,12 +219,14 @@ func TestKeyFilter(t *testing.T) {
 				model.Storage = nil
 			}
 			if stored && column == "id" {
-				got := keyFilter(model.Query(DB{}), column, 1)
+				got := model.Query(DB{})
+				addKeyFilter(&got, column, 1)
 				if !errors.Is(got.err, errStoredExpression) || len(got.filters) != 0 {
 					t.Fatal(got.err, got.filters)
 				}
 			}
-			got := keyFilter(base, column, 1)
+			got := base
+			addKeyFilter(&got, column, 1)
 			want := base.Where(column+" = ?", 1)
 			if !reflect.DeepEqual(got.filters, want.filters) || !errorsEqual(got.err, want.err) {
 				t.Fatalf("%q stored=%v: %v versus %v", column, stored, got.err, want.err)
@@ -319,7 +322,9 @@ func TestStandaloneValueFilter(t *testing.T) {
 		args[0] = nil
 		input[0] = 'X'
 		for _, base := range bases {
-			left, right := keyFilter(base, "id", 1), keyFilter(base, "id", 2)
+			left, right := base, base
+			addKeyFilter(&left, "id", 1)
+			addKeyFilter(&right, "id", 2)
 			for i, q := range []Query[int]{base, left, right, base} {
 				_, values, err := selectFields(t.Context(), q, db, "", false, model.Columns, nil)
 				want := []any{[]byte("first")}

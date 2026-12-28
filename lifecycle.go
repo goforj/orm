@@ -103,7 +103,7 @@ func Chain(list ...Hooks) Hooks {
 // hasCreateHooks reuses the method set check for generated queries. Handwritten
 // queries can also be used without a prepared constructor.
 func (q *Query[T]) hasCreateHooks() bool {
-	if q.plans != nil {
+	if q.plans != nil && !q.plans.shared {
 		return q.plans.createHooks
 	}
 	return supportsCreateHooks[T]()

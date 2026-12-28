@@ -43,12 +43,15 @@ func insertGenerated[T any](ctx context.Context, q Query[T], d DB, table string,
 	}
 	size := min(128, len(rows), max(1, limit/width))
 	args := make([]any, width*size)
+	// Only one chunk needs correlation at a time. A failed candidate can
+	// leave partial entries, so each attempt starts with an empty index.
+	var scratch map[any]int
 	for group := range slices.Chunk(rows, size) {
 		values := args[:width*len(group)]
 		for i := range group {
 			fields := values[i*width : (i+1)*width]
 			q.model.Values(&group[i], fields)
-			if err := encodeInsert(q, fields); err != nil {
+			if err := q.encodeInsert(fields); err != nil {
 				return true, err
 			}
 		}
@@ -58,7 +61,7 @@ func insertGenerated[T any](ctx context.Context, q Query[T], d DB, table string,
 			}
 			continue
 		}
-		col, index, ok := batchColumn(values, width, server)
+		col, index, ok := batchColumn(values, width, server, scratch)
 		if server == Postgres && !ok {
 			if err := postgresGroup(ctx, q, d, table, key, group, values); err != nil {
 				return true, err
@@ -67,6 +70,7 @@ func insertGenerated[T any](ctx context.Context, q Query[T], d DB, table string,
 		}
 		suffix := " RETURNING " + key
 		if index != nil {
+			scratch = index
 			name, err := d.quote(cols[col])
 			if err != nil {
 				return true, err
@@ -99,7 +103,7 @@ func insertGenerated[T any](ctx context.Context, q Query[T], d DB, table string,
 
 // batchColumn prefers a distinct scalar over returning every field. Equal
 // bindings form one group, so any returned key describes the same input.
-func batchColumn(args []any, width int, dialect Dialect) (int, map[any]int, bool) {
+func batchColumn(args []any, width int, dialect Dialect, scratch map[any]int) (int, map[any]int, bool) {
 	same := true
 	for col := range width {
 		first := args[col]
@@ -118,8 +122,13 @@ func batchColumn(args []any, width int, dialect Dialect) (int, map[any]int, bool
 				return -1, nil, false
 			}
 			same = false
-			if index := batchIndex(args, col, width); index != nil {
-				return col, index, true
+			if scratch == nil {
+				scratch = make(map[any]int, len(args)/width)
+			} else {
+				clear(scratch)
+			}
+			if batchIndex(scratch, args, col, width) {
+				return col, scratch, true
 			}
 			break
 		}
@@ -128,24 +137,20 @@ func batchColumn(args []any, width int, dialect Dialect) (int, map[any]int, bool
 }
 
 // batchIndex accepts only keys that can round trip through database/sql unchanged.
-func batchIndex(args []any, col, width int) map[any]int {
-	index := make(map[any]int, len(args)/width)
+func batchIndex(index map[any]int, args []any, col, width int) bool {
 	_, text := args[col].(string)
 	for j := col; j < len(args); j += width {
 		if _, isText := args[j].(string); isText != text {
-			return nil
+			return false
 		}
 		switch v := args[j].(type) {
 		case string, int64:
-			if _, exists := index[v]; exists {
-				return nil
-			}
 			index[v] = j / width
 		default:
-			return nil
+			return false
 		}
 	}
-	return index
+	return len(index) == len(args)/width
 }
 
 var errExtraBatchKey = errors.New("unexpected generated key")
@@ -153,8 +158,10 @@ var errExtraBatchKey = errors.New("unexpected generated key")
 // batchResults validates the whole result before the caller can see any keys.
 func batchResults[T any](result statementRows, positions map[any]int, id func(*T) *int64, group []T) error {
 	defer result.Close()
-	var key int64
-	var field any
+	var output struct {
+		key   int64
+		field any
+	}
 	n := 0
 	for result.Next() {
 		pos := n
@@ -162,10 +169,11 @@ func batchResults[T any](result statementRows, positions map[any]int, id func(*T
 			return errExtraBatchKey
 		}
 		if positions != nil {
-			if err := result.Scan(&key, &field); err != nil {
+			if err := result.Scan(&output.key, &output.field); err != nil {
 				return err
 			}
 			var ok bool
+			field := output.field
 			switch value := field.(type) {
 			case []byte:
 				field = string(value)
@@ -177,10 +185,10 @@ func batchResults[T any](result statementRows, positions map[any]int, id func(*T
 				return errors.New("invalid batch key correlation")
 			}
 			delete(positions, field)
-		} else if err := result.Scan(&key); err != nil {
+		} else if err := result.Scan(&output.key); err != nil {
 			return err
 		}
-		*id(&group[pos]) = key
+		*id(&group[pos]) = output.key
 		n++
 	}
 	if err := result.Err(); err != nil {
