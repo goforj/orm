@@ -280,6 +280,9 @@ func (q Query[T]) Load(ctx context.Context, rows []T) error {
 func Related[P, C any, K comparable](target *Model[C], column string, local func(*P) *K, remote func(*C) *K, set func(*P, []C), children ...Load[C]) Path[P, C] {
 	path := newPath[P](target, column).With(children...)
 
+	// Generated paths share a template, while each load supplies its own
+	// parent IDs. Only the SQL shape belongs to the template.
+	var plans modelSQL
 	path.link = func(ctx context.Context, d DB, model *Model[P], inverse string, parents []P, q Query[C], limit int) error {
 		parentKey := local
 		if inverse != "" {
@@ -308,7 +311,9 @@ func Related[P, C any, K comparable](target *Model[C], column string, local func
 					page = &readWindow[C]{partition: rowPartition{column: column, limit: limit}}
 				}
 				var err error
-				rows, dest, err = readModelBindings(ctx, ownedSet(q, column, ids, false), page, column)
+				children := ownedSet(q, column, ids, false)
+				children.plans = &plans
+				rows, dest, err = readModelBindings(ctx, &children, page, column)
 				if err != nil {
 					return err
 				}
@@ -462,7 +467,7 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 				ids[i] = parent(&group[i])
 			}
 			linked := ownedSet(join.Query(d), left, ids, false)
-			var owners map[B][]A
+			var owners ownerIndex[A, B]
 			var counts map[A]int
 			var rows []C
 			var err error
@@ -472,8 +477,8 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 			}
 			targets = membership(targets, right, linked, joinRight)
 			if direct && limit > 0 {
-				owners = make(map[B][]A)
-				rows, err = limitedTargets(ctx, linked, targets, owners, limit, readOwner, readTarget, key)
+				owners.streamed = make(map[B][]A)
+				rows, err = limitedTargets(ctx, linked, targets, owners.streamed, limit, readOwner, readTarget, key)
 			} else {
 				links, linkErr := readModels(ctx, linked, nil, left, joinRight)
 				if linkErr != nil {
@@ -484,7 +489,7 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 					return err
 				}
 				if len(links) > 0 && limit != 0 {
-					targets.hint = min(len(owners), 1000)
+					targets.hint = min(len(owners.last), 1000)
 					rows, err = readModels(ctx, targets, nil, right)
 				}
 			}
@@ -493,7 +498,7 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 			}
 			matches := make(map[A][]C, len(group))
 			for i := range rows {
-				for _, id := range owners[key(&rows[i])] {
+				for id := range owners.forKey(key(&rows[i])) {
 					list := matches[id]
 					if list == nil && counts[id] > 1 {
 						// A scoped target query can return fewer rows than the pivot suggests.
@@ -517,28 +522,68 @@ func Through[P, J, C any, A, B comparable](join *Model[J], target *Model[C], lef
 	return p
 }
 
-// indexLinks reserves one slot per link so single-owner targets need no separate allocation.
-// Clipping each slice keeps additional owners from overwriting the next target's slot.
-func indexLinks[J any, A, B comparable](links []J, source func(*J) (A, error), dest func(*J) (B, error)) (map[B][]A, map[A]int, error) {
-	// A popular target can appear once for every parent in the group.
-	owners := make(map[B][]A, min(len(links), 1000))
+// ownerIndex stores known-size pivots in one allocation and retains per-target
+// slices for streaming reads, where growing a node slice can cost more memory.
+type ownerIndex[A, B comparable] struct {
+	last     map[B]int
+	links    []ownerEntry[A]
+	streamed map[B][]A
+}
+
+// ownerEntry uses a one-based link so zero identifies an absent target.
+type ownerEntry[A comparable] struct {
+	id   A
+	next int
+}
+
+// add keeps the last link pointing to the first so iteration follows pivot order.
+func (o *ownerIndex[A, B]) add(target B, owner A) {
+	index := len(o.links) + 1
+	next := index
+	if last := o.last[target]; last != 0 {
+		next = o.links[last-1].next
+		o.links[last-1].next = index
+	}
+	o.links = append(o.links, ownerEntry[A]{id: owner, next: next})
+	o.last[target] = index
+}
+
+// forKey visits each owner once per membership, including duplicate pairs.
+func (o *ownerIndex[A, B]) forKey(target B) func(func(A) bool) {
+	return func(yield func(A) bool) {
+		if o.streamed != nil {
+			for _, owner := range o.streamed[target] {
+				if !yield(owner) {
+					return
+				}
+			}
+			return
+		}
+		last := o.last[target]
+		for i := last; i != 0; {
+			i = o.links[i-1].next
+			if !yield(o.links[i-1].id) || i == last {
+				break
+			}
+		}
+	}
+}
+
+// indexLinks decodes pivot keys only after the complete link query succeeds.
+func indexLinks[J any, A, B comparable](links []J, source func(*J) (A, error), dest func(*J) (B, error)) (ownerIndex[A, B], map[A]int, error) {
+	owners := ownerIndex[A, B]{last: make(map[B]int, min(len(links), 1000)), links: make([]ownerEntry[A], 0, len(links))}
 	counts := make(map[A]int)
-	slots := make([]A, len(links))
 	for i := range links {
 		k, err := dest(&links[i])
 		if err != nil {
-			return nil, nil, err
+			return ownerIndex[A, B]{}, nil, err
 		}
 		owner, err := source(&links[i])
 		if err != nil {
-			return nil, nil, err
+			return ownerIndex[A, B]{}, nil, err
 		}
 		counts[owner]++
-		list := owners[k]
-		if list == nil {
-			list = slots[i : i : i+1]
-		}
-		owners[k] = append(list, owner)
+		owners.add(k, owner)
 	}
 	return owners, counts, nil
 }

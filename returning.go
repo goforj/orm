@@ -18,7 +18,7 @@ func (q Query[T]) InsertReturning(ctx context.Context, row T, defaults ...string
 // createReturning withholds generated values until hooks and transaction cleanup succeed.
 func createReturning[T any](ctx context.Context, q Query[T], row T, required []Constraint) (T, error) {
 	rows := []T{row}
-	if err := insertRows(ctx, q, rows, true, required, privateInsertRows, nil); err != nil {
+	if err := insertRows(ctx, &q, rows, true, required, privateInsertRows, nil); err != nil {
 		var zero T
 		return zero, err
 	}
@@ -102,8 +102,8 @@ func InsertRelated[P, C any, K comparable](ctx context.Context, source ownerSour
 	}
 	// byKey added one private scalar predicate. Use the same frozen argument
 	// as the foreign key even when Value depends on mutable application state.
-	if owner.single.args != nil {
-		owner.single.args[0] = required[0].Value
+	if owner.single.present() {
+		owner.single.value = required[0].Value
 	} else {
 		owner.filters[len(owner.filters)-1].args[0] = required[0].Value
 	}

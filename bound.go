@@ -51,7 +51,7 @@ func (b Bound[T, K, Q]) OrderByDesc(col string) Q { return b.next(b.Query.OrderB
 // ByID filters on every part of the generated key.
 func (b Bound[T, K, Q]) ByID(ctx context.Context, id K) (T, error) {
 	b.addKey(id)
-	return b.Query.First(ctx)
+	return readFirst(ctx, &b.Query)
 }
 
 // WhereID scopes writes and reads to one complete key.

@@ -321,7 +321,12 @@ func (f FieldStorage) encode(value any) (any, error) {
 
 // encodeInsert runs only after policy validation and leaves the model in its logical form.
 func encodeInsert[T any](q Query[T], values []any) error {
-	if err := validateValues(q, values); err != nil {
+	return q.encodeInsert(values)
+}
+
+// encodeInsert checks the same private query that supplied the insert bindings.
+func (q *Query[T]) encodeInsert(values []any) error {
+	if err := q.validateValues(values); err != nil {
 		return err
 	}
 	if len(q.model.Storage) == 0 {

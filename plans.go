@@ -11,6 +11,7 @@ import (
 type modelSQL struct {
 	lookup, count, insert, update, remove atomic.Pointer[sqlShape]
 	positive, negative                    atomic.Pointer[booleanPlan]
+	read                                  atomic.Pointer[readPlan]
 	createHooks                           bool
 }
 
@@ -88,7 +89,7 @@ func (q *Query[T]) equality() bool {
 	if q.plans == nil || q.prefix != nil {
 		return false
 	}
-	return q.single.args != nil || len(q.filters) == 1 && q.filters[0].compile == nil && q.filters[0].op == "= ?" && len(q.filters[0].args) == 1
+	return q.single.present() || len(q.filters) == 1 && q.filters[0].compile == nil && q.filters[0].op == "= ?" && len(q.filters[0].args) == 1
 }
 
 // readSlot admits lookups and counts whose only variable SQL parts are the

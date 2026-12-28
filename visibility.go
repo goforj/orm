@@ -120,13 +120,18 @@ func freezeKeys[T any](q Query[T], args []any) error {
 
 // validateValues compares the actual bound arguments after before-create hooks.
 func validateValues[T any](q Query[T], values []any) error {
+	return q.validateValues(values)
+}
+
+// validateValues converts the operands for this operation without copying its query.
+func (q *Query[T]) validateValues(values []any) error {
 	for i, value := range values {
 		if nilWriteValue(value) {
 			values[i] = nil
 		}
 	}
 	if !q.appendOnly && len(q.model.Keys) > 1 {
-		if err := freezeKeys(q, values); err != nil {
+		if err := freezeKeys(*q, values); err != nil {
 			return err
 		}
 	} else if !q.appendOnly && q.model.ID == nil {

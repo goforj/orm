@@ -258,21 +258,39 @@ func (d DB) nested(ctx context.Context, fn func(DB) error) (err error) {
 	return
 }
 
-// operationEvents reuses internal metadata. Hooks and observers receive value copies.
-var operationEvents = sync.Pool{New: func() any { return new(Event) }}
+// operationState keeps a single argument private to one synchronous operation.
+// Only the event is visible to hooks and observers, always as a value copy.
+type operationState struct {
+	event Event
+	arg   [1]any
+}
+
+// operationStates releases both metadata and application values on every exit.
+var operationStates = sync.Pool{New: func() any { return new(operationState) }}
 
 // run encloses mutating hooks in the same transaction as their operation.
 func (d DB) run(ctx context.Context, table, op string, write, atomic bool, fn func(context.Context, DB, *Event) error) error {
+	return d.runBound(ctx, table, op, write, atomic, nil, fn)
+}
+
+// runBound supplies argument storage only to a private query copy. Reusable
+// scopes and the immutable argument slices of typed conditions stay untouched.
+func (d DB) runBound(ctx context.Context, table, op string, write, atomic bool, single *equalityFilter, fn func(context.Context, DB, *Event) error) error {
 	for f := d.frame; f != nil; f = f.parent {
 		if f.table == table && f.op == op {
 			return ErrRecursion
 		}
 	}
-	event := operationEvents.Get().(*Event)
+	state := operationStates.Get().(*operationState)
 	defer func() {
-		*event = Event{}
-		operationEvents.Put(event)
+		*state = operationState{}
+		operationStates.Put(state)
 	}()
+	if single != nil && single.present() && single.args == nil {
+		state.arg[0] = single.value
+		single.args = &state.arg
+	}
+	event := &state.event
 	*event = Event{Route: Route{table, d.shard, write}, Operation: op}
 	if len(d.cfg.Observers) == 0 && d.cfg.Hooks.Observe == nil {
 		return d.execute(ctx, event, atomic, fn)

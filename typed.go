@@ -109,6 +109,9 @@ func (c Column[T, V]) argument(value V) any {
 	if c.model != nil && len(c.model.Storage) > 0 && c.model.Storage[c.name].serialized() {
 		return serializedArgument(value)
 	}
+	if plainArgument(value) {
+		return value
+	}
 	if c.pointer {
 		return pointerArgument(value)
 	}
@@ -274,7 +277,7 @@ func applyConditions[T any](q *Query[T], conditions []Condition[T]) {
 		return
 	}
 	// An ignored exclusion can leave a zero-length buffer shared with sibling queries.
-	compact := len(conditions) == 1 && q.plans != nil && q.filters == nil && q.single.args == nil && q.prefix == nil
+	compact := len(conditions) == 1 && q.plans != nil && q.filters == nil && !q.single.present() && q.prefix == nil
 	if !compact {
 		reserveFilters(q, len(conditions))
 	}

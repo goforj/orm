@@ -155,7 +155,7 @@ func (g Report[T, R]) GroupBy(first column[T], more ...column[T]) Report[T, R] {
 // groupSource prevents row-level paging or locks from silently changing group semantics.
 func groupSource[T any](q Query[T]) Query[T] {
 	if q.err == nil {
-		q.err = aggregateScope(q)
+		q.err = aggregateScope(&q)
 	}
 	return q
 }
