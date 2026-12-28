@@ -67,6 +67,46 @@ func TestAggregateResultOwnership(t *testing.T) {
 	}
 }
 
+// TestCompactBindingLifetime guards nested reads and log records that outlive
+// the private operation buffer, including a nil comparison that matches no rows.
+func TestCompactBindingLifetime(t *testing.T) {
+	model := Model[int]{Name: "items", Columns: []string{"id"}}
+	pool := sql.OpenDB(batchConnector{conn: &readProbe{}})
+	defer pool.Close()
+	var records [][]any
+	handler := slog.NewTextHandler(io.Discard, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+		if a.Key == "args" {
+			records = append(records, a.Value.Any().([]any))
+		}
+		return a
+	}})
+	logger := NewLogger(slog.New(handler))
+	logger.ShowArgs = true
+	start := model.PrepareQuery[int, planQuery](nil)
+	child := start(Open(pool, Config{Dialect: Postgres, Logger: logger})).WhereID(313)
+	nested := func(ctx context.Context, _ Event) (context.Context, func(Event, time.Duration, bool)) {
+		return ctx, func(_ Event, _ time.Duration, _ bool) {
+			if n, err := child.Count(ctx); err != nil || n != 313 {
+				t.Error("nested count", n, err)
+			}
+		}
+	}
+	base := start(Open(pool, Config{Dialect: Postgres, Logger: logger, Observers: []Observer{nested}}))
+	scope := base.WhereID(1027)
+	for range 2 {
+		if n, err := scope.Count(t.Context()); err != nil || n != 1027 {
+			t.Fatal(n, err)
+		}
+		if found, err := base.Where("id = ?", nil).Exists(t.Context()); err != nil || found {
+			t.Fatal(found, err)
+		}
+	}
+	want := [][]any{{1027}, {313}, {nil}, {313}, {1027}, {313}, {nil}, {313}}
+	if !reflect.DeepEqual(records, want) {
+		t.Fatalf("retained log arguments %v, want %v", records, want)
+	}
+}
+
 // TestAggregatePanic distinguishes a scan interrupted by logging from an after-hook failure.
 func TestAggregatePanic(t *testing.T) {
 	model := Model[int]{Name: "items", Columns: []string{"id"}}
@@ -114,16 +154,17 @@ func TestAggregatePanic(t *testing.T) {
 					}
 				}},
 			})
+			start := model.PrepareQuery[int, planQuery](nil)
 			func() {
 				defer func() {
 					if got := recover(); got != stage {
 						t.Fatalf("panic = %v, want %s", got, stage)
 					}
 				}()
-				model.Query(db).Where("id = ?", 7).Count(t.Context())
+				start(db).WhereID(7).Count(t.Context())
 			}()
 			fail, want = false, 3
-			if n, err := model.Query(db).Where("id = ?", 3).Count(t.Context()); err != nil || n != want || hooks != 2 || spans != 2 {
+			if n, err := start(db).WhereID(3).Count(t.Context()); err != nil || n != want || hooks != 2 || spans != 2 {
 				t.Fatal(n, err, hooks, spans)
 			}
 		})
@@ -241,7 +282,13 @@ func TestIndexLinks(t *testing.T) {
 	source := func(l *link) (int, error) { return l.owner, nil }
 	dest := func(l *link) (int, error) { return l.target, nil }
 	owners, counts, err := indexLinks(links, source, dest)
-	if err != nil || !reflect.DeepEqual(owners, map[int][]int{8: {1, 3, 1}, 9: {2}}) ||
+	got := make(map[int][]int)
+	for target := range owners.last {
+		for owner := range owners.forKey(target) {
+			got[target] = append(got[target], owner)
+		}
+	}
+	if err != nil || !reflect.DeepEqual(got, map[int][]int{8: {1, 3, 1}, 9: {2}}) ||
 		!reflect.DeepEqual(counts, map[int]int{1: 2, 2: 1, 3: 1}) {
 		t.Fatal(owners, counts, err)
 	}
@@ -262,18 +309,26 @@ func TestStandaloneValueFilter(t *testing.T) {
 		db := DB{cfg: &Config{Dialect: dialect}}
 		input := []byte("first")
 		args := []any{input}
-		base := model.Query(db).Where("name = ?", args...)
+		prepared := model.PrepareQuery[int, planQuery](nil)(db).Query
+		name := BindColumn[int, []byte](&model, 1)
+		bases := []Query[int]{
+			model.Query(db).Where("name = ?", args...),
+			prepared.Where("name = ?", args...),
+			prepared.Filter(name.Eq(input)),
+		}
 		args[0] = nil
 		input[0] = 'X'
-		left, right := keyFilter(base, "id", 1), keyFilter(base, "id", 2)
-		for i, q := range []Query[int]{base, left, right, base} {
-			_, values, err := selectFields(t.Context(), q, db, "", false, model.Columns, nil)
-			want := []any{[]byte("first")}
-			if i == 1 || i == 2 {
-				want = append(want, i)
-			}
-			if err != nil || !reflect.DeepEqual(values, want) {
-				t.Fatalf("%s branch %d: got %v, %v", dialect, i, values, err)
+		for _, base := range bases {
+			left, right := keyFilter(base, "id", 1), keyFilter(base, "id", 2)
+			for i, q := range []Query[int]{base, left, right, base} {
+				_, values, err := selectFields(t.Context(), q, db, "", false, model.Columns, nil)
+				want := []any{[]byte("first")}
+				if i == 1 || i == 2 {
+					want = append(want, i)
+				}
+				if err != nil || !reflect.DeepEqual(values, want) {
+					t.Fatalf("%s branch %d: got %v, %v", dialect, i, values, err)
+				}
 			}
 		}
 	}

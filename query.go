@@ -137,16 +137,16 @@ func (d DB) writeColumns(b *strings.Builder, names []string) error {
 
 // selectSQL keeps row windows separate from scalar aggregates.
 func selectSQL[T any](ctx context.Context, q Query[T], d DB, projection string, aggregate bool) (string, []any, error) {
-	return selectWindow(ctx, q, d, projection, aggregate, nil, nil, rowPartition{})
+	return selectWindow(ctx, &q, d, projection, aggregate, nil, nil, rowPartition{})
 }
 
 // selectFields compiles a selection with one limit across the full result.
 func selectFields[T any](ctx context.Context, q Query[T], d DB, projection string, aggregate bool, cols []string, calculations []Calculation[T]) (string, []any, error) {
-	return selectWindow(ctx, q, d, projection, aggregate, cols, calculations, rowPartition{})
+	return selectWindow(ctx, &q, d, projection, aggregate, cols, calculations, rowPartition{})
 }
 
 // selectWindow binds related expressions before root filters so numbered parameters follow SQL order.
-func selectWindow[T any](ctx context.Context, q Query[T], d DB, projection string, aggregate bool, cols []string, calculations []Calculation[T], partition rowPartition) (string, []any, error) {
+func selectWindow[T any](ctx context.Context, q *Query[T], d DB, projection string, aggregate bool, cols []string, calculations []Calculation[T], partition rowPartition) (string, []any, error) {
 	table, err := d.tableName(q.model.Name)
 	if err != nil {
 		return "", nil, err
@@ -156,6 +156,17 @@ func selectWindow[T any](ctx context.Context, q Query[T], d DB, projection strin
 		f := q.firstFilter()
 		if plan := slot.Load(); plan.matches(d, table, f.column, "", cols) {
 			return plan.text, slices.Clip(f.args), nil
+		}
+	}
+	filters := predicates(*q)
+	planRead := q.plans != nil && (q.order != "" || len(q.filters) != 0) && !aggregate && projection == "" && !q.lock &&
+		q.err == nil && q.prefix == nil && partition.column == "" && len(calculations) == 0 && q.db.cfg.Dialect == d.cfg.Dialect
+	if planRead {
+		if plan := q.plans.read.Load(); plan != nil {
+			if plan.matches(q, d, table, cols, filters) {
+				return plan.text, plan.bind(filters), nil
+			}
+			planRead = false
 		}
 	}
 	var b strings.Builder
@@ -191,11 +202,12 @@ func selectWindow[T any](ctx context.Context, q Query[T], d DB, projection strin
 		if err != nil {
 			return "", nil, err
 		}
+		order := q.order
 		if !q.appendOnly {
-			q = stableOrder(q)
+			order = stableOrder(*q).order
 		}
 		b.WriteString(",ROW_NUMBER() OVER (PARTITION BY " + col + " ORDER BY ")
-		writeOrder(&b, d, q.order)
+		writeOrder(&b, d, order)
 		b.WriteString(") AS __orm_position")
 	}
 	b.WriteString(" FROM ")
@@ -203,7 +215,7 @@ func selectWindow[T any](ctx context.Context, q Query[T], d DB, projection strin
 	if len(calculations) > 0 {
 		b.WriteString(" AS __orm_parent")
 	}
-	args, err = writeWhere(ctx, q.db, &b, predicates(q), args)
+	args, err = writeWhere(ctx, q.db, &b, filters, args)
 	if err != nil {
 		return "", nil, err
 	}
@@ -231,7 +243,9 @@ func selectWindow[T any](ctx context.Context, q Query[T], d DB, projection strin
 		}
 	}
 	if slot != nil {
-		remember(slot, d, table, q.firstFilter().column, "", cols, b.String())
+		remember(slot, d, table, filters[0].column, "", cols, b.String())
+	} else if planRead {
+		q.rememberRead(d, table, cols, filters, b.String(), len(args))
 	}
 	return b.String(), args, nil
 }
@@ -276,7 +290,7 @@ func Project[R, T any](ctx context.Context, source querySource[T], cols []string
 			return nil, errors.New("unknown projection")
 		}
 	}
-	return read(ctx, q, cols, bind, nil, nil, nil)
+	return read(ctx, &q, cols, bind, nil, nil, nil)
 }
 
 // modelRead keeps the original mapping for nested loads separate from the
@@ -310,16 +324,16 @@ func (source *modelRead[T]) finish(ctx context.Context, d DB, e *Event, result [
 // readModels protects the keys used to identify and attach complete rows.
 // Projections can use the same Go type while omitting its key.
 func readModels[T any](ctx context.Context, q Query[T], page *readWindow[T], links ...string) ([]T, error) {
-	rows, _, err := readModelBindings(ctx, q, page, links...)
+	rows, _, err := readModelBindings(ctx, &q, page, links...)
 	return rows, err
 }
 
 // readModelBindings exposes the completed scan destinations to the relationship
 // loader so it can recognize matching key types without binding a second model.
-func readModelBindings[T any](ctx context.Context, q Query[T], page *readWindow[T], links ...string) ([]T, []any, error) {
+func readModelBindings[T any](ctx context.Context, q *Query[T], page *readWindow[T], links ...string) ([]T, []any, error) {
 	source := modelRead[T]{model: q.model, loads: q.loads}
 	if _, hooked := any((*T)(nil)).(AfterFinder); hooked && q.err == nil && (!q.appendOnly || len(links) > 0) {
-		source.identity = hookIdentity(q, links)
+		source.identity = hookIdentity(*q, links)
 	}
 	rows, err := read(ctx, q, q.model.Columns, q.model.Bind, source.finish, nil, page)
 	return rows, source.dest, err
@@ -345,15 +359,54 @@ func hookIdentity[T any](q Query[T], links []string) *Model[T] {
 	return &m
 }
 
-// read closes the cursor before invoking child loaders on a single connection.
-func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R, []any), finish func(context.Context, DB, *Event, []R, []any) error, calculations []Calculation[T], page *readWindow[R]) ([]R, error) {
+// rowBlock pairs a single model with its exact-width argument array.
+type rowBlock[T, A any] struct {
+	row  [1]T
+	args A
+}
+
+// rowBuffer gives one record and its exact-width bindings a single allocation.
+// Callers keep independent buffers for decoding and staging so retaining a
+// decoder probe does not prolong the lifetime of a pending insert.
+func rowBuffer[T any](width int) ([]T, []any) {
+	switch width {
+	case 1:
+		buf := new(rowBlock[T, [1]any])
+		return buf.row[:], buf.args[:]
+	case 2:
+		buf := new(rowBlock[T, [2]any])
+		return buf.row[:], buf.args[:]
+	case 3:
+		buf := new(rowBlock[T, [3]any])
+		return buf.row[:], buf.args[:]
+	case 4:
+		buf := new(rowBlock[T, [4]any])
+		return buf.row[:], buf.args[:]
+	case 5:
+		buf := new(rowBlock[T, [5]any])
+		return buf.row[:], buf.args[:]
+	case 6:
+		buf := new(rowBlock[T, [6]any])
+		return buf.row[:], buf.args[:]
+	case 7:
+		buf := new(rowBlock[T, [7]any])
+		return buf.row[:], buf.args[:]
+	case 8:
+		buf := new(rowBlock[T, [8]any])
+		return buf.row[:], buf.args[:]
+	default:
+		return make([]T, 1), nil
+	}
+}
+
+// read applies policy to the caller's private query copy and closes the cursor before child loads.
+func read[R, T any](ctx context.Context, q *Query[T], cols []string, bind func(*R, []any), finish func(context.Context, DB, *Event, []R, []any) error, calculations []Calculation[T], page *readWindow[R]) ([]R, error) {
 	if q.err != nil {
 		return nil, q.err
 	}
 	var result []R
-	err := q.db.run(ctx, q.model.Name, "select", q.lock, false, func(ctx context.Context, d DB, e *Event) error {
-		q := q
-		if err := secureLocalQuery(ctx, &q, d, false); err != nil {
+	err := q.db.runBound(ctx, q.model.Name, "select", q.lock, false, &q.single, func(ctx context.Context, d DB, e *Event) error {
+		if err := secureLocalQuery(ctx, q, d, false); err != nil {
 			return err
 		}
 		var partition rowPartition
@@ -369,8 +422,13 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 			return err
 		}
 		defer rows.Close()
-		result = make([]R, 0, max(q.hint, min(256, q.limit)))
-		dest := make([]any, len(cols)+len(calculations))
+		width := len(cols) + len(calculations)
+		var dest []any
+		single := page != nil && page.first && q.limit == 1
+		if !single {
+			result = make([]R, 0, max(q.hint, min(256, q.limit)))
+			dest = make([]any, width)
+		}
 		var binary binaryColumns
 		for rows.Next() {
 			if page != nil && page.detectMore && len(result) == q.limit-1 {
@@ -380,8 +438,17 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 				}
 				break
 			}
-			var zero R
-			result = append(result, zero)
+			if single && len(result) == 0 {
+				// A miss needs no model or scan destinations. Bind may retain
+				// either, so each successful First owns fresh storage.
+				result, dest = rowBuffer[R](width)
+				if dest == nil {
+					dest = make([]any, width)
+				}
+			} else {
+				var zero R
+				result = append(result, zero)
+			}
 			// A projection callback may choose different destinations on each row.
 			if finish == nil {
 				clear(dest)
@@ -424,15 +491,20 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 
 // All returns a fully attached page or a single error.
 func (q Query[T]) All(ctx context.Context) ([]T, error) {
-	return readModels(ctx, q, nil)
+	rows, _, err := readModelBindings(ctx, &q, nil)
+	return rows, err
 }
 
 // First preserves an explicit zero limit.
-func (q Query[T]) First(ctx context.Context) (T, error) {
+func (q Query[T]) First(ctx context.Context) (T, error) { return readFirst(ctx, &q) }
+
+// readFirst applies the limit to the private receiver already owned by First or ByID.
+func readFirst[T any](ctx context.Context, q *Query[T]) (T, error) {
 	if q.limit != 0 {
 		q.limit = 1
 	}
-	return firstRow(q.All(ctx))
+	rows, _, err := readModelBindings(ctx, q, &readWindow[T]{first: true})
+	return firstRow(rows, err)
 }
 
 // firstRow preserves execution errors and distinguishes an empty page from a zero value.
@@ -461,11 +533,11 @@ func (q Query[T]) ByID(ctx context.Context, id int64) (T, error) {
 }
 
 // Count counts the entire filtered set.
-func (q Query[T]) Count(ctx context.Context) (int64, error) { return readScalar(ctx, q, countAll, "") }
+func (q Query[T]) Count(ctx context.Context) (int64, error) { return readScalar(ctx, &q, countAll, "") }
 
 // Exists stops after the first matching row.
 func (q Query[T]) Exists(ctx context.Context) (bool, error) {
-	n, err := readScalar(ctx, q, checkExists, "")
+	n, err := readScalar(ctx, &q, checkExists, "")
 	return n != 0, err
 }
 
@@ -480,7 +552,7 @@ const (
 )
 
 // aggregateScope identifies the modifier to move after a count or grouping.
-func aggregateScope[T any](q Query[T]) error {
+func aggregateScope[T any](q *Query[T]) error {
 	switch {
 	case q.order != "":
 		return errors.New("aggregate requires an unordered query. Apply Sort only to the page")
@@ -495,7 +567,7 @@ func aggregateScope[T any](q Query[T]) error {
 }
 
 // readScalar rejects options that would silently change a count or a lock.
-func readScalar[T any](ctx context.Context, q Query[T], mode scalarMode, column string) (int64, error) {
+func readScalar[T any](ctx context.Context, q *Query[T], mode scalarMode, column string) (int64, error) {
 	if (mode == countDistinct || mode == countNonNull && !validIdentifier(column)) && q.model.transformed(column) {
 		return 0, errStoredExpression
 	}
@@ -510,9 +582,8 @@ func readScalar[T any](ctx context.Context, q Query[T], mode scalarMode, column 
 		return 0, err
 	}
 	var n int64
-	err := q.db.run(ctx, q.model.Name, "aggregate", false, false, func(ctx context.Context, d DB, e *Event) error {
-		q := q
-		if err := secureLocalQuery(ctx, &q, d, false); err != nil {
+	err := q.db.runBound(ctx, q.model.Name, "aggregate", false, false, &q.single, func(ctx context.Context, d DB, e *Event) error {
+		if err := secureLocalQuery(ctx, q, d, false); err != nil {
 			return err
 		}
 		projection := "COUNT(*)"
@@ -528,7 +599,7 @@ func readScalar[T any](ctx context.Context, q Query[T], mode scalarMode, column 
 			b.WriteByte(')')
 			projection = b.String()
 		}
-		query, args, err := selectSQL(ctx, q, d, projection, true)
+		query, args, err := selectWindow(ctx, q, d, projection, true, nil, nil, rowPartition{})
 		if err != nil {
 			return err
 		}

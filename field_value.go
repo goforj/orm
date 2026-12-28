@@ -20,7 +20,7 @@ func (m *Model[T]) insertDecoder(required []Constraint) (fields func(*T) error, 
 	if m.Bind == nil {
 		return nil, nil
 	}
-	probe, buf := insertBuffer[T](len(m.Columns))
+	probe, buf := rowBuffer[T](len(m.Columns))
 	if buf == nil {
 		buf = make([]any, len(m.Columns))
 	}
@@ -130,10 +130,23 @@ func (m *Model[T]) logicalValues(row *T, args []any) {
 	}
 }
 
+// plainArgument identifies immutable built-ins without mistaking named types
+// for their underlying scalars. A named type can have a pointer-only codec.
+func plainArgument(value any) bool {
+	switch value.(type) {
+	case nil, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64, string, bool:
+		return true
+	}
+	return false
+}
+
 // scannedArgument restores the storage form of a decoded value field. A
 // pointer-only Valuer without a matching Scanner must leave value fields alone.
 func scannedArgument(value any) any {
-	if value == nil || nilWriteValue(value) {
+	if plainArgument(value) {
+		return value
+	}
+	if nilWriteValue(value) {
 		return nil
 	}
 	candidate := value

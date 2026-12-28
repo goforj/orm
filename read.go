@@ -188,7 +188,7 @@ func aggregateValue[R, T any](ctx context.Context, q Query[T], function, column 
 	if !mappedScalar(column, q.model.Columns) {
 		return nil, errColumn
 	}
-	if err := aggregateScope(q); err != nil {
+	if err := aggregateScope(&q); err != nil {
 		return nil, err
 	}
 	function = strings.ToUpper(function)

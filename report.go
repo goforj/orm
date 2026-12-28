@@ -163,7 +163,7 @@ func projectRows[R, T any](ctx context.Context, q Query[T], calculations []Calcu
 	if err != nil {
 		return nil, err
 	}
-	return read(ctx, q, fields.columns, fields.bind, nil, calculations, nil)
+	return read(ctx, &q, fields.columns, fields.bind, nil, calculations, nil)
 }
 
 // projection pairs selected columns with their scan destinations in SQL order.

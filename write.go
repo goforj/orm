@@ -38,6 +38,11 @@ type AfterCreator interface {
 
 // checkWrite prevents read modifiers and missing predicates from widening writes.
 func checkWrite[T any](q Query[T], filtered bool) error {
+	return checkLocalWrite(&q, filtered)
+}
+
+// checkLocalWrite validates an execution-local query without copying its description.
+func checkLocalWrite[T any](q *Query[T], filtered bool) error {
 	if q.err != nil {
 		return q.err
 	}
@@ -84,13 +89,13 @@ func (q Query[T]) Update(ctx context.Context, change Change[T]) (int64, error) {
 			assignmentBuffers.Put(buffer)
 		}()
 		cols, args := buffer.bind(field.name, change)
-		return modifyRowsChecked(ctx, q, "update", cols, args, countRows, ownedBindings)
+		return modifyLocalRowsChecked(ctx, &q, "update", cols, args, countRows, ownedBindings)
 	}
 	cols, args, err := assignments(change, q.filterBindings())
 	if err != nil {
 		return 0, err
 	}
-	return modifyRowsChecked(ctx, q, "update", cols, args, countRows, changeBindingFor(change))
+	return modifyLocalRowsChecked(ctx, &q, "update", cols, args, countRows, changeBindingFor(change))
 }
 
 // missingInput catches typed nil pointers before invoking a generated value receiver.
@@ -139,7 +144,7 @@ func (q Query[T]) Delete(ctx context.Context) (int64, error) {
 
 // modifyRows passes affected counts to policy hooks before committing.
 func modifyRows[T any](ctx context.Context, q Query[T], op string, cols []string, values []any) (int64, error) {
-	return modifyRowsChecked(ctx, q, op, cols, values, countRows, borrowedBindings)
+	return modifyLocalRowsChecked(ctx, &q, op, cols, values, countRows, borrowedBindings)
 }
 
 type writeExpectation uint8
@@ -152,7 +157,12 @@ const (
 
 // modifyRowsChecked resolves missing keys and conflicts before success hooks or commit.
 func modifyRowsChecked[T any](ctx context.Context, q Query[T], op string, cols []string, values []any, expect writeExpectation, binding changeBinding) (int64, error) {
-	if err := checkWrite(q, true); err != nil {
+	return modifyLocalRowsChecked(ctx, &q, op, cols, values, expect, binding)
+}
+
+// modifyLocalRowsChecked keeps policy and routing changes in the caller's private query copy.
+func modifyLocalRowsChecked[T any](ctx context.Context, q *Query[T], op string, cols []string, values []any, expect writeExpectation, binding changeBinding) (int64, error) {
+	if err := checkLocalWrite(q, true); err != nil {
 		return 0, err
 	}
 	if q.predicateScope() == "all" {
@@ -163,9 +173,8 @@ func modifyRowsChecked[T any](ctx context.Context, q Query[T], op string, cols [
 	// cannot be mistaken for a missing row or a concurrent insert.
 	lock := expect == requireRow && q.db.cfg.Dialect == MySQL
 	var n int64
-	err := q.db.run(ctx, q.model.Name, op, true, lock && q.db.tx == nil, func(ctx context.Context, d DB, e *Event) error {
-		q := q
-		if err := secureLocalQuery(ctx, &q, d, true); err != nil {
+	err := q.db.runBound(ctx, q.model.Name, op, true, lock && q.db.tx == nil, &q.single, func(ctx context.Context, d DB, e *Event) error {
+		if err := secureLocalQuery(ctx, q, d, true); err != nil {
 			return err
 		}
 		name, err := d.tableName(q.model.Name)
@@ -173,11 +182,11 @@ func modifyRowsChecked[T any](ctx context.Context, q Query[T], op string, cols [
 			return err
 		}
 		if lock {
-			if err := lockRow(ctx, q, d.quotedName(name)); err != nil {
+			if err := lockRow(ctx, *q, d.quotedName(name)); err != nil {
 				return err
 			}
 		}
-		if err := changeTable(ctx, q, e, name, op, cols, values, binding); err != nil {
+		if err := changeLocalTable(ctx, q, e, name, op, cols, values, binding); err != nil {
 			return err
 		}
 		n = e.Rows
@@ -195,46 +204,6 @@ func modifyRowsChecked[T any](ctx context.Context, q Query[T], op string, cols [
 	return n, nil
 }
 
-// insertBlock pairs a single model with its exact-width argument array.
-type insertBlock[T, A any] struct {
-	row  [1]T
-	args A
-}
-
-// insertBuffer keeps the record and its binding array together for small mappings.
-// The decoder uses a separate allocation so retaining its probe cannot keep the
-// pending record alive. Each callback receives only its own exact-width slice.
-func insertBuffer[T any](width int) ([]T, []any) {
-	switch width {
-	case 1:
-		buf := new(insertBlock[T, [1]any])
-		return buf.row[:], buf.args[:]
-	case 2:
-		buf := new(insertBlock[T, [2]any])
-		return buf.row[:], buf.args[:]
-	case 3:
-		buf := new(insertBlock[T, [3]any])
-		return buf.row[:], buf.args[:]
-	case 4:
-		buf := new(insertBlock[T, [4]any])
-		return buf.row[:], buf.args[:]
-	case 5:
-		buf := new(insertBlock[T, [5]any])
-		return buf.row[:], buf.args[:]
-	case 6:
-		buf := new(insertBlock[T, [6]any])
-		return buf.row[:], buf.args[:]
-	case 7:
-		buf := new(insertBlock[T, [7]any])
-		return buf.row[:], buf.args[:]
-	case 8:
-		buf := new(insertBlock[T, [8]any])
-		return buf.row[:], buf.args[:]
-	default:
-		return make([]T, 1), nil
-	}
-}
-
 // Insert publishes the generated key only after the operation succeeds.
 func (q Query[T]) Insert(ctx context.Context, row *T) error {
 	if row == nil {
@@ -247,9 +216,9 @@ func (q Query[T]) Insert(ctx context.Context, row *T) error {
 			width = len(q.model.InsertColumns)
 		}
 	}
-	rows, buf := insertBuffer[T](width)
+	rows, buf := rowBuffer[T](width)
 	rows[0] = *row
-	if err := insertRows(ctx, q, rows, false, nil, privateInsertRows, buf); err != nil {
+	if err := insertRows(ctx, &q, rows, false, nil, privateInsertRows, buf); err != nil {
 		return err
 	}
 	*row = rows[0]
@@ -258,7 +227,7 @@ func (q Query[T]) Insert(ctx context.Context, row *T) error {
 
 // InsertMany retains input order without assuming consecutive generated IDs.
 func (q Query[T]) InsertMany(ctx context.Context, rows []T) error {
-	return insertRows(ctx, q, rows, false, nil, borrowedInsertRows, nil)
+	return insertRows(ctx, &q, rows, false, nil, borrowedInsertRows, nil)
 }
 
 // insertOwnership distinguishes caller records from staging slices created by single-row APIs.
@@ -270,8 +239,8 @@ const (
 )
 
 // insertRows keeps optional readback inside the create transaction and hook boundary.
-func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, required []Constraint, ownership insertOwnership, buf []any) error {
-	if err := checkWrite(q, false); err != nil || len(rows) == 0 {
+func insertRows[T any](ctx context.Context, q *Query[T], rows []T, reload bool, required []Constraint, ownership insertOwnership, buf []any) error {
+	if err := checkLocalWrite(q, false); err != nil || len(rows) == 0 {
 		return err
 	}
 	hooks := q.hasCreateHooks()
@@ -290,7 +259,7 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 		}
 	}
 	if q.model.ID == nil && !hooks && !reload {
-		if err := insertBatch(ctx, q, rows); err != nil {
+		if err := insertBatch(ctx, *q, rows); err != nil {
 			return err
 		}
 		copy(rows, decoded)
@@ -312,20 +281,19 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 		}
 	}
 	err := q.db.run(ctx, q.model.Name, "create", true, len(rows) > 1 || hooks || reload || decodeIDs != nil, func(ctx context.Context, d DB, e *Event) error {
-		q, err := secureQuery(ctx, q, d, true)
-		if err != nil {
+		if err := secureLocalQuery(ctx, q, d, true); err != nil {
 			return err
 		}
 		for _, r := range required {
 			q.rules = append(q.rules, r)
-			q = q.Where(r.Column+" = ?", r.Value)
+			*q = q.Where(r.Column+" = ?", r.Value)
 		}
 		physical, err := d.tableName(q.model.Name)
 		if err != nil {
 			return err
 		}
 		if len(pending) > 1 && !hooks && !d.mysqlBatches() {
-			done, err := insertGenerated(ctx, q, d, d.quotedName(physical), pending)
+			done, err := insertGenerated(ctx, *q, d, d.quotedName(physical), pending)
 			if err != nil {
 				return err
 			}
@@ -343,7 +311,7 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 			return err
 		}
 		if len(pending) > 1 && !hooks && d.mysqlBatches() && len(q.model.insertColumns()) != 0 {
-			if err := mysqlKeys(ctx, q, d, query, pending); err != nil {
+			if err := mysqlKeys(ctx, *q, d, query, pending); err != nil {
 				return err
 			}
 			e.Rows = int64(len(pending))
@@ -388,7 +356,7 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 				pos := slices.Index(q.model.insertColumns(), r.Column)
 				args[pos] = scannedArgument(args[pos])
 			}
-			if err := encodeInsert(q, args); err != nil {
+			if err := q.encodeInsert(args); err != nil {
 				return err
 			}
 			if !returning {
@@ -440,7 +408,7 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 			}
 			e.Rows++
 			if reload {
-				return reloadInserted(ctx, q, d.quotedName(physical), row, args, generated, e, required)
+				return reloadInserted(ctx, *q, d.quotedName(physical), row, args, generated, e, required)
 			}
 		}
 		return nil
@@ -638,6 +606,11 @@ func changeBindingFor[T any](change Change[T]) changeBinding {
 // changeTable uses the validated physical name selected before locks and callbacks.
 // Quoting directly into new statements avoids rebuilding the name on a plan hit.
 func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op string, cols []string, values []any, binding changeBinding) error {
+	return changeLocalTable(ctx, &q, e, name, op, cols, values, binding)
+}
+
+// changeLocalTable borrows the execution-local query to avoid copying its immutable description.
+func changeLocalTable[T any](ctx context.Context, q *Query[T], e *Event, name, op string, cols []string, values []any, binding changeBinding) error {
 	d := q.db
 	slot, field := q.changeSlot(op, cols, values)
 	if slot != nil {
@@ -646,7 +619,7 @@ func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op stri
 			if len(cols) == 0 {
 				return execChange(ctx, d, e, plan.text, slices.Clip(f.args))
 			}
-			if !protectedColumn(q, field.name) && q.model.writable(field.name) {
+			if !protectedColumn(*q, field.name) && q.model.writable(field.name) {
 				if binding == ownedBindings {
 					values[0] = scannedArgument(field.value)
 					return execChange(ctx, d, e, plan.text, append(values, f.args[0]))
@@ -655,7 +628,7 @@ func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op stri
 			}
 		}
 	}
-	filters := predicates(q)
+	filters := predicates(*q)
 	var bound []any
 	var b strings.Builder
 	b.Grow(34 + len(name) + 2*columnWidth(cols))
@@ -667,7 +640,7 @@ func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op stri
 		d.writeQuotedIdentifier(&b, name)
 		b.WriteString(" SET ")
 		for i, col := range cols {
-			if protectedColumn(q, col) || op == "update" && !q.model.writable(col) {
+			if protectedColumn(*q, col) || op == "update" && !q.model.writable(col) {
 				return q.model.updateColumnError(col)
 			}
 			if slices.Contains(cols[:i], col) {

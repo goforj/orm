@@ -70,7 +70,7 @@ func (g Report[T, R]) grouped() (bool, error) {
 		return false, errors.New("apply Limit and Offset to the grouped report instead of the source query")
 	}
 	q.limit, q.offset = -1, 0
-	return true, aggregateScope(q)
+	return true, aggregateScope(&q)
 }
 
 // Inspect returns the parameterized statement and argument count that All would use.

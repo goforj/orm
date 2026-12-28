@@ -53,12 +53,12 @@ func (v NumericQuery[T, V, N]) Avg(ctx context.Context) (*float64, error) {
 
 // Count skips SQL NULL. Count on the model query counts every matching row.
 func (v ColumnQuery[T, V, A]) Count(ctx context.Context) (int64, error) {
-	return readScalar(ctx, v.source, countNonNull, v.name)
+	return readScalar(ctx, &v.source, countNonNull, v.name)
 }
 
 // CountDistinct counts unique non-null values without transferring them to Go.
 func (v ColumnQuery[T, V, A]) CountDistinct(ctx context.Context) (int64, error) {
-	return readScalar(ctx, v.source, countDistinct, v.name)
+	return readScalar(ctx, &v.source, countDistinct, v.name)
 }
 
 // First reads one value in the source order and returns sql.ErrNoRows for an empty result.
@@ -81,7 +81,7 @@ func (v ColumnQuery[T, V, A]) All(ctx context.Context) ([]V, error) {
 		return nil, errColumn
 	}
 	expr := v.source.model.selectAs(v.name, "")
-	return read(ctx, v.source, nil, func(row *V, dest []any) { dest[0] = row }, nil, []Calculation[T]{expr}, nil)
+	return read(ctx, &v.source, nil, func(row *V, dest []any) { dest[0] = row }, nil, []Calculation[T]{expr}, nil)
 }
 
 // Distinct applies the source page after removing duplicate values.
