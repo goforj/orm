@@ -65,10 +65,10 @@ func checkLocalWrite[T any](q *Query[T], filtered bool) error {
 	return nil
 }
 
-// assignmentBuffer keeps a single change and one filter operand in private storage.
+// assignmentBuffer keeps a single change and up to two filter operands in private storage.
 type assignmentBuffer struct {
 	column [1]string
-	value  [2]any
+	value  [3]any
 }
 
 // bind leaves capacity for the key when the update uses a cached equality plan.
@@ -79,6 +79,15 @@ func (b *assignmentBuffer) bind(column string, value any) ([]string, []any) {
 
 // assignmentBuffers never retain application data after a synchronous update completes.
 var assignmentBuffers = sync.Pool{New: func() any { return new(assignmentBuffer) }}
+
+// changesBuffer bounds pooled storage while reserving room for ordinary filters.
+type changesBuffer struct {
+	columns [8]string
+	values  [16]any
+}
+
+// changesBuffers reuse scratch space without retaining models or captured values.
+var changesBuffers = sync.Pool{New: func() any { return new(changesBuffer) }}
 
 // Update accepts only mapped non-key fields.
 func (q Query[T]) Update(ctx context.Context, change Change[T]) (int64, error) {
@@ -91,7 +100,18 @@ func (q Query[T]) Update(ctx context.Context, change Change[T]) (int64, error) {
 		cols, args := buffer.bind(field.name, change)
 		return modifyLocalRowsChecked(ctx, &q, "update", cols, args, countRows, ownedBindings)
 	}
-	cols, args, err := assignments(change, q.filterBindings())
+	filterArgs := q.filterBindings()
+	if fields, ok := change.(changes[T]); ok && fields.fitsBuffer(filterArgs) {
+		buffer := changesBuffers.Get().(*changesBuffer)
+		defer func() {
+			*buffer = changesBuffer{}
+			changesBuffers.Put(buffer)
+		}()
+		cols, args := buffer.columns[:len(fields)], buffer.values[:len(fields)]
+		fields.bind(cols, args)
+		return modifyLocalRowsChecked(ctx, &q, "update", cols, args, countRows, ownedBindings)
+	}
+	cols, args, err := assignments(change, filterArgs)
 	if err != nil {
 		return 0, err
 	}
@@ -107,6 +127,19 @@ func missingInput(input any) bool {
 // assignmentRef borrows an immutable captured field without boxing a copy.
 type assignmentRef[T any] *Assignment[T]
 
+// fitsBuffer reserves space for the predicates already present on the query.
+func (fields changes[T]) fitsBuffer(filters int) bool {
+	return len(fields) > 0 && len(fields) <= len(changesBuffer{}.columns) &&
+		filters <= len(changesBuffer{}.values)-len(fields)
+}
+
+// bind borrows immutable captured assignments until the synchronous write returns.
+func (fields changes[T]) bind(cols []string, args []any) {
+	for i := range fields {
+		cols[i], args[i] = fields[i].name, assignmentRef[T](&fields[i])
+	}
+}
+
 // assignments validates the shape before a malformed update can reach a hook.
 func assignments[T any](change Change[T], filterArgs int) ([]string, []any, error) {
 	if missingInput(change) {
@@ -116,15 +149,17 @@ func assignments[T any](change Change[T], filterArgs int) ([]string, []any, erro
 	var args []any
 	switch fields := change.(type) {
 	case Assignment[T]:
-		cols, args = new(assignmentBuffer).bind(fields.name, change)
-		return cols, args, nil
+		// Unpooled keyed writes need only their original single filter slot.
+		buffer := new(struct {
+			column [1]string
+			value  [2]any
+		})
+		buffer.column[0], buffer.value[0] = fields.name, change
+		return buffer.column[:], buffer.value[:1], nil
 	case changes[T]:
 		// Leave room for the current predicates. Policies can add more during execution.
 		cols, args = make([]string, len(fields)), make([]any, len(fields), len(fields)+filterArgs)
-		for i := range fields {
-			// The captured assignment slice is immutable and already owns these values.
-			cols[i], args[i] = fields[i].name, assignmentRef[T](&fields[i])
-		}
+		fields.bind(cols, args)
 	default:
 		cols, args = change.Assignments(nil)
 	}

@@ -135,7 +135,12 @@ func upsertRows[T any](ctx context.Context, q Query[T], rows []T, c Conflict, sa
 		exec := conn.ExecContext
 		lookup := saved != nil || d.cfg.Dialect == MySQL
 		for i := range rows {
-			match, err := bindConflict(scoped, &rows[i], args, c.Columns, lookup)
+			var match Query[T]
+			if lookup {
+				match, err = conflictLookup(scoped, &rows[i], args, c.Columns)
+			} else {
+				err = bindConflict(&scoped, &rows[i], args, c.Columns, false)
+			}
 			if err != nil {
 				return err
 			}
@@ -234,7 +239,7 @@ func batchConflict[T any](ctx context.Context, q Query[T], e *Event, table strin
 	args := make([]any, width*size)
 	for group := range slices.Chunk(rows, size) {
 		for i := range group {
-			if _, err := bindConflict(q, &group[i], args[i*width:(i+1)*width], columns, false); err != nil {
+			if err := bindConflict(&q, &group[i], args[i*width:(i+1)*width], columns, false); err != nil {
 				return err
 			}
 		}
@@ -342,27 +347,33 @@ func conflictKey[T any](q Query[T], columns []string) error {
 	return nil
 }
 
-// bindConflict freezes driver values so lookup and insertion agree even for stateful valuers.
-func bindConflict[T any](q Query[T], row *T, args []any, columns []string, lookup bool) (Query[T], error) {
+// conflictLookup keeps lookup predicates out of subsequent conflict rows.
+func conflictLookup[T any](q Query[T], row *T, args []any, columns []string) (Query[T], error) {
+	err := bindConflict(&q, row, args, columns, true)
+	return q, err
+}
+
+// bindConflict freezes driver values without copying the query for each input row.
+func bindConflict[T any](q *Query[T], row *T, args []any, columns []string, lookup bool) error {
 	if q.model.ID != nil && *q.model.ID(row) != 0 {
-		return q, errors.New("conflict operation requires unset generated keys")
+		return errors.New("conflict operation requires unset generated keys")
 	}
 	q.model.logicalValues(row, args)
-	if err := encodeInsert(q, args); err != nil {
-		return q, err
+	if err := q.encodeInsert(args); err != nil {
+		return err
 	}
 	for _, col := range columns {
 		i := slices.Index(q.model.insertColumns(), col)
 		v, err := driver.DefaultParameterConverter.ConvertValue(args[i])
 		if err != nil || nullValue(v) {
-			return q, errors.New("invalid conflict value")
+			return errors.New("invalid conflict value")
 		}
 		args[i] = v
 		if lookup {
-			q = q.Where(col+" = ?", v)
+			*q = q.Where(col+" = ?", v)
 		}
 	}
-	return q, q.err
+	return q.err
 }
 
 // FindOrCreate returns the visible winner of an exact unique key without replacing its values.
@@ -378,7 +389,7 @@ func (q Query[T]) FindOrCreate(ctx context.Context, defaults T, columns ...strin
 			return err
 		}
 		args := make([]any, len(q.model.insertColumns()))
-		match, err := bindConflict(scoped, &defaults, args, columns, true)
+		match, err := conflictLookup(scoped, &defaults, args, columns)
 		if err != nil {
 			return err
 		}
