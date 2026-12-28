@@ -437,8 +437,8 @@ func read[R, T any](ctx context.Context, q *Query[T], cols []string, bind func(*
 		var dest []any
 		single := page != nil && page.first && q.limit == 1
 		if !single {
-			result = make([]R, 0, max(q.hint, min(256, q.limit)))
-			dest = make([]any, width)
+			// Empty lists stay non-nil without reserving the estimated page.
+			result = []R{}
 		}
 		var binary binaryColumns
 		for rows.Next() {
@@ -448,6 +448,10 @@ func read[R, T any](ctx context.Context, q *Query[T], cols []string, bind func(*
 					return err
 				}
 				break
+			}
+			if len(result) == 0 && !single {
+				result = make([]R, 0, max(q.hint, min(256, q.limit)))
+				dest = make([]any, width)
 			}
 			if single && len(result) == 0 {
 				// A miss needs no model or scan destinations. Bind may retain
