@@ -253,7 +253,7 @@ func (q Query[T]) Load(ctx context.Context, rows []T) error {
 	if q.err != nil {
 		return q.err
 	}
-	if q.offset != 0 || q.limit >= 0 || q.lock || q.order != "" || len(q.filters) > 0 {
+	if q.offset != 0 || q.limit >= 0 || q.lock || q.order != "" || q.filtered() {
 		return errors.New("Load requires a plain root")
 	}
 	if len(rows) == 0 {
@@ -303,12 +303,12 @@ func Related[P, C any, K comparable](target *Model[C], column string, local func
 				if limit == 1 {
 					q.hint = len(group)
 				}
+				var page *readWindow[C]
 				if limit > 0 {
-					q.partition = column
-					q.perParent = limit
+					page = &readWindow[C]{partition: rowPartition{column: column, limit: limit}}
 				}
 				var err error
-				rows, dest, err = readModelBindings(ctx, ownedSet(q, column, ids, false), nil, column)
+				rows, dest, err = readModelBindings(ctx, ownedSet(q, column, ids, false), page, column)
 				if err != nil {
 					return err
 				}

@@ -35,13 +35,13 @@ func checkNamedQuery[T any](q Query[T]) error {
 	if q.err != nil {
 		return q.err
 	}
-	if q.prefix != nil || len(q.filters) != 0 || len(q.loads) != 0 || q.order != "" ||
-		q.offset != 0 || q.partition != "" || q.perParent != 0 || q.hint != 0 ||
+	if q.prefix != nil || q.filtered() || len(q.loads) != 0 || q.order != "" ||
+		q.offset != 0 || q.hint != 0 ||
 		q.limit != -1 || q.lock || len(q.rules) != 0 || q.deletedOnly || q.distinct ||
 		q.mysqlBatch || q.appendOnly || q.wait != 0 {
 		return errors.New("named SQL requires a fresh model query")
 	}
-	return validateMapping(q, q.db.cfg)
+	return validateMapping(&q, q.db.cfg)
 }
 
 // SQLStatement records the dialect and execution semantics selected by ormgen.

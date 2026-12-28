@@ -225,7 +225,7 @@ func writeRecord[T any](ctx context.Context, q Query[T], row *T, op string) erro
 	if row == nil {
 		return errors.New("missing record")
 	}
-	if err := checkWrite(q, len(q.filters) > 0); err != nil {
+	if err := checkWrite(q, q.filtered()); err != nil {
 		return err
 	}
 	pending := *row

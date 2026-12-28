@@ -45,13 +45,16 @@ func remember(slot *atomic.Pointer[sqlShape], d DB, table, column, field string,
 
 // equality selects one ordinary comparison after policies and visibility filters have run.
 func (q *Query[T]) equality() bool {
-	return q.plans != nil && q.prefix == nil && len(q.filters) == 1 && q.filters[0].compile == nil && q.filters[0].op == "= ?" && len(q.filters[0].args) == 1
+	if q.plans == nil || q.prefix != nil {
+		return false
+	}
+	return q.single.args != nil || len(q.filters) == 1 && q.filters[0].compile == nil && q.filters[0].op == "= ?" && len(q.filters[0].args) == 1
 }
 
 // readSlot admits lookups and counts whose only variable SQL parts are the
 // resolved table, projection, dialect and one comparison column.
-func (q *Query[T]) readSlot(dialect Dialect, projection string, aggregate bool, cols []string, calculations []Calculation[T]) *atomic.Pointer[sqlShape] {
-	if !q.equality() || q.db.cfg.Dialect != dialect || q.distinct || q.partition != "" || q.order != "" || q.lock || q.offset != 0 || len(calculations) > 0 {
+func (q *Query[T]) readSlot(dialect Dialect, projection string, aggregate bool, cols []string, calculations []Calculation[T], partition rowPartition) *atomic.Pointer[sqlShape] {
+	if !q.equality() || q.db.cfg.Dialect != dialect || q.distinct || partition.column != "" || q.order != "" || q.lock || q.offset != 0 || len(calculations) > 0 {
 		return nil
 	}
 	if aggregate && projection == "COUNT(*)" && len(cols) == 0 {

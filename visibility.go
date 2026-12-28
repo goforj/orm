@@ -33,7 +33,7 @@ func nullValue(v driver.Value) bool {
 }
 
 // validateMapping checks storage declarations before both builder and generated SQL reads.
-func validateMapping[T any](q Query[T], cfg *Config) error {
+func validateMapping[T any](q *Query[T], cfg *Config) error {
 	if q.model == nil {
 		return errors.New("orm: missing model")
 	}
@@ -52,26 +52,32 @@ func validateMapping[T any](q Query[T], cfg *Config) error {
 
 // secureQuery adds policy constraints independently of caller predicates.
 func secureQuery[T any](ctx context.Context, q Query[T], d DB, write bool) (Query[T], error) {
+	err := secureLocalQuery(ctx, &q, d, write)
+	return q, err
+}
+
+// secureLocalQuery applies mandatory constraints to an execution-local query copy.
+func secureLocalQuery[T any](ctx context.Context, q *Query[T], d DB, write bool) error {
 	q.db = d
 	if err := validateMapping(q, d.cfg); err != nil {
-		return q, err
+		return err
 	}
 	if d.cfg.Policy != nil {
 		rules, err := d.cfg.Policy(ctx, Route{q.model.Name, d.shard, write})
 		if err != nil {
-			return q, err
+			return err
 		}
 		q.rules = slices.Clone(rules)
 		for i, r := range q.rules {
 			val, err := driver.DefaultParameterConverter.ConvertValue(scannedArgument(r.Value))
 			if err != nil || nullValue(val) || q.model.transformed(r.Column) || !slices.Contains(q.model.Columns, r.Column) {
-				return q, ErrScope
+				return ErrScope
 			}
 			if buf, ok := val.([]byte); ok {
 				val = slices.Clone(buf)
 			}
 			q.rules[i].Value = val
-			q = addFilter(q, predicate{column: r.Column, op: "= ?", args: []any{val}})
+			*q = addFilter(*q, predicate{column: r.Column, op: "= ?", args: []any{val}})
 		}
 	}
 	if col := q.model.Deleted; col != "" {
@@ -79,9 +85,9 @@ func secureQuery[T any](ctx context.Context, q Query[T], d DB, write bool) (Quer
 		if q.deletedOnly {
 			predicate = col + " IS NOT NULL"
 		}
-		q = q.Where(predicate)
+		*q = q.Where(predicate)
 	}
-	return q, q.err
+	return q.err
 }
 
 // freezeKeys validates every assigned component even when no readback was

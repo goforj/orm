@@ -246,7 +246,11 @@ func (q Query[T]) Filter(conditions ...Condition[T]) Query[T] {
 	if len(conditions) == 0 {
 		return q
 	}
-	reserveFilters(&q, len(conditions))
+	// An ignored exclusion can leave a zero-length buffer shared with sibling queries.
+	compact := len(conditions) == 1 && q.plans != nil && q.filters == nil && q.single.args == nil && q.prefix == nil
+	if !compact {
+		reserveFilters(&q, len(conditions))
+	}
 	for _, c := range conditions {
 		if c.model == nil || q.model != c.model {
 			q.err = errColumn
@@ -271,6 +275,10 @@ func (q Query[T]) Filter(conditions ...Condition[T]) Query[T] {
 		} else if len(c.args) == 0 && (c.op == "IN ?" || c.op == "NOT IN ?") {
 			q = ownedSet(q, c.left, nil, c.op == "NOT IN ?")
 		} else {
+			if compact && c.op == "= ?" && len(c.args) == 1 {
+				q.single = equalityFilter{column: c.left, args: (*[1]any)(c.args)}
+				return q
+			}
 			q.filters = append(q.filters, predicate{column: c.left, op: c.op, args: c.args})
 		}
 	}
@@ -469,7 +477,7 @@ func (p conditionPair[T]) branches(q Query[T], groups [][]predicate) ([][]predic
 		if part.err != nil {
 			return nil, part.err
 		}
-		if len(part.filters) == 0 {
+		if !part.filtered() {
 			return nil, errors.New("expected filtered branches from the same unpaged root")
 		}
 		if terms := predicates(part); !literalEmpty(terms) {

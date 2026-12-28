@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -41,9 +42,9 @@ func checkWrite[T any](q Query[T], filtered bool) error {
 		return q.err
 	}
 	switch {
-	case filtered && len(q.filters) == 0:
+	case filtered && !q.filtered():
 		return errors.New("write requires a predicate. Use WhereID or Filter")
-	case !filtered && len(q.filters) > 0:
+	case !filtered && q.filtered():
 		return errors.New("this write requires an unfiltered query")
 	case q.order != "":
 		return errors.New("write cannot use Sort. Start from the filtered query before ordering")
@@ -59,8 +60,32 @@ func checkWrite[T any](q Query[T], filtered bool) error {
 	return nil
 }
 
+// assignmentBuffer keeps a single change and one filter operand in private storage.
+type assignmentBuffer struct {
+	column [1]string
+	value  [2]any
+}
+
+// bind leaves capacity for the key when the update uses a cached equality plan.
+func (b *assignmentBuffer) bind(column string, value any) ([]string, []any) {
+	b.column[0], b.value[0] = column, value
+	return b.column[:], b.value[:1]
+}
+
+// assignmentBuffers never retain application data after a synchronous update completes.
+var assignmentBuffers = sync.Pool{New: func() any { return new(assignmentBuffer) }}
+
 // Update accepts only mapped non-key fields.
 func (q Query[T]) Update(ctx context.Context, change Change[T]) (int64, error) {
+	if field, ok := change.(Assignment[T]); ok {
+		buffer := assignmentBuffers.Get().(*assignmentBuffer)
+		defer func() {
+			*buffer = assignmentBuffer{}
+			assignmentBuffers.Put(buffer)
+		}()
+		cols, args := buffer.bind(field.name, change)
+		return modifyRowsChecked(ctx, q, "update", cols, args, countRows, ownedBindings)
+	}
 	cols, args, err := assignments(change, q.filterBindings())
 	if err != nil {
 		return 0, err
@@ -86,14 +111,8 @@ func assignments[T any](change Change[T], filterArgs int) ([]string, []any, erro
 	var args []any
 	switch fields := change.(type) {
 	case Assignment[T]:
-		// Share a single allocation for the slices and reuse the boxed assignment.
-		// Reserve one filter operand so the private value buffer can be bound in place.
-		single := &struct {
-			column [1]string
-			value  [2]any
-		}{}
-		single.column[0], single.value[0] = fields.name, change
-		return single.column[:], single.value[:1], nil
+		cols, args = new(assignmentBuffer).bind(fields.name, change)
+		return cols, args, nil
 	case changes[T]:
 		// Leave room for the current predicates. Policies can add more during execution.
 		cols, args = make([]string, len(fields)), make([]any, len(fields), len(fields)+filterArgs)
@@ -145,8 +164,8 @@ func modifyRowsChecked[T any](ctx context.Context, q Query[T], op string, cols [
 	lock := expect == requireRow && q.db.cfg.Dialect == MySQL
 	var n int64
 	err := q.db.run(ctx, q.model.Name, op, true, lock && q.db.tx == nil, func(ctx context.Context, d DB, e *Event) error {
-		q, err := secureQuery(ctx, q, d, true)
-		if err != nil {
+		q := q
+		if err := secureLocalQuery(ctx, &q, d, true); err != nil {
 			return err
 		}
 		name, err := d.tableName(q.model.Name)
@@ -620,10 +639,9 @@ func changeBindingFor[T any](change Change[T]) changeBinding {
 // Quoting directly into new statements avoids rebuilding the name on a plan hit.
 func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op string, cols []string, values []any, binding changeBinding) error {
 	d := q.db
-	filters := predicates(q)
 	slot, field := q.changeSlot(op, cols, values)
 	if slot != nil {
-		f := filters[0]
+		f := q.firstFilter()
 		if plan := slot.Load(); plan.matches(d, name, f.column, field.name, nil) {
 			if len(cols) == 0 {
 				return execChange(ctx, d, e, plan.text, slices.Clip(f.args))
@@ -637,6 +655,7 @@ func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op stri
 			}
 		}
 	}
+	filters := predicates(q)
 	var bound []any
 	var b strings.Builder
 	b.Grow(34 + len(name) + 2*columnWidth(cols))

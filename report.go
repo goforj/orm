@@ -144,7 +144,7 @@ func correlated[T any](ctx context.Context, d DB, q Query[T], expr, remote, cond
 	var b strings.Builder
 	b.WriteString("SELECT " + expr + " FROM " + table + " AS __orm_child WHERE " + col)
 	b.WriteString(condition)
-	if len(q.filters) > 0 {
+	if q.filtered() {
 		b.WriteString(" AND ")
 		args, err = writeFilters(ctx, d, &b, predicates(q), args)
 	}

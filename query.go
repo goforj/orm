@@ -29,11 +29,10 @@ type Query[T any] struct {
 	plans       *modelSQL
 	prefix      *filterBlock
 	filters     []predicate
+	single      equalityFilter
 	loads       []Load[T]
 	order       string
 	offset      int
-	partition   string
-	perParent   int
 	hint        int
 	limit       int
 	err         error
@@ -138,18 +137,23 @@ func (d DB) writeColumns(b *strings.Builder, names []string) error {
 
 // selectSQL keeps row windows separate from scalar aggregates.
 func selectSQL[T any](ctx context.Context, q Query[T], d DB, projection string, aggregate bool) (string, []any, error) {
-	return selectFields(ctx, q, d, projection, aggregate, nil, nil)
+	return selectWindow(ctx, q, d, projection, aggregate, nil, nil, rowPartition{})
 }
 
-// selectFields binds related expressions before root filters so numbered parameters follow SQL order.
+// selectFields compiles a selection with one limit across the full result.
 func selectFields[T any](ctx context.Context, q Query[T], d DB, projection string, aggregate bool, cols []string, calculations []Calculation[T]) (string, []any, error) {
+	return selectWindow(ctx, q, d, projection, aggregate, cols, calculations, rowPartition{})
+}
+
+// selectWindow binds related expressions before root filters so numbered parameters follow SQL order.
+func selectWindow[T any](ctx context.Context, q Query[T], d DB, projection string, aggregate bool, cols []string, calculations []Calculation[T], partition rowPartition) (string, []any, error) {
 	table, err := d.tableName(q.model.Name)
 	if err != nil {
 		return "", nil, err
 	}
-	slot := q.readSlot(d.cfg.Dialect, projection, aggregate, cols, calculations)
+	slot := q.readSlot(d.cfg.Dialect, projection, aggregate, cols, calculations, partition)
 	if slot != nil {
-		f := q.filters[0]
+		f := q.firstFilter()
 		if plan := slot.Load(); plan.matches(d, table, f.column, "", cols) {
 			return plan.text, slices.Clip(f.args), nil
 		}
@@ -164,7 +168,7 @@ func selectFields[T any](ctx context.Context, q Query[T], d DB, projection strin
 	if err := d.writeColumns(&b, cols); err != nil {
 		return "", nil, err
 	}
-	if q.partition != "" {
+	if partition.column != "" {
 		// Both levels need the same projection, excluding the window column.
 		header := b.String()
 		b.WriteString(" FROM (")
@@ -182,8 +186,8 @@ func selectFields[T any](ctx context.Context, q Query[T], d DB, projection strin
 		}
 		b.WriteString(expr)
 	}
-	if q.partition != "" {
-		col, err := d.quote(q.partition)
+	if partition.column != "" {
+		col, err := d.quote(partition.column)
 		if err != nil {
 			return "", nil, err
 		}
@@ -203,8 +207,8 @@ func selectFields[T any](ctx context.Context, q Query[T], d DB, projection strin
 	if err != nil {
 		return "", nil, err
 	}
-	if q.partition != "" {
-		b.WriteString(") AS __orm_page WHERE __orm_position <= " + strconv.Itoa(q.perParent) + " ORDER BY __orm_position")
+	if partition.column != "" {
+		b.WriteString(") AS __orm_page WHERE __orm_position <= " + strconv.Itoa(partition.limit) + " ORDER BY __orm_position")
 		return b.String(), args, nil
 	}
 	if !aggregate {
@@ -227,7 +231,7 @@ func selectFields[T any](ctx context.Context, q Query[T], d DB, projection strin
 		}
 	}
 	if slot != nil {
-		remember(slot, d, table, q.filters[0].column, "", cols, b.String())
+		remember(slot, d, table, q.firstFilter().column, "", cols, b.String())
 	}
 	return b.String(), args, nil
 }
@@ -348,11 +352,15 @@ func read[R, T any](ctx context.Context, q Query[T], cols []string, bind func(*R
 	}
 	var result []R
 	err := q.db.run(ctx, q.model.Name, "select", q.lock, false, func(ctx context.Context, d DB, e *Event) error {
-		q, err := secureQuery(ctx, q, d, false)
-		if err != nil {
+		q := q
+		if err := secureLocalQuery(ctx, &q, d, false); err != nil {
 			return err
 		}
-		query, args, err := selectFields(ctx, q, d, "", false, cols, calculations)
+		var partition rowPartition
+		if page != nil {
+			partition = page.partition
+		}
+		query, args, err := selectWindow(ctx, q, d, "", false, cols, calculations, partition)
 		if err != nil {
 			return err
 		}
@@ -503,8 +511,8 @@ func readScalar[T any](ctx context.Context, q Query[T], mode scalarMode, column 
 	}
 	var n int64
 	err := q.db.run(ctx, q.model.Name, "aggregate", false, false, func(ctx context.Context, d DB, e *Event) error {
-		q, err := secureQuery(ctx, q, d, false)
-		if err != nil {
+		q := q
+		if err := secureLocalQuery(ctx, &q, d, false); err != nil {
 			return err
 		}
 		projection := "COUNT(*)"

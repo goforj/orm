@@ -102,7 +102,11 @@ func InsertRelated[P, C any, K comparable](ctx context.Context, source ownerSour
 	}
 	// byKey added one private scalar predicate. Use the same frozen argument
 	// as the foreign key even when Value depends on mutable application state.
-	owner.filters[len(owner.filters)-1].args[0] = required[0].Value
+	if owner.single.args != nil {
+		owner.single.args[0] = required[0].Value
+	} else {
+		owner.filters[len(owner.filters)-1].args[0] = required[0].Value
+	}
 	var saved C
 	err := owner.db.run(ctx, owner.model.Name, "create_related", true, true, func(ctx context.Context, tx DB, e *Event) error {
 		owner, err := secureQuery(ctx, owner, tx, true)
