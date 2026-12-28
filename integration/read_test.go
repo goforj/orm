@@ -43,6 +43,30 @@ func TestPages(t *testing.T) {
 					t.Fatal(row)
 				}
 			}
+			for _, stmt := range []string{
+				"CREATE TEMPORARY TABLE notes(id BIGINT PRIMARY KEY,owner_id BIGINT,owner_kind VARCHAR(32),body VARCHAR(32))",
+				"INSERT INTO notes VALUES (1,2,'check','old'),(2,2,'check','new'),(3,5,'check','old'),(4,5,'check','new'),(5,5,'monitor','unrelated')",
+			} {
+				if _, err := pool.Exec(stmt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			notes := dashboard.Check{}.WithNotes().OrderByDesc("id").Limit(1)
+			cursor := page.Limit(1).With(down.With(notes).OrderByDesc("id").Limit(1))
+			first, more, err := cursor.PageAfter(ctx, nil)
+			if err != nil || !more || len(first) != 1 || first[0].ID != 1 || len(first[0].Checks) != 1 || first[0].Checks[0].ID != 2 {
+				t.Fatal("first parent page", first, more, err)
+			}
+			second, more, err := cursor.PageAfter(ctx, &first[0])
+			if err != nil || more || len(second) != 1 || second[0].ID != 2 || len(second[0].Checks) != 1 || second[0].Checks[0].ID != 5 {
+				t.Fatal("second parent page", second, more, err)
+			}
+			for index, parent := range []dashboard.Monitor{first[0], second[0]} {
+				saved := parent.Checks[0].Notes
+				if len(saved) != 1 || saved[0].ID != int64(2+index*2) || saved[0].OwnerID != parent.Checks[0].ID {
+					t.Fatal("nested child limit", parent)
+				}
+			}
 			latest, err := page.With(root.WithChecks().OrderByDesc("id").Limit(1)).All(ctx)
 			if err != nil || len(latest) != 2 || latest[0].Checks[0].Status != "up" {
 				t.Fatal(latest, err)

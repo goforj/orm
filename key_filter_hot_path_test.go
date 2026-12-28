@@ -44,7 +44,7 @@ func BenchmarkKeyFilterCapture(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
 			q := start(d).WhereID(1024)
-			if len(q.filters) != 1 {
+			if !q.filtered() || q.filterBindings() != 1 {
 				b.Fatal(q.err)
 			}
 		}

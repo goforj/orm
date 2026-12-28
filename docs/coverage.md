@@ -54,7 +54,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Choose the first or last record by explicit ordering | native | [first](../integration/cookbook_test.go#L64) | [QuerySemantics](../benchmarks/shapes_test.go#L233) | [QuerySemantics](../benchmarks/shapes_test.go#L233) | |
 | Fetch a sorted set of IDs | native | [ids](../integration/cookbook_test.go#L71) | [KeyListValidation](../binding_test.go#L66) | | [NativeKeyLists](../integration/filter_test.go#L72) |
 | Test existence without returning a record | native | [exists](../integration/cookbook_test.go#L82) | | [WriteParity](../benchmarks/shapes_test.go#L470) | |
-| Stream one row at a time | native | [each](../integration/cookbook_test.go#L193) | [EachBindingOwnership](../integration/read_test.go#L231) | | |
+| Stream one row at a time | native | [each](../integration/cookbook_test.go#L193) | [EachBindingOwnership](../integration/read_test.go#L255) | | |
 | Read bounded batches | native | [batches](../integration/cookbook_test.go#L203) | [NativeCursors](../integration/cursor_test.go#L18) | | [NativeBatches](../integration/cursor_test.go#L317) |
 | Read one typed value | native | [value](../integration/cookbook_test.go#L359) | [ColumnReads](../benchmarks/shapes_test.go#L373) | [ColumnReads](../benchmarks/shapes_test.go#L373) | |
 | Read a single column | native | [pluck](../integration/cookbook_test.go#L366) | [ColumnReads](../benchmarks/shapes_test.go#L373) | [ColumnReads](../benchmarks/shapes_test.go#L373) | |
@@ -75,7 +75,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Read a computed scalar directly or as a subquery | native | | [ExpressionReads](../integration/expression_test.go#L116) | | |
 | Read the first typed report row and preserve a zero limit | native | | [ScanAtomic](../integration/scan_test.go#L165) | | |
 | Use an explicit result instead of a dynamic exclusion list | partial | | [Reports](../integration/report_test.go#L15) | | |
-| Use a scan callback for caller controlled cursor access | partial | | [EachBindingOwnership](../integration/read_test.go#L231) | | |
+| Use a scan callback for caller controlled cursor access | partial | | [EachBindingOwnership](../integration/read_test.go#L255) | | |
 
 ## Ordering
 
@@ -190,7 +190,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | --- | --- | --- | --- | --- | --- |
 | Merge repeated loads and reject competing scopes | native | | [RepeatedLoads](../integration/query_dx_test.go#L13) | | |
 | Load nested and sibling relationships | native | [graph](../integration/cookbook_test.go#L214) | [GraphPages](../benchmarks/graph_test.go#L144) | | [Read](../benchmarks/isolated/reads_test.go#L234) |
-| Limit filtered children per parent | native | [preload](../integration/cookbook_test.go#L231) | [ChildOrder](../integration/read_test.go#L192) | | [LimitedTags](../integration/catalog_test.go#L240) |
+| Limit filtered children per parent | native | [preload](../integration/cookbook_test.go#L231) | [ChildOrder](../integration/read_test.go#L216) | | [LimitedTags](../integration/catalog_test.go#L240) |
 | Load relationships on existing owners | native | | [LoadMemberships](../benchmarks/membership_test.go#L288) | | [Memberships](../benchmarks/membership_test.go#L258) |
 | Bound statements across owner batches | native | | [BatchedPaths](../integration/catalog_test.go#L178) | | [MembershipScopes](../benchmarks/membership_test.go#L450) |
 | Reject replacement of a retained relationship pointer | native | | [ReplacedPath](../integration/scope_input_test.go#L293) | | |

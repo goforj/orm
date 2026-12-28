@@ -34,7 +34,7 @@ func (r *SQLRow) Model[T any](m *Model[T], row *T) {
 	if r.err != nil {
 		return
 	}
-	if err := validateMapping(Query[T]{model: m}, r.config); err != nil {
+	if err := validateMapping(&Query[T]{model: m}, r.config); err != nil {
 		r.err = err
 		return
 	}

@@ -8,10 +8,17 @@ import (
 	"strings"
 )
 
-// readWindow captures the continuation before child loaders or model callbacks can edit the page.
+// rowPartition limits each owner independently when loading a page of children.
+type rowPartition struct {
+	column string
+	limit  int
+}
+
+// readWindow keeps child limits and cursor state local to one read.
 type readWindow[T any] struct {
 	detectMore, more bool
 	advance          func(*T) error
+	partition        rowPartition
 }
 
 // PageAfter reads up to Limit rows and reports whether another row exists.

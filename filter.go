@@ -77,14 +77,18 @@ func captureArgs(out []any) []any {
 // before database/sql invokes the encoder, just like a typed comparison.
 func predicateArgs(out []any) []any {
 	for i, v := range out {
-		// Exact built-in scalars cannot implement codecs or alias mutable storage.
-		switch v.(type) {
-		case nil, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64, string, bool:
-			continue
-		}
-		out[i] = typedArgument(scannedArgument(v))
+		out[i] = predicateArgument(v)
 	}
 	return out
+}
+
+// predicateArgument can pass exact built-in scalars through without inspecting codecs or copying mutable storage.
+func predicateArgument(value any) any {
+	switch value.(type) {
+	case nil, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64, string, bool:
+		return value
+	}
+	return typedArgument(scannedArgument(value))
 }
 
 // ownBuffer preserves named byte slices and their driver.Valuer methods.
@@ -110,9 +114,40 @@ type filterBlock struct {
 	first [1]predicate
 }
 
+// equalityFilter keeps the common prepared comparison in the query until a
+// second condition or a new SQL shape needs the full list of predicates.
+type equalityFilter struct {
+	column string
+	args   *[1]any
+}
+
+// term expands a single binding without copying the caller's immutable arguments.
+func (f equalityFilter) term() predicate {
+	return predicate{column: f.column, op: "= ?", args: f.args[:]}
+}
+
+// filtered also covers the compact form used before a query branches.
+func (q *Query[T]) filtered() bool {
+	return q.single.args != nil || len(q.filters) > 0
+}
+
+// firstFilter returns the only term on a plan hit or the first term of a new branch.
+func (q *Query[T]) firstFilter() predicate {
+	if q.single.args != nil {
+		return q.single.term()
+	}
+	return q.filters[0]
+}
+
 // reserveFilters bounds copying on incremental queries. The caller must add
 // at least one term so an empty tail always means an unfiltered query.
 func reserveFilters[T any](q *Query[T], n int) {
+	if q.single.args != nil {
+		q.filters = make([]predicate, 1, n+1)
+		q.filters[0] = q.single.term()
+		q.single = equalityFilter{}
+		return
+	}
 	if len(q.filters) >= 4 || q.prefix != nil && len(q.filters) > 0 {
 		total := len(q.filters)
 		if q.prefix != nil {
@@ -132,6 +167,9 @@ func reserveFilters[T any](q *Query[T], n int) {
 
 // predicates flattens shared blocks once in binding order at the SQL boundary.
 func predicates[T any](q Query[T]) []predicate {
+	if q.single.args != nil {
+		return []predicate{q.single.term()}
+	}
 	if q.prefix == nil {
 		return q.filters
 	}
@@ -146,19 +184,24 @@ func predicates[T any](q Query[T]) []predicate {
 // valueFilter shares an operand allocation with up to two captured predicates.
 // Callers pass their local query copy so fluent branches remain independent.
 func valueFilter[T any](q *Query[T], column, op string, value any) {
-	if len(q.filters) == 1 && q.prefix == nil && !q.model.transformed(column) {
+	if (q.single.args != nil || len(q.filters) == 1) && q.prefix == nil && !q.model.transformed(column) {
 		var next struct {
 			term [2]predicate
 			arg  [1]any
 		}
 		next.arg[0] = value
-		next.term[0] = q.filters[0]
+		next.term[0] = q.firstFilter()
+		q.single = equalityFilter{}
 		next.term[1] = predicate{column: column, op: op, args: predicateArgs(next.arg[:])}
 		q.filters = next.term[:]
 		return
 	}
-	if len(q.filters) != 0 || q.prefix != nil || q.model.transformed(column) {
+	if q.filtered() || q.prefix != nil || q.model.transformed(column) {
 		*q = addFilter(*q, predicate{column: column, op: op, args: predicateArgs([]any{value})})
+		return
+	}
+	if q.plans != nil && op == "= ?" {
+		q.single = equalityFilter{column: column, args: &[1]any{predicateArgument(value)}}
 		return
 	}
 	var first struct {
@@ -324,6 +367,9 @@ func filterScope(filters []predicate) string {
 
 // predicateScope checks shared AND blocks without building a second copy of the SQL bindings.
 func (q *Query[T]) predicateScope() string {
+	if q.single.args != nil {
+		return ""
+	}
 	scope := filterScope(q.filters)
 	for block := q.prefix; block != nil && scope != "empty"; block = block.previous {
 		if prior := filterScope(block.terms); prior != "all" {
@@ -406,6 +452,9 @@ func filterArgCount(filters []predicate) int {
 
 // filterBindings sizes private write buffers without flattening shared predicates.
 func (q *Query[T]) filterBindings() int {
+	if q.single.args != nil {
+		return 1
+	}
 	n := filterArgCount(q.filters)
 	for block := q.prefix; block != nil; block = block.previous {
 		n += filterArgCount(block.terms)
@@ -520,7 +569,7 @@ func filterBranches[T any](q Query[T], negate bool, branches []querySource[T]) Q
 			q.err = part.err
 			return q
 		}
-		if part.model != q.model || !part.db.sameSession(q.db) || part.deletedOnly != q.deletedOnly || len(part.filters) == 0 || part.limit >= 0 || part.offset != 0 || part.order != "" || part.lock || len(part.loads) > 0 {
+		if part.model != q.model || !part.db.sameSession(q.db) || part.deletedOnly != q.deletedOnly || !part.filtered() || part.limit >= 0 || part.offset != 0 || part.order != "" || part.lock || len(part.loads) > 0 {
 			q.err = errors.New("expected filtered branches from the same unpaged root")
 			return q
 		}

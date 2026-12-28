@@ -49,35 +49,47 @@ func (b Bound[T, K, Q]) Limit(n int) Q { return b.next(b.Query.Limit(n)) }
 func (b Bound[T, K, Q]) OrderByDesc(col string) Q { return b.next(b.Query.OrderByDesc(col)) }
 
 // ByID filters on every part of the generated key.
-func (b Bound[T, K, Q]) ByID(ctx context.Context, id K) (T, error) { return b.byKey(id).First(ctx) }
+func (b Bound[T, K, Q]) ByID(ctx context.Context, id K) (T, error) {
+	b.addKey(id)
+	return b.Query.First(ctx)
+}
 
 // WhereID scopes writes and reads to one complete key.
-func (b Bound[T, K, Q]) WhereID(id K) Q { return b.next(b.byKey(id)) }
+func (b Bound[T, K, Q]) WhereID(id K) Q {
+	b.addKey(id)
+	return b.wrap(b)
+}
 
 // byKey never drops a predicate supplied before a key lookup.
 func (b Bound[T, K, Q]) byKey(id K) Query[T] {
-	q := b.Query
+	b.addKey(id)
+	return b.Query
+}
+
+// addKey updates only the method receiver's local copy so a branch never modifies its source.
+func (b *Bound[T, K, Q]) addKey(id K) {
+	q := &b.Query
 	keys := q.model.keys()
 	if b.parts == nil {
 		if len(keys) != 1 {
 			q.err = errors.New("incomplete key")
-			return q
+			return
 		}
 		if len(q.model.Keys) == 0 {
-			valueFilter(&q, keys[0], "= ?", id)
-			return q
+			valueFilter(q, keys[0], "= ?", id)
+			return
 		}
-		return keyFilter(q, keys[0], id)
+		*q = keyFilter(*q, keys[0], id)
+		return
 	}
 	values := b.parts(id)
 	if len(keys) != len(values) {
 		q.err = errors.New("incomplete key")
-		return q
+		return
 	}
 	for i, k := range keys {
-		q = keyFilter(q, k, values[i])
+		*q = keyFilter(*q, k, values[i])
 	}
-	return q
 }
 
 // keyFilter avoids parsing a fixed equality expression while preserving mapped key validation.
