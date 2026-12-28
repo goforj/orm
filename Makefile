@@ -73,6 +73,11 @@ release-check:
 	$(MAKE) test-databases
 	$(MAKE) bench-regression
 
+.PHONY: bench-model-compare
+bench-model-compare:
+	@test -n "$$CASES" || { echo 'Usage: make bench-model-compare CASES=postgres/count/bun,mysql/insert/bun'; exit 1; }
+	go -C benchmarks test -v -count=1 -timeout=45m -run '^TestModelComparison$$' ./internal/models -args -compare "$$CASES"
+
 .PHONY: benchmark-models benchmark-supplement
 benchmark-models:
 	go -C benchmarks run ./cmd/bench models --update $(if $(DOCS_DIR),"$(DOCS_DIR)")
