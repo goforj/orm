@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"reflect"
 	"slices"
 	"strings"
@@ -293,21 +294,15 @@ func Related[P, C any, K comparable](target *Model[C], column string, local func
 			}
 		}
 		compact := inverse != "" && plainReferenceKey[K]()
-		for group := range slices.Chunk(parents, 500) {
-			ids := make([]any, 0, len(group))
-			for i := range group {
-				if id := parentKey(&group[i]); id != nil {
-					if compact && len(ids) > 0 && *id == ids[len(ids)-1].(K) {
-						continue
-					}
-					ids = append(ids, *id)
-				}
-			}
+		for group := range slices.Chunk(parents, referenceBatch) {
+			ids := referenceArgs(group, parentKey, compact)
 			var rows []C
 			var dest []any
 			if len(ids) > 0 && limit != 0 {
 				q.hint = len(ids) * 2
-				if limit == 1 {
+				// An inverse path usually has one target per key. The slice
+				// can still grow for custom mappings with several matches.
+				if limit == 1 || inverse != "" {
 					q.hint = len(ids)
 				}
 				var page *readWindow[C]
@@ -326,7 +321,6 @@ func Related[P, C any, K comparable](target *Model[C], column string, local func
 			if err != nil {
 				return err
 			}
-			// Keep small grouping maps local to the attachment instead of returning them.
 			spans := newChildSpans[K](len(rows), len(group))
 			rows = groupRelated(rows, childKey, spans)
 			for i := range group {
@@ -345,6 +339,86 @@ func Related[P, C any, K comparable](target *Model[C], column string, local func
 		return nil
 	}
 	return path
+}
+
+// referenceBatch bounds both the membership query and the offsets of the first occurrences.
+const referenceBatch = 500
+
+// referenceIndex holds one-based positions in the argument slice. At most
+// half the slots can fill in one batch. No owner or target survives the load.
+type referenceIndex struct {
+	offsets [referenceBatch * 2]uint16
+	seed    maphash.Seed
+}
+
+// slot checks the complete key before treating a hash collision as a match.
+// Generated integer IDs usually fit directly, even when a page is shuffled.
+func (idx *referenceIndex) slot[K comparable](ids []any, key K) *uint16 {
+	if n, ok := any(key).(int64); ok {
+		pos := &idx.offsets[uint64(n)%uint64(len(idx.offsets))]
+		if *pos == 0 || ids[*pos-1].(K) == key {
+			return pos
+		}
+	}
+	slot := maphash.Comparable(idx.seed, key) % uint64(len(idx.offsets))
+	for idx.offsets[slot] != 0 && ids[idx.offsets[slot]-1].(K) != key {
+		slot = (slot + 1) % uint64(len(idx.offsets))
+	}
+	return &idx.offsets[slot]
+}
+
+// referenceArgs preserves every binding for custom encoders. Plain inverse
+// references often share a single target, so wait for a second target before
+// allocating a full argument list or building an index.
+func referenceArgs[P any, K comparable](group []P, key func(*P) *K, compact bool) []any {
+	if !compact {
+		ids := make([]any, 0, len(group))
+		for i := range group {
+			if id := key(&group[i]); id != nil {
+				ids = append(ids, *id)
+			}
+		}
+		return ids
+	}
+	var first any
+	for i := range group {
+		id := key(&group[i])
+		if id == nil {
+			continue
+		}
+		if first == nil {
+			first = *id
+			continue
+		}
+		if first.(K) != *id {
+			return mixedReferenceArgs(group[i+1:], key, first, *id)
+		}
+	}
+	if first == nil {
+		return nil
+	}
+	return []any{first}
+}
+
+// mixedReferenceArgs indexes only keys after the first, retaining the first
+// occurrence of each key and calling the application accessor once per row.
+func mixedReferenceArgs[P any, K comparable](rest []P, key func(*P) *K, first any, second K) []any {
+	ids := make([]any, 2, len(rest)+2)
+	ids[0], ids[1] = first, second
+	index := referenceIndex{seed: maphash.MakeSeed()}
+	*index.slot(ids, second) = 2
+	for i := range rest {
+		id := key(&rest[i])
+		if id == nil || *id == first.(K) || *id == ids[len(ids)-1].(K) {
+			continue
+		}
+		slot := index.slot(ids, *id)
+		if *slot == 0 {
+			ids = append(ids, *id)
+			*slot = uint16(len(ids))
+		}
+	}
+	return ids
 }
 
 type childSpan struct{ start, end int }
