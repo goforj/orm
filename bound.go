@@ -25,8 +25,7 @@ func (m *Model[T]) PrepareQuery[K comparable, Q ~struct{ Bound[T, K, Q] }](parts
 	plans := &modelSQL{createHooks: supportsCreateHooks[T]()}
 	wrap := func(b Bound[T, K, Q]) Q { return Q{b} }
 	return func(db DB) Q {
-		q := m.Query(db)
-		q.plans = plans
+		q := m.query(db, plans)
 		return Q{Bound[T, K, Q]{q, wrap, parts}}
 	}
 }
@@ -79,7 +78,7 @@ func (b *Bound[T, K, Q]) addKey(id K) {
 			valueFilter(q, keys[0], "= ?", id)
 			return
 		}
-		*q = keyFilter(*q, keys[0], id)
+		addKeyFilter(q, keys[0], id)
 		return
 	}
 	values := b.parts(id)
@@ -88,17 +87,17 @@ func (b *Bound[T, K, Q]) addKey(id K) {
 		return
 	}
 	for i, k := range keys {
-		*q = keyFilter(*q, k, values[i])
+		addKeyFilter(q, k, values[i])
 	}
 }
 
-// keyFilter avoids parsing a fixed equality expression while preserving mapped key validation.
-func keyFilter[T any](q Query[T], column string, value any) Query[T] {
+// addKeyFilter avoids parsing a fixed equality expression while preserving mapped key validation.
+func addKeyFilter[T any](q *Query[T], column string, value any) {
 	if !validIdentifier(column) || !slices.Contains(q.model.Columns, column) {
-		return q.Where(column+" = ?", value)
+		*q = q.Where(column+" = ?", value)
+		return
 	}
-	valueFilter(&q, column, "= ?", value)
-	return q
+	valueFilter(q, column, "= ?", value)
 }
 
 // keys exposes scalar and compound key names in binding order.

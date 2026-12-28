@@ -163,7 +163,14 @@ func projectRows[R, T any](ctx context.Context, q Query[T], calculations []Calcu
 	if err != nil {
 		return nil, err
 	}
-	return read(ctx, &q, fields.columns, fields.bind, nil, calculations, nil)
+	// The reflective binder fills every slot with stable field types, so the
+	// completion path can retain binary classification between rows.
+	return read(ctx, &q, fields.columns, fields.bind, finishReport[R], calculations, nil)
+}
+
+// finishReport preserves projection hooks after the internal binder has filled every destination.
+func finishReport[R any](ctx context.Context, d DB, e *Event, result []R, _ []any) error {
+	return afterFind(ctx, d, e, result)
 }
 
 // projection pairs selected columns with their scan destinations in SQL order.

@@ -61,9 +61,16 @@ type Config struct {
 	Policy      Policy
 }
 
+// sessionState keeps configuration and bounded SQL templates in one allocation per Open.
+type sessionState struct {
+	config   Config
+	mappings tablePlans
+}
+
 // DB is a copyable session. A pinned session never resolves another pool.
 type DB struct {
 	prepared                        *statements
+	mappings                        *tablePlans
 	cfg                             *Config
 	frame                           *frame
 	pool                            *sql.DB
@@ -89,7 +96,8 @@ func Open(pool *sql.DB, config Config) DB {
 		config.Logger = &logger
 	}
 	config.Observers = append([]Observer(nil), config.Observers...)
-	return DB{cfg: &config, pool: pool}
+	state := &sessionState{config: config}
+	return DB{cfg: &state.config, pool: pool, mappings: &state.mappings}
 }
 
 // Query binds a generated model or SQL query group to this session.
@@ -131,31 +139,37 @@ func (d DB) BindTx(tx *sql.Tx) DB {
 
 // pin resolves before any hook or SQL, including child reads on a graph.
 func (d DB) pin(ctx context.Context, table string, write bool) (DB, error) {
+	err := d.pinRoute(ctx, table, write)
+	return d, err
+}
+
+// pinRoute resolves one execution's private session before callbacks and SQL.
+func (d *DB) pinRoute(ctx context.Context, table string, write bool) error {
 	if err := ctx.Err(); err != nil {
-		return d, err
+		return err
 	}
 	if d.prepared != nil && d.prepared.closed.Load() {
-		return d, sql.ErrTxDone
+		return sql.ErrTxDone
 	}
 	if d.invalid || write && d.readOnly || d.pinned && write && !d.primary {
-		return d, errors.New("orm: cannot reroute pinned session")
+		return errors.New("orm: cannot reroute pinned session")
 	}
 	if d.pinned {
-		return d, nil
+		return nil
 	}
 	d.primary = d.primary || write
 	if d.cfg.Resolve != nil {
 		p, err := d.cfg.Resolve(ctx, Route{table, d.shard, d.primary})
 		if err != nil {
-			return d, err
+			return err
 		}
 		if p == nil {
-			return d, errors.New("orm: unresolved route")
+			return errors.New("orm: unresolved route")
 		}
 		d.pool = p
 	}
 	d.pinned = true
-	return d, nil
+	return nil
 }
 
 type executor interface {
@@ -332,8 +346,7 @@ func (d DB) runObserved(ctx context.Context, event *Event, atomic bool, fn func(
 // execute pins the route before callbacks and shares their transaction with the operation.
 func (d DB) execute(ctx context.Context, event *Event, atomic bool, fn func(context.Context, DB, *Event) error) error {
 	h := d.cfg.Hooks
-	d, err := d.pin(ctx, event.Table, event.Write)
-	if err != nil {
+	if err := d.pinRoute(ctx, event.Table, event.Write); err != nil {
 		return err
 	}
 	if d.tx == nil && !atomic && h.Before == nil && h.After == nil {

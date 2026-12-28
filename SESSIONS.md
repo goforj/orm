@@ -87,6 +87,12 @@ Inside an existing MySQL transaction, the edit retains the caller’s isolation 
 
 On PostgreSQL and MySQL, chain `ForUpdate().SkipLocked()` to skip claimed rows or `ForUpdate().NoWait()` to fail immediately on contention. Both require a caller transaction. Use `dberrors.Classify(err)` from the optional `plugins/dberrors` module to distinguish lock contention, deadlocks, duplicate keys, foreign key violations and stale revisions. Keep the original error for `errors.Is` and `errors.As`. The application decides whether a retry is safe.
 
+### Reuse SQL text
+
+Sessions derived from one `orm.Open` call share SQL templates for up to eight logical tables accessed through `Model.Query`. For additional tables, the ORM builds SQL on each call. Generated models keep their own templates.
+
+Each call resolves the physical table, applies the current policy and binds fresh arguments. The templates hold SQL text and identifiers. They keep no argument values, result rows or open statements.
+
 ### Reuse statements across requests
 
 MySQL and MariaDB sessions automatically reuse repeated model reads, single-row inserts with generated keys, updates and deletes with bound parameters and SQL text up to 4,096 bytes. Pools never share a statement. Batch inserts, raw SQL, named SQL and transactions bypass automatic reuse. A full cache, a concurrent prepare or a rejected prepare leaves execution to the driver. If execution fails, the ORM returns the error without replaying the query.
@@ -96,6 +102,8 @@ The automatic cache holds up to 16 distinct SQL statements per pool and 128 acro
 Use `db = db.WithoutAutomaticStatementReuse()` to leave preparation to the driver on that session. Other copies of the original session can still reuse statements. This setting leaves explicit caches available.
 
 To control capacity and cleanup yourself, use [`db.WithStatementCache`](README.md#reuse-prepared-statements) to share prepared statements across requests. Pass a positive capacity and an unpinned, unprepared pool session. The cleanup function releases the statements and invalidates copies of the cached session. The original session still works. Transactions bypass the pool cache and can use `tx.Prepared` independently.
+
+If your SQLite [authorizer](https://www.sqlite.org/c3ref/set_authorizer.html) checks permissions that vary by request, avoid sharing prepared statements across those requests. SQLite calls the authorizer when it compiles a statement. A later execution can reuse that statement without checking the new permissions.
 
 If a callback owns the workers, call `Prepared` once around their lifetime. Pass the callback session to the workers and wait for them to stop before returning. Here `serveRequests` runs the application until shutdown.
 

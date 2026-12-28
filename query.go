@@ -46,7 +46,18 @@ type Query[T any] struct {
 }
 
 // Query binds a model to a session without acquiring a connection.
-func (m *Model[T]) Query(d DB) Query[T] { return Query[T]{model: m, db: d, limit: -1} }
+func (m *Model[T]) Query(d DB) Query[T] {
+	var plans *modelSQL
+	if d.mappings != nil && m != nil {
+		plans = d.mappings.forTable(m.Name)
+	}
+	return m.query(d, plans)
+}
+
+// query shares construction with generated mappings, which supply their own SQL plans.
+func (m *Model[T]) query(d DB, plans *modelSQL) Query[T] {
+	return Query[T]{model: m, db: d, plans: plans, limit: -1}
+}
 
 // Limit bounds root rows before loading related records.
 func (q Query[T]) Limit(n int) Query[T] {
@@ -456,6 +467,7 @@ func read[R, T any](ctx context.Context, q *Query[T], cols []string, bind func(*
 			}
 			bind(&result[len(result)-1], dest)
 			if len(q.model.Storage) > 0 {
+				binary.plain = false
 				q.model.bindStorage(d.cfg, cols, dest)
 				for j, c := range calculations {
 					if f, ok := q.model.Storage[c.storageColumn]; ok {
@@ -525,11 +537,13 @@ func (q Query[T]) ByID(ctx context.Context, id int64) (T, error) {
 		var zero T
 		return zero, q.err
 	}
-	if len(q.model.keys()) != 1 {
+	keys := q.model.keys()
+	if len(keys) != 1 {
 		var zero T
 		return zero, errors.New("incomplete key")
 	}
-	return keyFilter(q, q.model.keys()[0], id).First(ctx)
+	addKeyFilter(&q, keys[0], id)
+	return readFirst(ctx, &q)
 }
 
 // Count counts the entire filtered set.
