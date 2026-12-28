@@ -1,6 +1,6 @@
 # Extended SQLite benchmarks
 
-This standalone module compares the published `goforj.dev/orm v0.10.7` with sqlc-generated code and handwritten SQL. It writes a verified JSON report for batch writes, irregular relationships, and concurrent pool traffic.
+This standalone module compares the published `goforj.dev/orm v0.10.8` with sqlc-generated code and handwritten SQL. It writes a verified JSON report for batch writes, irregular relationships, and concurrent pool traffic.
 
 ## Commands
 
