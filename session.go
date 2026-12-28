@@ -187,11 +187,39 @@ func (d DB) fetchRow(ctx context.Context, text string, args []any, dest ...any) 
 			return err
 		}
 		if stmt != nil {
-			return stmt.QueryRowContext(ctx, args...).Scan(dest...)
+			return scanPreparedRow(ctx, stmt, args, dest...)
 		}
 	}
 	if d.tx != nil {
 		return d.tx.QueryRowContext(ctx, text, args...).Scan(dest...)
 	}
 	return d.pool.QueryRowContext(ctx, text, args...).Scan(dest...)
+}
+
+// scanPreparedRow avoids a temporary sql.Row on prepared counts and generated keys.
+// Other destinations keep database/sql's single-row rules, including its RawBytes checks.
+func scanPreparedRow(ctx context.Context, stmt *sql.Stmt, args []any, dest ...any) error {
+	var number *int64
+	if len(dest) == 1 {
+		number, _ = dest[0].(*int64)
+	}
+	if number == nil {
+		return stmt.QueryRowContext(ctx, args...).Scan(dest...)
+	}
+	rows, err := stmt.QueryContext(ctx, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		return sql.ErrNoRows
+	}
+	if err := rows.Scan(number); err != nil {
+		return err
+	}
+	// Close can still report a server error after the first row.
+	return rows.Close()
 }
