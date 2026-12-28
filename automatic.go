@@ -142,7 +142,7 @@ func (entry *readStatement) query(ctx context.Context, args []any) (*sql.Rows, e
 func (entry *readStatement) scan(ctx context.Context, args, dest []any) error {
 	failed := true
 	defer func() { mysqlStatements.release(entry, failed) }()
-	err := entry.stmt.QueryRowContext(ctx, args...).Scan(dest...)
+	err := scanPreparedRow(ctx, entry.stmt, args, dest...)
 	failed = err != nil && err != sql.ErrNoRows
 	return err
 }

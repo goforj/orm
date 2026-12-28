@@ -231,7 +231,7 @@ func insertSingles[T any](ctx context.Context, model *Model[T], d DB, table, suf
 			}
 		} else {
 			trace := d.traceSQL(ctx, text, values)
-			err := stmt.QueryRowContext(ctx, values...).Scan(id)
+			err := scanPreparedRow(ctx, stmt, values, id)
 			trace.single(err)
 			if err != nil {
 				return err
