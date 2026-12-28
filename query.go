@@ -175,7 +175,7 @@ func selectWindow[T any](ctx context.Context, q *Query[T], d DB, projection stri
 	if planRead {
 		if plan := q.plans.read.Load(); plan != nil {
 			if plan.matches(q, d, table, cols, filters) {
-				return plan.text, plan.bind(filters), nil
+				return plan.text, plan.bind(nil, filters), nil
 			}
 			planRead = false
 		}
@@ -256,7 +256,7 @@ func selectWindow[T any](ctx context.Context, q *Query[T], d DB, projection stri
 	if slot != nil {
 		remember(slot, d, table, filters[0].column, "", cols, b.String())
 	} else if planRead {
-		q.rememberRead(d, table, cols, filters, b.String(), len(args))
+		rememberFilters(&q.plans.read, q, d, table, cols, filters, b.String(), len(args))
 	}
 	return b.String(), args, nil
 }

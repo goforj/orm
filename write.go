@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -644,6 +645,28 @@ func changeTable[T any](ctx context.Context, q Query[T], e *Event, name, op stri
 	return changeLocalTable(ctx, &q, e, name, op, cols, values, binding)
 }
 
+// typedAssignment reads either a single replacement or an immutable entry in Changes.
+func typedAssignment[T any](value any) (Assignment[T], bool) {
+	if pointer, ok := value.(assignmentRef[T]); ok {
+		return *pointer, true
+	}
+	field, ok := value.(Assignment[T])
+	return field, ok
+}
+
+// execFilteredChange checks the current visibility rules before binding each
+// replacement. A matching SQL shape does not establish write permission.
+func execFilteredChange[T any](ctx context.Context, q *Query[T], e *Event, plan *filterPlan, cols []string, values []any, filters []predicate) error {
+	for i, col := range cols {
+		if protectedColumn(*q, col) || !q.model.writable(col) {
+			return q.model.updateColumnError(col)
+		}
+		field, _ := typedAssignment[T](values[i])
+		values[i] = scannedArgument(field.value)
+	}
+	return execChange(ctx, q.db, e, plan.text, plan.bind(values, filters))
+}
+
 // changeLocalTable borrows the execution-local query to avoid copying its immutable description.
 func changeLocalTable[T any](ctx context.Context, q *Query[T], e *Event, name, op string, cols []string, values []any, binding changeBinding) error {
 	d := q.db
@@ -664,6 +687,15 @@ func changeLocalTable[T any](ctx context.Context, q *Query[T], e *Event, name, o
 		}
 	}
 	filters := predicates(*q)
+	var filtered *atomic.Pointer[filterPlan]
+	if slot == nil {
+		filtered = filteredChangeSlot(q, op, cols, values, binding)
+	}
+	if filtered != nil {
+		if plan := filtered.Load(); plan != nil && plan.matches(q, d, name, cols, filters) {
+			return execFilteredChange(ctx, q, e, plan, cols, values, filters)
+		}
+	}
 	var bound []any
 	var b strings.Builder
 	b.Grow(34 + len(name) + 2*columnWidth(cols))
@@ -689,10 +721,7 @@ func changeLocalTable[T any](ctx context.Context, q *Query[T], e *Event, name, o
 			}
 			b.WriteByte('=')
 			value := values[i]
-			field, typed := value.(Assignment[T])
-			if pointer, ok := value.(assignmentRef[T]); ok {
-				field, typed = *pointer, true
-			}
+			field, typed := typedAssignment[T](value)
 			if typed {
 				if field.model == nil || field.model != q.model || field.name != col {
 					return errColumn
@@ -753,6 +782,8 @@ func changeLocalTable[T any](ctx context.Context, q *Query[T], e *Event, name, o
 	}
 	if slot != nil {
 		remember(slot, d, name, filters[0].column, field.name, nil, b.String())
+	} else if filtered != nil && filtered.Load() == nil {
+		rememberFilters(filtered, q, d, name, cols, filters, b.String(), len(args))
 	}
 	return execChange(ctx, d, e, b.String(), args)
 }
