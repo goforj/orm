@@ -183,6 +183,57 @@ func (r *tracked) AfterDelete(context.Context, orm.DB) error { r.Steps += "D"; r
 // AfterFind checks the hydration boundary.
 func (r *tracked) AfterFind(context.Context, orm.DB) error { r.Steps += "f"; return nil }
 
+// checkedCreate can reject a generated key after the database has assigned it.
+type checkedCreate struct {
+	ID     int64
+	Status string
+}
+
+// AfterCreate requires an assigned key and rejects the second row of a failing batch.
+func (r *checkedCreate) AfterCreate(context.Context, orm.DB) error {
+	if r.ID == 0 {
+		return sql.ErrNoRows
+	}
+	if r.Status == "reject" {
+		return orm.ErrScope
+	}
+	return nil
+}
+
+// checkedCreateQuery matches the constructor shape produced by ormgen.
+type checkedCreateQuery struct {
+	orm.Bound[checkedCreate, int64, checkedCreateQuery]
+}
+
+// TestPreparedCreateRollback ensures an after-hook can undo a single or batched insert.
+func TestPreparedCreateRollback(t *testing.T) {
+	m := orm.Model[checkedCreate]{
+		Name: "checks", Columns: []string{"id", "status"},
+		ID:     func(r *checkedCreate) *int64 { return &r.ID },
+		Bind:   func(r *checkedCreate, d []any) { d[0], d[1] = &r.ID, &r.Status },
+		Values: func(r *checkedCreate, d []any) { d[0] = r.Status },
+	}
+	start := m.PrepareQuery[int64, checkedCreateQuery](nil)
+	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {
+		ctx := t.Context()
+		q := start(orm.Open(poolFor(t, dialect), orm.Config{Dialect: dialect}))
+		one := checkedCreate{Status: "reject"}
+		if err := q.Insert(ctx, &one); !errors.Is(err, orm.ErrScope) || one.ID != 0 {
+			t.Fatal(one, err)
+		}
+		rows := []checkedCreate{{Status: "ok"}, one}
+		if err := q.InsertMany(ctx, rows); !errors.Is(err, orm.ErrScope) || rows[0].ID != 0 || rows[1].ID != 0 {
+			t.Fatal(rows, err)
+		}
+		if n, err := q.Count(ctx); err != nil || n != 0 {
+			t.Fatal(n, err)
+		}
+		if err := q.Insert(ctx, &rows[0]); err != nil || rows[0].ID == 0 {
+			t.Fatal(rows, err)
+		}
+	})
+}
+
 // TestTypedHooks verifies callback ordering, identity checks and rollback.
 func TestTypedHooks(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, dialect orm.Dialect) {

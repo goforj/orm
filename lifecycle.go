@@ -100,8 +100,19 @@ func Chain(list ...Hooks) Hooks {
 	return out
 }
 
-// createHooks keeps bulk paths from bypassing per-record invariants.
-func createHooks(row any) bool {
+// hasCreateHooks reuses the method set check for generated queries. Handwritten
+// queries can also be used without a prepared constructor.
+func (q *Query[T]) hasCreateHooks() bool {
+	if q.plans != nil {
+		return q.plans.createHooks
+	}
+	return supportsCreateHooks[T]()
+}
+
+// supportsCreateHooks only inspects the method set of *T. A typed nil avoids
+// constructing or retaining a record when the query is prepared.
+func supportsCreateHooks[T any]() bool {
+	row := any((*T)(nil))
 	_, a := row.(BeforeCreator)
 	_, b := row.(AfterCreator)
 	_, c := row.(BeforeSaver)

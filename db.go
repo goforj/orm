@@ -66,12 +66,12 @@ type DB struct {
 	prepared                        *statements
 	cfg                             *Config
 	frame                           *frame
-	readOnly, directStatements      bool
 	pool                            *sql.DB
 	tx                              *sql.Tx
 	scope                           *txScope
 	shard                           string
 	primary, pinned, invalid, debug bool
+	readOnly, directStatements      bool
 }
 
 // Open wraps caller-owned pools without changing their connection settings.
@@ -317,6 +317,9 @@ func (d DB) execute(ctx context.Context, event *Event, atomic bool, fn func(cont
 	d, err := d.pin(ctx, event.Table, event.Write)
 	if err != nil {
 		return err
+	}
+	if d.tx == nil && !atomic && h.Before == nil && h.After == nil {
+		return fn(ctx, d, event)
 	}
 	work := func(tx DB) error {
 		if h.Before != nil {

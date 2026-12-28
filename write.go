@@ -17,11 +17,12 @@ type Change[T any] interface{ Assignments(*T) ([]string, []any) }
 
 // nilWriteValue keeps absent model fields from invoking pointer-only encoders.
 func nilWriteValue(value any) bool {
-	if _, ok := value.(driver.Valuer); !ok {
+	v := reflect.ValueOf(value)
+	if v.Kind() != reflect.Pointer || !v.IsNil() {
 		return false
 	}
-	v := reflect.ValueOf(value)
-	return v.Kind() == reflect.Pointer && v.IsNil()
+	_, encoder := value.(driver.Valuer)
+	return encoder
 }
 
 // BeforeCreator can normalize a record or reject an insert before binding.
@@ -254,7 +255,7 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 	if err := checkWrite(q, false); err != nil || len(rows) == 0 {
 		return err
 	}
-	hooks := createHooks(&rows[0])
+	hooks := q.hasCreateHooks()
 	var decode func(*T) error
 	var decodeIDs func([]T) error
 	if !reload || hooks {
@@ -304,9 +305,8 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 		if err != nil {
 			return err
 		}
-		name := d.quotedName(physical)
 		if len(pending) > 1 && !hooks && !d.mysqlBatches() {
-			done, err := insertGenerated(ctx, q, d, name, pending)
+			done, err := insertGenerated(ctx, q, d, d.quotedName(physical), pending)
 			if err != nil {
 				return err
 			}
@@ -319,7 +319,7 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 			}
 		}
 		returning := q.model.ID != nil && d.cfg.Dialect != MySQL
-		query, err := q.singleInsert(name, returning)
+		query, err := q.singleInsert(physical, returning)
 		if err != nil {
 			return err
 		}
@@ -421,7 +421,7 @@ func insertRows[T any](ctx context.Context, q Query[T], rows []T, reload bool, r
 			}
 			e.Rows++
 			if reload {
-				return reloadInserted(ctx, q, name, row, args, generated, e, required)
+				return reloadInserted(ctx, q, d.quotedName(physical), row, args, generated, e, required)
 			}
 		}
 		return nil
@@ -484,18 +484,28 @@ func (d DB) insertSQL(name string, cols []string, generated bool, n int, suffix 
 		return "", err
 	}
 	b.WriteString(") VALUES ")
+	var tuple string
 	for i := range n {
 		if i > 0 {
 			b.WriteByte(',')
+			if tuple != "" {
+				b.WriteString(tuple)
+				continue
+			}
 		}
+		start := b.Len()
 		b.WriteByte('(')
 		for j := range cols {
 			if j > 0 {
 				b.WriteByte(',')
 			}
-			b.WriteString(d.param(i*len(cols) + j + 1))
+			d.writeParam(&b, i*len(cols)+j+1)
 		}
 		b.WriteByte(')')
+		// Only PostgreSQL needs fresh parameter numbers for each row.
+		if n > 1 && d.cfg.Dialect != Postgres {
+			tuple = b.String()[start:]
+		}
 	}
 	b.WriteString(suffix)
 	return b.String(), nil
@@ -511,7 +521,7 @@ func insertBatch[T any](ctx context.Context, q Query[T], rows []T) error {
 	if err := checkWrite(q, false); err != nil || len(rows) == 0 {
 		return err
 	}
-	if createHooks(&rows[0]) {
+	if q.hasCreateHooks() {
 		return errors.New("row hooks require InsertMany")
 	}
 	width := len(q.model.insertColumns())

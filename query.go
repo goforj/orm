@@ -36,9 +36,9 @@ type Query[T any] struct {
 	perParent   int
 	hint        int
 	limit       int
-	lock        bool
 	err         error
 	rules       []Constraint
+	lock        bool
 	deletedOnly bool
 	distinct    bool
 	mysqlBatch  bool

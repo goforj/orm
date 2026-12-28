@@ -28,6 +28,11 @@ func (m *Model[T]) insertDecoder(required []Constraint) (fields func(*T) error, 
 	m.Bind(&probe[0], dest)
 	var indices []int
 	for i, field := range dest {
+		// Named scalar types can have codecs, so only bypass exact built-in destinations.
+		switch field.(type) {
+		case *string, *bool, *int, *int8, *int16, *int32, *int64, *uint, *uint8, *uint16, *uint32, *uint64, *float32, *float64, *[]byte:
+			continue
+		}
 		if _, ok := field.(fieldCodec); !ok || requiredColumn(required, m.Columns[i]) || m.Storage[m.Columns[i]].serialized() {
 			continue
 		}

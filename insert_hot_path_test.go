@@ -13,6 +13,7 @@ import (
 // insertReuseConn preserves generated IDs and bindings across direct and prepared inserts.
 type insertReuseConn struct {
 	cacheConn
+	statement             string
 	value                 driver.Value
 	next                  int64
 	failPrepare, failExec bool
@@ -28,11 +29,46 @@ func (c *insertReuseConn) Prepare(string) (driver.Stmt, error) {
 }
 
 // ExecContext records direct inserts so a failed prepared write cannot hide a replay.
-func (c *insertReuseConn) ExecContext(_ context.Context, _ string, args []driver.NamedValue) (driver.Result, error) {
+func (c *insertReuseConn) ExecContext(_ context.Context, statement string, args []driver.NamedValue) (driver.Result, error) {
 	c.direct++
+	c.statement = statement
 	c.value = args[0].Value
 	c.next++
 	return insertReuseResult(c.next), nil
+}
+
+// TestInsertTableResolution keeps dynamic routes and invalid identifiers out of cached SQL.
+func TestInsertTableResolution(t *testing.T) {
+	conn := &insertReuseConn{}
+	pool := sql.OpenDB(batchConnector{conn: conn})
+	defer pool.Close()
+	var name string
+	calls := 0
+	db := Open(pool, Config{Dialect: MySQL, Table: func(shard, table string) (string, error) {
+		calls++
+		if shard != "east" || table != "items" {
+			t.Fatal(shard, table)
+		}
+		return name, nil
+	}}).Shard("east").WithoutAutomaticStatementReuse()
+	m := insertReuseModel()
+	start := m.PrepareQuery[int64, insertPlanQuery](nil)
+	for i, table := range []string{"order", "order", "other", "order"} {
+		name = table
+		row := insertReuseRow{Value: table}
+		if err := start(db).Insert(t.Context(), &row); err != nil || row.ID != int64(i+1) {
+			t.Fatal(row, err)
+		}
+		want := "INSERT INTO `" + table + "` (`value`) VALUES (?)"
+		if calls != i+1 || conn.statement != want {
+			t.Fatal(calls, conn.statement)
+		}
+	}
+	name = "not valid"
+	row := insertReuseRow{Value: "reject"}
+	if err := start(db).Insert(t.Context(), &row); err == nil || row.ID != 0 || conn.direct != 4 || calls != 5 {
+		t.Fatal(row, err, calls, conn.direct)
+	}
 }
 
 // insertReuseStmt returns a fresh generated ID for each execution of one SQL shape.
