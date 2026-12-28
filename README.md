@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://pkg.go.dev/goforj.dev/orm"><img src="https://pkg.go.dev/badge/goforj.dev/orm.svg" alt="Go Reference"></a>
-  <a href="https://github.com/goforj/orm/releases/tag/v0.10.8"><img src="https://img.shields.io/badge/version-v0.10.8-blue" alt="Version v0.10.8"></a>
+  <a href="https://github.com/goforj/orm/releases/tag/v0.11.0"><img src="https://img.shields.io/badge/version-v0.11.0-blue" alt="Version v0.11.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License MIT"></a>
   <a href="https://github.com/goforj/orm/actions/workflows/ci.yml"><img src="https://github.com/goforj/orm/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/goforj/orm/actions/workflows/security.yml"><img src="https://github.com/goforj/orm/actions/workflows/security.yml/badge.svg" alt="Security"></a>
@@ -33,7 +33,7 @@ Use the same Go API for record lookups, handwritten joins, and reports that span
 
 [Write a query in SQL](#write-queries-in-sql) and call it through `db.Query`. Attach it to a model or give a report its own result type. You can also [run inline SQL](#use-explicit-sql) or [share a transaction with sqlc](SESSIONS.md#share-a-transaction-with-sqlc).
 
-**[Performance](#performance)** · With a fixed in-memory driver, reading 100 rows took 13.05 µs with GoForj ORM, 12.25 µs with handwritten SQL and 49.12 µs with GORM. [Compare 19 workloads](benchmarks/isolated/RESULTS.md) or [compare six clients on four databases](https://goforj.dev/performance#bench-database).
+**[Performance](#performance)** · With a fixed in-memory driver, reading 100 rows took 14.07 µs with GoForj ORM, 12.88 µs with handwritten SQL and 50.91 µs with GORM. [Compare 19 workloads](benchmarks/isolated/RESULTS.md) or [compare six clients on four databases](https://goforj.dev/performance#bench-database).
 
 ## Quick start
 
@@ -227,7 +227,7 @@ For an existing application, start in its module root instead. Set `ORM_DATABASE
 ### Install the runtime and generator
 
 ```sh
-go get goforj.dev/orm@v0.10.8
+go get goforj.dev/orm@v0.11.0
 go install goforj.dev/orm/cmd/ormgen@v0.6.1
 ```
 
@@ -1754,13 +1754,13 @@ How much time does the Go client spend building a query and reading rows? A [fix
 
 | Client work | database/sql | GORM | GoForj ORM | Allocations per op, GORM / GoForj |
 |---|---:|---:|---:|---:|
-| Look up one record | 783 ns | 2.56 µs | 1.13 µs | 52 / 15 |
-| Read 100 rows | 12.25 µs | 49.12 µs | 13.05 µs | 634 / 21 |
-| Read 1,000 rows | 95.42 µs | 433.76 µs | 100.28 µs | 6,040 / 25 |
-| Load 8 parents with 4 children each | 6.49 µs | 28.76 µs | 6.96 µs | 431 / 37 |
-| Dispatch an update | 133 ns | 2.05 µs | 565 ns | 44 / 8 |
+| Look up one record | 722 ns | 2.50 µs | 1.13 µs | 52 / 15 |
+| Read 100 rows | 12.88 µs | 50.91 µs | 14.07 µs | 634 / 21 |
+| Read 1,000 rows | 95.32 µs | 431.79 µs | 105.93 µs | 6,040 / 25 |
+| Load 8 parents with 4 children each | 6.44 µs | 28.33 µs | 6.95 µs | 431 / 37 |
+| Dispatch an update | 132 ns | 1.89 µs | 559 ns | 44 / 8 |
 
-Medians from 12 samples per workload on an Apple M4 Max with Go 1.27.5, four Go CPUs, GORM v1.31.2 and GoForj ORM v0.10.8. The full report includes v0.10.7 for comparison. Run `make bench` and open the printed URL for a local browser report.
+Medians from 12 samples per workload on an Apple M4 Max with Go 1.27.5, four Go CPUs, GORM v1.31.2 and GoForj ORM v0.11.0. The full report includes v0.10.8 for comparison. Run `make bench` and open the printed URL for a local browser report.
 
 **What changes with a real database?** [Compare time, throughput and allocations](https://goforj.dev/performance#bench-database) for GoForj ORM, GORM, Laravel Go, Bun, Ent and handwritten SQL on PostgreSQL, MySQL, MariaDB and SQLite.
 

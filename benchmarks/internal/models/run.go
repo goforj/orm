@@ -113,7 +113,7 @@ func Run(ctx context.Context, root string, args []string) error {
 		}
 		fmt.Println("Wrote", path)
 	}
-	fmt.Printf("Verified all %d samples.\n", len(engines)*rounds*len(clients)*len(operations))
+	fmt.Printf("Verified %d primary samples and %d Boolean Count diagnostic samples.\n", len(engines)*rounds*len(clients)*len(operations), len(engines)*rounds*len(booleanClients))
 	return nil
 }
 

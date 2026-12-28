@@ -1,4 +1,4 @@
 github.com/mattn/go-sqlite3 v1.14.55 h1:U2ipyCnQu8LPVzG8ukhA10DbSje3G/Dr9NOV4oGd31g=
 github.com/mattn/go-sqlite3 v1.14.55/go.mod h1:6JTjA44L93a0QCyJef5YvlPoKXntQPjzWv5gtm9sB6w=
-goforj.dev/orm v0.10.8 h1:deVYelwBDk9Yt55lhplc9l2xPE6e7N4ZJ8E5r3SlWDE=
-goforj.dev/orm v0.10.8/go.mod h1:Ire7+ajMZqfXZKgS9eCxwHH76m58l+jFRhQ81YYaBbg=
+goforj.dev/orm v0.11.0 h1:bjH6P7NdnvdU/Y/3+QUYWI7ACNScB4HfHessDDlE5/k=
+goforj.dev/orm v0.11.0/go.mod h1:Ire7+ajMZqfXZKgS9eCxwHH76m58l+jFRhQ81YYaBbg=

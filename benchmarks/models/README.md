@@ -8,7 +8,7 @@ With the ORM and docs repositories checked out side by side as `orm` and `goforj
 
 ```sh
 make benchmark-models
-# Verified all 5184 samples.
+# Verified 5184 primary samples and 384 Boolean Count diagnostic samples.
 ```
 
 The runner builds the pinned clients, starts a disposable server for each network database, runs all four comparisons and replaces `goforj-docs/benchmarks/models/results.json` only after all checks pass. The page reads its charts, versions and source revision from this file. Review and commit the snapshot in the docs repository. The command does not publish it.
@@ -42,13 +42,19 @@ Use `-bench '^BenchmarkPostgresDispatch$/^update$/^orm$'` to profile one path. B
 
 The diagnostic includes query construction, argument binding and result handling. The driver accepts the same argument types as pgx and skips wire encoding, network traffic, server execution and commit waits. Use repeated samples to assess small changes. Only the full comparison produces database timings for the performance page.
 
+### Compare bound and fixed Boolean filters
+
+The main Count chart uses `q.Filter(p.Published.Eq(true)).Count(ctx)` for GoForj ORM. After the 24 primary rounds on each engine, the runner compares that call with `q.Filter(orm.IsTrue(p.Published)).Count(ctx)`. It also runs handwritten SQL with the same parameter and constant. All four queries count the same 1,000 published posts.
+
+The [separate comparison](boolean.go) uses the same worker, database, warmup and timing rules. Each query runs 1,000 times per round for 24 rounds. The [schedule](../internal/models/boolean.go) balances positions and adjacent query pairs every four rounds. The runner checks the SQL, counts and final state, then stores the results under `booleanCount` in each database report. Open **Bound and fixed filters** under Count to see the results. These samples never enter the six-client ranking.
+
 ### Supplemental measurements
 
 Use `make benchmark-supplement` to refresh only these reports. Keep the inputs committed so the page can link to the measured revision.
 
 - [SQLite batches, relationships and pools](extended/README.md) compares GoForj models and generated SQL with sqlc and handwritten SQL. The file-backed pool tests measure actual concurrent throughput and individual p95 latency.
 - [SQLite read APIs](alternatives/README.md) compares GoForj ORM and raw SQL with sqlx, Bob and XORM.
-- Release history comes from [paired measurements](../isolated/RESULTS.md) on a fixed in-memory driver. The importer checks both release tags and every native sample. To replace this pair, run `make bench-regression BASE=v0.10.7 CURRENT=v0.10.8 SAMPLES=12 BENCHTIME=200ms BENCHCPU=4` with the desired tags and pass the printed results directory as `HISTORY=/path/to/results` to the refresh command. Check both releases use the intended source before publishing.
+- Release history comes from [paired measurements](../isolated/RESULTS.md) on a fixed in-memory driver. The importer checks both release tags and every native sample. To replace this pair, run `make bench-regression BASE=v0.10.8 CURRENT=v0.11.0 SAMPLES=12 BENCHTIME=200ms BENCHCPU=4` with the desired tags and pass the printed results directory as `HISTORY=/path/to/results` to the refresh command. Check both releases use the intended source before publishing.
 
 For an isolated run, dispatch the [Database benchmark report](../../.github/workflows/database-benchmarks.yml) workflow on main. It requires a dedicated Linux runner labeled `orm-benchmarks` with the tools above and Docker access. Choose the previous root tag as the baseline. The workflow compares it with the pinned ORM release and uploads four JSON files for review. It never deploys the site.
 
@@ -58,7 +64,7 @@ The comparison uses the released ORM pinned in [go.mod](go.mod). To measure a ne
 
 ```sh
 for module in benchmarks/models benchmarks/models/extended benchmarks/models/alternatives; do
-  go -C "$module" get goforj.dev/orm@v0.10.8
+  go -C "$module" get goforj.dev/orm@v0.11.0
   go -C "$module" mod tidy
 done
 ```
@@ -120,9 +126,9 @@ For reads and in-memory SQLite, each client completes all 1,000 operations in on
 
 Each worker keeps its own tables and connection pool. Only one worker runs at a time. Timing includes query construction, execution, result handling and a running checksum. The runner adds up the time spent in each worker’s active turns. It excludes startup, setup, handoffs and final verification.
 
-GoForj ORM v0.10.8 can reuse SQL text that it builds during warmup. Each generated model constructor keeps at most one statement for each of five operations (lookup, count, insert, update and delete). Each call binds fresh values.
+GoForj ORM v0.11.0 can reuse SQL text that it builds during warmup. Each generated model constructor keeps at most one statement for each of five operations (lookup, count, insert, update and delete). Queries with a fixed Boolean filter can keep two additional count statements, one for true and one for false. Calls with parameters bind fresh values.
 
-On MySQL and MariaDB, GoForj ORM v0.10.8 can prepare repeated model reads, single-row inserts, updates and deletes during warmup and reuse those statements during timing. Each call still sends its current parameters to the server. The benchmark uses the default session. To compare with driver-managed preparation in your application, use `db.WithoutAutomaticStatementReuse()`.
+On MySQL and MariaDB, GoForj ORM v0.11.0 can prepare repeated model reads, single-row inserts, updates and deletes during warmup and reuse those statements during timing. Each call still sends its current parameters to the server. The benchmark uses the default session. To compare with driver-managed preparation in your application, use `db.WithoutAutomaticStatementReuse()`.
 
 The first warmup page checks all parent values and child assignments. Timed reads contribute IDs, relationship counts or aggregate counts to the checksum. Writes contribute generated IDs or affected row counts. A separate query for [PostgreSQL](postgres-state.sql), [MySQL and MariaDB](mysql-state.sql), or [SQLite](state.sql) verifies row counts, ID sums, changed categories and inserted values after the timer stops.
 

@@ -112,6 +112,7 @@ func TestOfflineCheck(t *testing.T) {
 	for _, db := range s.targets() {
 		r := db.data
 		*r = report{Database: db.name, CPU: "cpu", Arch: "arm64", SQLite: "3.50", Date: "2026-01-01", Versions: pins, Fingerprint: hash, Schedule: schedule, Iterations: iterations, Statements: validStatements(db.name), Engine: engines[db.name]}
+		r.BooleanCount = validBooleanCount(db.name, rounds, iterations)
 		for i := 0; i < rounds*len(clients); i++ {
 			r.Runs = append(r.Runs, validRun(i, iterations))
 		}
@@ -130,6 +131,7 @@ func TestOfflineCheck(t *testing.T) {
 		"engine":   func(r *report) { r.Engine = "unknown" },
 		"empty":    func(r *report) { r.Arch = " " },
 		"sql":      func(r *report) { r.Statements = nil },
+		"boolean":  func(r *report) { r.BooleanCount = nil },
 		"missing":  func(r *report) { r.Runs = r.Runs[1:] },
 		"order":    func(r *report) { r.Runs[0].Client = "orm" },
 	} {
