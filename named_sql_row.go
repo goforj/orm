@@ -71,7 +71,7 @@ func (r *SQLRow) Optional[T any](m *Model[T], target **T) {
 		for i, slot := range slots {
 			if stored, ok := dest[i].(*storageTarget); ok {
 				missing = missing && stored.binaryValue == nil
-			} else if !reflect.ValueOf(slot).Elem().IsNil() {
+			} else if !optionalValue(slot).IsNil() {
 				missing = false
 			}
 		}
@@ -86,7 +86,7 @@ func (r *SQLRow) Optional[T any](m *Model[T], target **T) {
 				}
 				continue
 			}
-			value := reflect.ValueOf(slot).Elem()
+			value := optionalValue(slot)
 			field := reflect.ValueOf(dest[i]).Elem()
 			if value.IsNil() {
 				if field.Kind() != reflect.Pointer && field.Kind() != reflect.Slice {
@@ -99,4 +99,13 @@ func (r *SQLRow) Optional[T any](m *Model[T], target **T) {
 		*target = row
 		return nil
 	})
+}
+
+// optionalValue finds the staged pointer even when binary binding has
+// replaced the scan destination with a wrapper that preserves empty BLOBs.
+func optionalValue(slot any) reflect.Value {
+	if binary, ok := slot.(binaryTarget); ok {
+		return binary.field
+	}
+	return reflect.ValueOf(slot).Elem()
 }

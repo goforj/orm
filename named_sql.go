@@ -207,7 +207,6 @@ func (stmt *SQLStatement) Projection[R any](ctx context.Context, size int, bind 
 	err := stmt.namedSelect(ctx, args, func(ctx context.Context, d DB, rows *statementRows, e *Event) error {
 		r := SQLRow{config: d.cfg, dest: make([]any, 0, size)}
 		result = make([]R, 0)
-		var binary binaryColumns
 		for rows.Next() {
 			var zero R
 			result = append(result, zero)
@@ -217,6 +216,8 @@ func (stmt *SQLStatement) Projection[R any](ctx context.Context, size int, bind 
 			if r.err != nil {
 				return r.err
 			}
+			// A projection callback may choose different destinations on each row.
+			var binary binaryColumns
 			binary.bind(r.dest)
 			if err := binary.scanMapped(rows, r.dest); err != nil {
 				return err
