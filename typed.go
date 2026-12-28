@@ -79,8 +79,15 @@ func (c Column[T, V]) compare(op string, values ...V) Condition[T] {
 		return Condition[T]{model: c.model, left: c.name, op: op, args: singleOperand(c.argument(values[0]))}
 	}
 	args := make([]any, len(values))
-	for i, value := range values {
-		args[i] = c.argument(value)
+	// Only a concrete type guarantees that later operands use the same encoder.
+	if len(values) > 1 && reflect.TypeFor[V]().Kind() != reflect.Interface && plainArgument(values[0]) && !c.serialized() {
+		for i, value := range values {
+			args[i] = value
+		}
+	} else {
+		for i, value := range values {
+			args[i] = c.argument(value)
+		}
 	}
 	return Condition[T]{model: c.model, left: c.name, op: op, args: args}
 }
@@ -103,10 +110,15 @@ func singleOperand(value any) []any {
 	return []any{value}
 }
 
+// serialized checks the current mapping before bypassing storage conversion.
+func (c Column[T, V]) serialized() bool {
+	return c.model != nil && len(c.model.Storage) > 0 && c.model.Storage[c.name].serialized()
+}
+
 // argument retains pointer-only encoders when callers supply ordinary values.
 // Leave conversion to database/sql so errors surface when the statement runs.
 func (c Column[T, V]) argument(value V) any {
-	if c.model != nil && len(c.model.Storage) > 0 && c.model.Storage[c.name].serialized() {
+	if c.serialized() {
 		return serializedArgument(value)
 	}
 	if plainArgument(value) {
@@ -124,7 +136,13 @@ func (c Column[T, V]) argument(value V) any {
 // pointerArgument preserves the model field's encoder for predicates, assignments and report defaults.
 func pointerArgument[V any](value V) any {
 	if _, ok := any((*V)(nil)).(driver.Valuer); ok {
-		return typedArgument(new(value))
+		// The new pointer owns the scalar. Byte slices and SQL null wrappers can still share their payload.
+		ptr := new(value)
+		switch reflect.TypeFor[V]().Kind() {
+		case reflect.Slice, reflect.Struct:
+			return typedArgument(ptr)
+		}
+		return ptr
 	}
 	return typedArgument(value)
 }
