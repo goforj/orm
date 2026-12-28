@@ -11,18 +11,19 @@ import (
 )
 
 type report struct {
-	Database    string                         `json:"database"`
-	Date        string                         `json:"date"`
-	CPU         string                         `json:"cpu"`
-	Arch        string                         `json:"arch"`
-	SQLite      string                         `json:"sqlite"`
-	Versions    map[string]string              `json:"versions"`
-	Fingerprint string                         `json:"fingerprint"`
-	Schedule    string                         `json:"schedule"`
-	Iterations  int                            `json:"iterations"`
-	Runs        []run                          `json:"runs"`
-	Statements  map[string]map[string][]string `json:"statements"`
-	Engine      string                         `json:"engine"`
+	Database     string                         `json:"database"`
+	Date         string                         `json:"date"`
+	CPU          string                         `json:"cpu"`
+	Arch         string                         `json:"arch"`
+	SQLite       string                         `json:"sqlite"`
+	Versions     map[string]string              `json:"versions"`
+	Fingerprint  string                         `json:"fingerprint"`
+	Schedule     string                         `json:"schedule"`
+	Iterations   int                            `json:"iterations"`
+	Runs         []run                          `json:"runs"`
+	Statements   map[string]map[string][]string `json:"statements"`
+	Engine       string                         `json:"engine"`
+	BooleanCount *booleanCount                  `json:"booleanCount,omitempty"`
 }
 
 // verify checks imported snapshots against the same contract as live runs.
@@ -49,7 +50,7 @@ func (r *report) verify(db, hash string, pins map[string]string) error {
 			return err
 		}
 	}
-	return nil
+	return r.BooleanCount.verify(db, rounds, iterations)
 }
 
 // collect captures SQL once per client before rotating measured workloads.
@@ -89,6 +90,9 @@ func (r *report) collect(exec execute, smoke bool) error {
 		if err := r.collectRound(exec, i); err != nil {
 			return fmt.Errorf("%s round %d: %w", r.Database, i+1, err)
 		}
+	}
+	if err := r.collectBooleanCount(exec, count); err != nil {
+		return err
 	}
 	if smoke {
 		fmt.Println(r.Database, "preflight passed")

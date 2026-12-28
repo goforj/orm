@@ -136,7 +136,6 @@ func verifyRun(entry run, index, count int) error {
 		return fmt.Errorf("%s round %d workload order mismatch", entry.Client, entry.Round)
 	}
 	checks := expectedResults(count)
-	const maxSafeInteger = 1<<53 - 1
 	for _, op := range operations {
 		result, ok := entry.Results[op]
 		label := fmt.Sprintf("%s round %d %s", entry.Client, entry.Round, op)
@@ -146,17 +145,8 @@ func verifyRun(entry run, index, count int) error {
 		if result.Position != slices.Index(clientOrder(entry.Round, op), entry.Client) {
 			return fmt.Errorf("%s client order mismatch", label)
 		}
-		if result.NS <= 0 || result.NS > maxSafeInteger {
-			return fmt.Errorf("%s invalid nanoseconds", label)
-		}
-		if result.Allocs <= 0 || result.Allocs > maxSafeInteger {
-			return fmt.Errorf("%s invalid allocations", label)
-		}
-		if result.Bytes < result.Allocs || result.Bytes > maxSafeInteger {
-			return fmt.Errorf("%s invalid allocated bytes", label)
-		}
-		if result.Sum != checks[op].Sum || result.State != checks[op].State {
-			return fmt.Errorf("%s checksum or state mismatch", label)
+		if err := verifySample(result, checks[op], label); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -267,4 +257,22 @@ func decodeRequiredFields(data []byte, required ...string) (map[string]json.RawM
 		}
 	}
 	return fields, order, nil
+}
+
+// verifySample applies the same metric and state contract to ordinary and diagnostic samples.
+func verifySample(result, expected sample, label string) error {
+	const maxSafeInteger = 1<<53 - 1
+	if result.NS <= 0 || result.NS > maxSafeInteger {
+		return fmt.Errorf("%s invalid nanoseconds", label)
+	}
+	if result.Allocs <= 0 || result.Allocs > maxSafeInteger {
+		return fmt.Errorf("%s invalid allocations", label)
+	}
+	if result.Bytes < result.Allocs || result.Bytes > maxSafeInteger {
+		return fmt.Errorf("%s invalid allocated bytes", label)
+	}
+	if result.Sum != expected.Sum || result.State != expected.State {
+		return fmt.Errorf("%s checksum or state mismatch", label)
+	}
+	return nil
 }

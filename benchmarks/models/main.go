@@ -268,6 +268,8 @@ func openClient(client string, db *sql.DB) (run, func()) {
 	switch client {
 	case "orm":
 		fn = native(db)
+	case "orm-fixed", "raw-fixed":
+		fn = fixedBooleanCount(client, db)
 	case "gorm":
 		fn = gormClient(db)
 	case "raw":
