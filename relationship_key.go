@@ -87,3 +87,13 @@ func linkKey[T any, K comparable](m *Model[T], column string, get func(*T) K) fu
 	}
 	return func(row *T) (K, error) { return get(row), nil }
 }
+
+// plainReferenceKey limits operand removal to built-in integer, string and Boolean keys.
+// Named keys may encode identical Go values differently on successive calls.
+func plainReferenceKey[K comparable]() bool {
+	switch any((*K)(nil)).(type) {
+	case *string, *bool, *int, *int8, *int16, *int32, *int64, *uint, *uint8, *uint16, *uint32, *uint64:
+		return true
+	}
+	return false
+}

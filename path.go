@@ -292,19 +292,23 @@ func Related[P, C any, K comparable](target *Model[C], column string, local func
 				return err
 			}
 		}
+		compact := inverse != "" && plainReferenceKey[K]()
 		for group := range slices.Chunk(parents, 500) {
 			ids := make([]any, 0, len(group))
 			for i := range group {
 				if id := parentKey(&group[i]); id != nil {
+					if compact && len(ids) > 0 && *id == ids[len(ids)-1].(K) {
+						continue
+					}
 					ids = append(ids, *id)
 				}
 			}
 			var rows []C
 			var dest []any
 			if len(ids) > 0 && limit != 0 {
-				q.hint = len(group) * 2
+				q.hint = len(ids) * 2
 				if limit == 1 {
-					q.hint = len(group)
+					q.hint = len(ids)
 				}
 				var page *readWindow[C]
 				if limit > 0 {
