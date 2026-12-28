@@ -2,6 +2,28 @@
 
 Compare GoForj ORM, GORM, Laravel Go, Bun, Ent and handwritten Go `database/sql` on [PostgreSQL, MySQL, MariaDB and SQLite](https://goforj.dev/performance#bench-database). Use Go 1.27 or newer, Git, and Docker with Linux containers. The supplemental suites also need a C compiler and local Git tags. Run on an idle machine with consistent Docker resource settings.
 
+## Compare a local change
+
+From the ORM root, choose the workloads and competing clients before you run the test. Each case compares the GoForj code in your checkout with the [pinned release](go.mod), raw SQL and one other ORM.
+
+```sh
+make bench-model-compare CASES=postgres/count/bun,mysql/insert/bun,mariadb/delete/bun,sqlite/mixed/ent
+```
+
+Separate cases with commas. Each case takes the form `engine/operation/peer`.
+
+| Part | Choices |
+| --- | --- |
+| Engine | `postgres`, `mysql`, `mariadb`, `sqlite` |
+| Operation | `find`, `list`, `related`, `nested`, `count`, `insert`, `update`, `delete`, `mixed` |
+| Peer | `bun`, `ent`, `gorm`, `laravel` |
+
+One Docker worker runs all cases and starts one server at a time for the network databases. Each of the 12 rounds gives every client its own fixture, 32 warmup operations and a fresh copy of the data. Clients take turns doing five operations each. Each client runs 120 writes, 300 mixed operations or 600 reads per round. SQLite runs 600 operations for every case.
+
+Check the two GoForj SQL traces before comparing timings. The report shows each round, per-operation medians and the geometric mean of the paired time ratios as a percentage change. Negative values favor the checkout. The exploratory 95% interval uses a Student t estimate on the log ratios. If the interval includes zero, the direction is uncertain.
+
+A passing test verifies the workload checksums and final database state. Confirm any apparent gain or regression in a separate run, especially for writes where commit times can vary widely. The command leaves the release pins and performance page unchanged.
+
 ## Refresh the performance page
 
 With the ORM and docs repositories checked out side by side as `orm` and `goforj-docs`, run this command from the ORM root.
