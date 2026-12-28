@@ -45,7 +45,7 @@ func (p *tablePlans) forTable(name string) *modelSQL {
 type modelSQL struct {
 	lookup, count, insert, update, remove atomic.Pointer[sqlShape]
 	positive, negative                    atomic.Pointer[booleanPlan]
-	read                                  atomic.Pointer[readPlan]
+	read, filteredUpdate, filteredDelete  atomic.Pointer[filterPlan]
 	createHooks, shared                   bool
 }
 
@@ -176,6 +176,30 @@ func (q *Query[T]) changeSlot(op string, cols []string, values []any) (*atomic.P
 		return nil, zero
 	}
 	return &q.plans.update, field
+}
+
+// filteredChangeSlot admits only hard deletes and plain assignments with private
+// bindings. Keep the compiled SQL separate from both reads and point writes.
+func filteredChangeSlot[T any](q *Query[T], op string, cols []string, values []any, binding changeBinding) *atomic.Pointer[filterPlan] {
+	if q.plans == nil || q.prefix != nil || !q.filtered() {
+		return nil
+	}
+	if op == "delete" && len(cols) == 0 {
+		return &q.plans.filteredDelete
+	}
+	if op != "update" || binding != ownedBindings || len(q.model.Storage) != 0 || len(cols) == 0 {
+		return nil
+	}
+	for i, col := range cols {
+		field, ok := typedAssignment[T](values[i])
+		if !ok || field.model != q.model || field.name != col {
+			return nil
+		}
+		if _, add := field.value.(increment); add {
+			return nil
+		}
+	}
+	return &q.plans.filteredUpdate
 }
 
 // singleInsert matches the validated physical table and current insert columns
