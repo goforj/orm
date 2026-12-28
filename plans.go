@@ -10,6 +10,7 @@ import (
 // first successful shape, so dynamic tables and projections cannot grow a map.
 type modelSQL struct {
 	lookup, count, insert, update, remove atomic.Pointer[sqlShape]
+	createHooks                           bool
 }
 
 // sqlShape holds SQL text and identifiers only. Argument values, sessions and
@@ -84,7 +85,8 @@ func (q *Query[T]) changeSlot(op string, cols []string, values []any) (*atomic.P
 	return &q.plans.update, field
 }
 
-// singleInsert uses the actual insert column list, including omitted defaults.
+// singleInsert matches the validated physical table and current insert columns
+// before quoting them. A cached statement already contains the dialect's quotes.
 func (q *Query[T]) singleInsert(name string, returning bool) (string, error) {
 	d := q.db
 	key := ""
@@ -105,7 +107,7 @@ func (q *Query[T]) singleInsert(name string, returning bool) (string, error) {
 		}
 		suffix = " RETURNING " + quoted
 	}
-	text, err := d.insertSQL(name, cols, q.model.ID != nil, 1, suffix)
+	text, err := d.insertSQL(d.quotedName(name), cols, q.model.ID != nil, 1, suffix)
 	if err == nil && q.plans != nil && len(cols) > 0 {
 		remember(&q.plans.insert, d, name, key, "", cols, text)
 	}

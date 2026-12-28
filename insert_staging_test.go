@@ -99,6 +99,68 @@ func TestInsertStagingOwnership(t *testing.T) {
 	}
 }
 
+// insertPlanQuery exercises the same constructor that generated models use.
+type insertPlanQuery struct {
+	Bound[insertReuseRow, int64, insertPlanQuery]
+}
+
+// hookPlanQuery exercises promoted hooks without a non-nil record at preparation time.
+type hookPlanQuery struct {
+	Bound[struct{ BeforeCreator }, int64, hookPlanQuery]
+}
+
+// TestInsertHookPlans checks that both constructor paths reject writes that would skip hooks.
+func TestInsertHookPlans(t *testing.T) {
+	type hooked = struct{ BeforeCreator }
+	model := Model[hooked]{Name: "items", Columns: []string{"id", "value"}}
+	start := model.PrepareQuery[int64, hookPlanQuery](nil)
+	for _, q := range []Query[hooked]{model.Query(DB{}), start(DB{}).Query} {
+		if err := q.InsertManyWithoutIDs(t.Context(), []hooked{{}}); err == nil || err.Error() != "row hooks require InsertMany" {
+			t.Fatal(err)
+		}
+		if err := conflictKey(q, []string{"value"}); err == nil || err.Error() != "invalid conflict operation" {
+			t.Fatal(err)
+		}
+	}
+	if !supportsCreateHooks[struct{ AfterCreator }]() || !supportsCreateHooks[struct{ BeforeSaver }]() || !supportsCreateHooks[struct{ AfterSaver }]() {
+		t.Fatal("create callbacks must also cover save hooks")
+	}
+	if supportsCreateHooks[struct{ BeforeUpdater }]() {
+		t.Fatal("update-only hooks required an insert transaction")
+	}
+}
+
+// BenchmarkPreparedInsert isolates hook checks and staging with automatic MySQL statements.
+func BenchmarkPreparedInsert(b *testing.B) {
+	for _, mode := range []string{"plain", "codec"} {
+		b.Run(mode, func(b *testing.B) {
+			conn := &insertReuseConn{}
+			pool := sql.OpenDB(batchConnector{conn: conn})
+			defer pool.Close()
+			model := insertReuseModel()
+			value := "new"
+			model.Bind = func(row *insertReuseRow, dest []any) {
+				dest[0], dest[1] = &row.ID, &row.Value
+			}
+			if mode == "codec" {
+				value = ":new"
+				model.Bind = func(row *insertReuseRow, dest []any) {
+					dest[0], dest[1] = &row.ID, (*roundTripKey)(&row.Value)
+				}
+			}
+			start := model.PrepareQuery[int64, insertPlanQuery](nil)
+			db := Open(pool, Config{Dialect: MySQL})
+			b.ReportAllocs()
+			for b.Loop() {
+				row := insertReuseRow{Value: value}
+				if err := start(db).Insert(b.Context(), &row); err != nil || row.ID != conn.next || row.Value != "new" {
+					b.Fatal(err, row, conn.next)
+				}
+			}
+		})
+	}
+}
+
 // BenchmarkInsertStaging isolates owned row and argument storage from database latency.
 func BenchmarkInsertStaging(b *testing.B) {
 	conn := &insertReuseConn{}

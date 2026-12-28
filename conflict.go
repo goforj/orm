@@ -327,7 +327,7 @@ func conflictKey[T any](q Query[T], columns []string) error {
 	if err := checkWrite(q, false); err != nil {
 		return err
 	}
-	if len(columns) == 0 || createHooks(new(T)) {
+	if len(columns) == 0 || q.hasCreateHooks() {
 		return errors.New("invalid conflict operation")
 	}
 	fields := q.model.insertColumns()

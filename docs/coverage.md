@@ -233,7 +233,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Preserve SQL NULL for absent pointers with custom encoders | native | | [NullableModelWrites](../integration/null_write_test.go#L35) | | |
 | Retain the original owner in nullable filters and assignments | native | | [ReusableNullableValues](../integration/updates_test.go#L269) | | |
 | Combine a replacement with an atomic increment | native | [increment](../integration/cookbook_test.go#L675) | [UpdatesExplicitValues](../integration/updates_test.go#L15) | | [TypedWorkloads](../benchmarks/shapes_test.go#L135) |
-| Save a complete record without an implicit insert | native | [save](../integration/cookbook_test.go#L601) | [TypedHooks](../integration/edit_test.go#L187) | | |
+| Save a complete record without an implicit insert | native | [save](../integration/cookbook_test.go#L601) | [TypedHooks](../integration/edit_test.go#L238) | | |
 | Check a typed revision column for stale edits | native | [cas](../integration/cookbook_test.go#L683) | [TypedWriteOptions](../integration/updates_test.go#L234) | | |
 | Roll back changes when a hook vetoes the operation | native | | [UpdatesHookRollback](../integration/updates_test.go#L168) | | |
 
@@ -285,10 +285,10 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
-| Run typed callbacks in order and roll back vetoes | native | | [TypedHooks](../integration/edit_test.go#L187) | | |
+| Run typed callbacks in order and roll back vetoes | native | | [TypedHooks](../integration/edit_test.go#L238) | | |
 | Prevent readback callbacks from publishing rejected rows | native | | [ReturningHooks](../integration/returning_test.go#L248) | | |
 | Round-trip a custom stored representation through generated bindings | native | | [StringKeys](../cmd/ormgen/string_keys_test.go#L19) | | |
-| Bind policy-sensitive values once | native | | [CheckedBinding](../integration/edit_test.go#L303) | | |
+| Bind policy-sensitive values once | native | | [CheckedBinding](../integration/edit_test.go#L354) | | |
 | Leave key management and compression formats to application codecs | excluded | | | | |
 
 ## Security
@@ -309,7 +309,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Pin a graph to one resolved reader | native | | [RoutedComposition](../integration/composition_test.go#L149) | | |
 | Resolve a shard and physical table | native | | [LeftJoinScopes](../integration/left_join_test.go#L104) | | |
 | Handle stale and unavailable PostgreSQL replicas | native | | [ReplicaEndpoints](../integration/session_test.go#L99) | | |
-| Resolve writes once per batch | native | | [WriteRouting](../integration/edit_test.go#L353) | | |
+| Resolve writes once per batch | native | | [WriteRouting](../integration/edit_test.go#L404) | | |
 
 ## Observability
 

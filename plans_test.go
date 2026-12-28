@@ -126,7 +126,7 @@ func TestInsertPlans(t *testing.T) {
 	start := m.PrepareQuery[int, planQuery](nil)
 	q := start(DB{cfg: &Config{Dialect: Postgres}})
 	for range 2 {
-		text, err := q.singleInsert(`"items"`, true)
+		text, err := q.singleInsert("items", true)
 		if err != nil || text != `INSERT INTO "items" ("a","b") VALUES ($1,$2) RETURNING "id"` {
 			t.Fatal(text, err)
 		}
@@ -135,25 +135,52 @@ func TestInsertPlans(t *testing.T) {
 		t.Fatal("missing insert SQL")
 	}
 	m.Keys = []string{"alternate"}
-	if text, err := q.singleInsert(`"items"`, true); err != nil || !strings.HasSuffix(text, ` RETURNING "alternate"`) {
+	if text, err := q.singleInsert("items", true); err != nil || !strings.HasSuffix(text, ` RETURNING "alternate"`) {
 		t.Fatal(text, err)
 	}
 	m.Keys = nil
-	if text, err := q.singleInsert(`"other"`, true); err != nil || !strings.HasPrefix(text, `INSERT INTO "other" `) {
+	if text, err := q.singleInsert("other", true); err != nil || !strings.HasPrefix(text, `INSERT INTO "other" `) {
 		t.Fatal(text, err)
 	}
 	m.InsertColumns = []string{"a"}
-	text, err := q.singleInsert(`"items"`, false)
+	text, err := q.singleInsert("items", false)
 	if err != nil || text != `INSERT INTO "items" ("a") VALUES ($1)` {
 		t.Fatal(text, err)
 	}
 	q = m.PrepareQuery[int, planQuery](nil)(q.db)
-	if _, err := q.singleInsert(`"items"`, false); err != nil {
+	if _, err := q.singleInsert("items", false); err != nil {
 		t.Fatal(err)
 	}
 	m.Keys = []string{"id", "b"}
-	if _, err := q.singleInsert(`"items"`, true); err == nil {
+	if _, err := q.singleInsert("items", true); err == nil {
 		t.Fatal("ambiguous key")
+	}
+}
+
+// TestInsertPlanDialects keeps quoting and generated keys specific to each session.
+func TestInsertPlanDialects(t *testing.T) {
+	m := insertReuseModel()
+	start := m.PrepareQuery[int64, insertPlanQuery](nil)
+	for _, test := range []struct {
+		dialect            Dialect
+		ordinary, defaults string
+	}{
+		{Postgres, `INSERT INTO "order" ("value") VALUES ($1) RETURNING "id"`, `INSERT INTO "order" DEFAULT VALUES RETURNING "id"`},
+		{MySQL, "INSERT INTO `order` (`value`) VALUES (?)", "INSERT INTO `order` () VALUES ()"},
+		{SQLite, `INSERT INTO "order" ("value") VALUES (?) RETURNING "id"`, `INSERT INTO "order" DEFAULT VALUES RETURNING "id"`},
+	} {
+		q := start(DB{cfg: &Config{Dialect: test.dialect}})
+		for _, defaults := range []bool{false, false, true, false} {
+			want := test.ordinary
+			m.InsertColumns = nil
+			if defaults {
+				want = test.defaults
+				m.InsertColumns = []string{}
+			}
+			if got, err := q.singleInsert("order", test.dialect != MySQL); err != nil || got != want {
+				t.Fatal(test.dialect, got, err)
+			}
+		}
 	}
 }
 
