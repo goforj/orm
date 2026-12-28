@@ -20,6 +20,27 @@ type Condition[T any] struct {
 // Eq compares this expression with a bound value of the field's Go type.
 func (c Column[T, V]) Eq(value V) Condition[T] { return c.compare("= ?", value) }
 
+// IsTrue selects rows where a Boolean column equals the SQL constant true.
+// NULL does not match. Use Eq for a value supplied at runtime.
+func IsTrue[T any, C comparableColumn[T, bool]](c C) Condition[T] {
+	return booleanCondition[T](c, equalTrue)
+}
+
+// IsFalse selects rows where a Boolean column equals the SQL constant false.
+// NULL does not match. Use Eq for a value supplied at runtime.
+func IsFalse[T any, C comparableColumn[T, bool]](c C) Condition[T] {
+	return booleanCondition[T](c, equalFalse)
+}
+
+// booleanCondition accepts the same nullable and required selectors as Compare.
+func booleanCondition[T any, C comparableColumn[T, bool]](c C, op string) Condition[T] {
+	if missingInput(c) {
+		return Condition[T]{}
+	}
+	model, name := c.mapping()
+	return Condition[T]{model: model, left: name, op: op}
+}
+
 // Ne excludes the supplied value.
 func (c Column[T, V]) Ne(value V) Condition[T] { return c.compare("<> ?", value) }
 
@@ -243,41 +264,53 @@ func (a Column[T, V]) Compare(op Operator, other comparableColumn[T, V]) Conditi
 
 // Filter requires all supplied conditions and keeps earlier filters and visibility rules.
 func (q Query[T]) Filter(conditions ...Condition[T]) Query[T] {
+	applyConditions(&q, conditions)
+	return q
+}
+
+// applyConditions updates a private query copy so wrappers can avoid copying it again.
+func applyConditions[T any](q *Query[T], conditions []Condition[T]) {
 	if len(conditions) == 0 {
-		return q
+		return
 	}
 	// An ignored exclusion can leave a zero-length buffer shared with sibling queries.
 	compact := len(conditions) == 1 && q.plans != nil && q.filters == nil && q.single.args == nil && q.prefix == nil
 	if !compact {
-		reserveFilters(&q, len(conditions))
+		reserveFilters(q, len(conditions))
 	}
 	for _, c := range conditions {
 		if c.model == nil || q.model != c.model {
 			q.err = errColumn
-			return q
+			return
 		}
 		nullCheck := (c.op == "IS NULL" || c.op == "IS NOT NULL") && validIdentifier(c.left)
 		if !nullCheck && q.model.transformed(c.left) {
 			q.err = errStoredExpression
-			return q
+			return
 		}
 		if c.source != nil {
 			test, err := c.source.compileCondition(q.db, q.model.Columns, c.left, c.right)
 			if err != nil {
 				q.err = err
-				return q
+				return
 			}
 			q.filters = append(q.filters, test)
 		} else if c.right != "" {
-			q = whereColumn(q, c.left, c.op, c.right)
+			*q = whereColumn(*q, c.left, c.op, c.right)
 		} else if !validIdentifier(c.left) || strings.Contains(c.op, "(") {
-			q = expressionWhere(q, c)
+			*q = expressionWhere(*q, c)
 		} else if len(c.args) == 0 && (c.op == "IN ?" || c.op == "NOT IN ?") {
-			q = ownedSet(q, c.left, nil, c.op == "NOT IN ?")
+			*q = ownedSet(*q, c.left, nil, c.op == "NOT IN ?")
 		} else {
 			if compact && c.op == "= ?" && len(c.args) == 1 {
 				q.single = equalityFilter{column: c.left, args: (*[1]any)(c.args)}
-				return q
+				return
+			}
+			if compact && len(c.args) == 0 {
+				if term := q.plans.booleanFilter(c.left, c.op); term != nil {
+					q.filters = term
+					return
+				}
 			}
 			q.filters = append(q.filters, predicate{column: c.left, op: c.op, args: c.args})
 		}
@@ -286,11 +319,13 @@ func (q Query[T]) Filter(conditions ...Condition[T]) Query[T] {
 	if len(q.filters) == 0 && q.prefix != nil {
 		q.filters, q.prefix = q.prefix.terms, q.prefix.previous
 	}
-	return q
 }
 
 // Filter preserves generated relationship methods on filtered queries.
-func (b Bound[T, K, Q]) Filter(c ...Condition[T]) Q { return b.next(b.Query.Filter(c...)) }
+func (b Bound[T, K, Q]) Filter(c ...Condition[T]) Q {
+	applyConditions(&b.Query, c)
+	return b.wrap(b)
+}
 
 // Filter constrains eager loads without changing the parent selection.
 func (p Path[P, C]) Filter(c ...Condition[C]) Path[P, C] {
@@ -300,15 +335,21 @@ func (p Path[P, C]) Filter(c ...Condition[C]) Path[P, C] {
 			p.child.db = condition.source.conditionSession()
 		}
 	}
-	p.child = p.child.Filter(c...)
+	applyConditions(&p.child, c)
 	return p
 }
 
 // Filter retains the read and insert restrictions on append-only queries.
-func (a AppendQuery[T]) Filter(c ...Condition[T]) AppendQuery[T] { a.q = a.q.Filter(c...); return a }
+func (a AppendQuery[T]) Filter(c ...Condition[T]) AppendQuery[T] {
+	applyConditions(&a.q, c)
+	return a
+}
 
 // Filter preserves filtered cleanup on explicitly keyless mappings.
-func (k KeylessQuery[T]) Filter(c ...Condition[T]) KeylessQuery[T] { k.q = k.q.Filter(c...); return k }
+func (k KeylessQuery[T]) Filter(c ...Condition[T]) KeylessQuery[T] {
+	applyConditions(&k.q, c)
+	return k
+}
 
 // Ordering carries the model and direction of one sort expression.
 type Ordering[T any] struct {

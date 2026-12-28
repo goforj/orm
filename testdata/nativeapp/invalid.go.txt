@@ -8,6 +8,9 @@ import (
 	"goforj.dev/orm"
 )
 
+// namedFlag can have a database encoding that differs from its underlying Boolean.
+type namedFlag bool
+
 // invalidQueries exercises compile-time boundaries on generated app models.
 func invalidQueries(ctx context.Context, db orm.DB) {
 	db.Query[struct{ ID int64 }]()                                          // reject
@@ -15,6 +18,10 @@ func invalidQueries(ctx context.Context, db orm.DB) {
 	db.Query[dashboard.Monitor]().Filter(dashboard.Checks().Status.Eq("bad")) // reject
 	dashboard.Monitors().Name = dashboard.Monitors().LastStatus                 // reject
 	dashboard.Monitors().Enabled.Eq("yes")                                    // reject
+	orm.IsTrue(dashboard.Monitors().Name)                                     // reject
+	orm.IsFalse(dashboard.Monitors().OwnerID)                                 // reject
+	db.Query[dashboard.Monitor]().Filter(orm.IsTrue(audit.Events().Enabled))   // reject
+	orm.IsFalse(orm.Column[dashboard.Monitor, namedFlag]{})                    // reject
 	dashboard.Monitors().ID.Like("bad")                                       // reject
 	dashboard.Monitors().Name.Set(1)                                          // reject
 	db.Query[dashboard.Monitor]().Select(dashboard.Checks().ID)               // reject

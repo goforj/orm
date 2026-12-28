@@ -508,6 +508,18 @@ Count all matching rows before adding an order, limit, offset, or preload.
 total, err := failed.Count(ctx)
 ```
 
+### Filter a Boolean column
+
+Use `Eq(value)` for a value you receive at runtime. It binds the value as a query parameter. When a query always selects enabled or disabled monitors, you can use a fixed SQL constant.
+
+```go
+enabled := dashboard.Monitors().Enabled
+running := monitors.Filter(orm.IsTrue(enabled))
+paused := monitors.Filter(orm.IsFalse(enabled))
+```
+
+Both helpers require a Boolean column and exclude NULL. Use `IsNull()` to select missing values. PostgreSQL sees `= TRUE` or `= FALSE`, which can let it use a matching partial index. MySQL, MariaDB, and SQLite compare with `1` or `0`.
+
 ### Combine predicates
 
 Use `And` and `Or` to group conditions. Here the enabled and status filters apply to both alternatives. Keep `WhereAny` for branches built from separate queries.

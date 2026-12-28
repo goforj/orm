@@ -16,6 +16,25 @@ type predicate struct {
 	compile    func(context.Context, DB, *strings.Builder, []any) ([]any, error)
 }
 
+const (
+	equalTrue  = "= TRUE"
+	equalFalse = "= FALSE"
+)
+
+// filterOperator avoids resolving TRUE and FALSE as column names on SQLite.
+// PostgreSQL needs Boolean literals. MySQL stores Boolean fields as integers.
+func (d DB) filterOperator(op string) string {
+	if d.cfg.Dialect != Postgres {
+		switch op {
+		case equalTrue:
+			return "= 1"
+		case equalFalse:
+			return "= 0"
+		}
+	}
+	return op
+}
+
 // Where accepts mapped comparisons. Pass decoded model values as in Filter.
 // Pass a plain driver value (for example, a string) for an already encoded argument.
 // Disjunctions are grouped before adding mandatory filters.
@@ -488,7 +507,7 @@ func writeFilters(ctx context.Context, d DB, b *strings.Builder, filters []predi
 		}
 		b.WriteByte(' ')
 		op, _, _ := strings.Cut(p.op, "?")
-		b.WriteString(op)
+		b.WriteString(d.filterOperator(op))
 		list := p.op == "IN ?" || p.op == "NOT IN ?"
 		if list {
 			b.Grow(len(p.args) * 4)

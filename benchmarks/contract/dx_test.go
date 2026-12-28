@@ -24,6 +24,8 @@ func TestPackageFunctions(t *testing.T) {
 		"Open Bind AppendOnly Keyless BindColumn BindTextColumn BindPointerColumn BindNullableColumn BindNumberColumn BindNullableNumberColumn BindNullableTextColumn BindFloatColumn BindNullableFloatColumn Chain Logging NewLogger NewConsoleLogger Replicas MySQLBatchConnector",
 		// Changes accepts a runtime slice of heterogeneous assignments.
 		"Changes",
+		// A method on Column[T, V] would offer Boolean literals on non-Boolean fields.
+		"IsTrue IsFalse",
 		// Released functions retained for existing callers and generated models.
 		"InsertRelated ProjectWith Aggregate Value DistinctValues Related Through WhereSubquery Join JoinAs RelatedAggregate Project Pluck Membership",
 	}
@@ -58,6 +60,7 @@ func TestPackageFunctions(t *testing.T) {
 
 // reviewed records exceptions by exact recipe so they cannot spread to other examples.
 var reviewed = map[string]string{
+	"boolean":    "IsTrue IsFalse",
 	"open":       "Open",
 	"appendonly": "AppendOnly", "cleanup": "Keyless", "route": "Open Replicas",
 }

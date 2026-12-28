@@ -10,7 +10,47 @@ import (
 // first successful shape, so dynamic tables and projections cannot grow a map.
 type modelSQL struct {
 	lookup, count, insert, update, remove atomic.Pointer[sqlShape]
+	positive, negative                    atomic.Pointer[booleanPlan]
 	createHooks                           bool
+}
+
+// booleanPlan keeps a fixed comparison and its count SQL separate from bound equality.
+type booleanPlan struct {
+	term  [1]predicate
+	count atomic.Pointer[sqlShape]
+}
+
+// booleanSlot separates statements with different literals even for the same column.
+func (m *modelSQL) booleanSlot(op string) *atomic.Pointer[booleanPlan] {
+	switch op {
+	case equalTrue:
+		return &m.positive
+	case equalFalse:
+		return &m.negative
+	default:
+		return nil
+	}
+}
+
+// booleanFilter shares only one immutable, argument-free term per truth value.
+func (m *modelSQL) booleanFilter(column, op string) []predicate {
+	slot := m.booleanSlot(op)
+	if slot == nil {
+		return nil
+	}
+	plan := slot.Load()
+	if plan == nil {
+		if len(column) > 4096 {
+			return nil
+		}
+		candidate := &booleanPlan{term: [1]predicate{{column: strings.Clone(column), op: op}}}
+		slot.CompareAndSwap(nil, candidate)
+		plan = slot.Load()
+	}
+	if plan.term[0].column != column {
+		return nil
+	}
+	return plan.term[:]
 }
 
 // sqlShape holds SQL text and identifiers only. Argument values, sessions and
@@ -54,14 +94,29 @@ func (q *Query[T]) equality() bool {
 // readSlot admits lookups and counts whose only variable SQL parts are the
 // resolved table, projection, dialect and one comparison column.
 func (q *Query[T]) readSlot(dialect Dialect, projection string, aggregate bool, cols []string, calculations []Calculation[T], partition rowPartition) *atomic.Pointer[sqlShape] {
-	if !q.equality() || q.db.cfg.Dialect != dialect || q.distinct || partition.column != "" || q.order != "" || q.lock || q.offset != 0 || len(calculations) > 0 {
+	if q.plans == nil || q.prefix != nil || q.db.cfg.Dialect != dialect || q.distinct || partition.column != "" || q.order != "" || q.lock || q.offset != 0 || len(calculations) > 0 {
 		return nil
 	}
 	if aggregate && projection == "COUNT(*)" && len(cols) == 0 {
-		return &q.plans.count
+		if q.equality() {
+			return &q.plans.count
+		}
+		if len(q.filters) == 1 {
+			return q.plans.booleanCount(&q.filters[0])
+		}
 	}
-	if !aggregate && projection == "" && q.limit == 1 {
+	if !aggregate && projection == "" && q.limit == 1 && q.equality() {
 		return &q.plans.lookup
+	}
+	return nil
+}
+
+// booleanCount accepts only the original immutable term, never a derived filter.
+func (m *modelSQL) booleanCount(term *predicate) *atomic.Pointer[sqlShape] {
+	if slot := m.booleanSlot(term.op); slot != nil {
+		if plan := slot.Load(); plan != nil && &plan.term[0] == term {
+			return &plan.count
+		}
 	}
 	return nil
 }
