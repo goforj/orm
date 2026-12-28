@@ -158,8 +158,10 @@ var errExtraBatchKey = errors.New("unexpected generated key")
 // batchResults validates the whole result before the caller can see any keys.
 func batchResults[T any](result statementRows, positions map[any]int, id func(*T) *int64, group []T) error {
 	defer result.Close()
-	var key int64
-	var field any
+	var output struct {
+		key   int64
+		field any
+	}
 	n := 0
 	for result.Next() {
 		pos := n
@@ -167,10 +169,11 @@ func batchResults[T any](result statementRows, positions map[any]int, id func(*T
 			return errExtraBatchKey
 		}
 		if positions != nil {
-			if err := result.Scan(&key, &field); err != nil {
+			if err := result.Scan(&output.key, &output.field); err != nil {
 				return err
 			}
 			var ok bool
+			field := output.field
 			switch value := field.(type) {
 			case []byte:
 				field = string(value)
@@ -182,10 +185,10 @@ func batchResults[T any](result statementRows, positions map[any]int, id func(*T
 				return errors.New("invalid batch key correlation")
 			}
 			delete(positions, field)
-		} else if err := result.Scan(&key); err != nil {
+		} else if err := result.Scan(&output.key); err != nil {
 			return err
 		}
-		*id(&group[pos]) = key
+		*id(&group[pos]) = output.key
 		n++
 	}
 	if err := result.Err(); err != nil {
