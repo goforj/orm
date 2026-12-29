@@ -301,7 +301,7 @@ func Project[R, T any](ctx context.Context, source querySource[T], cols []string
 			return nil, errors.New("unknown projection")
 		}
 	}
-	return read(ctx, &q, cols, bind, nil, nil, nil)
+	return read(ctx, &q, projection[R]{columns: cols, bind: bind}, nil, nil, nil)
 }
 
 // modelRead keeps the original mapping for nested loads separate from the
@@ -346,7 +346,7 @@ func readModelBindings[T any](ctx context.Context, q *Query[T], page *readWindow
 	if _, hooked := any((*T)(nil)).(AfterFinder); hooked && q.err == nil && (!q.appendOnly || len(links) > 0) {
 		source.identity = hookIdentity(*q, links)
 	}
-	rows, err := read(ctx, q, q.model.Columns, q.model.Bind, source.finish, nil, page)
+	rows, err := read(ctx, q, projection[T]{columns: q.model.Columns, bind: q.model.Bind}, source.finish, nil, page)
 	return rows, source.dest, err
 }
 
@@ -411,7 +411,8 @@ func rowBuffer[T any](width int) ([]T, []any) {
 }
 
 // read applies policy to the caller's private query copy and closes the cursor before child loads.
-func read[R, T any](ctx context.Context, q *Query[T], cols []string, bind func(*R, []any), finish func(context.Context, DB, *Event, []R, []any) error, calculations []Calculation[T], page *readWindow[R]) ([]R, error) {
+func read[R, T any](ctx context.Context, q *Query[T], fields projection[R], finish func(context.Context, DB, *Event, []R, []any) error, calculations []Calculation[T], page *readWindow[R]) ([]R, error) {
+	cols, bind := fields.columns, fields.bind
 	if q.err != nil {
 		return nil, q.err
 	}
@@ -441,48 +442,55 @@ func read[R, T any](ctx context.Context, q *Query[T], cols []string, bind func(*
 			result = []R{}
 		}
 		var binary binaryColumns
-		for rows.Next() {
-			if page != nil && page.detectMore && len(result) == q.limit-1 {
-				page.more = true
-				if err := rows.Close(); err != nil {
-					return err
+		if fields.reuse && len(q.model.Storage) == 0 {
+			result, err = scanPlainReport(&rows, max(q.hint, min(256, q.limit)), width, bind)
+			if err != nil {
+				return err
+			}
+		} else {
+			for rows.Next() {
+				if page != nil && page.detectMore && len(result) == q.limit-1 {
+					page.more = true
+					if err := rows.Close(); err != nil {
+						return err
+					}
+					break
 				}
-				break
-			}
-			if len(result) == 0 && !single {
-				result = make([]R, 0, max(q.hint, min(256, q.limit)))
-				dest = make([]any, width)
-			}
-			if single && len(result) == 0 {
-				// A miss needs no model or scan destinations. Bind may retain
-				// either, so each successful First owns fresh storage.
-				result, dest = rowBuffer[R](width)
-				if dest == nil {
+				if len(result) == 0 && !single {
+					result = make([]R, 0, max(q.hint, min(256, q.limit)))
 					dest = make([]any, width)
 				}
-			} else {
-				var zero R
-				result = append(result, zero)
-			}
-			// A projection callback may choose different destinations on each row.
-			if finish == nil {
-				clear(dest)
-				binary.plain = false
-			}
-			bind(&result[len(result)-1], dest)
-			if len(q.model.Storage) > 0 {
-				binary.plain = false
-				q.model.bindStorage(d.cfg, cols, dest)
-				for j, c := range calculations {
-					if f, ok := q.model.Storage[c.storageColumn]; ok {
-						codec := f.withDefaults(d.cfg)
-						dest[len(cols)+j] = &storageTarget{storage: codec, target: dest[len(cols)+j]}
+				if single && len(result) == 0 {
+					// A miss needs no model or scan destinations. Bind may retain
+					// either, so each successful First owns fresh storage.
+					result, dest = rowBuffer[R](width)
+					if dest == nil {
+						dest = make([]any, width)
+					}
+				} else {
+					var zero R
+					result = append(result, zero)
+				}
+				// A projection callback may choose different destinations on each row.
+				if finish == nil {
+					clear(dest)
+					binary.plain = false
+				}
+				bind(&result[len(result)-1], dest)
+				if len(q.model.Storage) > 0 {
+					binary.plain = false
+					q.model.bindStorage(d.cfg, cols, dest)
+					for j, c := range calculations {
+						if f, ok := q.model.Storage[c.storageColumn]; ok {
+							codec := f.withDefaults(d.cfg)
+							dest[len(cols)+j] = &storageTarget{storage: codec, target: dest[len(cols)+j]}
+						}
 					}
 				}
-			}
-			binary.bind(dest)
-			if err := binary.scanMapped(&rows, dest); err != nil {
-				return err
+				binary.bind(dest)
+				if err := binary.scanMapped(&rows, dest); err != nil {
+					return err
+				}
 			}
 		}
 		if err := rows.Err(); err != nil {
@@ -501,6 +509,34 @@ func read[R, T any](ctx context.Context, q *Query[T], cols []string, bind func(*
 	})
 	if err != nil {
 		return nil, err
+	}
+	return result, nil
+}
+
+// scanPlainReport binds the final backing-array slot once per growth because scalar destinations cannot retain it.
+func scanPlainReport[R any](rows *statementRows, capacity, width int, bind func(*R, []any)) ([]R, error) {
+	result := []R{}
+	var dest []any
+	var slot *R
+	for rows.Next() {
+		if len(result) == cap(result) {
+			if dest == nil {
+				result = make([]R, 0, capacity)
+				dest = make([]any, width)
+			}
+			result = slices.Grow(result, 1)
+			slot = &result[:cap(result)][cap(result)-1]
+			bind(slot, dest)
+		}
+		if err := rows.Scan(dest...); err != nil {
+			return nil, err
+		}
+		result = append(result, *slot)
+	}
+	if len(result) < cap(result) {
+		// Reslicing must preserve ordinary zero-filled spare capacity.
+		var zero R
+		*slot = zero
 	}
 	return result, nil
 }

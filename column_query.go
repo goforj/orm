@@ -81,7 +81,7 @@ func (v ColumnQuery[T, V, A]) All(ctx context.Context) ([]V, error) {
 		return nil, errColumn
 	}
 	expr := v.source.model.selectAs(v.name, "")
-	return read(ctx, &v.source, nil, func(row *V, dest []any) { dest[0] = row }, nil, []Calculation[T]{expr}, nil)
+	return read(ctx, &v.source, projection[V]{bind: func(row *V, dest []any) { dest[0] = row }}, nil, []Calculation[T]{expr}, nil)
 }
 
 // Distinct applies the source page after removing duplicate values.
