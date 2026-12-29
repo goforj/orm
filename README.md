@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://pkg.go.dev/goforj.dev/orm"><img src="https://pkg.go.dev/badge/goforj.dev/orm.svg" alt="Go Reference"></a>
-  <a href="https://github.com/goforj/orm/releases/tag/v0.12.0"><img src="https://img.shields.io/badge/version-v0.12.0-blue" alt="Version v0.12.0"></a>
+  <a href="https://github.com/goforj/orm/releases/tag/v0.13.0"><img src="https://img.shields.io/badge/version-v0.13.0-blue" alt="Version v0.13.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License MIT"></a>
   <a href="https://github.com/goforj/orm/actions/workflows/ci.yml"><img src="https://github.com/goforj/orm/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/goforj/orm/actions/workflows/security.yml"><img src="https://github.com/goforj/orm/actions/workflows/security.yml/badge.svg" alt="Security"></a>
@@ -227,7 +227,7 @@ For an existing application, start in its module root instead. Set `ORM_DATABASE
 ### Install the runtime and generator
 
 ```sh
-go get goforj.dev/orm@v0.12.0
+go get goforj.dev/orm@v0.13.0
 go install goforj.dev/orm/cmd/ormgen@v0.6.1
 ```
 
@@ -510,21 +510,23 @@ total, err := failed.Count(ctx)
 
 ### Filter a Boolean column
 
-Use `enabled.Eq(value)` to bind a query parameter. When a query always selects enabled or disabled monitors, you can use a fixed SQL constant.
+Use `Is` on a Boolean column to select rows that match a SQL constant.
 
 ```go
 enabled := dashboard.Monitors().Enabled
-running := monitors.Filter(orm.IsTrue(enabled))
-paused := monitors.Filter(orm.IsFalse(enabled))
+running := monitors.Filter(enabled.Is(true))
+paused := monitors.Filter(enabled.Is(false))
 ```
 
-If a request supplies a Go `bool` named `wantEnabled`, use `EqBoolLiteral` to choose the SQL constant at runtime. This lets PostgreSQL see the value when it plans the query, which can help it use a matching partial index.
+If a request supplies a Go `bool` named `wantEnabled`, pass it to the same method.
 
 ```go
-matching := monitors.Filter(orm.EqBoolLiteral(enabled, wantEnabled))
+matching := monitors.Filter(enabled.Is(wantEnabled))
 ```
 
-All three helpers require a Boolean column and exclude NULL. Use `IsNull()` to select missing values. PostgreSQL sees `= TRUE` or `= FALSE`. MySQL, MariaDB, and SQLite compare with `1` or `0`. Each value produces distinct SQL text and appears in SQL logs. Keep `Eq` for enum mappings, custom driver conversions or values that should stay out of the SQL text.
+Both `Is(true)` and `Is(false)` exclude NULL. On nullable columns, use `IsNull()` to select missing values. PostgreSQL sees `= TRUE` or `= FALSE`, which can help it use a matching partial index. MySQL, MariaDB, and SQLite compare with `1` or `0`.
+
+Each value produces distinct SQL text and appears in SQL logs. Use `enabled.Eq(wantEnabled)` to bind a parameter for enum mappings, custom driver conversions, or values that should stay out of the SQL text.
 
 ### Combine predicates
 

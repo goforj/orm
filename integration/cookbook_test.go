@@ -97,8 +97,8 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 
 	// readme:begin boolean
 	enabled := dashboard.Monitors().Enabled
-	running := monitors.Filter(orm.IsTrue(enabled))
-	paused := monitors.Filter(orm.IsFalse(enabled))
+	running := monitors.Filter(enabled.Is(true))
+	paused := monitors.Filter(enabled.Is(false))
 	// readme:end boolean
 	if n, err := running.Count(ctx); err != nil || n != 2 {
 		t.Fatal(n, err)
@@ -109,7 +109,7 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 
 	for _, wantEnabled := range []bool{true, false} {
 		// readme:begin boolliteral
-		matching := monitors.Filter(orm.EqBoolLiteral(enabled, wantEnabled))
+		matching := monitors.Filter(enabled.Is(wantEnabled))
 		// readme:end boolliteral
 		if n, err := matching.Count(ctx); err != nil || wantEnabled && n != 2 || !wantEnabled && n != 1 {
 			t.Fatal(wantEnabled, n, err)

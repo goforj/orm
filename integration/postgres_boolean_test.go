@@ -176,7 +176,7 @@ func TestPostgresBooleanLiterals(t *testing.T) {
 			sql string
 			id  int64
 		}{{true, "TRUE", 1}, {false, "FALSE", 2}} {
-			condition := orm.EqBoolLiteral(m.Enabled, step.bit)
+			condition := m.Enabled.Is(step.bit)
 			q := db.Query[dashboard.Monitor]().Filter(m.ID.Gt(0), condition, m.ID.Lt(5))
 			want := `"id" > $1 AND "enabled" = ` + step.sql + ` AND "id" < $2 AND "owner_id" = $3`
 			if text, count, err := q.Inspect(ctx); err != nil || count != 3 || !strings.Contains(text, want) {
@@ -196,10 +196,10 @@ func TestPostgresBooleanLiterals(t *testing.T) {
 	log.Reset()
 	if err := db.Transaction(ctx, func(tx orm.DB) error {
 		q := tx.Query[dashboard.Monitor]()
-		if n, err := q.Filter(orm.EqBoolLiteral(m.Enabled, true)).Update(ctx, m.Enabled.Set(false)); err != nil || n != 1 {
+		if n, err := q.Filter(m.Enabled.Is(true)).Update(ctx, m.Enabled.Set(false)); err != nil || n != 1 {
 			t.Fatalf("updated %d rows, want 1, err %v", n, err)
 		}
-		if n, err := q.Filter(orm.EqBoolLiteral(m.Enabled, false)).Delete(ctx); err != nil || n != 2 {
+		if n, err := q.Filter(m.Enabled.Is(false)).Delete(ctx); err != nil || n != 2 {
 			t.Fatalf("deleted %d rows, want 2, err %v", n, err)
 		}
 		return nil

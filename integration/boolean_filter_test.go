@@ -35,11 +35,11 @@ func TestBooleanFilters(t *testing.T) {
 				}})
 				q := dashboard.Monitor{}.Query(db)
 				m := dashboard.Monitor{}.Columns()
-				condition, wantID := orm.IsTrue(m.Enabled), int64(1)
+				wantID := int64(1)
 				if !bit {
-					condition, wantID = orm.IsFalse(m.Enabled), 2
+					wantID = 2
 				}
-				filtered := q.Where("name <> ?", "absent").Filter(condition).Filter(m.ID.Gt(0))
+				filtered := q.Where("name <> ?", "absent").Filter(m.Enabled.Is(bit)).Filter(m.ID.Gt(0))
 				for attempt := range 2 {
 					if statement, count, err := filtered.Inspect(ctx); err != nil || count != 3 {
 						t.Fatalf("helper query has %d bindings: %s: %v", count, statement, err)
@@ -121,8 +121,8 @@ func TestNullableBooleanFilters(t *testing.T) {
 			wantID    int64
 			want      bool
 		}{
-			{orm.IsTrue(published), 1, true},
-			{orm.IsFalse(published), 2, false},
+			{published.Is(true), 1, true},
+			{published.Is(false), 2, false},
 		} {
 			filtered := q.Filter(test.condition).Where("label <> ?", "absent")
 			if statement, count, err := filtered.Inspect(ctx); err != nil || count != 2 {
@@ -148,7 +148,7 @@ func TestNullableBooleanFilters(t *testing.T) {
 		if n, err := q.Filter(orm.IsTrue(published).Or(orm.IsFalse(published))).Count(ctx); err != nil || n != 2 {
 			t.Fatal("boolean alternatives included NULL or another tenant", n, err)
 		}
-		if n, err := q.WhereNot(q.Filter(orm.IsTrue(published))).Count(ctx); err != nil || n != 1 {
+		if n, err := q.WhereNot(q.Filter(published.Is(true))).Count(ctx); err != nil || n != 1 {
 			t.Fatal("negated true included NULL", n, err)
 		}
 		for _, condition := range []orm.Condition[booleanFilterRow]{orm.IsTrue(published), orm.IsFalse(published)} {

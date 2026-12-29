@@ -24,9 +24,8 @@ func TestPackageFunctions(t *testing.T) {
 		"Open Bind AppendOnly Keyless BindColumn BindTextColumn BindPointerColumn BindNullableColumn BindNumberColumn BindNullableNumberColumn BindNullableTextColumn BindFloatColumn BindNullableFloatColumn Chain Logging NewLogger NewConsoleLogger Replicas MySQLBatchConnector",
 		// Changes accepts a runtime slice of heterogeneous assignments.
 		"Changes",
-		// A method on Column[T, V] would offer Boolean literals on non-Boolean fields.
-		"IsTrue IsFalse EqBoolLiteral",
 		// Released functions retained for existing callers and generated models.
+		"IsTrue IsFalse EqBoolLiteral",
 		"InsertRelated ProjectWith Aggregate Value DistinctValues Related Through WhereSubquery Join JoinAs RelatedAggregate Project Pluck Membership",
 	}
 	want := strings.Fields(strings.Join(classes, " "))
@@ -60,10 +59,8 @@ func TestPackageFunctions(t *testing.T) {
 
 // reviewed records exceptions by exact recipe so they cannot spread to other examples.
 var reviewed = map[string]string{
-	"boolean":     "IsTrue IsFalse",
-	"boolliteral": "EqBoolLiteral",
-	"open":        "Open",
-	"appendonly":  "AppendOnly", "cleanup": "Keyless", "route": "Open Replicas",
+	"open":       "Open",
+	"appendonly": "AppendOnly", "cleanup": "Keyless", "route": "Open Replicas",
 }
 
 // reviewCalls looks through explicit type arguments and distinguishes data values from mapped names.
@@ -149,14 +146,16 @@ func TestCookbookDX(t *testing.T) {
 // TestReviewCalls protects literal data and catches both ordinary and generic package helpers.
 func TestReviewCalls(t *testing.T) {
 	for code, want := range map[string]string{
-		`q.Filter(m.Name.NotLike("internal-%"))`:      "",
-		`q.Filter(orm.NotLike(m.Name, "internal-%"))`: "NotLike",
-		`orm.Pluck[string](ctx, q, "name")`:           "Pluck",
-		`orm.JoinAs[A,B](ctx, q, "id", c, "id")`:      "JoinAs",
-		`q.Report(&r).OrderByDesc(&r.Total)`:          "",
-		`q.OrderByDesc("id")`:                         "OrderByDesc:string",
-		`q.Where(predicate, true)`:                    "Where",
-		`q.InsertOrIgnore(ctx, rows, "name")`:         "InsertOrIgnore:string",
+		`q.Filter(m.Enabled.Is(enabled))`:                 "",
+		`q.Filter(orm.EqBoolLiteral(m.Enabled, enabled))`: "EqBoolLiteral",
+		`q.Filter(m.Name.NotLike("internal-%"))`:          "",
+		`q.Filter(orm.NotLike(m.Name, "internal-%"))`:     "NotLike",
+		`orm.Pluck[string](ctx, q, "name")`:               "Pluck",
+		`orm.JoinAs[A,B](ctx, q, "id", c, "id")`:          "JoinAs",
+		`q.Report(&r).OrderByDesc(&r.Total)`:              "",
+		`q.OrderByDesc("id")`:                             "OrderByDesc:string",
+		`q.Where(predicate, true)`:                        "Where",
+		`q.InsertOrIgnore(ctx, rows, "name")`:             "InsertOrIgnore:string",
 	} {
 		got, err := reviewCalls(code)
 		if err != nil || strings.Join(got, " ") != want {
