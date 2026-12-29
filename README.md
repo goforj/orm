@@ -510,21 +510,23 @@ total, err := failed.Count(ctx)
 
 ### Filter a Boolean column
 
-Use `enabled.Eq(value)` to bind a query parameter. When a query always selects enabled or disabled monitors, you can use a fixed SQL constant.
+Use `Is` on a Boolean column to select rows that match a SQL constant.
 
 ```go
 enabled := dashboard.Monitors().Enabled
-running := monitors.Filter(orm.IsTrue(enabled))
-paused := monitors.Filter(orm.IsFalse(enabled))
+running := monitors.Filter(enabled.Is(true))
+paused := monitors.Filter(enabled.Is(false))
 ```
 
-If a request supplies a Go `bool` named `wantEnabled`, use `EqBoolLiteral` to choose the SQL constant at runtime. This lets PostgreSQL see the value when it plans the query, which can help it use a matching partial index.
+If a request supplies a Go `bool` named `wantEnabled`, pass it to the same method.
 
 ```go
-matching := monitors.Filter(orm.EqBoolLiteral(enabled, wantEnabled))
+matching := monitors.Filter(enabled.Is(wantEnabled))
 ```
 
-All three helpers require a Boolean column and exclude NULL. Use `IsNull()` to select missing values. PostgreSQL sees `= TRUE` or `= FALSE`. MySQL, MariaDB, and SQLite compare with `1` or `0`. Each value produces distinct SQL text and appears in SQL logs. Keep `Eq` for enum mappings, custom driver conversions or values that should stay out of the SQL text.
+Both `Is(true)` and `Is(false)` exclude NULL. On nullable columns, use `IsNull()` to select missing values. PostgreSQL sees `= TRUE` or `= FALSE`, which can help it use a matching partial index. MySQL, MariaDB, and SQLite compare with `1` or `0`.
+
+Each value produces distinct SQL text and appears in SQL logs. Use `enabled.Eq(wantEnabled)` to bind a parameter for enum mappings, custom driver conversions, or values that should stay out of the SQL text.
 
 ### Combine predicates
 
