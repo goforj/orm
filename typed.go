@@ -21,15 +21,26 @@ type Condition[T any] struct {
 func (c Column[T, V]) Eq(value V) Condition[T] { return c.compare("= ?", value) }
 
 // IsTrue selects rows where a Boolean column equals the SQL constant true.
-// NULL does not match. Use Eq for a value supplied at runtime.
+// NULL does not match. Use Eq to bind a parameter.
 func IsTrue[T any, C comparableColumn[T, bool]](c C) Condition[T] {
 	return booleanCondition[T](c, equalTrue)
 }
 
 // IsFalse selects rows where a Boolean column equals the SQL constant false.
-// NULL does not match. Use Eq for a value supplied at runtime.
+// NULL does not match. Use Eq to bind a parameter.
 func IsFalse[T any, C comparableColumn[T, bool]](c C) Condition[T] {
 	return booleanCondition[T](c, equalFalse)
+}
+
+// EqBoolLiteral compares a Boolean column with a SQL constant chosen at runtime.
+// Like IsTrue and IsFalse, it excludes NULL and makes the value visible in SQL.
+// Use the column's Eq method when the driver needs to convert the value.
+func EqBoolLiteral[T any, C comparableColumn[T, bool]](c C, value bool) Condition[T] {
+	op := equalFalse
+	if value {
+		op = equalTrue
+	}
+	return booleanCondition[T](c, op)
 }
 
 // booleanCondition accepts the same nullable and required selectors as Compare.

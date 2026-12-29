@@ -41,7 +41,10 @@ func TestBooleanFilterSQL(t *testing.T) {
 			for range 3 {
 				check(parent, `"live" = `+positive)
 				check(base.Filter(no), `"live" = `+negative)
+				check(base.Filter(EqBoolLiteral(live, true)), `"live" = `+positive)
+				check(base.Filter(EqBoolLiteral(live, false)), `"live" = `+negative)
 				check(base.Filter(live.Eq(false)), `"live" = `+p1, false)
+				check(base.Filter(id.Gt(1), EqBoolLiteral(archived, false), id.Lt(9)), `"id" > `+p1+` AND "archived" = `+negative+` AND "id" < `+p2, 1, 9)
 				check(base.Filter(IsTrue(archived)), `"archived" = `+positive)
 				check(base.Filter(IsFalse(archived)), `"archived" = `+negative)
 				check(base.Filter(IsTrue(archived.Coalesce(live))), `COALESCE("archived","live") = `+positive)
@@ -64,7 +67,11 @@ func TestBooleanFilterValidation(t *testing.T) {
 	other := m
 	q := m.PrepareQuery[int, planQuery](nil)(DB{cfg: &Config{Dialect: Postgres}}).Query
 	var nilColumn *Column[int, bool]
-	for _, invalid := range []Condition[int]{IsTrue(nilColumn), IsFalse(Column[int, bool]{}), IsTrue(BindColumn[int, bool](&other, 0))} {
+	foreign := BindColumn[int, bool](&other, 0)
+	for _, invalid := range []Condition[int]{
+		IsTrue(nilColumn), IsFalse(Column[int, bool]{}), IsTrue(foreign),
+		EqBoolLiteral(nilColumn, true), EqBoolLiteral(Column[int, bool]{}, false), EqBoolLiteral(foreign, true),
+	} {
 		if _, err := q.Filter(invalid).Delete(t.Context()); !errors.Is(err, errColumn) {
 			t.Fatal(err)
 		}
@@ -72,7 +79,10 @@ func TestBooleanFilterValidation(t *testing.T) {
 	live := BindColumn[int, bool](&m, 0)
 	fallback := BindNullableColumn[int, bool](&m, 1)
 	m.Storage = map[string]FieldStorage{"live": {}}
-	for _, invalid := range []Condition[int]{IsTrue(live), IsFalse(live), IsFalse(fallback.Coalesce(live))} {
+	for _, invalid := range []Condition[int]{
+		IsTrue(live), IsFalse(live), IsFalse(fallback.Coalesce(live)),
+		EqBoolLiteral(live, false), EqBoolLiteral(fallback.Coalesce(live), true),
+	} {
 		if err := q.Filter(invalid).err; !errors.Is(err, errStoredExpression) {
 			t.Fatal(err)
 		}

@@ -25,7 +25,7 @@ func TestPackageFunctions(t *testing.T) {
 		// Changes accepts a runtime slice of heterogeneous assignments.
 		"Changes",
 		// A method on Column[T, V] would offer Boolean literals on non-Boolean fields.
-		"IsTrue IsFalse",
+		"IsTrue IsFalse EqBoolLiteral",
 		// Released functions retained for existing callers and generated models.
 		"InsertRelated ProjectWith Aggregate Value DistinctValues Related Through WhereSubquery Join JoinAs RelatedAggregate Project Pluck Membership",
 	}
@@ -60,9 +60,10 @@ func TestPackageFunctions(t *testing.T) {
 
 // reviewed records exceptions by exact recipe so they cannot spread to other examples.
 var reviewed = map[string]string{
-	"boolean":    "IsTrue IsFalse",
-	"open":       "Open",
-	"appendonly": "AppendOnly", "cleanup": "Keyless", "route": "Open Replicas",
+	"boolean":     "IsTrue IsFalse",
+	"boolliteral": "EqBoolLiteral",
+	"open":        "Open",
+	"appendonly":  "AppendOnly", "cleanup": "Keyless", "route": "Open Replicas",
 }
 
 // reviewCalls looks through explicit type arguments and distinguishes data values from mapped names.

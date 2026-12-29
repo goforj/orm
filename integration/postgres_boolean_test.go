@@ -1,10 +1,12 @@
 package integration_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"database/sql/driver"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -146,5 +148,70 @@ func TestPostgresBooleanEnum(t *testing.T) {
 		if got, err := q.Where("enabled = ?", flag).Count(ctx); err != nil || got != want {
 			t.Fatalf("Where with %t matched %d rows, want %d, err %v", flag, got, want, err)
 		}
+	}
+}
+
+// TestPostgresBooleanLiterals checks both statement shapes on one connection.
+// A literal must not displace the policy binding or inline a value being stored.
+func TestPostgresBooleanLiterals(t *testing.T) {
+	ctx := t.Context()
+	pool := poolFor(t, orm.Postgres)
+	if _, err := pool.ExecContext(ctx, "INSERT INTO monitors(id,name,enabled,last_status,owner_id) VALUES (1,'one',TRUE,'up',1),(2,'two',FALSE,'down',1),(3,'three',TRUE,'up',2),(4,'four',FALSE,'down',2)"); err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	base := orm.Open(pool, orm.Config{
+		Dialect: orm.Postgres,
+		Logger:  orm.NewConsoleLogger(&log),
+		Policy: func(context.Context, orm.Route) ([]orm.Constraint, error) {
+			return []orm.Constraint{{Column: "owner_id", Value: int64(1)}}, nil
+		},
+	})
+	m := dashboard.Monitors()
+	db, closeCache := base.WithStatementCache(8)
+	defer closeCache()
+	for range 2 {
+		for _, step := range []struct {
+			bit bool
+			sql string
+			id  int64
+		}{{true, "TRUE", 1}, {false, "FALSE", 2}} {
+			condition := orm.EqBoolLiteral(m.Enabled, step.bit)
+			q := db.Query[dashboard.Monitor]().Filter(m.ID.Gt(0), condition, m.ID.Lt(5))
+			want := `"id" > $1 AND "enabled" = ` + step.sql + ` AND "id" < $2 AND "owner_id" = $3`
+			if text, count, err := q.Inspect(ctx); err != nil || count != 3 || !strings.Contains(text, want) {
+				t.Fatal(text, count, err)
+			}
+			if n, err := q.Count(ctx); err != nil || n != 1 {
+				t.Fatal(n, err)
+			}
+			if row, err := q.First(ctx); err != nil || row.ID != step.id {
+				t.Fatal(row, err)
+			}
+			if _, count, err := db.Query[dashboard.Monitor]().Filter(m.Enabled.Eq(step.bit)).Inspect(ctx); err != nil || count != 2 {
+				t.Fatal("Eq lost its binding", count, err)
+			}
+		}
+	}
+	log.Reset()
+	if err := db.Transaction(ctx, func(tx orm.DB) error {
+		q := tx.Query[dashboard.Monitor]()
+		if n, err := q.Filter(orm.EqBoolLiteral(m.Enabled, true)).Update(ctx, m.Enabled.Set(false)); err != nil || n != 1 {
+			t.Fatalf("updated %d rows, want 1, err %v", n, err)
+		}
+		if n, err := q.Filter(orm.EqBoolLiteral(m.Enabled, false)).Delete(ctx); err != nil || n != 2 {
+			t.Fatalf("deleted %d rows, want 2, err %v", n, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(log.String(), `SET "enabled"=$1 WHERE "enabled" = TRUE AND "owner_id" = $2`) ||
+		!strings.Contains(log.String(), `DELETE FROM "monitors" WHERE "enabled" = FALSE AND "owner_id" = $1`) {
+		t.Fatal(log.String())
+	}
+	var remaining string
+	if err := pool.QueryRowContext(ctx, "SELECT string_agg(id::text, ',' ORDER BY id) FROM monitors").Scan(&remaining); err != nil || remaining != "3,4" {
+		t.Fatalf("remaining IDs %s, want 3,4, err %v", remaining, err)
 	}
 }
