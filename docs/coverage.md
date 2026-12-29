@@ -29,8 +29,8 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
 | Compare nullable IDs without allocating pointers | native | [ownerids](../integration/cookbook_test.go#L146) | [ColumnErgonomics](../integration/query_dx_test.go#L91) | | |
-| Select a fixed Boolean value without matching NULL | native | [boolean](../integration/cookbook_test.go#L98) | [NullableBooleanFilters](../integration/boolean_filter_test.go#L92) | | |
-| Choose a Boolean literal at runtime | native | [boolliteral](../integration/cookbook_test.go#L111) | [PostgresBooleanLiterals](../integration/postgres_boolean_test.go#L156) | | |
+| Filter a Boolean column without matching NULL | native | [boolean](../integration/cookbook_test.go#L99) | [NullableBooleanFilters](../integration/boolean_filter_test.go#L92) | | |
+| Choose a Boolean literal at runtime | native | | [PostgresBooleanLiterals](../integration/postgres_boolean_test.go#L156) | | |
 | Match correlated pairs without crossing keys | native | [paired](../integration/cookbook_test.go#L133) | [WideConditions](../integration/filter_test.go#L252) | | |
 | Compose grouped predicates without a query per branch | native | | [ConditionGroups](../integration/query_dx_test.go#L150) | | |
 | Transform nullable text without losing NULL | native | | [ColumnErgonomics](../integration/query_dx_test.go#L91) | | |

@@ -34,11 +34,6 @@ func (f Field[T, V, B, I]) mapping() (*Model[T], string) { return f.scalar().map
 // Eq compares this expression with a bound value of the field's Go type.
 func (f Field[T, V, B, I]) Eq(value V) Condition[T] { return f.scalar().Eq(value) }
 
-// Is compares a Boolean field with a SQL constant. Use Eq to bind a parameter.
-func (f Field[T, V, B, I]) Is[Boolean boolOnly[V]](value bool) Condition[T] {
-	return f.scalar().Is[Boolean](value)
-}
-
 // Ne excludes the supplied value.
 func (f Field[T, V, B, I]) Ne(value V) Condition[T] { return f.scalar().Ne(value) }
 

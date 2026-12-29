@@ -43,15 +43,12 @@ func TestBooleanFilterSQL(t *testing.T) {
 				check(base.Filter(no), `"live" = `+negative)
 				check(base.Filter(EqBoolLiteral(live, true)), `"live" = `+positive)
 				check(base.Filter(EqBoolLiteral(live, false)), `"live" = `+negative)
-				check(base.Filter(live.Is(true)), `"live" = `+positive)
-				check(base.Filter(live.Is(false)), `"live" = `+negative)
 				check(base.Filter(live.Eq(false)), `"live" = `+p1, false)
 				check(base.Filter(id.Gt(1), EqBoolLiteral(archived, false), id.Lt(9)), `"id" > `+p1+` AND "archived" = `+negative+` AND "id" < `+p2, 1, 9)
-				check(base.Filter(id.Gt(1), archived.Is(false), id.Lt(9)), `"id" > `+p1+` AND "archived" = `+negative+` AND "id" < `+p2, 1, 9)
 				check(base.Filter(IsTrue(archived)), `"archived" = `+positive)
 				check(base.Filter(IsFalse(archived)), `"archived" = `+negative)
 				check(base.Filter(IsTrue(archived.Coalesce(live))), `COALESCE("archived","live") = `+positive)
-				check(base.Filter(archived.Coalesce(live).Is(false)), `COALESCE("archived","live") = `+negative)
+				check(base.Filter(EqBoolLiteral(archived.Coalesce(live), false)), `COALESCE("archived","live") = `+negative)
 				check(parent.Filter(id.Eq(3)), `"live" = `+positive+` AND "id" = `+p1, 3)
 				check(base.Filter(id.Gt(1), no, id.Lt(9)), `"id" > `+p1+` AND "live" = `+negative+` AND "id" < `+p2, 1, 9)
 				check(base.Filter(yes.Or(IsFalse(archived))), `("live" = `+positive+` OR "archived" = `+negative+`)`)
@@ -73,9 +70,9 @@ func TestBooleanFilterValidation(t *testing.T) {
 	var nilColumn *Column[int, bool]
 	foreign := BindColumn[int, bool](&other, 0)
 	for _, invalid := range []Condition[int]{
+		Column[int, bool]{}.Eq(false), foreign.Eq(true),
 		IsTrue(nilColumn), IsFalse(Column[int, bool]{}), IsTrue(foreign),
 		EqBoolLiteral(nilColumn, true), EqBoolLiteral(Column[int, bool]{}, false), EqBoolLiteral(foreign, true),
-		Column[int, bool]{}.Is(false), foreign.Is(true),
 	} {
 		if _, err := q.Filter(invalid).Delete(t.Context()); !errors.Is(err, errColumn) {
 			t.Fatal(err)
@@ -87,7 +84,6 @@ func TestBooleanFilterValidation(t *testing.T) {
 	for _, invalid := range []Condition[int]{
 		IsTrue(live), IsFalse(live), IsFalse(fallback.Coalesce(live)),
 		EqBoolLiteral(live, false), EqBoolLiteral(fallback.Coalesce(live), true),
-		live.Is(true), fallback.Coalesce(live).Is(false),
 	} {
 		if err := q.Filter(invalid).err; !errors.Is(err, errStoredExpression) {
 			t.Fatal(err)
@@ -108,15 +104,15 @@ func (booleanTestTable) ORMFields() FieldTable[int] {
 	return (&Model[int]{Name: "items", Columns: []string{"active", "archived"}}).Fields()
 }
 
-// TestBooleanFieldIs checks the selector variants that delegate to Column.Is.
-func TestBooleanFieldIs(t *testing.T) {
+// TestBooleanFieldEq keeps false bound on required and nullable field selectors.
+func TestBooleanFieldEq(t *testing.T) {
 	type flag = bool
 	var active Field[int, flag, booleanTestTable, [0]byte]
 	var archived NullableField[int, bool, booleanTestTable, [1]byte]
 	for _, value := range []bool{true, false} {
-		for name, cond := range map[string]Condition[int]{"active": active.Is(value), "archived": archived.Is(value)} {
-			if cond.model == nil || cond.model.Name != "items" || cond.left != name || len(cond.args) != 0 ||
-				value && cond.op != equalTrue || !value && cond.op != equalFalse {
+		for name, cond := range map[string]Condition[int]{"active": active.Eq(value), "archived": archived.Eq(value)} {
+			if cond.model == nil || cond.model.Name != "items" || cond.left != name ||
+				cond.op != "= ?" || !slices.Equal(cond.args, []any{value}) {
 				t.Fatal(name, value, cond)
 			}
 		}
@@ -199,8 +195,8 @@ func TestBooleanWritePlans(t *testing.T) {
 		{live.Eq(true), ""},
 		{IsTrue(live), "TRUE"},
 		{IsFalse(live), "FALSE"},
-		{live.Is(true), "TRUE"},
-		{live.Is(false), "FALSE"},
+		{EqBoolLiteral(live, true), "TRUE"},
+		{EqBoolLiteral(live, false), "FALSE"},
 		{live.Eq(false), ""},
 	} {
 		q := start(db).Filter(test.filter)

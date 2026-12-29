@@ -95,24 +95,24 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 		t.Fatalf("count failed, error %v", err)
 	}
 
-	// readme:begin boolean
-	enabled := dashboard.Monitors().Enabled
-	running := monitors.Filter(enabled.Is(true))
-	paused := monitors.Filter(enabled.Is(false))
-	// readme:end boolean
-	if n, err := running.Count(ctx); err != nil || n != 2 {
-		t.Fatal(n, err)
-	}
-	if row, err := paused.First(ctx); err != nil || row.Name != "Worker" {
-		t.Fatal(row, err)
-	}
-
 	for _, wantEnabled := range []bool{true, false} {
-		// readme:begin boolliteral
-		matching := monitors.Filter(enabled.Is(wantEnabled))
-		// readme:end boolliteral
-		if n, err := matching.Count(ctx); err != nil || wantEnabled && n != 2 || !wantEnabled && n != 1 {
-			t.Fatal(wantEnabled, n, err)
+		// readme:begin boolean
+		matching := monitors.Filter(dashboard.Monitors().Enabled.Eq(wantEnabled))
+		// readme:end boolean
+		if text, args, err := matching.Inspect(ctx); err != nil || args != 1 {
+			t.Fatal(text, args, err)
+		}
+		m := dashboard.Monitors()
+		names, err := m.Name.From(matching.Sort(m.ID.Asc())).All(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"Worker"}
+		if wantEnabled {
+			want = []string{"Checkout", "Search"}
+		}
+		if !slices.Equal(names, want) {
+			t.Fatal(wantEnabled, names)
 		}
 	}
 

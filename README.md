@@ -510,23 +510,13 @@ total, err := failed.Count(ctx)
 
 ### Filter a Boolean column
 
-Use `Is` on a Boolean column to select rows that match a SQL constant.
+Use `Eq` for Boolean values, just as you would for a name or ID. If a request supplies a `bool` named `wantEnabled`, pass it directly to the filter.
 
 ```go
-enabled := dashboard.Monitors().Enabled
-running := monitors.Filter(enabled.Is(true))
-paused := monitors.Filter(enabled.Is(false))
+matching := monitors.Filter(dashboard.Monitors().Enabled.Eq(wantEnabled))
 ```
 
-If a request supplies a Go `bool` named `wantEnabled`, pass it to the same method.
-
-```go
-matching := monitors.Filter(enabled.Is(wantEnabled))
-```
-
-Both `Is(true)` and `Is(false)` exclude NULL. On nullable columns, use `IsNull()` to select missing values. PostgreSQL sees `= TRUE` or `= FALSE`, which can help it use a matching partial index. MySQL, MariaDB, and SQLite compare with `1` or `0`.
-
-Each value produces distinct SQL text and appears in SQL logs. Use `enabled.Eq(wantEnabled)` to bind a parameter for enum mappings, custom driver conversions, or values that should stay out of the SQL text.
+With `true`, the query selects Checkout and Search. With `false`, it selects Worker. Neither value matches NULL. Use `IsNull()` to find missing values on a nullable column.
 
 ### Combine predicates
 

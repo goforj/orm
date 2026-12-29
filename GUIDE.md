@@ -50,11 +50,11 @@ For performance comparisons, keep the driver, schema, indexes, data and transact
 
 #### Upgrade from v0.12.0
 
-Run `go get goforj.dev/orm@v0.13.0`. You can now write [`column.Is(value)`](README.md#filter-a-boolean-column) for a Boolean SQL constant. Keep `column.Eq(value)` to bind a parameter. Existing helpers and generated bindings still work. You can keep your current version of `ormgen`.
+Run `go get goforj.dev/orm@v0.13.0`. Existing Boolean filters, generated bindings and `ormgen` still work.
 
 #### Upgrade from v0.11.3
 
-Run `go get goforj.dev/orm@v0.13.0`. Keep your generated bindings, schema and connection settings. Filtered counts can reuse SQL text. Existing `Eq(value)` filters still bind parameters. To choose a SQL Boolean constant at runtime, use [`column.Is(value)`](README.md#filter-a-boolean-column). The value appears in SQL logs and bypasses driver conversion.
+Run `go get goforj.dev/orm@v0.13.0`. Keep your generated bindings, schema and connection settings. Filtered counts can reuse SQL text. Existing `Eq(value)` filters still bind parameters.
 
 #### Upgrade from v0.11.2
 
@@ -70,7 +70,7 @@ Run `go get goforj.dev/orm@v0.13.0`. Keep your generated bindings, schema and co
 
 #### Upgrade from v0.10.8
 
-Run `go get goforj.dev/orm@v0.13.0`. Existing `Eq(value)` filters still bind parameters. For queries that always select one Boolean value, you can use `column.Is(true)` or `column.Is(false)`. Both exclude NULL. Keep your existing generated bindings, schema and connection settings.
+Run `go get goforj.dev/orm@v0.13.0`. Existing `Eq(value)` filters still bind parameters. Keep your generated bindings, schema and connection settings.
 
 #### Upgrade from v0.10.7
 

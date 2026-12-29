@@ -11,8 +11,7 @@ Put each operation where a caller would look for it in autocomplete.
 | Intent | Preferred expression | Why |
 | --- | --- | --- |
 | Exclude names | `active.Filter(m.Name.NotLike("internal-%"))` | Only text fields offer pattern matching. |
-| Select enabled monitors | `monitors.Filter(m.Enabled.Is(true))` | The compiler requires a Boolean column. Existing generated selectors keep their concrete types. |
-| Choose a Boolean literal at runtime | `monitors.Filter(m.Enabled.Is(wantEnabled))` | The value appears in SQL. Use `m.Enabled.Eq(wantEnabled)` when the driver must convert the parameter. |
+| Filter by enabled status | `monitors.Filter(m.Enabled.Eq(wantEnabled))` | Equality uses the same typed method for every column and lets the driver convert the value. |
 | Read a subset | `active.Report[Card]().All(ctx)` | The result type determines the projection. |
 | Transform a field | `active.Report[Label]().Field(m.Name.Trim()).All(ctx)` | The expression keeps the mapped field name. |
 | Join complete models | `active.Join(ctx, m.ID, failed, c.MonitorID)` | The two queries supply the result types. |
