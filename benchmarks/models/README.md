@@ -2,6 +2,8 @@
 
 Compare GoForj ORM, GORM, Laravel Go, Bun, Ent and handwritten Go `database/sql` on [PostgreSQL, MySQL, MariaDB and SQLite](https://goforj.dev/performance#bench-database). Use Go 1.27 or newer, Git, and Docker with Linux containers. The supplemental suites also need a C compiler and local Git tags. Run on an idle machine with consistent Docker resource settings.
 
+The checkout pins GoForj ORM v0.12.0 for future runs. To reproduce the published v0.11.3 charts, use [the measured revision](https://github.com/goforj/orm/tree/90b72a0e3a3f9630b5c2e3a0e7396237220c56e7/benchmarks/models). Its module files record the dependency versions used for those results.
+
 ## Compare a local change
 
 From the ORM root, choose the workloads and competing clients before you run the test. Each case compares the GoForj code in your checkout with the [pinned release](go.mod), raw SQL and one other ORM.
@@ -86,7 +88,7 @@ The comparison uses the released ORM pinned in [go.mod](go.mod). To measure a ne
 
 ```sh
 for module in benchmarks/models benchmarks/models/extended benchmarks/models/alternatives; do
-  go -C "$module" get goforj.dev/orm@v0.11.3
+  go -C "$module" get goforj.dev/orm@v0.12.0
   go -C "$module" mod tidy
 done
 ```
@@ -148,9 +150,9 @@ For reads and in-memory SQLite, each client completes all 1,000 operations in on
 
 Each worker keeps its own tables and connection pool. Only one worker runs at a time. Timing includes query construction, execution, result handling and a running checksum. The runner adds up the time spent in each worker’s active turns. It excludes startup, setup, handoffs and final verification.
 
-GoForj ORM v0.11.3 can reuse [SQL templates](../../SESSIONS.md#reuse-sql-text) from warmup. Each generated model constructor can keep one template each for a lookup, count, insert, update and delete. It has separate slots for filtered reads, updates and deletes, plus one count template for each fixed Boolean value. Every call still checks the table and query shape and binds the current arguments.
+GoForj ORM v0.12.0 can reuse [SQL templates](../../SESSIONS.md#reuse-sql-text) from warmup. Each generated model constructor can keep one template each for a lookup, count, insert, update and delete. It has separate slots for filtered reads, counts, updates and deletes, plus one count template for each fixed Boolean value. Every call still checks the table and query shape and binds the current arguments.
 
-On MySQL and MariaDB, GoForj ORM v0.11.3 can prepare repeated model reads, single-row inserts, updates and deletes during warmup and reuse those statements during timing. Each call still sends its current parameters to the server. The benchmark uses the default session. To compare with driver-managed preparation in your application, use `db.WithoutAutomaticStatementReuse()`.
+On MySQL and MariaDB, GoForj ORM v0.12.0 can prepare repeated model reads, single-row inserts, updates and deletes during warmup and reuse those statements during timing. Each call still sends its current parameters to the server. The benchmark uses the default session. To compare with driver-managed preparation in your application, use `db.WithoutAutomaticStatementReuse()`.
 
 The first warmup page checks all parent values and child assignments. Timed reads contribute IDs, relationship counts or aggregate counts to the checksum. Writes contribute generated IDs or affected row counts. A separate query for [PostgreSQL](postgres-state.sql), [MySQL and MariaDB](mysql-state.sql), or [SQLite](state.sql) verifies row counts, ID sums, changed categories and inserted values after the timer stops.
 

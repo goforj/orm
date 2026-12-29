@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/prometheus/client_golang v1.23.2
-	goforj.dev/orm v0.11.3
+	goforj.dev/orm v0.12.0
 )
 
 require (
