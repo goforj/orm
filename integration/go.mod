@@ -5,9 +5,9 @@ go 1.27.0
 require (
 	github.com/go-sql-driver/mysql v1.10.2
 	github.com/jackc/pgx/v5 v5.14.1
-	goforj.dev/orm v0.13.0
+	goforj.dev/orm v0.14.0
 	goforj.dev/orm/plugins/dberrors v0.4.0
-	goforj.dev/orm/plugins/pgx v0.0.0
+	goforj.dev/orm/plugins/pgx v0.1.0
 	goforj.dev/sqlite v1.0.0
 )
 

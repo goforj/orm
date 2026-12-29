@@ -99,7 +99,13 @@ For filtered counts, each mapping can reuse one additional template. It checks t
 
 The optional pgx module can speed up repeated counts such as `monitors.Filter(m.Enabled.Eq(wantEnabled)).Count(ctx)`. PostgreSQL can plan a scan for each Boolean value. Database logs can show `TRUE` and `FALSE` in the SQL. If those values must stay private, use `db.WithoutAutomaticStatementReuse()` for that session.
 
-The integration requires pgx v5.14.1 or later. In the file that opens the PostgreSQL pool, replace the blank import of `github.com/jackc/pgx/v5/stdlib` with this import.
+Install the optional module in your application. It requires pgx v5.14.1 or later.
+
+```sh
+go get goforj.dev/orm/plugins/pgx@v0.1.0
+```
+
+In the file that opens the PostgreSQL pool, replace the blank import of `github.com/jackc/pgx/v5/stdlib` with this import.
 
 ```go
 import _ "goforj.dev/orm/plugins/pgx"
