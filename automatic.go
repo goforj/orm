@@ -193,7 +193,7 @@ func (d DB) WithoutAutomaticStatementReuse() DB {
 func (d DB) executeChange(ctx context.Context, text string, args ...any) (sql.Result, error) {
 	entry := d.automaticStatement(ctx, text, args)
 	if entry == nil {
-		return d.conn().ExecContext(ctx, text, args...)
+		return d.execution().ExecContext(ctx, text, args...)
 	}
 	failed := true
 	defer func() { mysqlStatements.release(entry, failed) }()

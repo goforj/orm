@@ -159,13 +159,11 @@ func ProjectWith[R, T any](ctx context.Context, source querySource[T], calculati
 
 // projectRows keeps legacy projections and typed reports on the same scan path.
 func projectRows[R, T any](ctx context.Context, q Query[T], calculations []Calculation[T], include func(reflect.StructField) bool) ([]R, error) {
-	fields, err := reportFields[R](q, calculations, include)
+	fields, err := reportProjection[R](q, calculations, include)
 	if err != nil {
 		return nil, err
 	}
-	// The reflective binder fills every slot with stable field types, so the
-	// completion path can retain binary classification between rows.
-	return read(ctx, &q, fields.columns, fields.bind, finishReport[R], calculations, nil)
+	return read(ctx, &q, fields, finishReport[R], calculations, nil)
 }
 
 // finishReport preserves projection hooks after the internal binder has filled every destination.
@@ -177,6 +175,37 @@ func finishReport[R any](ctx context.Context, d DB, e *Event, result []R, _ []an
 type projection[R any] struct {
 	columns []string
 	bind    func(*R, []any)
+	reuse   bool
+}
+
+// reportProjection permits rebinding on growth only when every field is a plain scalar.
+// A scanner may retain its address, and ignored application state can dwarf the selected data.
+func reportProjection[R, T any](q Query[T], calculations []Calculation[T], include func(reflect.StructField) bool) (projection[R], error) {
+	if q.limit == 0 || q.limit == 1 {
+		return reportFields[R](q, calculations, include)
+	}
+	plain := true
+	fields, err := reportFields[R](q, calculations, func(f reflect.StructField) bool {
+		selected := include(f)
+		plain = plain && selected && plainReportType(f.Type)
+		return selected
+	})
+	fields.reuse = plain && err == nil
+	return fields, err
+}
+
+// plainReportType excludes named types and fields whose scanner can retain mutable state.
+func plainReportType(typ reflect.Type) bool {
+	if typ.PkgPath() != "" {
+		return false
+	}
+	switch typ.Kind() {
+	case reflect.Bool, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64, reflect.String:
+		return true
+	}
+	return false
 }
 
 // reportField omits application state from typed projections, joins and aggregates.
@@ -190,7 +219,7 @@ func reportFields[R, T any](q Query[T], calculations []Calculation[T], include f
 	if err != nil {
 		return projection[R]{}, err
 	}
-	return projection[R]{cols, func(r *R, dest []any) {
+	return projection[R]{columns: cols, bind: func(r *R, dest []any) {
 		bindReport(reflect.ValueOf(r).Elem(), indexes, dest)
 	}}, nil
 }

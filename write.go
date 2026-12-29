@@ -569,12 +569,21 @@ func insertBatch[T any](ctx context.Context, q Query[T], rows []T) error {
 		if err != nil {
 			return err
 		}
-		table, err := d.table(q.model.Name)
+		physical, err := d.tableName(q.model.Name)
 		if err != nil {
 			return err
 		}
+		// Leave the single-row plan available for RETURNING on generated-key models.
+		var table, query string
+		if len(rows) == 1 && (q.model.ID == nil || d.cfg.Dialect == MySQL) {
+			query, err = q.singleInsert(physical, false)
+			if err != nil {
+				return err
+			}
+		} else {
+			table = d.quotedName(physical)
+		}
 		args := make([]any, size*width)
-		query := ""
 		for chunk := range slices.Chunk(rows, size) {
 			if query == "" || len(chunk) != size {
 				var err error

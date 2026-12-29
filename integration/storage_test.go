@@ -157,6 +157,16 @@ func TestFieldStorage(t *testing.T) {
 		if err != nil || found.Secret != "merged" || found.Body != nil {
 			t.Fatalf("conflict %#v: %v", found, err)
 		}
+		ordered := q.OrderBy("slug")
+		want := []summary{{"selected"}, {""}, {"merged"}}
+		report, err := ordered.Report[summary]().All(ctx)
+		if err != nil || !reflect.DeepEqual(report, want) {
+			t.Fatalf("stored report %#v: %v", report, err)
+		}
+		projected, err := orm.ProjectWith[summary](ctx, ordered)
+		if err != nil || !reflect.DeepEqual(projected, want) {
+			t.Fatalf("stored projection %#v: %v", projected, err)
+		}
 		if _, err := pool.Exec("UPDATE documents SET secret='AAAA' WHERE slug='two'"); err != nil {
 			t.Fatal(err)
 		}

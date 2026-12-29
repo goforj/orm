@@ -252,7 +252,7 @@ func joinModels[L, R any](ctx context.Context, l Query[L], local string, r Query
 	if r.err != nil {
 		return nil, r.err
 	}
-	return joinRows(ctx, l, local, r, foreign, projection[L]{l.model.Columns, l.model.Bind}, projection[R]{r.model.Columns, r.model.Bind}, false)
+	return joinRows(ctx, l, local, r, foreign, projection[L]{columns: l.model.Columns, bind: l.model.Bind}, projection[R]{columns: r.model.Columns, bind: r.model.Bind}, false)
 }
 
 // JoinAs selects two report structs using the same column rules as ProjectWith.

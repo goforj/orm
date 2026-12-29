@@ -257,7 +257,7 @@ func (d DB) modelRows(ctx context.Context, text string, args ...any) (statementR
 		rows, err := entry.query(ctx, args)
 		return tracedRows(trace, rows, err)
 	}
-	rows, err := d.conn().QueryContext(ctx, text, args...)
+	rows, err := d.execution().QueryContext(ctx, text, args...)
 	return tracedRows(trace, rows, err)
 }
 
