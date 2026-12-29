@@ -25,8 +25,12 @@ func (m *Model[T]) PrepareQuery[K comparable, Q ~struct{ Bound[T, K, Q] }](parts
 	plans := &modelSQL{createHooks: supportsCreateHooks[T]()}
 	wrap := func(b Bound[T, K, Q]) Q { return Q{b} }
 	return func(db DB) Q {
-		q := m.query(db, plans)
-		return Q{Bound[T, K, Q]{q, wrap, parts}}
+		// Build the result in place so each new chain avoids copying a full Query through a temporary.
+		return Q{Bound[T, K, Q]{
+			Query: Query[T]{model: m, db: db, plans: plans, limit: -1},
+			wrap:  wrap,
+			parts: parts,
+		}}
 	}
 }
 

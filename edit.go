@@ -20,7 +20,7 @@ func (q Query[T]) Add(ctx context.Context, column string, delta int64) (int64, e
 	if !q.model.numeric(column) {
 		return 0, errors.New("expected numeric column")
 	}
-	return modifyRows(ctx, q, "update", []string{column}, []any{increment{delta}})
+	return modifyRows(ctx, &q, "update", []string{column}, []any{increment{delta}})
 }
 
 // CompareAndSwap increments the revision only when the key, filters and revision all match.
@@ -114,7 +114,7 @@ func (m *Model[T]) numeric(column string) bool {
 // UpdateColumn applies a single bound value to a mapped field.
 // Prefer Update with a column's Set method.
 func (q Query[T]) UpdateColumn(ctx context.Context, column string, value any) (int64, error) {
-	return modifyRows(ctx, q, "update", []string{column}, []any{value})
+	return modifyRows(ctx, &q, "update", []string{column}, []any{value})
 }
 
 // DeleteWhere applies the model's deletion policy to a caller-filtered set.

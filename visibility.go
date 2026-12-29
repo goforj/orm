@@ -189,7 +189,7 @@ func (q Query[T]) Restore(ctx context.Context) (int64, error) {
 		return 0, errors.New("model does not support soft deletion")
 	}
 	q.deletedOnly = false
-	return modifyRows(ctx, q, "restore", []string{q.model.Deleted}, []any{nil})
+	return modifyRows(ctx, &q, "restore", []string{q.model.Deleted}, []any{nil})
 }
 
 // authorizePage verifies supplied identities before attaching children under a mandatory scope.
