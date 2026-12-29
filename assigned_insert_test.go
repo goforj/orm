@@ -217,3 +217,32 @@ func TestBatchPreservesReturningPlan(t *testing.T) {
 		})
 	}
 }
+
+// TestBatchRejectsInvalidColumn checks that a warm insert plan cannot hide a bad mapping.
+func TestBatchRejectsInvalidColumn(t *testing.T) {
+	conn := &writeCaptureConn{}
+	pool := sql.OpenDB(batchConnector{conn: conn})
+	defer pool.Close()
+	m := insertReuseModel()
+	db := Open(pool, Config{Dialect: MySQL}).WithoutAutomaticStatementReuse()
+	q := m.PrepareQuery[int64, insertPlanQuery](nil)(db).Query
+	rows := []insertReuseRow{{Value: "first"}}
+	if err := q.InsertManyWithoutIDs(t.Context(), rows); err != nil {
+		t.Fatal(err)
+	}
+	plan := q.plans.insert.Load()
+	if plan == nil {
+		t.Fatal("missing insert plan")
+	}
+	conn.query = ""
+	m.InsertColumns = []string{"bad column"}
+	err := q.InsertManyWithoutIDs(t.Context(), rows)
+	if err == nil || !strings.Contains(err.Error(), "invalid identifier") || conn.query != "" || q.plans.insert.Load() != plan {
+		t.Fatal(err, conn.query, q.plans.insert.Load())
+	}
+	m.InsertColumns[0] = "value"
+	rows[0].Value = "retry"
+	if err := q.InsertManyWithoutIDs(t.Context(), rows); err != nil || conn.query != plan.text || len(conn.args) != 1 || conn.args[0].Value != "retry" {
+		t.Fatal(err, conn.query, conn.args)
+	}
+}

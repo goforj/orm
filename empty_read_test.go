@@ -252,3 +252,24 @@ func TestEmptyReadRelationship(t *testing.T) {
 		}
 	}
 }
+
+// TestPageAfterCloseFailure keeps the partial page private when the lookahead row triggers a failed close.
+func TestPageAfterCloseFailure(t *testing.T) {
+	failure := errors.New("closing page")
+	conn := &emptyReadConn{count: 2, closeErr: failure}
+	pool := sql.OpenDB(batchConnector{conn: conn})
+	defer pool.Close()
+	m := Model[relatedKeyChild]{Name: "targets", Columns: []string{"id", "name"}, Bind: func(row *relatedKeyChild, dest []any) {
+		dest[0], dest[1] = &row.ID, &row.Name
+	}}
+	q := m.Query(Open(pool, Config{Dialect: Postgres})).Limit(1)
+	rows, more, err := q.PageAfter(t.Context(), nil)
+	if !errors.Is(err, failure) || rows != nil || more || conn.closes != 1 || pool.Stats().InUse != 0 {
+		t.Fatal(err, rows, more, conn.closes, pool.Stats())
+	}
+	conn.closeErr = nil
+	rows, more, err = q.PageAfter(t.Context(), nil)
+	if err != nil || len(rows) != 1 || !more || conn.closes != 2 {
+		t.Fatal(err, rows, more, conn.closes)
+	}
+}
