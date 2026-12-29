@@ -7,7 +7,7 @@ require (
 	github.com/mattn/go-sqlite3 v1.14.55
 	github.com/stephenafamo/bob v0.51.0
 	github.com/stephenafamo/scan v0.10.0
-	goforj.dev/orm v0.11.3
+	goforj.dev/orm v0.12.0
 	xorm.io/xorm v1.6.0
 )
 
