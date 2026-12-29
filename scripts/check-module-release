@@ -13,7 +13,7 @@ fi
 case "$module" in
     .) tag=$version ;;
     gorm|cmd/ormgen) tag=$module/$version ;;
-    plugins/dberrors|plugins/gormbridge|plugins/otel|plugins/prometheus)
+    plugins/dberrors|plugins/gormbridge|plugins/otel|plugins/pgx|plugins/prometheus)
         tag=$module/$version
         base=goforj.dev/orm
         required=$(go -C "$module" list -m -f '{{.Version}}' "$base")

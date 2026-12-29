@@ -182,8 +182,8 @@ func (d DB) automaticStatement(ctx context.Context, text string, args []any) *re
 	return mysqlStatements.acquire(ctx, d.pool, text)
 }
 
-// WithoutAutomaticStatementReuse returns a session that leaves MySQL statement preparation
-// to the driver. It does not close shared statements or disable explicit caches.
+// WithoutAutomaticStatementReuse leaves MySQL statement preparation and PostgreSQL
+// Boolean counts to the regular driver path. It preserves existing statements and explicit caches.
 func (d DB) WithoutAutomaticStatementReuse() DB {
 	d.directStatements = true
 	return d

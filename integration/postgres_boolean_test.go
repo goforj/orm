@@ -70,7 +70,7 @@ func TestPostgresBooleanConversion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	normal := orm.Open(ordinary, orm.Config{Dialect: orm.Postgres}).Query[dashboard.Monitor]().Where("id > ?", int64(0))
+	normal := orm.Open(ordinary, orm.Config{Dialect: orm.Postgres}).Query[dashboard.Monitor]()
 	enabled := dashboard.Monitors().Enabled
 	yes, no := enabled.Eq(true), enabled.Eq(false)
 	for _, name := range []string{"connector", "codec"} {
@@ -93,10 +93,17 @@ func TestPostgresBooleanConversion(t *testing.T) {
 			if _, err := pool.ExecContext(ctx, "CREATE TEMP TABLE monitors (id BIGINT PRIMARY KEY, enabled BOOLEAN); INSERT INTO monitors VALUES (1,TRUE),(2,FALSE),(3,FALSE),(4,NULL)"); err != nil {
 				t.Fatal(err)
 			}
-			q := orm.Open(pool, orm.Config{Dialect: orm.Postgres}).Query[dashboard.Monitor]().Where("id > ?", int64(0))
+			base := orm.Open(pool, orm.Config{Dialect: orm.Postgres}).Query[dashboard.Monitor]()
+			q := base.Where("id > ?", int64(0))
 			for range 2 {
 				if got, err := normal.Filter(yes).Count(ctx); err != nil || got != 1 {
 					t.Fatalf("ordinary Eq(true) matched %d rows, want 1, err %v", got, err)
+				}
+				if got, err := base.Filter(yes).Count(ctx); err != nil || got != 2 {
+					t.Fatalf("single converted Eq(true) matched %d rows, want 2, err %v", got, err)
+				}
+				if got, err := base.Filter(no).Count(ctx); err != nil || got != 1 {
+					t.Fatalf("single converted Eq(false) matched %d rows, want 1, err %v", got, err)
 				}
 				if got, err := q.Filter(yes).Count(ctx); err != nil || got != 2 {
 					t.Fatalf("converted Eq(true) matched %d rows, want 2, err %v", got, err)
@@ -136,11 +143,15 @@ func TestPostgresBooleanEnum(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	q := orm.Open(pool, orm.Config{Dialect: orm.Postgres}).Query[dashboard.Monitor]().Where("id > ?", int64(0))
+	base := orm.Open(pool, orm.Config{Dialect: orm.Postgres}).Query[dashboard.Monitor]()
+	q := base.Where("id > ?", int64(0))
 	for _, flag := range []bool{true, false} {
 		want := int64(2)
 		if flag {
 			want = 1
+		}
+		if got, err := base.Filter(dashboard.Monitors().Enabled.Eq(flag)).Count(ctx); err != nil || got != want {
+			t.Fatalf("single enum Eq(%t) matched %d rows, want %d, err %v", flag, got, want, err)
 		}
 		if got, err := q.Filter(dashboard.Monitors().Enabled.Eq(flag)).Count(ctx); err != nil || got != want {
 			t.Fatalf("Eq(%t) matched %d rows, want %d, err %v", flag, got, want, err)

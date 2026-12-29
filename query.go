@@ -656,6 +656,12 @@ func readScalar[T any](ctx context.Context, q *Query[T], mode scalarMode, column
 		// Reuse the event's row count, but publish only a completed scan.
 		// If the driver or logger panics, observers must still see zero.
 		defer func() { e.Rows = n }()
+		if mode == countAll && d.cfg.Dialect == Postgres && q.single.present() && len(q.model.Storage) == 0 {
+			if count, handled, err := postgresBooleanCount(ctx, d, query, &q.single); handled {
+				n = count
+				return err
+			}
+		}
 		err = d.scanRow(ctx, query, args, &e.Rows)
 		if exists && errors.Is(err, sql.ErrNoRows) {
 			return nil

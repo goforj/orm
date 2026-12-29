@@ -17,17 +17,18 @@ type Condition[T any] struct {
 	source          conditionSource
 }
 
-// Eq compares this expression with a bound value of the field's Go type.
+// Eq compares this expression with a value of the field's Go type. The optional
+// pgx integration may send TRUE or FALSE for a repeated single-filter count.
 func (c Column[T, V]) Eq(value V) Condition[T] { return c.compare("= ?", value) }
 
 // IsTrue selects rows where a Boolean column equals the SQL constant true.
-// NULL does not match. Use Eq to bind a parameter.
+// NULL does not match. Use Eq for a value supplied at runtime.
 func IsTrue[T any, C comparableColumn[T, bool]](c C) Condition[T] {
 	return booleanCondition[T](c, equalTrue)
 }
 
 // IsFalse selects rows where a Boolean column equals the SQL constant false.
-// NULL does not match. Use Eq to bind a parameter.
+// NULL does not match. Use Eq for a value supplied at runtime.
 func IsFalse[T any, C comparableColumn[T, bool]](c C) Condition[T] {
 	return booleanCondition[T](c, equalFalse)
 }

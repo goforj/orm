@@ -518,6 +518,8 @@ matching := monitors.Filter(dashboard.Monitors().Enabled.Eq(wantEnabled))
 
 With `true`, the query selects Checkout and Search. With `false`, it selects Worker. Neither value matches NULL. Use `IsNull()` to find missing values on a nullable column.
 
+If you count rows by a Boolean column on PostgreSQL, the [optional pgx integration](SESSIONS.md#count-boolean-values-with-pgx) can reuse a plan for each value. The filter stays the same.
+
 ### Combine predicates
 
 Use `And` and `Or` to group conditions. Here the enabled and status filters apply to both alternatives. Keep `WhereAny` for branches built from separate queries.

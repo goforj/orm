@@ -10,6 +10,7 @@ The native ORM uses generic methods for typed reports, joins and related inserts
 | `plugins/dberrors` | Optional driver error classification, imports go-sql-driver/mysql | `plugins/dberrors/vX.Y.Z` |
 | `plugins/gormbridge` | Share a GORM pool or transaction during migration | `plugins/gormbridge/vX.Y.Z` |
 | `plugins/otel` | Optional tracer | `plugins/otel/vX.Y.Z` |
+| `plugins/pgx` | [Repeated Boolean counts on PostgreSQL](SESSIONS.md#count-boolean-values-with-pgx) | `plugins/pgx/vX.Y.Z` |
 | `plugins/prometheus` | Optional metrics | `plugins/prometheus/vX.Y.Z` |
 | `integration` | SQL drivers, catalog and sqlc tests | Test only |
 | `benchmarks` | GORM, GoForj, SQL and native comparisons | Test only |
