@@ -138,6 +138,9 @@ func (c preparedConn) lookup(ctx context.Context, text string) (*sql.Stmt, error
 
 // ExecContext binds a reusable write when the statement budget permits it.
 func (s preparedConn) ExecContext(ctx context.Context, text string, args ...any) (sql.Result, error) {
+	if s.cache == nil {
+		return s.executor.ExecContext(ctx, text, args...)
+	}
 	stmt, err := s.lookup(ctx, text)
 	if err != nil {
 		return nil, err
@@ -150,6 +153,9 @@ func (s preparedConn) ExecContext(ctx context.Context, text string, args ...any)
 
 // QueryContext returns a cursor owned by the operation that requested it.
 func (s preparedConn) QueryContext(ctx context.Context, text string, args ...any) (*sql.Rows, error) {
+	if s.cache == nil {
+		return s.executor.QueryContext(ctx, text, args...)
+	}
 	stmt, err := s.lookup(ctx, text)
 	if err != nil {
 		return nil, err
@@ -181,7 +187,7 @@ func (d DB) fetchRow(ctx context.Context, text string, args []any, dest ...any) 
 	if entry := d.automaticStatement(ctx, text, args); entry != nil {
 		return entry.scan(ctx, args, dest)
 	}
-	if c, ok := d.conn().(*preparedConn); ok {
+	if c := d.execution(); c.cache != nil {
 		stmt, err := c.lookup(ctx, text)
 		if err != nil {
 			return err

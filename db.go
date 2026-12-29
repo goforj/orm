@@ -178,20 +178,30 @@ type executor interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
-// conn preserves the transaction boundary across all execution paths.
-func (d DB) conn() executor {
+// execution keeps synchronous dispatch unboxed when a resolver selects another pool.
+func (d DB) execution() preparedConn {
 	var owner executor = d.pool
 	if d.tx != nil {
 		owner = d.tx
 	}
+	var cache *statements
 	if d.prepared != nil && d.prepared.tx == d.tx {
-		if d.prepared.conn.executor == owner {
-			return &d.prepared.conn
+		cache = d.prepared
+	}
+	return preparedConn{owner, cache}
+}
+
+// conn preserves the transaction boundary across all execution paths.
+func (d DB) conn() executor {
+	c := d.execution()
+	if c.cache != nil {
+		if c.cache.conn.executor == c.executor {
+			return &c.cache.conn
 		}
 		// A resolver may select another pool for this graph.
-		return &preparedConn{owner, d.prepared}
+		return &preparedConn{c.executor, c.cache}
 	}
-	return owner
+	return c.executor
 }
 
 var sequence atomic.Uint64
