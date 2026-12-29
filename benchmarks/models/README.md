@@ -2,7 +2,7 @@
 
 Compare GoForj ORM, GORM, Laravel Go, Bun, Ent and handwritten Go `database/sql` on [PostgreSQL, MySQL, MariaDB and SQLite](https://goforj.dev/performance#bench-database). Use Go 1.27 or newer, Git, and Docker with Linux containers. The supplemental suites also need a C compiler and local Git tags. Run on an idle machine with consistent Docker resource settings.
 
-The checkout pins GoForj ORM v0.14.0 for future runs. To reproduce the published v0.11.3 charts, use [the measured revision](https://github.com/goforj/orm/tree/90b72a0e3a3f9630b5c2e3a0e7396237220c56e7/benchmarks/models). Its module files record the dependency versions used for those results.
+The [v0.14.0 comparison](https://github.com/goforj/orm/tree/113158946b212ea035230e910fea7cec867f147a/benchmarks/models) uses the default ORM settings. The PostgreSQL client binds the Boolean filter with `Eq(true)`. The optional [pgx integration](../../SESSIONS.md#count-boolean-values-with-pgx) is disabled in this comparison. To reproduce an earlier chart, select **Reproduce** on that chart and use the linked revision.
 
 ## Compare a local change
 
@@ -78,7 +78,7 @@ Use `make benchmark-supplement` to refresh only these reports. Keep the inputs c
 
 - [SQLite batches, relationships and pools](extended/README.md) compares GoForj models and generated SQL with sqlc and handwritten SQL. The file-backed pool tests measure actual concurrent throughput and individual p95 latency.
 - [SQLite read APIs](alternatives/README.md) compares GoForj ORM and raw SQL with sqlx, Bob and XORM.
-- Release history comes from [paired measurements](../isolated/RESULTS.md) on a fixed in-memory driver. The importer checks both release tags and every native sample. To replace this pair, run `make bench-regression BASE=v0.11.2 CURRENT=v0.11.3 SAMPLES=12 BENCHTIME=200ms BENCHCPU=4` with the desired tags and pass the printed results directory as `HISTORY=/path/to/results` to the refresh command. Check both releases use the intended source before publishing.
+- Release history comes from [paired measurements](../isolated/RESULTS.md) on a fixed in-memory driver. The importer checks both release tags and every native sample. To replace this pair, run `make bench-regression BASE=v0.13.0 CURRENT=v0.14.0 SAMPLES=12 BENCHTIME=200ms BENCHCPU=4` with the desired tags and pass the printed results directory as `HISTORY=/path/to/results` to the refresh command. Check both releases use the intended source before publishing.
 
 For an isolated run, dispatch the [Database benchmark report](../../.github/workflows/database-benchmarks.yml) workflow on main. It requires a dedicated Linux runner labeled `orm-benchmarks` with the tools above and Docker access. Choose the previous root tag as the baseline. The workflow compares it with the pinned ORM release and uploads four JSON files for review. It never deploys the site.
 
