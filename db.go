@@ -353,15 +353,20 @@ func (d DB) runObserved(ctx context.Context, event *Event, atomic bool, fn func(
 	return d.execute(ctx, event, atomic, fn)
 }
 
-// execute pins the route before callbacks and shares their transaction with the operation.
-func (d DB) execute(ctx context.Context, event *Event, atomic bool, fn func(context.Context, DB, *Event) error) error {
+// execute pins the private session owned by runBound or runObserved before invoking callbacks.
+func (d *DB) execute(ctx context.Context, event *Event, atomic bool, fn func(context.Context, DB, *Event) error) error {
 	h := d.cfg.Hooks
 	if err := d.pinRoute(ctx, event.Table, event.Write); err != nil {
 		return err
 	}
 	if d.tx == nil && !atomic && h.Before == nil && h.After == nil {
-		return fn(ctx, d, event)
+		return fn(ctx, *d, event)
 	}
+	return d.executeScoped(ctx, event, atomic, h, fn)
+}
+
+// executeScoped keeps hook and transaction state out of ordinary synchronous calls.
+func (d DB) executeScoped(ctx context.Context, event *Event, atomic bool, h Hooks, fn func(context.Context, DB, *Event) error) error {
 	work := func(tx DB) error {
 		if h.Before != nil {
 			if e := h.Before(ctx, tx.callback(*event), *event); e != nil {

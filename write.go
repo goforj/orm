@@ -173,14 +173,14 @@ func assignments[T any](change Change[T], filterArgs int) ([]string, []any, erro
 // Delete requires an explicit filter.
 func (q Query[T]) Delete(ctx context.Context) (int64, error) {
 	if col := q.model.Deleted; col != "" {
-		return modifyRows(ctx, q, "delete", []string{col}, []any{time.Now().UTC()})
+		return modifyRows(ctx, &q, "delete", []string{col}, []any{time.Now().UTC()})
 	}
-	return modifyRows(ctx, q, "delete", nil, nil)
+	return modifyRows(ctx, &q, "delete", nil, nil)
 }
 
-// modifyRows passes affected counts to policy hooks before committing.
-func modifyRows[T any](ctx context.Context, q Query[T], op string, cols []string, values []any) (int64, error) {
-	return modifyLocalRowsChecked(ctx, &q, op, cols, values, countRows, borrowedBindings)
+// modifyRows uses the caller's private query copy and publishes the affected count before commit.
+func modifyRows[T any](ctx context.Context, q *Query[T], op string, cols []string, values []any) (int64, error) {
+	return modifyLocalRowsChecked(ctx, q, op, cols, values, countRows, borrowedBindings)
 }
 
 type writeExpectation uint8

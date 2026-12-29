@@ -95,7 +95,7 @@ func (s Selection[T]) Update(ctx context.Context, row T) (int64, error) {
 		}
 		args[i] = values[pos]
 	}
-	return modifyRows(ctx, q, "update", s.columns, args)
+	return modifyRows(ctx, &q, "update", s.columns, args)
 }
 
 // Add keeps the increment in the SQL statement, including fractional deltas.

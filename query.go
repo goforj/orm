@@ -51,11 +51,6 @@ func (m *Model[T]) Query(d DB) Query[T] {
 	if d.mappings != nil && m != nil {
 		plans = d.mappings.forTable(m.Name)
 	}
-	return m.query(d, plans)
-}
-
-// query shares construction with generated mappings, which supply their own SQL plans.
-func (m *Model[T]) query(d DB, plans *modelSQL) Query[T] {
 	return Query[T]{model: m, db: d, plans: plans, limit: -1}
 }
 

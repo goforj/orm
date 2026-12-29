@@ -12,6 +12,32 @@ import (
 
 type planQuery struct{ Bound[int, int, planQuery] }
 
+// TestPreparedQueryDefaults keeps both constructors aligned as query options evolve.
+func TestPreparedQueryDefaults(t *testing.T) {
+	m := Model[int]{Name: "items", Columns: []string{"id", "value"}}
+	start := m.PrepareQuery[int, planQuery](nil)
+	pool := sql.OpenDB(batchConnector{conn: &readProbe{}})
+	defer pool.Close()
+	first := Open(pool, Config{Dialect: Postgres})
+	second := Open(pool, Config{Dialect: MySQL}).Shard("east").Primary().WithoutAutomaticStatementReuse()
+	plans := start(first).plans
+	for _, session := range []DB{first, second, first} {
+		got := start(session)
+		want := m.Query(session)
+		if got.db != session || got.model != &m || got.plans != plans || plans == nil || plans.shared || plans == want.plans {
+			t.Fatal("generated query lost its session, model or private plans")
+		}
+		want.plans = plans
+		if !reflect.DeepEqual(got.Query, want) {
+			t.Fatal("generated query differs from handwritten defaults")
+		}
+		branch := got.WhereID(7).Limit(1)
+		if branch.db != session || branch.plans != plans || !branch.filtered() || got.filtered() || got.limit != -1 {
+			t.Fatal("branch changed the original query or lost its binding")
+		}
+	}
+}
+
 // TestReadPlans compares repeated lookups with the ordinary compiler across sessions.
 func TestReadPlans(t *testing.T) {
 	m := Model[int]{Name: "items", Columns: []string{"id", "a", "b"}}
