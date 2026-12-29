@@ -146,7 +146,7 @@ func TestCookbookDX(t *testing.T) {
 // TestReviewCalls protects literal data and catches both ordinary and generic package helpers.
 func TestReviewCalls(t *testing.T) {
 	for code, want := range map[string]string{
-		`q.Filter(m.Enabled.Is(enabled))`:                 "",
+		`q.Filter(m.Enabled.Eq(enabled))`:                 "",
 		`q.Filter(orm.EqBoolLiteral(m.Enabled, enabled))`: "EqBoolLiteral",
 		`q.Filter(m.Name.NotLike("internal-%"))`:          "",
 		`q.Filter(orm.NotLike(m.Name, "internal-%"))`:     "NotLike",
