@@ -95,6 +95,22 @@ Each call resolves the physical table, applies the current policy and binds fres
 
 For filtered counts, each mapping can reuse one additional template. It checks the table, dialect, filter order, operators and number of parameters before binding the current values. A different filter shape uses the regular SQL compiler.
 
+### Count Boolean values with pgx
+
+The optional pgx module can speed up repeated counts such as `monitors.Filter(m.Enabled.Eq(wantEnabled)).Count(ctx)`. PostgreSQL can plan a scan for each Boolean value. Database logs can show `TRUE` and `FALSE` in the SQL. If those values must stay private, use `db.WithoutAutomaticStatementReuse()` for that session.
+
+The integration requires pgx v5.14.1 or later. In the file that opens the PostgreSQL pool, replace the blank import of `github.com/jackc/pgx/v5/stdlib` with this import.
+
+```go
+import _ "goforj.dev/orm/plugins/pgx"
+```
+
+Keep `sql.Open("pgx", dsn)`. The import enables the integration for eligible pgx pools throughout the process. The first count on each connection binds the value. For repeated counts with one typed Boolean equality, the integration checks the server's parameter type and the connection's codecs before it sends a constant. A NULL column matches neither value.
+
+Each physical connection can keep up to four count queries. Each query uses private prepared statements for the bound value and each Boolean constant it encounters. That adds at most 12 statements per connection, or fewer if the pgx statement cache capacity is smaller. They stay until pgx clears them or the connection closes.
+
+Transactions, explicit statement caches, SQL logging, pgx tracing, custom Boolean or result codecs and other query protocols keep the regular execution path. Writes always keep the `Eq` binding. The [PostgreSQL tests](integration/postgres_boolean_native_test.go) check the SQL received by the server.
+
 ### Reuse statements across requests
 
 MySQL and MariaDB sessions automatically reuse repeated model reads, single-row inserts with generated keys, updates and deletes with bound parameters and SQL text up to 4,096 bytes. Pools never share a statement. Batch inserts, raw SQL, named SQL and transactions bypass automatic reuse. A full cache, a concurrent prepare or a rejected prepare leaves execution to the driver. If execution fails, the ORM returns the error without replaying the query.

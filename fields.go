@@ -31,7 +31,7 @@ func (Field[T, V, B, I]) scalar() Column[T, V] {
 // mapping preserves the same ownership checks as a local column.
 func (f Field[T, V, B, I]) mapping() (*Model[T], string) { return f.scalar().mapping() }
 
-// Eq compares this expression with a bound value of the field's Go type.
+// Eq compares this field with a value of its Go type. See [Column.Eq] for pgx counts.
 func (f Field[T, V, B, I]) Eq(value V) Condition[T] { return f.scalar().Eq(value) }
 
 // Ne excludes the supplied value.
