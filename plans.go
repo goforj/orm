@@ -45,7 +45,8 @@ func (p *tablePlans) forTable(name string) *modelSQL {
 type modelSQL struct {
 	lookup, count, insert, update, remove atomic.Pointer[sqlShape]
 	positive, negative                    atomic.Pointer[booleanPlan]
-	read, filteredUpdate, filteredDelete  atomic.Pointer[filterPlan]
+	read, filteredCount                   atomic.Pointer[filterPlan]
+	filteredUpdate, filteredDelete        atomic.Pointer[filterPlan]
 	createHooks, shared                   bool
 }
 
@@ -126,24 +127,40 @@ func (q *Query[T]) equality() bool {
 	return q.single.present() || len(q.filters) == 1 && q.filters[0].compile == nil && q.filters[0].op == "= ?" && len(q.filters[0].args) == 1
 }
 
-// readSlot admits lookups and counts whose only variable SQL parts are the
-// resolved table, projection, dialect and one comparison column.
-func (q *Query[T]) readSlot(dialect Dialect, projection string, aggregate bool, cols []string, calculations []Calculation[T], partition rowPartition) *atomic.Pointer[sqlShape] {
-	if q.plans == nil || q.prefix != nil || q.db.cfg.Dialect != dialect || q.distinct || partition.column != "" || q.order != "" || q.lock || q.offset != 0 || len(calculations) > 0 {
-		return nil
+// readSlots keeps point queries and fixed booleans on their compact plans.
+// More general counts need their own slot because the same filters also select rows.
+func (q *Query[T]) readSlots(dialect Dialect, projection string, aggregate bool, cols []string, calculations []Calculation[T], partition rowPartition) (*atomic.Pointer[sqlShape], *atomic.Pointer[filterPlan]) {
+	if q.plans == nil || q.err != nil || q.db.cfg.Dialect != dialect || partition.column != "" || q.lock || len(calculations) > 0 {
+		return nil, nil
 	}
-	if aggregate && projection == "COUNT(*)" && len(cols) == 0 {
+	simple := !q.distinct && q.order == "" && q.offset == 0
+	if aggregate {
+		if !simple || projection != "COUNT(*)" || len(cols) != 0 {
+			return nil, nil
+		}
 		if q.equality() {
-			return &q.plans.count
+			return &q.plans.count, nil
 		}
-		if len(q.filters) == 1 {
-			return q.plans.booleanCount(&q.filters[0])
+		if len(q.filters) == 0 {
+			return nil, nil
 		}
+		if q.prefix == nil && len(q.filters) == 1 {
+			if slot := q.plans.booleanCount(&q.filters[0]); slot != nil {
+				return slot, nil
+			}
+		}
+		return nil, &q.plans.filteredCount
 	}
-	if !aggregate && projection == "" && q.limit == 1 && q.equality() {
-		return &q.plans.lookup
+	if projection != "" || q.prefix != nil {
+		return nil, nil
 	}
-	return nil
+	if simple && q.limit == 1 && q.equality() {
+		return &q.plans.lookup, nil
+	}
+	if q.order != "" || len(q.filters) != 0 {
+		return nil, &q.plans.read
+	}
+	return nil, nil
 }
 
 // booleanCount accepts only the original immutable term, never a derived filter.
