@@ -135,6 +135,9 @@ func TestNullableBooleanFilters(t *testing.T) {
 			if n, err := q.Filter(published.Eq(test.want)).Count(ctx); err != nil || n != 1 {
 				t.Fatal("nullable Eq changed", n, err)
 			}
+			if matches, err := q.Filter(orm.EqBoolLiteral(published, test.want)).All(ctx); err != nil || len(matches) != 1 || matches[0].ID != test.wantID {
+				t.Fatal("literal selected the wrong rows", matches, err)
+			}
 			if n, err := filtered.Update(ctx, label.Set("changed")); err != nil || n != 1 {
 				t.Fatal(n, err)
 			}

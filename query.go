@@ -157,7 +157,7 @@ func selectWindow[T any](ctx context.Context, q *Query[T], d DB, projection stri
 	if err != nil {
 		return "", nil, err
 	}
-	slot := q.readSlot(d.cfg.Dialect, projection, aggregate, cols, calculations, partition)
+	slot, filtered := q.readSlots(d.cfg.Dialect, projection, aggregate, cols, calculations, partition)
 	if slot != nil {
 		f := q.firstFilter()
 		if plan := slot.Load(); plan.matches(d, table, f.column, "", cols) {
@@ -165,14 +165,12 @@ func selectWindow[T any](ctx context.Context, q *Query[T], d DB, projection stri
 		}
 	}
 	filters := predicates(*q)
-	planRead := q.plans != nil && (q.order != "" || len(q.filters) != 0) && !aggregate && projection == "" && !q.lock &&
-		q.err == nil && q.prefix == nil && partition.column == "" && len(calculations) == 0 && q.db.cfg.Dialect == d.cfg.Dialect
-	if planRead {
-		if plan := q.plans.read.Load(); plan != nil {
+	if filtered != nil {
+		if plan := filtered.Load(); plan != nil {
 			if plan.matches(q, d, table, cols, filters) {
 				return plan.text, plan.bind(nil, filters), nil
 			}
-			planRead = false
+			filtered = nil
 		}
 	}
 	var b strings.Builder
@@ -250,8 +248,8 @@ func selectWindow[T any](ctx context.Context, q *Query[T], d DB, projection stri
 	}
 	if slot != nil {
 		remember(slot, d, table, filters[0].column, "", cols, b.String())
-	} else if planRead {
-		rememberFilters(&q.plans.read, q, d, table, cols, filters, b.String(), len(args))
+	} else if filtered != nil {
+		rememberFilters(filtered, q, d, table, cols, filters, b.String(), len(args))
 	}
 	return b.String(), args, nil
 }

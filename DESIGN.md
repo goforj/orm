@@ -12,6 +12,7 @@ Put each operation where a caller would look for it in autocomplete.
 | --- | --- | --- |
 | Exclude names | `active.Filter(m.Name.NotLike("internal-%"))` | Only text fields offer pattern matching. |
 | Select enabled monitors | `monitors.Filter(orm.IsTrue(m.Enabled))` | A function can require a Boolean column without adding methods to other column types or changing generated selectors. |
+| Choose a Boolean literal at runtime | `monitors.Filter(orm.EqBoolLiteral(m.Enabled, wantEnabled))` | The caller chooses where to expose a literal in SQL. Ordinary `Eq` keeps the driver's parameter conversion. |
 | Read a subset | `active.Report[Card]().All(ctx)` | The result type determines the projection. |
 | Transform a field | `active.Report[Label]().Field(m.Name.Trim()).All(ctx)` | The expression keeps the mapped field name. |
 | Join complete models | `active.Join(ctx, m.ID, failed, c.MonitorID)` | The two queries supply the result types. |

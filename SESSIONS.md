@@ -93,6 +93,8 @@ Sessions derived from one `orm.Open` call share SQL templates for up to eight lo
 
 Each call resolves the physical table, applies the current policy and binds fresh arguments. The templates hold SQL text and identifiers. They keep no argument values, result rows or open statements.
 
+For filtered counts, each mapping can reuse one additional template. It checks the table, dialect, filter order, operators and number of parameters before binding the current values. A different filter shape uses the regular SQL compiler.
+
 ### Reuse statements across requests
 
 MySQL and MariaDB sessions automatically reuse repeated model reads, single-row inserts with generated keys, updates and deletes with bound parameters and SQL text up to 4,096 bytes. Pools never share a statement. Batch inserts, raw SQL, named SQL and transactions bypass automatic reuse. A full cache, a concurrent prepare or a rejected prepare leaves execution to the driver. If execution fails, the ORM returns the error without replaying the query.

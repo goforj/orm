@@ -107,6 +107,15 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 		t.Fatal(row, err)
 	}
 
+	for _, wantEnabled := range []bool{true, false} {
+		// readme:begin boolliteral
+		matching := monitors.Filter(orm.EqBoolLiteral(enabled, wantEnabled))
+		// readme:end boolliteral
+		if n, err := matching.Count(ctx); err != nil || wantEnabled && n != 2 || !wantEnabled && n != 1 {
+			t.Fatal(wantEnabled, n, err)
+		}
+	}
+
 	// readme:begin predicates
 	m := dashboard.Monitors()
 	checkoutName := m.ID.Between(1, 2).And(m.Name.Like("Che%"))
