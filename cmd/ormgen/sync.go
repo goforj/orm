@@ -503,6 +503,12 @@ func activePackage(dir string, fset *token.FileSet, packages map[string]*ast.Pac
 	p := &packageSource{fset: fset, name: pkg.Name, sites: map[string]modelSite{}, input: map[string][]byte{}, inlineFiles: map[string]bool{}}
 	var previousImport string
 	for path, f := range pkg.Files {
+		// go/parser accepts an empty receiver list while an editor is mid-change.
+		for _, decl := range f.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv != nil && fn.Recv.NumFields() != 1 {
+				return nil, fmt.Errorf("%s: method %s requires exactly one receiver", fset.Position(fn.Pos()), fn.Name.Name)
+			}
+		}
 		storage, err := storageRules(fset, f)
 		if err != nil {
 			return nil, err
@@ -875,7 +881,7 @@ func planPackage(db *catalog, dir string, p *packageSource, known map[string]str
 	if len(models) > 0 {
 		output, err = render(p.name, models)
 		if err == nil && native && queries {
-			output, err = addNamedSQL(db, dir, p.name, models, output)
+			output, err = addNamedSQL(db, dir, p.selectorScope(), models, output)
 		}
 		if err != nil {
 			return nil, err
@@ -926,7 +932,7 @@ func runSync(db *catalog, root string, queries bool, output syncOutput) error {
 			return err
 		}
 		if p == nil {
-			group, err := addNamedSQL(db, path, "", nil, nil)
+			group, err := addNamedSQL(db, path, nil, nil, nil)
 			if err != nil {
 				return err
 			}

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"database/sql"
+	"go/ast"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,6 +62,35 @@ func TestNamedSQLSync(t *testing.T) {
 	if err := schemaCommand("sync", append(flags, "-check")); err != nil {
 		t.Fatal(err)
 	}
+	writeApp := func(src string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "app.go"), []byte("package models\n"+src), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ code, conflict string }{
+		{"type AccountTaggedQuery struct{}", "AccountTaggedQuery"},
+		{"const AccountSummaryParams = 1", "AccountSummaryParams"},
+		{`import AccountTaggedQuery "errors"
+var _ = AccountTaggedQuery.New`, "AccountTaggedQuery"},
+		{"func () Tagged() {}", "requires exactly one receiver"},
+		{"func (a (AccountQuery)) Tagged() {}", "AccountQuery.Tagged"},
+		{"type Custom = AccountQuery\nfunc (q *Custom) Tagged() {}", "AccountQuery.Tagged"},
+		{"func (AccountQuery) Tagged() {}", "AccountQuery.Tagged"},
+		{"func (*AccountQuery) Tagged() {}", "AccountQuery.Tagged"},
+		{"func (AccountTaggedQuery) All() {}", "AccountTaggedQuery.All"},
+	} {
+		writeApp(tc.code)
+		if err := schemaCommand("sync", append(flags, "-check")); err == nil || !strings.Contains(err.Error(), tc.conflict) {
+			t.Fatalf("sync -check with %q: expected conflict %q, got %v", tc.code, tc.conflict, err)
+		}
+	}
+	writeApp(`type AnotherQuery struct{}
+func (AnotherQuery) Tagged() {}
+func (*AccountQuery) Custom() {}`)
+	if err := schemaCommand("sync", append(flags, "-check")); err != nil {
+		t.Fatalf("unrelated declarations must remain available: %v", err)
+	}
 	path := filepath.Join(dir, "accounts.sql")
 	legacy := filepath.Join(dir, "account.sql")
 	if err := os.WriteFile(legacy, []byte("-- name: Other :many\nSELECT * FROM accounts;"), 0600); err != nil {
@@ -78,6 +108,7 @@ func TestNamedSQLSync(t *testing.T) {
 	for stmt, detail := range map[string]string{
 		"-- name: Mixed :many\nSELECT id FROM accounts WHERE id = sqlc.arg(id) LIMIT ?;": "use sequential placeholders",
 		"-- name: Summary :one\nSELECT missing FROM accounts;":                           "accounts.sql:2",
+		"-- name: Custom :many\nSELECT * FROM accounts;":                                 "AccountQuery.Custom",
 		"-- name: ByID :one\nSELECT * FROM accounts;":                                    "method already exists",
 		"-- name: Remove :exec\nSELECT id FROM accounts;":                                "expected INSERT",
 	} {
@@ -142,7 +173,7 @@ func TestNamedSQLOwners(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, tc.file), []byte(tc.text), 0600); err != nil {
 				t.Fatal(err)
 			}
-			got, err := addNamedSQL(db, dir, "app", tc.owners, nil)
+			got, err := addNamedSQL(db, dir, &ast.File{Name: ast.NewIdent("app")}, tc.owners, nil)
 			if tc.failure != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.failure) {
 					t.Fatalf("expected %q, got %v", tc.failure, err)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"go/ast"
 	"go/build"
 	"go/format"
 	"go/parser"
@@ -108,10 +109,14 @@ type sqlMethods struct {
 }
 
 // addNamedSQL leaves standalone sqlc files alone unless their author opts in.
-func addNamedSQL(db *catalog, dir, pkg string, models []model, source []byte) ([]byte, error) {
+func addNamedSQL(db *catalog, dir string, app *ast.File, models []model, source []byte) ([]byte, error) {
 	files, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
+	}
+	var pkg string
+	if app != nil {
+		pkg = app.Name.Name
 	}
 	var methods sqlMethods
 	owners := make(map[string]model, len(models))
@@ -240,11 +245,74 @@ func (%[1]s) Query(db orm.DB) %[1]sQuery {
 	source = bytes.Replace(source, header, extra.Bytes(), 1)
 	// A result name can collide with another report or its generated query type.
 	// Catch duplicate declarations before replacing a working package.
+	start := len(source)
 	source = append(source, methods.Bytes()...)
-	if _, err := parser.ParseFile(token.NewFileSet(), "queries_gen.go", source, parser.DeclarationErrors); err != nil {
+	fset := token.NewFileSet()
+	generated, err := parser.ParseFile(fset, "queries_gen.go", source, parser.DeclarationErrors)
+	if err != nil {
 		return nil, fmt.Errorf("check SQL file and statement names: %w", err)
 	}
+	if app != nil {
+		if err := checkSQLNames(app, generated, fset.File(generated.Pos()).Pos(start)); err != nil {
+			return nil, fmt.Errorf("%s: %w", dir, err)
+		}
+	}
 	return format.Source(source)
+}
+
+// checkSQLNames catches conflicts that parsing queries_gen.go alone misses.
+// Methods share a namespace through receiver aliases and pointer receivers.
+func checkSQLNames(app, generated *ast.File, start token.Pos) error {
+	aliases := make(map[string]*ast.TypeSpec)
+	imports := make(map[string]bool)
+	for _, decl := range app.Decls {
+		group, ok := decl.(*ast.GenDecl)
+		if !ok {
+			continue
+		}
+		for _, spec := range group.Specs {
+			switch s := spec.(type) {
+			case *ast.TypeSpec:
+				if s.Assign.IsValid() {
+					aliases[s.Name.Name] = s
+				}
+			case *ast.ImportSpec:
+				if s.Name != nil {
+					imports[s.Name.Name] = true
+				}
+			}
+		}
+	}
+
+	methods := make(map[string]bool)
+	for _, file := range []*ast.File{app, generated} {
+		for _, decl := range file.Decls {
+			fromSQL := file == generated && decl.Pos() >= start
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				if d.Recv.NumFields() != 1 {
+					continue
+				}
+				base, _, _ := scalarBase(d.Recv.List[0].Type, aliases)
+				name := localName(base) + "." + d.Name.Name
+				if fromSQL && methods[name] {
+					return fmt.Errorf("generated SQL method %s already exists", name)
+				}
+				methods[name] = true
+			case *ast.GenDecl:
+				if !fromSQL || d.Tok != token.TYPE {
+					continue
+				}
+				for _, spec := range d.Specs {
+					name := spec.(*ast.TypeSpec).Name.Name
+					if imports[name] || packageNameUsed(app, name) {
+						return fmt.Errorf("generated SQL type %s conflicts with an application declaration", name)
+					}
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // analyzeSQL asks sqlc to resolve nullability and binding order after expanding embed macros.
