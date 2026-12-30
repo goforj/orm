@@ -51,6 +51,8 @@ ORDER BY a.id;
 
 [Generate the methods](#generate-the-sql-methods) and type `accounts.` in your editor. You'll find `Tagged` next to `Filter` and `ByID`. The join selects every mapped account column in binding order, so `All(ctx)` returns `[]models.Account`. Call `First(ctx)` to read just the first match. An empty result gives you an empty slice from `All` or `sql.ErrNoRows` from `First`.
 
+Build `tagged := accounts.Tagged(7, "gold")` once and reuse it. Each call to `tagged.First(ctx)` or `tagged.All(ctx)` runs the SQL again. Generated reads copy nullable inputs and byte slices when you build the query, so you can reuse the original variable or buffer.
+
 **Put the filters in the SQL.** Include tenant and soft-delete conditions, sorting, and limits in the statement. Start with a fresh model query. A call such as `accounts.Limit(1).Tagged(7, "gold").All(ctx)` returns an error because it would discard the limit. Sessions with policies, table routing, resolvers, or shards return `orm.ErrScope`.
 
 ## Return a Custom Result

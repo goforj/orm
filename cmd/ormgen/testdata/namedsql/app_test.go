@@ -72,6 +72,7 @@ func TestStatements(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	checkReadInputs(t, q)
 	var person Person
 	person, err = q.Named("Ann").First(ctx)
 	if err != nil || person.ID != 1 || !slices.Equal(person.Payload, []string{"a"}) {
@@ -148,5 +149,24 @@ func TestStatements(t *testing.T) {
 	}
 	if _, err := q.ReadPayload(1).First(ctx); err == nil {
 		t.Fatal("expected decode error")
+	}
+}
+
+// checkReadInputs reuses the caller's variables before either generated read runs.
+func checkReadInputs(t *testing.T, q PersonQuery) {
+	t.Helper()
+	ctx := t.Context()
+	id, token, extra := int64(1), []byte("a"), []byte("b")
+	byToken := q.ByToken(token, &id)
+	verified := q.Verified(PersonVerifiedParams{PersonID: &id, Token: token, Extra: &extra})
+	id, token[0], extra[0] = 2, 'x', 'y'
+	if rows, err := byToken.All(ctx); err != nil || len(rows) != 1 || rows[0].ID != 1 {
+		t.Errorf("positional inputs changed after binding: %v, %v", rows, err)
+	}
+	if row, err := verified.First(ctx); err != nil || row.ID != 1 {
+		t.Errorf("parameter struct changed after binding: %v, %v", row, err)
+	}
+	if _, err := q.Verified(PersonVerifiedParams{}).First(ctx); !errors.Is(err, sql.ErrNoRows) {
+		t.Errorf("nil inputs: %v", err)
 	}
 }

@@ -146,11 +146,13 @@ func TestNamedSQLOwners(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	if _, err := pool.Exec("CREATE TABLE people (id INTEGER PRIMARY KEY)"); err != nil {
+	if _, err := pool.Exec("CREATE TABLE people (id INTEGER PRIMARY KEY); CREATE TABLE _schema (id INTEGER PRIMARY KEY)"); err != nil {
 		t.Fatal(err)
 	}
 	db := &catalog{dialect: "sqlite", query: pool.Query}
 	person := model{Name: "Person", SQL: "people", Fields: []field{{Name: "ID", SQL: "id", Kind: "scalar", Type: "int64"}}}
+	entry := person
+	entry.SQL = "_schema"
 	const selectAll = "-- name: Everyone :many\nSELECT * FROM people;"
 	const modelRead = "func (q PersonQuery) Everyone() PersonEveryoneQuery"
 	for _, tc := range []struct {
@@ -158,6 +160,7 @@ func TestNamedSQLOwners(t *testing.T) {
 		owners                          []model
 	}{
 		{"declared table", "people.sql", selectAll, modelRead, "", []model{person}},
+		{"sqlc schema filename", "_schema.sql", "-- name: Everyone :many\nSELECT * FROM _schema;", modelRead, "", []model{entry}},
 		{"model CTE uses writer", "people.sql", "-- name: Ranked :many\nWITH p AS (SELECT id FROM people) SELECT id FROM p;", "func (q PersonQuery) Ranked(ctx context.Context)", "", []model{person}},
 		{"SQL input overlaps generated field", "people.sql", "-- name: Filtered :many\nSELECT * FROM people WHERE id = sqlc.arg(source) AND CAST(id AS TEXT) = CAST(sqlc.arg(arg1) AS TEXT);", "func (q PersonQuery) Filtered(sourceValue int64, arg1 string)", "", []model{person}},
 		{"model filename", "person.sql", selectAll, modelRead, "", []model{person}},
@@ -200,6 +203,9 @@ func TestSQLInputName(t *testing.T) {
 		{"Rows", nil, false, "rows"},
 		{"Source", nil, true, "sourceValue"},
 		{"Rows", []string{"id"}, true, "rowsValue"},
+		{"Slices", nil, true, "slicesValue"},
+		{"New", nil, true, "newValue"},
+		{"Nil", nil, true, "nilValue"},
 		{"Arg1", []string{"arg1"}, true, "arg1Value"},
 		{"Source", []string{"sourceValue"}, true, "sourceValueValue"},
 		{"Q", []string{"arg2"}, true, "arg2Value"},

@@ -10,6 +10,14 @@ SELECT * FROM fixture_people ORDER BY id;
 -- name: Named :one
 SELECT * FROM fixture_people WHERE name=sqlc.arg(name);
 
+-- name: ByToken :many
+SELECT p.* FROM fixture_people p JOIN fixture_tokens t ON t.person_id = p.id
+WHERE t.token = sqlc.arg(token) AND p.id = sqlc.narg(person_id);
+
+-- name: Verified :one
+SELECT p.* FROM fixture_people p JOIN fixture_tokens t ON t.person_id = p.id
+WHERE t.extra = sqlc.narg(extra) AND t.token = sqlc.arg(token) AND p.id = sqlc.narg(person_id);
+
 -- name: ReadPayload :one
 SELECT payload FROM fixture_people WHERE id=sqlc.arg(id);
 

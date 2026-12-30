@@ -105,7 +105,8 @@ func standalonePackage(dir string, files []os.DirEntry) (string, error) {
 // sqlMethods tracks imports required by the generated statement signatures.
 type sqlMethods struct {
 	bytes.Buffer
-	needsTime bool
+	needsTime   bool
+	needsSlices bool
 }
 
 // addNamedSQL leaves standalone sqlc files alone unless their author opts in.
@@ -239,6 +240,9 @@ func (%[1]s) Query(db orm.DB) %[1]sQuery {
 	if !imports[`"context"`] {
 		fmt.Fprintln(&extra, `import "context"`)
 	}
+	if methods.needsSlices && !imports[`"slices"`] {
+		fmt.Fprintln(&extra, `import "slices"`)
+	}
 	if methods.needsTime && !imports[`"time"`] {
 		fmt.Fprintln(&extra, `import "time"`)
 	}
@@ -362,8 +366,13 @@ func compileSQL(dialect, schema, name string, data []byte) ([]sqlStatement, erro
 	if dialect == "postgres" {
 		dialect = "postgresql"
 	}
-	config := fmt.Sprintf(`{"version":"2","sql":[{"engine":%q,"schema":"_schema.sql","queries":%q,"gen":{"json":{"out":"out"}}}]}`, dialect, name)
-	for file, body := range map[string][]byte{"sqlc.json": []byte(config), "_schema.sql": []byte(schema), name: data} {
+	// A declared table can itself be named _schema, even on case-insensitive filesystems.
+	schemaFile := "_schema.sql"
+	if strings.EqualFold(name, schemaFile) {
+		schemaFile = "_catalog.sql"
+	}
+	config := fmt.Sprintf(`{"version":"2","sql":[{"engine":%q,"schema":%q,"queries":%q,"gen":{"json":{"out":"out"}}}]}`, dialect, schemaFile, name)
+	for file, body := range map[string][]byte{"sqlc.json": []byte(config), schemaFile: []byte(schema), name: data} {
 		if err := os.WriteFile(filepath.Join(dir, file), body, 0600); err != nil {
 			return nil, err
 		}
@@ -524,8 +533,11 @@ func sqlInputName(field string, used []string, read bool) string {
 		name = "id"
 	}
 	reserved := []string{"ctx", "q", "orm", "statement", "int64", "string", "bool", "float64", "any", "error"}
-	if read && (name == "source" || name == "rows") {
-		name += "Value"
+	if read {
+		switch name {
+		case "source", "rows", "new", "nil", "slices":
+			name += "Value"
+		}
 	}
 	if !token.IsIdentifier(name) || slices.Contains(reserved, name) {
 		name = fmt.Sprintf("arg%d", len(used)+1)
@@ -652,8 +664,10 @@ func (s sqlStatement) render(out *sqlMethods, m model, file, dialect string, mod
 		fields = append(fields, field)
 		types = append(types, t)
 	}
+	var capture strings.Builder
 	argument := func(i int, expr string) string {
 		if read {
+			capture.WriteString(out.captureInput(expr, types[i]))
 			return "q." + expr
 		}
 		c := s.Params[i].Column
@@ -682,7 +696,7 @@ func (s sqlStatement) render(out *sqlMethods, m model, file, dialect string, mod
 	}
 	source, oneExpr := "q.Query", fmt.Sprint(one)
 	if read {
-		s.readMethod(out, m, file, result, params, inputs)
+		s.readMethod(out, m, file, result, params, inputs, capture.String())
 		source = "q.source"
 		if !one {
 			oneExpr = "one"
@@ -735,9 +749,26 @@ func (s sqlStatement) render(out *sqlMethods, m model, file, dialect string, mod
 	return nil
 }
 
+// captureInput gives a deferred read the same ownership of mutable inputs as a
+// typed filter. Keep nil pointers distinct from pointers to zero values.
+func (out *sqlMethods) captureInput(name, typ string) string {
+	switch typ {
+	case "[]byte":
+		out.needsSlices = true
+		return fmt.Sprintf("%[1]s = slices.Clone(%[1]s)\n", name)
+	case "*[]byte":
+		out.needsSlices = true
+		return fmt.Sprintf("if %[1]s != nil { %[1]s = new(slices.Clone(*%[1]s)) }\n", name)
+	}
+	if strings.HasPrefix(typ, "*") {
+		return fmt.Sprintf("if %[1]s != nil { %[1]s = new(*%[1]s) }\n", name)
+	}
+	return ""
+}
+
 // readMethod keeps the inputs on a value so building a read needs neither a
 // closure nor an open connection. A :one statement cannot be used with All.
-func (s sqlStatement) readMethod(out *sqlMethods, m model, file, result string, params, inputs []string) {
+func (s sqlStatement) readMethod(out *sqlMethods, m model, file, result string, params, inputs []string, capture string) {
 	query := m.Name + s.Name + "Query"
 	fmt.Fprintf(out, "\n// %s binds the inputs to %s without executing SQL.\ntype %s struct {\nsource orm.Query[%s]\n", query, s.Name, query, m.Name)
 	for _, param := range params {
@@ -745,6 +776,7 @@ func (s sqlStatement) readMethod(out *sqlMethods, m model, file, result string, 
 	}
 	fmt.Fprintln(out, "}")
 	fmt.Fprintf(out, "\n// %s builds the query in %s for the current session.\nfunc (q %sQuery) %s(%s) %s {\n", s.Name, file, m.Name, s.Name, strings.Join(params, ", "), query)
+	out.WriteString(capture)
 	fmt.Fprintf(out, "return %s{source:q.Query", query)
 	for _, name := range inputs {
 		fmt.Fprintf(out, ",%s:%s", name, name)

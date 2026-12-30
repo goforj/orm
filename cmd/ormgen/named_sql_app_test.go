@@ -23,7 +23,13 @@ func TestNamedSQLApp(t *testing.T) {
 			t.Fatal(err)
 		}
 		prefix := fmt.Sprintf("orm_sql_%d_", time.Now().UnixNano())
+		dialect := db.Name()
+		binary := "BLOB"
+		if dialect == "postgres" {
+			binary = "BYTEA"
+		}
 		for table, ddl := range map[string]string{
+			"tokens":  fmt.Sprintf("person_id BIGINT NOT NULL, token %s NOT NULL, extra %s", binary, binary),
 			"reviews": "created_at TIMESTAMP NOT NULL",
 			"people":  "id BIGINT NOT NULL PRIMARY KEY, name TEXT NOT NULL, team_id BIGINT, payload TEXT NOT NULL",
 			"teams":   "id BIGINT NOT NULL PRIMARY KEY, title TEXT NOT NULL, labels TEXT NOT NULL",
@@ -40,7 +46,9 @@ func TestNamedSQLApp(t *testing.T) {
 		if err := db.Exec("INSERT INTO " + prefix + "reviews (created_at) VALUES ('2026-01-01 12:00:00'), ('2026-01-03 12:00:00')").Error; err != nil {
 			t.Fatal(err)
 		}
-		dialect := db.Name()
+		if err := db.Exec("INSERT INTO "+prefix+"tokens (person_id,token,extra) VALUES (1,?,?)", []byte("a"), []byte("b")).Error; err != nil {
+			t.Fatal(err)
+		}
 		cast, textCast := "INTEGER", "TEXT"
 		if dialect == "mysql" {
 			cast, textCast = "SIGNED", "CHAR"
