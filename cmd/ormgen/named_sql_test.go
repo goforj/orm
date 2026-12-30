@@ -92,10 +92,19 @@ var _ = AccountTaggedQuery.New`, "AccountTaggedQuery"},
 		{"func (AccountQuery) Tagged() {}", "AccountQuery.Tagged"},
 		{"func (*AccountQuery) Tagged() {}", "AccountQuery.Tagged"},
 		{"func (AccountTaggedQuery) All() {}", "AccountTaggedQuery.All"},
+		{"func (AccountSummary) TagCount() {}", "AccountSummary.TagCount"},
+		{"func (*AccountSummaryParams) TenantID() {}", "AccountSummaryParams.TenantID"},
+		{"type Search = AccountTaggedQuery\nfunc (*Search) label() {}", "AccountTaggedQuery.label"},
+		{"func (AccountSummaryQuery) params() {}", "AccountSummaryQuery.params"},
 	} {
 		writeApp(tc.code)
-		if err := schemaCommand("sync", append(flags, "-check")); err == nil || !strings.Contains(err.Error(), tc.conflict) {
-			t.Fatalf("sync -check with %q: expected conflict %q, got %v", tc.code, tc.conflict, err)
+		for _, mode := range [][]string{nil, {"-check"}, {"-diff"}} {
+			if err := schemaCommand("sync", append(flags, mode...)); err == nil || !strings.Contains(err.Error(), tc.conflict) {
+				t.Fatalf("sync %v with %q: expected conflict %q, got %v", mode, tc.code, tc.conflict, err)
+			}
+			if !bytes.Equal(read(), generated) {
+				t.Fatal("conflict overwrote the last good bindings")
+			}
 		}
 	}
 	writeApp(`type AnotherQuery struct{}
@@ -119,12 +128,17 @@ func (*AccountQuery) Custom() {}`)
 		t.Fatal(err)
 	}
 	for stmt, detail := range map[string]string{
-		"-- name: OptionalAccount :many\nSELECT a.* FROM profiles p LEFT JOIN accounts a ON a.id = p.account_id;": "accounts.sql: OptionalAccount: Account has a nullable key in this result. Use sqlc.embed",
-		"-- name: Swapped :many\nSELECT name, id, tenant_id, version, deleted_at FROM accounts;":                  "to return Account, select the mapped columns in this order: id, tenant_id, name, version, deleted_at",
-		"-- name: Summary :one\nSELECT missing FROM accounts;":                                                    "accounts.sql:2",
-		"-- name: Custom :many\nSELECT * FROM accounts;":                                                          "AccountQuery.Custom",
-		"-- name: ByID :one\nSELECT * FROM accounts;":                                                             "method already exists",
-		"-- name: Remove :exec\nSELECT id FROM accounts;":                                                         "expected INSERT",
+		"-- name: UnionEmbed :many\nSELECT sqlc.embed(a) FROM accounts a UNION ALL SELECT a.id, a.tenant_id, b.name, a.version, a.deleted_at FROM accounts a JOIN accounts b ON b.id=2;": "cannot trace sqlc.embed to one row of accounts",
+		"-- name: DerivedEmbed :many\nSELECT sqlc.embed(accounts) FROM (SELECT a.id,a.tenant_id,b.name,a.version,a.deleted_at FROM accounts a JOIN accounts b ON b.id=2) accounts;":      "cannot trace sqlc.embed to one row of accounts",
+		"-- name: Mixed :many\nSELECT a.id, a.tenant_id, b.name, a.version, a.deleted_at FROM accounts a JOIN accounts b ON b.id=2;":                                                     "Mixed: cannot map Account",
+		"-- name: Mixed :one\nSELECT a.id, a.tenant_id, b.name, a.version, a.deleted_at FROM accounts a LEFT JOIN accounts b ON b.id=2;":                                                 "Mixed: cannot map Account",
+		"-- name: Joined :many\nSELECT a.name, a.id, a.tenant_id, a.version, a.deleted_at FROM accounts a JOIN profiles p ON p.account_id=a.id;":                                         "a.id, a.tenant_id, a.name, a.version, a.deleted_at",
+		"-- name: OptionalAccount :many\nSELECT a.* FROM profiles p LEFT JOIN accounts a ON a.id = p.account_id;":                                                                        "accounts.sql: OptionalAccount: Account has a nullable key in this result. Use sqlc.embed",
+		"-- name: Swapped :many\nSELECT name, id, tenant_id, version, deleted_at FROM accounts;":                                                                                         "to return Account, select the mapped columns in this order: id, tenant_id, name, version, deleted_at",
+		"-- name: Summary :one\nSELECT missing FROM accounts;":                                                                                                                           "accounts.sql:2",
+		"-- name: Custom :many\nSELECT * FROM accounts;":                                                                                                                                 "AccountQuery.Custom",
+		"-- name: ByID :one\nSELECT * FROM accounts;":                                                                                                                                    "method already exists",
+		"-- name: Remove :exec\nSELECT id FROM accounts;":                                                                                                                                "expected INSERT",
 	} {
 		if err := os.WriteFile(path, []byte(stmt), 0600); err != nil {
 			t.Fatal(err)
@@ -380,6 +394,9 @@ func TestSQLGroupSync(t *testing.T) {
 		{"types.go", "const DashboardQuery = 0", "DashboardQuery"},
 		{"methods.go", "func (*DashboardQuery) ByTag() {}", "DashboardQuery.ByTag"},
 		{"methods.go", "type Alias = Dashboard\nfunc (Alias) Query() {}", "Dashboard.Query"},
+		{"methods.go", "func (DashboardByTag) Label() {}", "DashboardByTag.Label"},
+		{"methods.go", "func (*DashboardQuery) SQLGroup() {}", "DashboardQuery.SQLGroup"},
+		{"methods.go", "func (DashboardQuery) db() {}", "DashboardQuery.db"},
 	} {
 		write(tc.file, []byte("package analytics\n"+tc.code+"\n"))
 		for _, mode := range [][]string{nil, {"-check"}, {"-diff"}} {

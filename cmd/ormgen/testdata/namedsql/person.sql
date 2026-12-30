@@ -4,6 +4,20 @@ FROM fixture_people p
 LEFT JOIN fixture_teams t ON t.id=p.team_id
 ORDER BY p.id;
 
+-- name: Assigned :many
+SELECT sqlc.embed(t), p.name
+FROM fixture_people p
+JOIN fixture_teams t ON t.id=p.team_id
+ORDER BY p.id;
+
+-- name: Peers :many
+SELECT p.* FROM fixture_people p JOIN fixture_people other ON p.id <> other.id ORDER BY p.id;
+
+-- name: PeerNames :one
+SELECT p.id, other.name AS peer_name
+FROM fixture_people p LEFT JOIN fixture_people other ON other.id=3
+WHERE p.id=1;
+
 -- name: Everyone :many
 SELECT * FROM fixture_people ORDER BY id;
 

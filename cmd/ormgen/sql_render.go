@@ -132,7 +132,9 @@ func (s sqlMethod) readMethod(out *sqlMethods) {
 		fmt.Fprintf(out, ",%s:%s", name, name)
 	}
 	fmt.Fprintln(out, "}\n}")
-	fmt.Fprintf(out, "\n// First reads one row or returns sql.ErrNoRows if none match.\nfunc (q %s) First(ctx context.Context) (%s,error) {\n", query, s.result.name)
+	fmt.Fprintln(out, "\n// First scans one row or returns sql.ErrNoRows if none match.")
+	fmt.Fprintln(out, "// Add LIMIT 1 to the SQL if the database should return at most one row.")
+	fmt.Fprintf(out, "func (q %s) First(ctx context.Context) (%s,error) {\n", query, s.result.name)
 	if s.Cmd == ":one" {
 		s.execution(out, "q.source", "true")
 		return

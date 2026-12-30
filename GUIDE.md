@@ -47,6 +47,8 @@ If you generated methods with ormgen v0.6.1, your checked-in Go files still work
 
 Keep passing `ctx` first to writes, statements beginning with `WITH`, and standalone reports. Check the column order on full model reads. If the database lists the primary key second, replace `SELECT *` with the column list that `sync` suggests.
 
+When regenerating, check any query that returns a full model, including `WITH` statements. Use a single table alias for all its columns. For an optional record in a left join, use [`sqlc.embed`](docs/sql.md#return-both-sides-of-a-join) and check the resulting pointer for `nil`. To combine fields from different records, give one of the fields a distinct alias for a [custom result](docs/sql.md#return-a-custom-result).
+
 Use the same generator in development and CI. Older generators report `schema sync does not own` for files marked `model SQL v2`. This protects the new methods from an accidental downgrade. Check the [GoForj CLI pin](docs/sql.md#generate-on-save-with-goforj) before adopting model SQL in a managed build.
 
 #### Verify a migration

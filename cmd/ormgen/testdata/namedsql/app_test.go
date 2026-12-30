@@ -104,8 +104,24 @@ func TestStatements(t *testing.T) {
 	if err != nil || len(details) != 2 || details[0].Team == nil || details[0].Team.Title != "Sales" || details[1].Team != nil || !stdslices.Equal(details[1].Person.Payload, []string{"b"}) {
 		t.Fatal(details, err)
 	}
-	if !stdslices.Equal(details[0].Team.Labels, sales.Labels) {
+	if details[0].Team.ID != sales.ID || !stdslices.Equal(details[0].Team.Labels, sales.Labels) {
 		t.Fatal("embedded JSON was not decoded")
+	}
+	assigned, err := q.Assigned().First(ctx)
+	if err != nil || assigned.Name != "Ann" || assigned.Team.ID != sales.ID || assigned.Team.Title != sales.Title || !stdslices.Equal(assigned.Team.Labels, sales.Labels) {
+		t.Fatal(assigned, err)
+	}
+	teamRow, err := db.Query[Team]().ByID(ctx, sales.ID)
+	if err != nil || teamRow.ID != sales.ID || teamRow.Title != sales.Title || !stdslices.Equal(teamRow.Labels, sales.Labels) {
+		t.Fatal("embedded scan changed the normal model binding", teamRow, err)
+	}
+	peers, err := q.Peers().All(ctx)
+	if err != nil || len(peers) != 2 || peers[0].Name != "Ann" || peers[1].ID != 2 {
+		t.Fatal(peers, err)
+	}
+	peer, err := q.PeerNames().First(ctx)
+	if err != nil || peer.ID != 1 || peer.PeerName != nil {
+		t.Fatal(peer, err)
 	}
 	report := db.Query[Dashboard]()
 	due, err := report.Due(ctx, time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC))

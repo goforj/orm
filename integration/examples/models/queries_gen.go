@@ -88,7 +88,8 @@ func (q AccountQuery) Summary(params AccountSummaryParams) AccountSummaryQuery {
 	return AccountSummaryQuery{source: q.Query, params: params}
 }
 
-// First reads one row or returns sql.ErrNoRows if none match.
+// First scans one row or returns sql.ErrNoRows if none match.
+// Add LIMIT 1 to the SQL if the database should return at most one row.
 func (q AccountSummaryQuery) First(ctx context.Context) (AccountSummary, error) {
 	statement := orm.SQLStatement{Dialect: "sqlite", Text: "SELECT a.id, a.name, COUNT(t.id) AS tag_count\nFROM accounts AS a\nLEFT JOIN memberships AS m ON m.account_id = a.id\nLEFT JOIN tags AS t ON t.id = m.tag_id AND t.tenant_id = a.tenant_id\nWHERE a.id = ? AND a.tenant_id = ? AND a.deleted_at IS NULL\nGROUP BY a.id, a.name", Write: false, One: true}.Bind(q.source)
 	return statement.First(statement.Projection(ctx, 3, func(row *AccountSummary, d *orm.SQLRow) {
@@ -111,7 +112,8 @@ func (q AccountQuery) Tagged(tenantID int64, label string) AccountTaggedQuery {
 	return AccountTaggedQuery{source: q.Query, tenantID: tenantID, label: label}
 }
 
-// First reads one row or returns sql.ErrNoRows if none match.
+// First scans one row or returns sql.ErrNoRows if none match.
+// Add LIMIT 1 to the SQL if the database should return at most one row.
 func (q AccountTaggedQuery) First(ctx context.Context) (Account, error) {
 	return orm.SQLStatement{}.First(q.rows(ctx, true))
 }

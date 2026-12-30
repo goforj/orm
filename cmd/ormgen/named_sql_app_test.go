@@ -32,7 +32,8 @@ func TestNamedSQLApp(t *testing.T) {
 			"tokens":  fmt.Sprintf("person_id BIGINT NOT NULL, token %s NOT NULL, extra %s", binary, binary),
 			"reviews": "created_at TIMESTAMP NOT NULL",
 			"people":  "id BIGINT NOT NULL PRIMARY KEY, name TEXT NOT NULL, team_id BIGINT, payload TEXT NOT NULL",
-			"teams":   "id BIGINT NOT NULL PRIMARY KEY, title TEXT NOT NULL, labels TEXT NOT NULL",
+			// Physical order differs from Team's binding, including the stored field and primary key.
+			"teams": "labels TEXT NOT NULL, id BIGINT NOT NULL PRIMARY KEY, title TEXT NOT NULL",
 		} {
 			if err := db.Exec("CREATE TABLE " + prefix + table + " (" + ddl + ")").Error; err != nil {
 				t.Fatal(err)
@@ -78,12 +79,17 @@ func TestNamedSQLApp(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		query := fmt.Sprintf("-- name: TeamMembers :many\nSELECT p.* FROM %[1]steams t LEFT JOIN %[1]speople p ON p.team_id=t.id;", prefix)
-		if err := os.WriteFile(path, []byte(query), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if err := runSync(testCatalogDB(db), root, false, syncOutput{native: true, check: true}); err == nil || !strings.Contains(err.Error(), "TeamMembers: Person has a nullable key") {
-			t.Fatalf("expected guidance for an optional model, got %v", err)
+		for _, tc := range []struct{ sql, want string }{
+			{"SELECT p.* FROM fixture_teams t LEFT JOIN fixture_people p ON p.team_id=t.id", "Person has a nullable key in this result. Use sqlc.embed(p)"},
+			{"SELECT p.id, other.name, p.team_id, p.payload FROM fixture_people p JOIN fixture_people other ON p.id <> other.id", "cannot map Person to one source row"},
+		} {
+			query := "-- name: TeamMembers :many\n" + strings.ReplaceAll(tc.sql, "fixture_", prefix) + ";"
+			if err := os.WriteFile(path, []byte(query), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := runSync(testCatalogDB(db), root, false, syncOutput{native: true, check: true}); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected %q, got %v", tc.want, err)
+			}
 		}
 		if err := os.WriteFile(path, original, 0600); err != nil {
 			t.Fatal(err)

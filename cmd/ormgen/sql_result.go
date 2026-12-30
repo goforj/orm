@@ -67,6 +67,7 @@ func (c sqlColumn) scalar() (string, error) {
 // modelLayout separates an absent record from a full row in the wrong scan order.
 type modelLayout struct {
 	optional, reordered bool
+	fields              []field
 }
 
 // matchModel requires each mapped column exactly once, under its own name.
@@ -80,7 +81,7 @@ func (s sqlStatement) matchModel(m model) (modelLayout, bool) {
 	for i, f := range fields {
 		slots[f.SQL] = i
 	}
-	var layout modelLayout
+	layout := modelLayout{fields: make([]field, len(fields))}
 	for i, c := range s.Columns {
 		slot, ok := slots[c.Original]
 		if !ok || c.Table.Name != m.SQL || c.Name != c.Original {
@@ -88,6 +89,7 @@ func (s sqlStatement) matchModel(m model) (modelLayout, bool) {
 		}
 		delete(slots, c.Original)
 		field := fields[slot]
+		layout.fields[i] = field
 		key := len(m.KeyParts) == 0 && field.Name == m.KeyName() || containsKeyPart(m, field.Name)
 		if key && !c.NotNull {
 			layout.optional = true
@@ -112,20 +114,45 @@ func (c sqlColumn) storedField(models []model) (string, string) {
 	return "", ""
 }
 
-// embeddedModel requires sqlc's physical expansion to agree with the ORM binding.
-func (c sqlColumn) embeddedModel(models []model) (model, bool, error) {
+// embeddedModel checks the expanded columns before assigning any scan destinations.
+func (c sqlColumn) embeddedModel(models []model) (model, modelLayout, error) {
 	for _, m := range models {
 		if m.SQL != c.Embed.Name || m.Keyless {
 			continue
 		}
 		flat := sqlStatement{Columns: c.Expanded}
 		layout, ok := flat.matchModel(m)
-		if !ok || layout.reordered {
-			return model{}, false, fmt.Errorf("sqlc.embed(%s) requires the mapped columns in schema order", m.SQL)
+		if !ok {
+			return model{}, modelLayout{}, fmt.Errorf("sqlc.embed(%s) requires every table column to be mapped. Select individual columns with distinct aliases for a projection", m.SQL)
 		}
-		return m, layout.optional, nil
+		return m, layout, nil
 	}
-	return model{}, false, fmt.Errorf("sqlc.embed(%s) requires a keyed model in this package", c.Embed.Name)
+	return model{}, modelLayout{}, fmt.Errorf("sqlc.embed(%s) requires a keyed model in this package", c.Embed.Name)
+}
+
+// embedMapping keeps sqlc's physical order local to embedded scans. Copying the
+// prepared mapping once preserves storage rules and the builder's key order.
+func (out *sqlMethods) embedMapping(m model, layout modelLayout) string {
+	if !layout.reordered {
+		return "ormMapping" + m.Name
+	}
+	if name := out.embedMappings[m.Name]; name != "" {
+		return name
+	}
+	if out.embedMappings == nil {
+		out.embedMappings = make(map[string]string)
+	}
+	name := sqlPrivateName(out.app, "ormEmbedded"+m.Name, "")
+	out.embedMappings[m.Name] = name
+	fmt.Fprintf(out, "\n// %s scans sqlc.embed in the database's column order.\n", name)
+	fmt.Fprintf(out, "var %s = func() orm.Model[%s] {\nm := ormMapping%s\n", name, m.Name, m.Name)
+	if len(m.KeyParts) == 0 {
+		fmt.Fprintln(out, "m.Keys = m.Columns[:1:1]")
+	}
+	fmt.Fprintf(out, "m.Columns = []string{%s}\nm.Bind = ", columnLiterals(layout.fields))
+	emitModelBind(&out.Buffer, m.Name, layout.fields)
+	fmt.Fprintln(out, "\nreturn m\n}()")
+	return name
 }
 
 // sqlResult describes the Go row and how the driver should populate it.
@@ -143,15 +170,28 @@ func (s sqlStatement) result(out *sqlMethods, m model, models []model, read bool
 	}
 	if m.SQL != "" {
 		if layout, ok := s.matchModel(m); ok {
+			selection := modelSelection{table: m.SQL, columns: s.Columns}
+			source, direct := selection.source(s.Text)
 			switch {
+			case !direct:
+				return sqlResult{}, fmt.Errorf("cannot map %s to one source row. Select all mapped columns from one table alias, or rename a column with AS for a projection", m.Name)
 			case layout.optional:
-				return sqlResult{}, fmt.Errorf("%s has a nullable key in this result. Use sqlc.embed with the table alias for a *%s field or select individual columns", m.Name, m.Name)
+				if width := s.tables[m.SQL]; width > len(s.Columns) {
+					return sqlResult{}, fmt.Errorf("%s has a nullable key and maps only part of %s. Give the key a distinct SQL alias for a projection", m.Name, m.SQL)
+				}
+				if source == "" {
+					source = m.SQL
+				}
+				return sqlResult{}, fmt.Errorf("%s has a nullable key in this result. Use sqlc.embed(%s) for a *%s field or give the key a distinct SQL alias for a projection", m.Name, source, m.Name)
 			case !layout.reordered:
 				return sqlResult{name: m.Name, full: true}, nil
 			case read:
 				var columns []string
+				if source != "" {
+					source += "."
+				}
 				for _, field := range m.scanFields() {
-					columns = append(columns, field.SQL)
+					columns = append(columns, source+field.SQL)
 				}
 				return sqlResult{}, fmt.Errorf("to return %s, select the mapped columns in this order: %s", m.Name, strings.Join(columns, ", "))
 			}
@@ -163,14 +203,13 @@ func (s sqlStatement) result(out *sqlMethods, m model, models []model, read bool
 // projection keeps partial rows, aliases and aggregates distinct from the model.
 func (s sqlStatement) projection(out *sqlMethods, m model, models []model) (sqlResult, error) {
 	result := m.Name + s.Name
-	var bind strings.Builder
+	var bind, fields strings.Builder
 	size := 0
-	fmt.Fprintf(out, "\n// %s contains the columns returned by %s.\ntype %s struct {\n", result, s.Name, result)
 	seen := map[string]bool{}
 	for i, c := range s.Columns {
 		field := goName(c.Name)
 		if c.Embed.Name != "" {
-			embedded, optional, err := c.embeddedModel(models)
+			embedded, layout, err := c.embeddedModel(models)
 			if err != nil {
 				return sqlResult{}, err
 			}
@@ -180,11 +219,11 @@ func (s sqlStatement) projection(out *sqlMethods, m model, models []model) (sqlR
 			}
 			seen[field] = true
 			prefix, method := "", "Model"
-			if optional {
+			if layout.optional {
 				prefix, method = "*", "Optional"
 			}
-			fmt.Fprintln(out, field, prefix+field)
-			fmt.Fprintf(&bind, "d.%s(&ormMapping%s, &row.%s)\n", method, field, field)
+			fmt.Fprintln(&fields, field, prefix+field)
+			fmt.Fprintf(&bind, "d.%s(&%s, &row.%s)\n", method, out.embedMapping(embedded, layout), field)
 			size += len(c.Expanded)
 			continue
 		}
@@ -194,7 +233,7 @@ func (s sqlStatement) projection(out *sqlMethods, m model, models []model) (sqlR
 		}
 		seen[field] = true
 		if owner, typ := c.storedField(models); owner != "" {
-			fmt.Fprintln(out, field, typ)
+			fmt.Fprintln(&fields, field, typ)
 			fmt.Fprintf(&bind, "d.Stored(&ormMapping%s, %q, &row.%s)\n", owner, c.Original, field)
 			continue
 		}
@@ -202,9 +241,9 @@ func (s sqlStatement) projection(out *sqlMethods, m model, models []model) (sqlR
 		if err != nil {
 			return sqlResult{}, err
 		}
-		fmt.Fprintln(out, field, t)
+		fmt.Fprintln(&fields, field, t)
 		fmt.Fprintf(&bind, "d.Field(&row.%s)\n", field)
 	}
-	fmt.Fprintln(out, "}")
+	fmt.Fprintf(out, "\n// %s contains the columns returned by %s.\ntype %s struct {\n%s}\n", result, s.Name, result, fields.String())
 	return sqlResult{name: result, size: size, bind: bind.String()}, nil
 }

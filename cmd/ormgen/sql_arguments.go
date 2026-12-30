@@ -35,13 +35,17 @@ func sqlInputName(field string, used []string, read bool) string {
 // sqlSlicesName avoids package declarations and imports that the generated
 // file may need for model field types. SQL argument names never start with _.
 func sqlSlicesName(app *ast.File) string {
-	name := "slices"
+	return sqlPrivateName(app, "slices", "slices")
+}
+
+// sqlPrivateName keeps generated helpers out of the application's namespace.
+func sqlPrivateName(app *ast.File, name, ownPath string) string {
 	if app == nil {
 		return name
 	}
 	for packageNameUsed(app, name) || slices.ContainsFunc(app.Imports, func(spec *ast.ImportSpec) bool {
 		path, _ := strconv.Unquote(spec.Path.Value)
-		return path != "slices" && importName(spec, path) == name
+		return path != ownPath && importName(spec, path) == name
 	}) {
 		name = "_" + name
 	}

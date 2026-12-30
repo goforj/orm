@@ -160,11 +160,11 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
-| Generate model methods from SQL files | sql | | [ModelSQL](../integration/model_sql_test.go#L35) | | [ModelSQL](../integration/model_sql_test.go#L215) |
-| Read the same model with All or First from a named SELECT | sql | | [ModelSQLRead](../integration/model_sql_test.go#L80) | | |
-| Generate a SQL-only report without record methods | sql | | [DashboardSQL](../integration/model_sql_test.go#L271) | | |
+| Generate model methods from SQL files | sql | | [ModelSQL](../integration/model_sql_test.go#L36) | | [ModelSQL](../integration/model_sql_test.go#L238) |
+| Read the same model with All or First from a named SELECT | sql | | [ModelSQLRead](../integration/model_sql_test.go#L81) | | |
+| Generate a SQL-only report without record methods | sql | | [DashboardSQL](../integration/model_sql_test.go#L294) | | |
 | Scan embedded models and apply storage rules in named SQL | sql | | [NamedSQLApp](../cmd/ormgen/named_sql_app_test.go#L16) | | |
-| Roll back named mutations on result conversion errors | sql | | [NamedMutations](../integration/model_sql_test.go#L316) | | |
+| Roll back named mutations on result conversion errors | sql | | [NamedMutations](../integration/model_sql_test.go#L339) | | |
 | Map SQL column labels to a result struct | sql | | [RawAs](../integration/raw_as_test.go#L16) | | [RawAs](../benchmarks/raw_as_test.go#L12) |
 | Rank rows in a common table expression | sql | [window](../integration/cookbook_test.go#L1002) | [WindowReport](../benchmarks/shapes_test.go#L94) | [WindowReport](../benchmarks/shapes_test.go#L94) | |
 | Combine results with a union | sql | [union](../integration/cookbook_test.go#L1060) | | | |

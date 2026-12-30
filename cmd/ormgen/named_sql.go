@@ -84,6 +84,7 @@ type sqlMethods struct {
 	needsTime        bool
 	requiresModelSQL bool
 	slicesName       string
+	embedMappings    map[string]string
 }
 
 // addNamedSQL leaves standalone sqlc files alone unless their author opts in.
@@ -284,11 +285,41 @@ func checkSQLNames(app, generated *ast.File, start token.Pos) error {
 					continue
 				}
 				for _, spec := range d.Specs {
-					name := spec.(*ast.TypeSpec).Name.Name
+					typ := spec.(*ast.TypeSpec)
+					name := typ.Name.Name
 					if imports[name] || packageNameUsed(app, name) {
 						return fmt.Errorf("generated SQL type %s conflicts with an application declaration", name)
 					}
+					if err := checkSQLFields(typ, methods); err != nil {
+						return err
+					}
 				}
+			}
+		}
+	}
+	return nil
+}
+
+// checkSQLFields keeps a new result column or input from replacing a working
+// binding with a struct that conflicts with an application method.
+func checkSQLFields(typ *ast.TypeSpec, methods map[string]bool) error {
+	record, ok := typ.Type.(*ast.StructType)
+	if !ok {
+		return nil
+	}
+	for _, field := range record.Fields.List {
+		names := field.Names
+		if len(names) == 0 {
+			// A standalone query embeds orm.SQLGroup[T], which also reserves SQLGroup.
+			base, _, _ := scalarBase(field.Type, nil)
+			if sel, ok := base.(*ast.SelectorExpr); ok {
+				names = []*ast.Ident{sel.Sel}
+			}
+		}
+		for _, id := range names {
+			name := typ.Name.Name + "." + id.Name
+			if methods[name] {
+				return fmt.Errorf("generated SQL field %s conflicts with an existing method", name)
 			}
 		}
 	}
@@ -323,6 +354,10 @@ func analyzeSQL(dialect, schema, name string, data []byte) ([]sqlStatement, erro
 				return nil, fmt.Errorf("%s: missing embed metadata for %s", s.Name, c.Embed.Name)
 			}
 			c.Expanded = cols[offset : offset+count]
+			selection := modelSelection{table: c.Embed.Name, columns: c.Expanded, offset: offset}
+			if _, ok := selection.source(s.Text); !ok {
+				return nil, fmt.Errorf("%s: cannot trace sqlc.embed to one row of %s. Select individual columns with distinct aliases for a projection", s.Name, c.Embed.Name)
+			}
 			offset += count
 		}
 		if offset != len(cols) {

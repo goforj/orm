@@ -153,7 +153,7 @@ ORDER BY a.id;
 
 </details>
 
-For one match, call `accounts.Tagged(7, "gold").First(ctx)`. Start from a fresh query and put the tenant, soft-delete, and sorting rules in the SQL file. Chaining `Filter` before `Tagged` returns an error when the query runs.
+For one match, call `accounts.Tagged(7, "gold").First(ctx)`. It scans one row without adding `LIMIT 1` to your SQL. Start from a fresh query and put tenant and soft-delete filters, ordering, and limits in the SQL file. Chaining `Filter` before `Tagged` returns an error when the query runs.
 
 [Run this example](docs/sql.md#generate-the-sql-methods), [select a few columns](docs/sql.md#return-a-custom-result), or [write a report without a model](docs/sql.md#write-a-report-without-a-model).
 

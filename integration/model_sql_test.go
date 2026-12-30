@@ -1,6 +1,7 @@
 package integration_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	_ "embed"
@@ -125,6 +126,28 @@ func TestModelSQLRead(t *testing.T) {
 	}
 	if rows, err := tagged.All(ctx); err != nil || !slices.Equal(rows, all) {
 		t.Fatal("reusing a query retained its previous context", rows, err)
+	}
+}
+
+// TestModelSQLFirstLimit verifies the distinction between limiting a statement
+// and stopping a scan after the first match.
+func TestModelSQLFirstLimit(t *testing.T) {
+	pool, _ := modelSQLFixture(t)
+	var log bytes.Buffer
+	db := orm.Open(pool, orm.Config{Dialect: orm.SQLite, Logger: orm.NewConsoleLogger(&log)})
+	accounts := db.Query[models.Account]()
+	if _, err := accounts.Sort(models.Accounts().ID.Asc()).First(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(log.String(), "LIMIT 1") {
+		t.Fatalf("builder did not limit the statement: %s", log.String())
+	}
+	log.Reset()
+	if _, err := accounts.Tagged(7, "gold").First(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(log.String(), "ORDER BY a.id") || strings.Contains(log.String(), "LIMIT") {
+		t.Fatalf("unexpected handwritten statement: %s", log.String())
 	}
 }
 

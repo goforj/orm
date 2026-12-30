@@ -49,9 +49,15 @@ WHERE a.tenant_id = ?
 ORDER BY a.id;
 ```
 
-[Generate the methods](#generate-the-sql-methods) and type `accounts.` in your editor. You'll find `Tagged` next to `Filter` and `ByID`. The join selects every mapped account column in binding order, so `All(ctx)` returns `[]models.Account`. Call `First(ctx)` to read just the first match. An empty result gives you an empty slice from `All` or `sql.ErrNoRows` from `First`.
+[Generate the methods](#generate-the-sql-methods) and type `accounts.` in your editor. You'll find `Tagged` next to `Filter` and `ByID`. The join selects every mapped account column in binding order, so `All(ctx)` returns `[]models.Account`. An empty result gives you an empty slice from `All` or `sql.ErrNoRows` from `First`.
 
-For a full model, select each mapped column once under its original name. If `a.*` puts the primary key in the wrong position, `ormgen sync` lists the columns in the order to select. This keeps the model’s codecs and `AfterFind` hook active. A partial row or a renamed column gets a separate result type.
+The fluent builder limits the database query when you call `First(ctx)`. On handwritten SQL, `First(ctx)` stops scanning after one row and leaves the statement unchanged. If the database should return only one row, write a separate `:one` query with `ORDER BY` and `LIMIT 1`. The `:one` annotation alone does not add a limit.
+
+For a full model, select every mapped column from one table alias under its original name. If `a.*` puts the primary key in the wrong position, `ormgen sync` lists the columns in the order to select. This keeps the model's codecs and `AfterFind` hook active.
+
+When you join `accounts a` to `accounts b`, select `a.*` to return the first account. Mixing `a.id` with `b.name` could give you an account that saves someone else's name. To combine rows, give the second name a distinct alias, such as `b.name AS peer_name`. The [self-join examples](../cmd/ormgen/testdata/namedsql/person.sql) show both forms.
+
+For a `UNION`, each branch must select the same columns from one record in the same order. If the generator cannot verify the source or whether a key can be NULL, use a [custom result](#return-a-custom-result).
 
 Build `tagged := accounts.Tagged(7, "gold")` once and reuse it. Each call to `tagged.First(ctx)` or `tagged.All(ctx)` runs the SQL again. Generated reads copy nullable inputs and byte slices when you build the query, so you can reuse the original variable or buffer.
 
@@ -113,7 +119,7 @@ ORDER BY p.id;
 
 `people.Details().All(ctx)` returns a slice of `PersonDetails`. Each item has a `Person` and a `*Team`. Check `item.Team != nil` before reading its title. The test also checks the team's JSON labels and the person's custom field codec.
 
-Both models must live in the query package, with their mapped columns in schema order. When a `LEFT JOIN` can leave a team missing, use `sqlc.embed(t)` for the optional side. In a query on `Team`, selecting just `t.*` would force the scanner to put a NULL key into `Team.ID`. The generator flags that case before replacing your bindings.
+Both models must live in the query package and map every column of their tables. The generator matches embedded columns by name, even when the primary key comes second in the table. For the optional side of a `LEFT JOIN`, use `sqlc.embed(t)` to get a `*Team` field. A missing team yields `nil`. Selecting just `t.*` would leave a NULL key for `Team.ID`, so the generator flags that case before replacing your bindings.
 
 For a smaller result, select individual columns and give duplicate names distinct aliases. Nullable scalar columns become pointers.
 
