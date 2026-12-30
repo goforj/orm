@@ -79,10 +79,15 @@ func TestNamedSQLApp(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, tc := range []struct{ sql, want string }{
+		type invalidRead struct{ sql, want string }
+		cases := []invalidRead{
 			{"SELECT p.* FROM fixture_teams t LEFT JOIN fixture_people p ON p.team_id=t.id", "Person has a nullable key in this result. Use sqlc.embed(p)"},
 			{"SELECT p.id, other.name, p.team_id, p.payload FROM fixture_people p JOIN fixture_people other ON p.id <> other.id", "cannot map Person to one source row"},
-		} {
+		}
+		if dialect == "postgres" {
+			cases = append(cases, invalidRead{"SELECT p.id, p.name, p.team_id, p.payload FROM fixture_people AS p(team_id, name, id, payload)", "cannot map Person to one source row"})
+		}
+		for _, tc := range cases {
 			query := "-- name: TeamMembers :many\n" + strings.ReplaceAll(tc.sql, "fixture_", prefix) + ";"
 			if err := os.WriteFile(path, []byte(query), 0600); err != nil {
 				t.Fatal(err)

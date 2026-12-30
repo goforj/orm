@@ -342,6 +342,7 @@ func analyzeSQL(dialect, schema, name string, data []byte) ([]sqlStatement, erro
 			return nil, fmt.Errorf("%s: expanded columns: %w", s.Name, err)
 		}
 		cols := flat[0].Columns
+		tokens := outerSQL(dialect, s.Text)
 		offset := 0
 		for j := range s.Columns {
 			c := &s.Columns[j]
@@ -355,7 +356,7 @@ func analyzeSQL(dialect, schema, name string, data []byte) ([]sqlStatement, erro
 			}
 			c.Expanded = cols[offset : offset+count]
 			selection := modelSelection{table: c.Embed.Name, columns: c.Expanded, offset: offset}
-			if _, ok := selection.source(s.Text); !ok {
+			if _, ok := selection.source(tokens); !ok {
 				return nil, fmt.Errorf("%s: cannot trace sqlc.embed to one row of %s. Select individual columns with distinct aliases for a projection", s.Name, c.Embed.Name)
 			}
 			offset += count

@@ -23,6 +23,14 @@ func TestModelSource(t *testing.T) {
 		{"mysql", "SELECT `a`.`id`, `a`.name FROM `people` `a` WHERE name = 'JOIN people'", "`a`", true},
 		{"sqlite", "SELECT [a].[id], [a].[name] FROM [people] [a]", "[a]", true},
 		{"qualified table", "SELECT people.id, people.name FROM public.people WHERE id = $1", "people", true},
+		{"qualified fields", "SELECT public.people.id, public.people.name FROM public.people", "public.people", true},
+		{"different schemas", "SELECT live.people.id, old.people.name FROM live.people JOIN old.people ON true", "", false},
+		{"unrelated schema", "SELECT old.people.id, old.people.name FROM public.people", "", false},
+		{"implicit name", "SELECT p.id id, p.name name FROM people p", "p", true},
+		{"positional aliases", "SELECT p.id, p.name FROM people AS p(name,id)", "", false},
+		{"positional aliases without AS", "SELECT p.id, p.name FROM people p(name,id)", "", false},
+		{"function in from", "SELECT p.id, p.name FROM people(1) p", "", false},
+		{"inline comments", "SELECT p.id, --next field\np.name FROM people p", "p", true},
 		{"distinct", "SELECT DISTINCT a.id, a.name FROM people a", "a", true},
 		{"distinct on", "SELECT DISTINCT ON (a.id) a.id, a.name FROM people a ORDER BY a.id", "a", true},
 		{"plain and qualified", "SELECT a.id, name FROM people a", "a", true},
@@ -45,7 +53,6 @@ func TestModelSource(t *testing.T) {
 		{"subquery", "SELECT a.id,(SELECT name FROM people LIMIT 1) AS name FROM people a", "", false},
 		{"coalesced", "SELECT a.id, coalesce(b.name,a.name) AS name FROM people a LEFT JOIN people b ON true", "", false},
 		{"second arm", "SELECT id,name FROM people UNION ALL SELECT a.id,b.name FROM people a, people b", "", false},
-		{"mysql subtraction", "SELECT id,name FROM people WHERE id=1--2 UNION SELECT a.id,b.name FROM people a, people b", "", false},
 		{"unbalanced open", "SELECT id,name FROM people WHERE (id=2", "", false},
 		{"unbalanced close", "SELECT id,name FROM people WHERE id=2)", "", false},
 		{"mixed returning", "UPDATE people a SET name = 'x' FROM people b RETURNING a.id, b.name", "", false},
@@ -58,11 +65,26 @@ func TestModelSource(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			selection := modelSelection{table: "people", columns: cols}
-			source, ok := selection.source(tc.query)
+			source, ok := selection.source(outerSQL("postgres", tc.query))
 			if ok != tc.ok || ok && source != tc.source {
 				t.Fatalf("source = %q, accepted = %v for %s", source, ok, tc.query)
 			}
 		})
+	}
+}
+
+// TestSourceComments distinguishes arithmetic and line comments in SQL
+// accepted by multiple drivers with different meanings.
+func TestSourceComments(t *testing.T) {
+	m := modelSelection{table: "people", columns: []sqlColumn{{Name: "id", Original: "id"}, {Name: "name", Original: "name"}}}
+	sql := "SELECT id,name FROM people WHERE id=1--2 UNION SELECT a.id,b.name FROM people a, people b"
+	for _, dialect := range []string{"mysql", "sqlite", "postgres"} {
+		if _, ok := m.source(outerSQL(dialect, sql)); ok != (dialect != "mysql") {
+			t.Fatalf("accepted = %v on %s", ok, dialect)
+		}
+	}
+	if _, ok := m.source(outerSQL("mysql", "SELECT id, # comment\n name FROM people")); !ok {
+		t.Fatal("MySQL line comment hid a column")
 	}
 }
 
@@ -83,15 +105,15 @@ func TestEmbeddedSource(t *testing.T) {
 		{first + " UNION ALL SELECT a.name, a.id, b.name, a.id FROM people a JOIN people b ON true", false},
 		{"SELECT p.id FROM people p", false},
 	} {
-		if _, ok := selection.source(tc.query); ok != tc.ok {
+		if _, ok := selection.source(outerSQL("sqlite", tc.query)); ok != tc.ok {
 			t.Fatalf("accepted = %v for %s", ok, tc.query)
 		}
 	}
 }
 
-// TestPartialModelJoin avoids suggesting an embed when the model leaves an
-// unmapped column in the table and therefore cannot scan a star.
-func TestPartialModelJoin(t *testing.T) {
+// TestNullableModelJoin checks that the suggested sqlc.embed can use the
+// actual table name and that a partial model gets a projection instead.
+func TestNullableModelJoin(t *testing.T) {
 	m := model{Name: "Person", SQL: "people", Fields: []field{{Name: "ID", SQL: "id", Kind: "scalar"}}}
 	id := sqlColumn{Name: "id", Original: "id"}
 	id.Table.Name = m.SQL
@@ -99,8 +121,19 @@ func TestPartialModelJoin(t *testing.T) {
 		Text:    "SELECT p.id FROM jobs j LEFT JOIN people p ON j.owner=p.id",
 		Columns: []sqlColumn{id}, tables: map[string]int{"people": 2},
 	}
-	if _, err := s.result(&sqlMethods{}, m, []model{m}, true); err == nil || !strings.Contains(err.Error(), "distinct SQL alias") || strings.Contains(err.Error(), "sqlc.embed") {
+	if _, err := s.result(&sqlMethods{}, m, "sqlite", []model{m}, true); err == nil || !strings.Contains(err.Error(), "distinct SQL alias") || strings.Contains(err.Error(), "sqlc.embed") {
 		t.Fatal("expected a projection for a partially mapped table", err)
+	}
+	s.tables[m.SQL] = 1
+	for _, tc := range []struct{ source, want string }{
+		{"", "sqlc.embed(people)"},
+		{"public.people", "sqlc.embed(people)"},
+		{"p", "sqlc.embed(p)"},
+		{`"team member"`, "a simple table alias such as t with sqlc.embed(t)"},
+	} {
+		if err := s.nullableModelError(m, tc.source); !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("expected %q for %q, got %v", tc.want, tc.source, err)
+		}
 	}
 }
 

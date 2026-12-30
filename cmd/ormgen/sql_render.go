@@ -72,7 +72,7 @@ func (s sqlStatement) render(out *sqlMethods, m model, file, dialect string, mod
 		return err
 	}
 	read := m.SQL != "" && verb == "SELECT"
-	result, err := s.result(out, m, models, read)
+	result, err := s.result(out, m, dialect, models, read)
 	if err != nil {
 		return err
 	}

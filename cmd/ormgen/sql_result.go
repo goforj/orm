@@ -163,26 +163,36 @@ type sqlResult struct {
 	bind string
 }
 
+// nullableModelError suggests only an embed that sqlc can expand. The macro
+// takes a local name, even when the SQL uses a schema-qualified table.
+func (s sqlStatement) nullableModelError(m model, source string) error {
+	if s.tables[m.SQL] > len(s.Columns) {
+		return fmt.Errorf("%s has a nullable key and maps only part of %s. Give the key a distinct SQL alias for a projection", m.Name, m.SQL)
+	}
+	if source == "" || strings.HasSuffix(source, "."+m.SQL) {
+		source = m.SQL
+	}
+	embed := "sqlc.embed(" + source + ")"
+	if !token.IsIdentifier(source) {
+		embed = "a simple table alias such as t with sqlc.embed(t)"
+	}
+	return fmt.Errorf("%s has a nullable key in this result. Use %s for a *%s field or give the key a distinct SQL alias for a projection", m.Name, embed, m.Name)
+}
+
 // result reuses a mapped record only when every column has known provenance.
-func (s sqlStatement) result(out *sqlMethods, m model, models []model, read bool) (sqlResult, error) {
+func (s sqlStatement) result(out *sqlMethods, m model, dialect string, models []model, read bool) (sqlResult, error) {
 	if s.Cmd == ":exec" || s.Cmd == ":execrows" {
 		return sqlResult{}, nil
 	}
 	if m.SQL != "" {
 		if layout, ok := s.matchModel(m); ok {
 			selection := modelSelection{table: m.SQL, columns: s.Columns}
-			source, direct := selection.source(s.Text)
+			source, direct := selection.source(outerSQL(dialect, s.Text))
 			switch {
 			case !direct:
-				return sqlResult{}, fmt.Errorf("cannot map %s to one source row. Select all mapped columns from one table alias, or rename a column with AS for a projection", m.Name)
+				return sqlResult{}, fmt.Errorf("cannot map %s to one source row. Select the original columns directly from one table alias, or rename a column with AS for a projection", m.Name)
 			case layout.optional:
-				if width := s.tables[m.SQL]; width > len(s.Columns) {
-					return sqlResult{}, fmt.Errorf("%s has a nullable key and maps only part of %s. Give the key a distinct SQL alias for a projection", m.Name, m.SQL)
-				}
-				if source == "" {
-					source = m.SQL
-				}
-				return sqlResult{}, fmt.Errorf("%s has a nullable key in this result. Use sqlc.embed(%s) for a *%s field or give the key a distinct SQL alias for a projection", m.Name, source, m.Name)
+				return sqlResult{}, s.nullableModelError(m, source)
 			case !layout.reordered:
 				return sqlResult{name: m.Name, full: true}, nil
 			case read:
