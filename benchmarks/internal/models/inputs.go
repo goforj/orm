@@ -96,6 +96,7 @@ func versions(dir string) (map[string]string, error) {
 		"github.com/jackc/pgx/v5":        "pgx",
 		"github.com/go-sql-driver/mysql": "mysql",
 		"github.com/mattn/go-sqlite3":    "sqlite3",
+		"goforj.dev/sqlite":              "goforjSQLite",
 	}
 	for line := range strings.SplitSeq(string(mod), "\n") {
 		words := strings.Fields(line)

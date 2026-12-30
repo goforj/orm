@@ -14,10 +14,11 @@ import (
 type snapshot struct {
 	Revision string                       `json:"revision"`
 	Examples map[string]map[string]string `json:"examples"`
-	Postgres report                       `json:"postgres"`
-	MySQL    report                       `json:"mysql"`
-	MariaDB  report                       `json:"mariadb"`
+	Postgres report                       `json:"postgres,omitzero"`
+	MySQL    report                       `json:"mysql,omitzero"`
+	MariaDB  report                       `json:"mariadb,omitzero"`
 	SQLite   report                       `json:"sqlite"`
+	SQLite3  report                       `json:"sqlite3,omitzero"`
 }
 
 type target struct {
@@ -30,9 +31,17 @@ func (s *snapshot) targets() []target {
 	return []target{{"postgres", &s.Postgres}, {"mysql", &s.MySQL}, {"mariadb", &s.MariaDB}, {"sqlite", &s.SQLite}}
 }
 
-// Run checks an existing snapshot or measures all engines before replacing any output.
+// Run verifies one saved snapshot or measures the selected databases on a shared worker.
 func Run(ctx context.Context, root string, args []string) error {
-	mode, path, err := options(root, args)
+	sqliteOnly := len(args) > 0 && args[0] == "--sqlite"
+	if sqliteOnly {
+		args = args[1:]
+	}
+	filename := "results.json"
+	if sqliteOnly {
+		filename = "sqlite.json"
+	}
+	mode, path, err := options(root, args, filename)
 	if err != nil {
 		return err
 	}
@@ -50,6 +59,10 @@ func Run(ctx context.Context, root string, args []string) error {
 		return err
 	}
 	s := snapshot{Examples: source}
+	targets := s.targets()
+	if sqliteOnly {
+		targets = []target{{"sqlite", &s.SQLite}}
+	}
 	if mode == "--check" {
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -63,6 +76,17 @@ func Run(ctx context.Context, root string, args []string) error {
 			return errors.New("invalid snapshot revision or client examples")
 		}
 		s = saved
+		if sqliteOnly {
+			if s.hasNetworkReports() {
+				return errors.New("unexpected network results in SQLite snapshot")
+			}
+			if err := s.verifyPair(); err != nil {
+				return err
+			}
+			targets = append(targets, target{"sqlite", &s.SQLite3})
+		} else if s.SQLite.Driver != mattnDriver || !reflect.ValueOf(s.SQLite3).IsZero() {
+			return errors.New("expected the four-engine snapshot with go-sqlite3")
+		}
 	} else {
 		smoke := mode == "--smoke"
 		if !smoke {
@@ -77,13 +101,22 @@ func Run(ctx context.Context, root string, args []string) error {
 			return err
 		}
 		cpu := hostCPU()
-		err = measure(ctx, cmd, image, s.targets(), func(t target, exec execute) error {
+		err = measure(ctx, cmd, image, targets, func(t target, exec execute) error {
 			*t.data = report{Database: t.name, Versions: pins, Fingerprint: hash, CPU: cpu}
-			return t.data.collect(exec, smoke)
+			if t.name != "sqlite" {
+				return t.data.collect(exec, smoke)
+			}
+			s.SQLite3 = s.SQLite
+			s.SQLite.Driver, s.SQLite3.Driver = goForjDriver, mattnDriver
+			return collectReports([]collection{sqliteCollection(&s.SQLite, exec), sqliteCollection(&s.SQLite3, exec)}, smoke)
 		})
 		if err != nil {
 			return err
 		}
+		if err := s.verifyPair(); err != nil {
+			return err
+		}
+		targets = append(targets, target{"sqlite", &s.SQLite3})
 		if smoke {
 			return nil
 		}
@@ -99,7 +132,7 @@ func Run(ctx context.Context, root string, args []string) error {
 			return errors.New("benchmark inputs changed during measurement")
 		}
 	}
-	for _, t := range s.targets() {
+	for _, t := range targets {
 		if err := t.data.verify(t.name, hash, pins); err != nil {
 			return err
 		}
@@ -108,18 +141,17 @@ func Run(ctx context.Context, root string, args []string) error {
 		return err
 	}
 	if mode != "--check" {
-		if err := save(path, &s); err != nil {
+		if err := s.publish(path, sqliteOnly); err != nil {
 			return err
 		}
-		fmt.Println("Wrote", path)
 	}
-	fmt.Printf("Verified %d primary samples and %d Boolean Count diagnostic samples.\n", len(engines)*rounds*len(clients)*len(operations), len(engines)*rounds*len(booleanClients))
+	fmt.Printf("Verified %d primary samples and %d Boolean Count diagnostic samples.\n", len(targets)*rounds*len(clients)*len(operations), len(targets)*rounds*len(booleanClients))
 	return nil
 }
 
 // options keeps local measurements separate from intentional docs refreshes.
-func options(root string, args []string) (string, string, error) {
-	local := filepath.Join(root, "benchmarks/models/results.json")
+func options(root string, args []string, filename string) (string, string, error) {
+	local := filepath.Join(root, "benchmarks/models", filename)
 	if len(args) == 0 {
 		return "", local, nil
 	}
@@ -142,10 +174,10 @@ func options(root string, args []string) (string, string, error) {
 			if _, err := os.ReadFile(filepath.Join(dir, "charts.mjs")); err != nil {
 				return "", "", err
 			}
-			return args[0], filepath.Join(dir, "results.json"), nil
+			return args[0], filepath.Join(dir, filename), nil
 		}
 	}
-	return "", "", errors.New("usage: bench models [--smoke | --update [docs-root] | --check [results.json]]")
+	return "", "", errors.New("usage: bench models [--sqlite] [--smoke | --update [docs-root] | --check [file]]")
 }
 
 // save keeps the last verified snapshot intact if encoding or writing fails.

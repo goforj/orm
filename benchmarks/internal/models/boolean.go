@@ -105,9 +105,35 @@ func verifyBooleanRound(entries []booleanSample, round, n int) error {
 	return nil
 }
 
-// collectBooleanCount runs after the ordinary rounds on the same worker and server.
-func (r *report) collectBooleanCount(exec execute, count int) error {
-	b := &booleanCount{Statements: make(map[string]string)}
+// collectBooleanCounts keeps the diagnostic separate while retaining the main driver order.
+func collectBooleanCounts(all []collection, count int) error {
+	reports := make([]booleanCount, len(all))
+	for i, c := range all {
+		if err := reports[i].trace(c.exec, c.data.Database); err != nil {
+			return fmt.Errorf("%s: %w", c.data.label(), err)
+		}
+	}
+	for round := range count {
+		for pos := range all {
+			i := driverIndex(round, pos, len(all))
+			c := all[i]
+			if err := reports[i].collectRound(c, round); err != nil {
+				return fmt.Errorf("%s: %w", c.data.label(), err)
+			}
+		}
+	}
+	for i, c := range all {
+		if err := reports[i].verify(c.data.Database, count, c.data.Iterations); err != nil {
+			return err
+		}
+		c.data.BooleanCount = &reports[i]
+	}
+	return nil
+}
+
+// trace checks the four predicate variants before measuring their costs.
+func (b *booleanCount) trace(exec execute, database string) error {
+	b.Statements = make(map[string]string)
 	for _, client := range booleanClients {
 		out, err := exec("models", "trace", client, "count")
 		if err != nil {
@@ -122,48 +148,45 @@ func (r *report) collectBooleanCount(exec execute, count int) error {
 		}
 		b.Statements[client] = trace["count"][0]
 	}
-	if err := b.verifyStatements(r.Database); err != nil {
+	return b.verifyStatements(database)
+}
+
+// collectRound verifies one diagnostic round before appending it to the report.
+func (b *booleanCount) collectRound(c collection, round int) error {
+	r := c.data
+	order := booleanOrder(round)
+	out, err := c.exec(append(workloadCommand(r.Database, "count", r.Iterations, round), order...)...)
+	if err != nil {
 		return err
 	}
-	for round := 0; round < count; round++ {
-		order := booleanOrder(round)
-		out, err := exec(append(workloadCommand(r.Database, "count", r.Iterations, round), order...)...)
-		if err != nil {
-			return err
-		}
-		lines := strings.Split(out, "\n")
-		if len(lines) != len(order) {
-			return fmt.Errorf("boolean count round %d sample count mismatch", round)
-		}
-		entries := make([]booleanSample, len(order))
-		for pos, line := range lines {
-			client, body, ok := strings.Cut(line, " ")
-			if !ok || client != order[pos] {
-				return fmt.Errorf("boolean count round %d client out of order", round)
-			}
-			type measurement sample
-			var result map[string]measurement
-			if err := json.Unmarshal([]byte(body), &result); err != nil {
-				return fmt.Errorf("boolean count %s: %w", client, err)
-			}
-			m, ok := result["count"]
-			if !ok || len(result) != 1 {
-				return fmt.Errorf("boolean count %s unexpected workload", client)
-			}
-			if m.Engine != r.Engine || !engines[r.Database].version.MatchString(m.Engine) {
-				return fmt.Errorf("boolean count %s engine version mismatch: %q", client, m.Engine)
-			}
-			m.Engine, m.Position = "", pos
-			entries[pos] = booleanSample{Client: client, sample: sample(m)}
-		}
-		if err := verifyBooleanRound(entries, round, r.Iterations); err != nil {
-			return err
-		}
-		b.Rounds = append(b.Rounds, entries)
+	lines := strings.Split(out, "\n")
+	if len(lines) != len(order) {
+		return fmt.Errorf("boolean count round %d sample count mismatch", round)
 	}
-	if err := b.verify(r.Database, count, r.Iterations); err != nil {
+	entries := make([]booleanSample, len(order))
+	for pos, line := range lines {
+		client, body, ok := strings.Cut(line, " ")
+		if !ok || client != order[pos] {
+			return fmt.Errorf("boolean count round %d client out of order", round)
+		}
+		type measurement sample
+		var result map[string]measurement
+		if err := json.Unmarshal([]byte(body), &result); err != nil {
+			return fmt.Errorf("boolean count %s: %w", client, err)
+		}
+		m, ok := result["count"]
+		if !ok || len(result) != 1 {
+			return fmt.Errorf("boolean count %s unexpected workload", client)
+		}
+		if m.Engine != r.Engine || !engines[r.Database].version.MatchString(m.Engine) {
+			return fmt.Errorf("boolean count %s engine version mismatch: %q", client, m.Engine)
+		}
+		m.Engine, m.Position = "", pos
+		entries[pos] = booleanSample{Client: client, sample: sample(m)}
+	}
+	if err := verifyBooleanRound(entries, round, r.Iterations); err != nil {
 		return err
 	}
-	r.BooleanCount = b
+	b.Rounds = append(b.Rounds, entries)
 	return nil
 }

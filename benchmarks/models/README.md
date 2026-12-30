@@ -32,16 +32,34 @@ With the ORM and docs repositories checked out side by side as `orm` and `goforj
 
 ```sh
 make benchmark-models
-# Verified 5184 primary samples and 384 Boolean Count diagnostic samples.
+# Verified 6480 primary samples and 480 Boolean Count diagnostic samples.
 ```
 
-The runner builds the pinned clients, starts a disposable server for each network database, runs all four comparisons and replaces `goforj-docs/benchmarks/models/results.json` only after all checks pass. The page reads its charts, versions and source revision from this file. Review and commit the snapshot in the docs repository. The command does not publish it.
+The runner builds the pinned clients and starts one disposable server per network database. After verification, it writes two snapshots to `goforj-docs/benchmarks/models`. The page reads PostgreSQL, MySQL and MariaDB from `results.json` and both SQLite drivers from `sqlite.json`. The four-engine file also retains the same go-sqlite3 samples for existing readers. Review and commit both snapshots in the docs repository. The command does not publish them.
 
 Use `make benchmark-models DOCS_DIR=/path/to/docs` for a different checkout. Run these commands from the ORM root. The runner resolves relative paths from that directory.
 
-Run just the main comparison with `go -C benchmarks run ./cmd/bench models --update /path/to/docs`. To keep the results local, omit `--update`. Check a saved run offline with `go -C benchmarks run ./cmd/bench models --check path/to/results.json`.
+Run just the main comparison with `go -C benchmarks run ./cmd/bench models --update /path/to/docs`. To keep the results local, omit `--update`. Check the four-engine file offline with `go -C benchmarks run ./cmd/bench models --check path/to/results.json`. Check each file from its recorded revision.
 
 Run `go -C benchmarks run ./cmd/bench models --smoke` to test the four engines without recording timings. A separate process captures SQL through the driver before measurement. Each client must issue one statement for a find, two for a feed with comments, three for a blog archive and five for a mixed cycle. Laravel Go issues a second statement to read the inserted row on MySQL and MariaDB. The other insert paths use one statement. The page shows these differences alongside the corresponding Go branches extracted from the client functions.
+
+### Compare SQLite drivers
+
+Run both drivers in one container without starting the network databases. From the ORM root, run the comparison and check the saved file.
+
+```sh
+go -C benchmarks run ./cmd/bench models --sqlite
+go -C benchmarks run ./cmd/bench models --sqlite --check benchmarks/models/sqlite.json
+# Verified 2592 primary samples and 192 Boolean Count diagnostic samples.
+```
+
+Use `--sqlite --smoke` for a short check without saving results. Use `--sqlite --update /path/to/docs` to refresh only `benchmarks/models/sqlite.json` in the docs checkout.
+
+The page opens on [GoForj SQLite](https://goforj.dev/performance#bench-database-sqlite-insert). Switch to [go-sqlite3](https://goforj.dev/performance#bench-database-sqlite3-insert) to see the same workload with the other driver. Each chart uses one driver for all six clients, including raw SQL. GoForj SQLite embeds a Go translation of SQLite. The go-sqlite3 driver calls the system SQLite library through cgo. The runner checks the actual driver, SQLite version, source ID and SQL traces across both sets of measurements. The two builds can differ in compiler settings and memory accounting.
+
+Each round runs both drivers. They alternate the first turn within each block of 12 rounds. The second block starts with the opposite driver, so each driver goes first equally often for every client position and workload direction. The separate Boolean Count diagnostic follows the same rotation.
+
+For inserts, raw SQL calls `LastInsertId` and the ORMs use `RETURNING` to read the generated key. Both paths return an ID for this fixture. The extra work to return a row is part of the measurement.
 
 ### Isolate client work
 
@@ -80,7 +98,7 @@ Use `make benchmark-supplement` to refresh only these reports. Keep the inputs c
 - [SQLite read APIs](alternatives/README.md) compares GoForj ORM and raw SQL with sqlx, Bob and XORM.
 - Release history comes from [paired measurements](../isolated/RESULTS.md) on a fixed in-memory driver. The importer checks both release tags and every native sample. To replace this pair, run `make bench-regression BASE=v0.13.0 CURRENT=v0.14.0 SAMPLES=12 BENCHTIME=200ms BENCHCPU=4` with the desired tags and pass the printed results directory as `HISTORY=/path/to/results` to the refresh command. Check both releases use the intended source before publishing.
 
-For an isolated run, dispatch the [Database benchmark report](../../.github/workflows/database-benchmarks.yml) workflow on main. It requires a dedicated Linux runner labeled `orm-benchmarks` with the tools above and Docker access. Choose the previous root tag as the baseline. The workflow compares it with the pinned ORM release and uploads four JSON files for review. It never deploys the site.
+For an isolated run, dispatch the [Database benchmark report](../../.github/workflows/database-benchmarks.yml) workflow on main. It requires a dedicated Linux runner labeled `orm-benchmarks` with the tools above and Docker access. Choose the previous root tag as the baseline. The workflow compares it with the pinned ORM release and uploads five JSON files for review. It never deploys the site.
 
 ## Change a dependency
 
@@ -138,9 +156,9 @@ The [PostgreSQL](postgres.sql), [MySQL and MariaDB](mysql.sql), and [SQLite](fix
 | Delete | Delete one post by primary key. The fixture has no cascading deletes. |
 | 80/20 mix | Read four posts by ID, then update the fifth post’s category. Each statement counts as one operation. |
 
-All six clients run in one Go binary. [Laravel Go](laravel.go) uses [go.laravel.com/model](https://github.com/laravel/go-framework/tree/v0.7.0/model) for reads, writes and eager loading. Its structs map the same columns with Laravel Go’s relationship tags. A small `db.Driver` adapter supplies the same pool configuration and drivers as [the other clients](main.go), including go-sqlite3 in place of Laravel Go’s default SQLite driver. The adapter does no query building or scanning.
+All six clients run in one Go binary. [Laravel Go](laravel.go) uses [go.laravel.com/model](https://github.com/laravel/go-framework/tree/v0.7.0/model) for reads, writes and eager loading. Its structs map the same columns with Laravel Go’s relationship tags. A small `db.Driver` adapter supplies the same pool configuration and drivers as [the other clients](main.go), including the selected SQLite driver. The adapter does no query building or scanning.
 
-One client container runs all four comparisons. PostgreSQL, MySQL, and MariaDB each start once in a separate server container and join the client’s private loopback network in turn. SQLite runs inside the client container. The runner checks that PostgreSQL enables fsync and synchronous commits and that MySQL and MariaDB use InnoDB with `innodb_flush_log_at_trx_commit=1`. Other server settings use the pinned images’ defaults. Compare clients within a database because server defaults and storage costs differ. SQLite runs in memory. All clients run in the same image with the same SQLite shared library. The runner checks the SQLite source ID on every sample. The image sets `GOMAXPROCS=1`. Each client executes serially on one connection. GORM skips its extra transaction wrapper so the database commits each write separately for all six clients. Models have no automatic timestamps. Updates and deletes use a key predicate without a preliminary read.
+One client container runs all four databases and both SQLite drivers. PostgreSQL, MySQL, and MariaDB each start once in a separate server container and join the client’s private loopback network in turn. SQLite runs inside the client container. The runner checks that PostgreSQL enables fsync and synchronous commits and that MySQL and MariaDB use InnoDB with `innodb_flush_log_at_trx_commit=1`. Other server settings use the pinned images’ defaults. Compare clients within a database because server defaults and storage costs differ. SQLite runs in memory. The runner checks the SQLite source ID on every sample. The image sets `GOMAXPROCS=1`. Each client executes serially on one connection. GORM skips its extra transaction wrapper so the database commits each write separately for all six clients. Models have no automatic timestamps. Updates and deletes use a key predicate without a preliminary read.
 
 ## How to read the numbers
 
