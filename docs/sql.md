@@ -213,7 +213,7 @@ for _, row := range rows {
 
 ## Generate on Save with GoForj
 
-In a [GoForj v0.64.0](https://github.com/goforj/goforj/releases/tag/v0.64.0) Project with a managed database build, install [sqlc v1.31.1](https://github.com/sqlc-dev/sqlc/releases/tag/v1.31.1) on your `PATH` and apply the migrations to the default development database. Start `forj dev` from the Project root. The CLI installs its pinned `ormgen` on first use.
+In a [GoForj v0.64.0](https://github.com/goforj/goforj/releases/tag/v0.64.0) Project with a managed database build, install [sqlc v1.32.0](https://github.com/sqlc-dev/sqlc/releases/tag/v1.32.0) on your `PATH` and apply the migrations to the default development database. Start `forj dev` from the Project root. The CLI installs its pinned `ormgen` on first use.
 
 Save the report above as `internal/analytics/dashboard.sql`. Before compiling, GoForj writes `internal/analytics/queries_gen.go`. Import the analytics package to call `db.Query[analytics.Dashboard]().ByTag(ctx, tenantID)`.
 
@@ -285,7 +285,9 @@ Use one SQL file per model. The generator checks for a matching Go model name fi
 
 **Upgrading from ormgen v0.6.1.** Existing generated files still compile. Before regenerating, [review the changed calls](../GUIDE.md#regenerate-model-sql) and check for table-named SQL files in model packages. Model statements that begin with `SELECT` take `ctx` on `First` or `All`. Writes, statements starting with `WITH`, and standalone reports still take `ctx` first.
 
-Generate against the database your app uses. Set `ORM_DATABASE` to the migrated database and choose `-driver sqlite`, `-driver postgres`, or `-driver mysql` (also for MariaDB). Use the current PostgreSQL schema or the selected MySQL database. Generated methods reject drivers outside the selected list. Use `sqlc.arg` or your engine's own placeholders. The generator does not translate SQL between dialects.
+Generate against the database your app uses. Set `ORM_DATABASE` to the migrated database and choose `-driver sqlite`, `-driver postgres`, or `-driver mysql` (also for MariaDB). Use the current PostgreSQL schema or the selected MySQL database. Generated methods reject drivers outside the selected list. The generator does not translate SQL between dialects.
+
+For each statement, choose one placeholder style. Use `sqlc.arg` for every parameter or use the database's own placeholders throughout. Mixing the two can change the binding order between sqlc versions. On SQLite and PostgreSQL, the generator rejects nonsequential parameter slots.
 
 Attach SQL methods to a model with a primary key or use a SQL-only group. Use a cast when sqlc cannot infer a supported Go type. Generated SQL methods do not support arrays or expanding slice parameters.
 

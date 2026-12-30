@@ -137,6 +137,18 @@ func TestRelationshipAllocations(t *testing.T) {
 	}
 }
 
+// TestSelectorAllocations keeps column access cheap enough to use inside a request.
+func TestSelectorAllocations(t *testing.T) {
+	m := dashboard.Monitors()
+	n := testing.AllocsPerRun(1000, func() {
+		m = dashboard.Monitors()
+	})
+	runtime.KeepAlive(m)
+	if n != 0 {
+		t.Fatalf("dashboard.Monitors allocated %.1f times per call", n)
+	}
+}
+
 // TestNullableAssignmentAllocations catches taking the address of every scalar for a custom encoder.
 func TestNullableAssignmentAllocations(t *testing.T) {
 	field := dashboard.Monitors().OwnerID

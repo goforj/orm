@@ -121,7 +121,6 @@ func (*AccountQuery) Custom() {}`)
 	for stmt, detail := range map[string]string{
 		"-- name: OptionalAccount :many\nSELECT a.* FROM profiles p LEFT JOIN accounts a ON a.id = p.account_id;": "accounts.sql: OptionalAccount: Account has a nullable key in this result. Use sqlc.embed",
 		"-- name: Swapped :many\nSELECT name, id, tenant_id, version, deleted_at FROM accounts;":                  "to return Account, select the mapped columns in this order: id, tenant_id, name, version, deleted_at",
-		"-- name: Mixed :many\nSELECT id FROM accounts WHERE id = sqlc.arg(id) LIMIT ?;":                          "use sequential placeholders",
 		"-- name: Summary :one\nSELECT missing FROM accounts;":                                                    "accounts.sql:2",
 		"-- name: Custom :many\nSELECT * FROM accounts;":                                                          "AccountQuery.Custom",
 		"-- name: ByID :one\nSELECT * FROM accounts;":                                                             "method already exists",
@@ -151,6 +150,42 @@ func (*AccountQuery) Custom() {}`)
 	}
 	if data := read(); bytes.Contains(data, []byte("AccountSummary")) || !bytes.HasPrefix(data, []byte(syncHeader)) {
 		t.Fatal("stale method or model SQL header survived sync")
+	}
+}
+
+// TestSQLReadSlots pins both sqlc layouts for a named filter followed by LIMIT ?.
+// The driver needs two sequential slots even when both inputs have the same type.
+func TestSQLReadSlots(t *testing.T) {
+	var id, limit sqlColumn
+	id.Name, limit.Name = "id", "limit"
+	id.Type.Name, limit.Type.Name = "integer", "integer"
+	id.NotNull, limit.NotNull = true, true
+	for _, tc := range []struct {
+		name          string
+		first, second int
+		wantError     string
+	}{
+		{"sequential", 1, 2, ""},
+		{"nonsequential first slot", 2, 1, "parameter 1 uses slot 2"},
+		{"repeated slot", 1, 1, "parameter 2 uses slot 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stmt := sqlStatement{Name: "Mixed", Params: []sqlParam{
+				{Number: tc.first, Column: id},
+				{Number: tc.second, Column: limit},
+			}}
+			var methods sqlMethods
+			args, err := stmt.arguments(&methods, model{Name: "Account"}, "sqlite", nil, true, false)
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) || !strings.Contains(err.Error(), "use sequential placeholders") {
+					t.Fatalf("expected slot diagnostic %q, got %v", tc.wantError, err)
+				}
+				return
+			}
+			if err != nil || args.args != ", q.params.ID, q.params.Limit" {
+				t.Fatalf("expected ID before Limit, got %q, %v", args.args, err)
+			}
+		})
 	}
 }
 
