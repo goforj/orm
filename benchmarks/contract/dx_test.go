@@ -107,7 +107,7 @@ func reviewCalls(body string) ([]string, error) {
 	return calls, nil
 }
 
-// TestCookbookDX enforces the call sites shipped in the README, including unchanged exceptions.
+// TestCookbookDX enforces the call sites in the README and query guides, including approved exceptions.
 func TestCookbookDX(t *testing.T) {
 	seen := map[string]bool{}
 	for _, path := range []string{root + "/integration/cookbook_test.go", root + "/integration/examples/quickstart/main.go"} {

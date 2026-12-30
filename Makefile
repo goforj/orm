@@ -24,7 +24,10 @@ generate:
 check-generated: generate
 	go -C benchmarks test -count=1 ./contract
 	python3 scripts/check-query-docs.py
-	git diff --exit-code -- README.md gorm/README.md gorm/examples gorm/internal/testapp/models dashboard benchmarks/models/blog benchmarks/models/ent benchmarks/models/extended/namedsql benchmarks/models/extended/sqlcgen integration/catalog integration/examples
+	git diff --exit-code -- README.md gorm/README.md \
+		docs/models.md docs/queries.md docs/writes.md docs/sql.md docs/testing.md \
+		gorm/examples gorm/internal/testapp/models dashboard benchmarks/models/blog benchmarks/models/ent \
+		benchmarks/models/extended/namedsql benchmarks/models/extended/sqlcgen integration/catalog integration/examples
 
 .PHONY: example
 example:

@@ -42,9 +42,9 @@ Start with [one operation on the existing pool](SESSIONS.md#migrate-one-gorm-ope
 | --- | --- | --- |
 | Record identity | Two adjacent keys and an assigned ID | Update one record, delete it, and verify the neighbor is unchanged. Check [how the table supplies its key](#assigned-keys-and-tables-without-primary-keys). |
 | Relationships | A parent with several children and one with none | Compare child IDs, ordering and page boundaries. [Declare missing relationships](#relationships) when the database has no foreign keys. |
-| [Field storage](README.md#field-storage) | A value written by the previous app, a NULL and an empty value | Read each value, update one field and check that the previous reader can decode the new bytes. Compare decoded values when encryption uses a random nonce. |
+| [Field storage](docs/models.md#field-storage) | A value written by the previous app, a NULL and an empty value | Read each value, update one field and check that the previous reader can decode the new bytes. Compare decoded values when encryption uses a random nonce. |
 | Transactions | A write followed by a deliberate error | Read the change through the transaction, then check the original row through the pool after rollback. Retry the operation and verify it applied once. |
-| [Named SQL](README.md#write-queries-in-sql) | A join with an unmatched row and a nullable column | Generate against every supported database, call the method and compare the result with the original query. |
+| [Named SQL](docs/sql.md#write-queries-in-sql) | A join with an unmatched row and a nullable column | Generate against every supported database, call the method and compare the result with the original query. |
 
 For performance comparisons, keep the driver, schema, indexes, data and transaction boundaries the same. If a migration also changes the driver, measure that change separately. The [benchmark guide](benchmarks/README.md) separates client work from database execution.
 
@@ -108,11 +108,11 @@ Run `go get goforj.dev/orm@v0.14.0`. Existing bindings and database schemas stil
 
 Run `go get goforj.dev/orm@v0.9.0`. You can keep your existing bindings and database schema. The runtime applies the query, update and relationship improvements automatically.
 
-An [explicit statement cache](README.md#reuse-prepared-statements) is optional. If you enable it, pass the returned session to your services and close the cache after your workers stop. Measure repeated queries with your driver before adopting it.
+An [explicit statement cache](docs/writes.md#reuse-prepared-statements) is optional. If you enable it, pass the returned session to your services and close the cache after your workers stop. Measure repeated queries with your driver before adopting it.
 
 #### Upgrade from v0.7.0
 
-Run `go get goforj.dev/orm@v0.8.0`. Existing bindings still work. To [generate methods from SQL](README.md#write-queries-in-sql), install `goforj.dev/orm/cmd/ormgen@v0.6.1` with `go install` and put [sqlc v1.31.1](https://github.com/sqlc-dev/sqlc/releases/tag/v1.31.1) on your path.
+Run `go get goforj.dev/orm@v0.8.0`. Existing bindings still work. To [generate methods from SQL](docs/sql.md#write-queries-in-sql), install `goforj.dev/orm/cmd/ormgen@v0.6.1` with `go install` and put [sqlc v1.31.1](https://github.com/sqlc-dev/sqlc/releases/tag/v1.31.1) on your path.
 
 Before you upgrade the generator, check for existing `.sql` files that share a model's filename and contain `-- name:` statements. Native sync now treats those as model methods. Move unrelated statements to another file or directory. Standalone reports opt in with `-- orm:queries` on the first line.
 
@@ -122,7 +122,7 @@ Run `ormgen sync -native -diff -dir internal/models` with your package path and 
 
 Run `go get goforj.dev/orm@v0.7.0`. Existing bindings work without regeneration. If you use positional literals for `orm.Config` or `orm.Model`, switch to named fields such as `orm.Config{Dialect: orm.SQLite}` before upgrading.
 
-To [serialize](README.md#store-structs-maps-and-slices), [compress or encrypt fields](README.md#compress-and-encrypt-fields), run `go install goforj.dev/orm/cmd/ormgen@v0.5.0`. Declare the rules in the model's `Fields` method and run `ormgen sync` for that package. Check the column type and capacity, then migrate existing values and defaults before deploying the new bindings. The ORM does not rewrite existing rows on startup.
+To [serialize](docs/models.md#store-structs-maps-and-slices), [compress or encrypt fields](docs/models.md#compress-and-encrypt-fields), run `go install goforj.dev/orm/cmd/ormgen@v0.5.0`. Declare the rules in the model's `Fields` method and run `ormgen sync` for that package. Check the column type and capacity, then migrate existing values and defaults before deploying the new bindings. The ORM does not rewrite existing rows on startup.
 
 #### Upgrade from v0.5.0
 
@@ -132,7 +132,7 @@ Inside a transaction, `Raw` and `RawAs` now reuse the active transaction. Return
 
 Run `go get goforj.dev/orm@v0.5.0`. Keep `ormgen` at v0.4.0. Existing models need no regeneration or schema changes.
 
-Use [`db.RawAs[Row]`](README.md#use-explicit-sql) to collect SQL results into a slice of structs. Give each result column a distinct name that matches a Go field. Keep `Raw` when you want to process rows as they arrive.
+Use [`db.RawAs[Row]`](docs/sql.md#use-explicit-sql) to collect SQL results into a slice of structs. Give each result column a distinct name that matches a Go field. Keep `Raw` when you want to process rows as they arrive.
 
 #### Upgrade from v0.4.0
 
@@ -143,7 +143,7 @@ Run `go get goforj.dev/orm@v0.5.0`. Keep `ormgen` at v0.4.0. Existing bindings w
 
 #### Upgrade from v0.3.0
 
-Update the [runtime and generator](#generate-a-model-package). Existing bindings still work. To use the new [query test helpers](README.md#test-a-query), import `goforj.dev/orm/ormtest` in your test files. No database migration is required.
+Update the [runtime and generator](#generate-a-model-package). Existing bindings still work. To use the new [query test helpers](docs/testing.md#test-a-query), import `goforj.dev/orm/ormtest` in your test files. No database migration is required.
 
 #### Upgrade from v0.2.0
 
@@ -449,7 +449,7 @@ type Health struct {
 health, err := page.Report[Health]().WithCount(failed).All(ctx)
 ```
 
-For two custom counts like `Failures` and `Successes`, [bind each field explicitly](README.md#aggregate-and-rank). The ORM never assigns counts by field order. Regenerate older bindings with `ormgen sync -native` to use inferred names.
+For two custom counts like `Failures` and `Successes`, [bind each field explicitly](docs/queries.md#aggregate-and-rank). The ORM never assigns counts by field order. Regenerate older bindings with `ormgen sync -native` to use inferred names.
 
 For a plain projection, call `page.Report[Card]().All(ctx)` or `page.Report[Card]().First(ctx)`. Mark application-only fields with `db:"-"` to keep them out of `Report`, `InnerJoinAs` and `LeftJoinAs`. This also skips fields that share a name with a stored column. The released `ProjectWith` and `JoinAs` functions still consider all exported fields.
 
@@ -591,7 +591,7 @@ Start with a generated model query. `Filter` and `Sort` take typed selectors. Ex
 | Set zero values, increment counters, or edit different rows together | `Select`, `Update`, `UpdateOne`, `UpdateEach`, `AtVersion` | [Typed changes](integration/updates_test.go) |
 | Row locks, savepoints, or a shared transaction | `ForUpdate`, `SkipLocked`, `NoWait`, nested `Transaction`, `BindTx` | [Sessions](SESSIONS.md) |
 
-Use `checks.Report[MonitorStatus]().GroupBy(dashboard.Checks().MonitorID, dashboard.Checks().Status).All(ctx)` to get each distinct pair once. The result struct needs just `MonitorID` and `Status`. To count the pairs in one statement, see the [derived table example](README.md#use-explicit-sql).
+Use `checks.Report[MonitorStatus]().GroupBy(dashboard.Checks().MonitorID, dashboard.Checks().Status).All(ctx)` to get each distinct pair once. The result struct needs just `MonitorID` and `Status`. To count the pairs in one statement, see the [derived table example](docs/sql.md#use-explicit-sql).
 
 For arbitrary join conditions, derived tables, unions, window functions or dialect-specific clauses, use an application-owned statement. [The window report](benchmarks/shapes_test.go) combines a common table expression, tuple membership and a window function with a typed Go result. It uses explicit SQL. `DB.Raw` rejects sessions with a policy, table router, resolver or shard. For scoped SQL, supply the visibility predicates and choose the connection explicitly. [Sharing a transaction with sqlc](SESSIONS.md#share-a-transaction-with-sqlc) shows how.
 

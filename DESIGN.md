@@ -1,6 +1,6 @@
 # ORM design and coverage
 
-Start with a [cookbook example](README.md#query-cookbook) that expresses the operation as application code. Check the [capability report](docs/coverage.md) for the behavior, its limits, and the tests that exercise it. The [GORM guide](docs/gorm-queries.md) explains differences that matter when migrating.
+Start with a [cookbook example](docs/queries.md) that expresses the operation as application code. Check the [capability report](docs/coverage.md) for the behavior, its limits, and the tests that exercise it. The [GORM guide](docs/gorm-queries.md) explains differences that matter when migrating.
 
 ## Choosing an API
 
@@ -86,7 +86,7 @@ Replace `go -C integration test .` with `./scripts/test-postgres ./integration`,
 
 ## Reviewing a change
 
-1. Add a consumer example and expected results. Link each cookbook example to exactly one inventory row. Regenerate the README with `make generate` and run `make coverage`.
+1. Add a consumer example and expected results. Link each cookbook example to exactly one inventory row. Regenerate the README and guides with `make generate` and run `make coverage`.
 2. Test invalid model, key, and field combinations in [the generated consumer](testdata/nativeapp/invalid.go.txt). Give each invalid expression its own line ending in `// reject`. Confirm the positive program still builds.
 3. Check interactions with tenant policy, soft deletion, pagination, eager loads, cancellation, and transactions where relevant. The [graph matrix](integration/composition_test.go) crosses four independent choices on SQLite. Server tests exercise driver behavior separately.
 4. Review every change to the [DX checks](benchmarks/contract/dx_test.go). Prefer removing an exception. Document the reason for any new one. Keep heavy adapters in their own modules.

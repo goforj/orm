@@ -4,7 +4,7 @@ package main
 func Example() {
 	main()
 	// Output:
-	// Checkout up
-	// Checkout Production
-	// up HTTP 200
+	// Checkout is up
+	// Monitor note: Production
+	// Check note: HTTP 200
 }

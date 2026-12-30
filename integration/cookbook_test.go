@@ -11,7 +11,7 @@ import (
 	"goforj.dev/orm/integration/catalog"
 )
 
-// TestCookbookReads checks the README against a graph with ties, a nullable owner and an empty branch.
+// TestCookbookReads checks the query cookbook against a graph with ties, a nullable owner and an empty branch.
 func TestCookbookReads(t *testing.T) {
 	for _, dialect := range []orm.Dialect{orm.SQLite, orm.Postgres, orm.MySQL} {
 		t.Run(string(dialect), func(t *testing.T) {
@@ -20,7 +20,7 @@ func TestCookbookReads(t *testing.T) {
 	}
 }
 
-// cookbookReads runs the same README operations with each driver's parameter and scan rules.
+// cookbookReads runs the same examples with each driver's parameter and scan rules.
 func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	ctx := t.Context()
 	pool := poolFor(t, dialect)
@@ -535,7 +535,7 @@ func TestCookbookWrites(t *testing.T) {
 	}
 }
 
-// cookbookWrites runs the same README operations with each driver's parameter and scan rules.
+// cookbookWrites runs the same examples with each driver's parameter and scan rules.
 func cookbookWrites(t *testing.T, dialect orm.Dialect) {
 	ctx := t.Context()
 	pool := poolFor(t, dialect)

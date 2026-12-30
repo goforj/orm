@@ -1,0 +1,348 @@
+# Write Queries in SQL
+
+[Reports](#write-a-report-without-a-model) · [Model methods](#add-a-join-to-a-model) · [Updates](#update-rows-with-named-parameters) · [Generation](#generate-the-sql-methods) · [Inline SQL](#use-explicit-sql)
+
+Write a query in a `.sql` file and call it as a typed Go method. The [runnable example](#generate-the-sql-methods) uses two accounts. Acme and Elm both have the gold tag. Only Acme has silver.
+
+Include tenant and soft-delete filters in your SQL. Named queries use the predicates you write.
+
+## Write a Report without a Model
+
+Which tags reach the most accounts? Start with [analytics/dashboard.sql](../integration/examples/analytics/dashboard.sql). Put `-- orm:queries` on the first line to opt in. The filename gives you `Dashboard` and the statement name gives you `ByTag`. Keep the marker off unrelated SQL files so they stay outside the report package.
+
+```sql
+-- orm:queries
+
+-- name: ByTag :many
+SELECT t.label, COUNT(a.id) AS accounts
+FROM tags AS t
+LEFT JOIN memberships AS m ON m.tag_id = t.id
+LEFT JOIN accounts AS a ON a.id = m.account_id
+    AND a.tenant_id = t.tenant_id
+    AND a.deleted_at IS NULL
+WHERE t.tenant_id = ?
+GROUP BY t.label
+ORDER BY accounts DESC, t.label;
+```
+
+The generated [DashboardQuery](../integration/examples/analytics/queries_gen.go) exposes `ByTag` without record methods such as `Insert` or `Delete`. Each row in the returned `[]analytics.DashboardByTag` has a `Label string` and an `Accounts int64`.
+
+```go
+rows, err := db.Query[analytics.Dashboard]().ByTag(ctx, 7)
+if err != nil {
+	return err
+}
+for _, row := range rows {
+	fmt.Println(row.Label, row.Accounts)
+}
+// gold 2
+// silver 1
+```
+
+## Generate on Save with GoForj
+
+In a [GoForj v0.62.0](https://github.com/goforj/goforj/releases/tag/v0.62.0) Project with a managed database build, install [sqlc v1.31.1](https://github.com/sqlc-dev/sqlc/releases/tag/v1.31.1) on your `PATH` and apply the migrations to the default development database. Start `forj dev` from the Project root. The CLI installs its pinned `ormgen` on first use.
+
+Save the report above as `internal/analytics/dashboard.sql`. Before compiling, GoForj writes `internal/analytics/queries_gen.go`. Import the analytics package to call `db.Query[analytics.Dashboard]().ByTag(ctx, tenantID)`. For a model method, save [account.sql](#add-a-join-to-a-model) beside `account.go` instead.
+
+If a statement fails, fix the SQL and save again. The last successful bindings stay in place. Restart `forj dev` after changing the schema outside the Project. Commit the SQL and generated Go files together so ordinary builds can use them without a database connection.
+
+In a standalone Go module, [run ormgen directly](#generate-the-sql-methods). Use the explicit multi-driver command below when one report needs to run on several engines.
+
+## Run One Report on SQLite and MySQL
+
+If you test on SQLite and deploy on MySQL, keep one copy of `dashboard.sql` in `internal/analytics`. Install `ormgen` v0.6.1 and [sqlc v1.31.1](https://github.com/sqlc-dev/sqlc/releases/tag/v1.31.1). Set `ORM_DATABASE_SQLITE` to your migrated SQLite file and `ORM_DATABASE_MYSQL` to your migrated MySQL DSN.
+
+```bash
+ormgen sync -native -driver sqlite,mysql -dir internal/analytics
+```
+
+Both databases use the same call.
+
+```go
+rows, err := db.Query[analytics.Dashboard]().ByTag(ctx, tenantID)
+```
+
+The generator checks the SQL against both schemas and writes one `queries_gen.go`. It rejects differences in field names, nullability, or incompatible types. A signed integer paired with an unsigned integer uses `int64`. Reading a value above `math.MaxInt64` returns an error.
+
+Use a separate package for standalone reports. Model packages still use one driver. For PostgreSQL, include `postgres` in the driver list, set `ORM_DATABASE_POSTGRES`, and use `sqlc.arg(tenant_id)` in place of `?`.
+
+## Add a Join to a Model
+
+To list the accounts behind a count, put [account.sql](../integration/examples/modelsql/account.sql) beside [account.go](../integration/examples/modelsql/account.go). The matching model supplies the query type. Omit `-- orm:queries` when the filename matches a model.
+
+```sql
+-- name: Tagged :many
+SELECT a.*
+FROM accounts AS a
+JOIN memberships AS m ON m.account_id = a.id
+JOIN tags AS t ON t.id = m.tag_id AND t.tenant_id = a.tenant_id
+WHERE a.tenant_id = ? AND t.label = ? AND a.deleted_at IS NULL
+ORDER BY a.id;
+```
+
+The join selects every mapped account column in binding order. `Tagged` returns `[]modelsql.Account`, the same type as `accounts.All(ctx)`. Type `accounts.` in your editor to see `Tagged` beside `ByID` and `Filter`.
+
+```go
+accounts := db.Query[modelsql.Account]()
+gold, err := accounts.Tagged(ctx, 7, "gold")
+if err != nil {
+	return err
+}
+for _, account := range gold {
+	fmt.Println(account.Name)
+}
+// Acme
+// Elm
+```
+
+## Return a Custom Result
+
+Add a second statement to the same `account.sql`. The left joins keep accounts with no tags in the result.
+
+```sql
+-- name: Summary :one
+SELECT a.id, a.name, COUNT(t.id) AS tag_count
+FROM accounts AS a
+LEFT JOIN memberships AS m ON m.account_id = a.id
+LEFT JOIN tags AS t ON t.id = m.tag_id AND t.tenant_id = a.tenant_id
+WHERE a.id = ? AND a.tenant_id = ? AND a.deleted_at IS NULL
+GROUP BY a.id, a.name;
+```
+
+The selected columns and their aliases determine the fields on the [generated result](../integration/examples/modelsql/queries_gen.go).
+
+```go
+type AccountSummary struct {
+	ID       int64
+	Name     string
+	TagCount int64
+}
+```
+
+Both IDs are integers. The generator uses a parameter struct when two inputs share a Go type, so you can see which value identifies the tenant. It also generates a parameter struct for any query with more than two inputs. A `:one` query returns `sql.ErrNoRows` when nothing matches.
+
+```go
+account, err := accounts.ByID(ctx, 1)
+if err != nil {
+	return err
+}
+summary, err := accounts.Summary(ctx, modelsql.AccountSummaryParams{
+	ID:       account.ID,
+	TenantID: account.TenantID,
+})
+if err != nil {
+	return err
+}
+fmt.Println(summary.Name, "has", summary.TagCount, "tags")
+// Acme has 2 tags
+```
+
+## Return Both Sides of a Join
+
+Use `sqlc.embed` when the caller needs complete records from two tables. The [generated consumer test](../cmd/ormgen/named_sql_app_test.go) creates a person with a team and one without a team. It uses this statement from [person.sql](../cmd/ormgen/testdata/namedsql/person.sql). The test replaces the `fixture_` table prefix to isolate each run.
+
+```sql
+-- name: Details :many
+SELECT sqlc.embed(p), sqlc.embed(t)
+FROM fixture_people p
+LEFT JOIN fixture_teams t ON t.id=p.team_id
+ORDER BY p.id;
+```
+
+`people.Details(ctx)` returns a slice of `PersonDetails`. Each item has a `Person` and a `*Team`. Check `item.Team != nil` before reading its title. The test also checks the team's JSON labels and the person's custom field codec.
+
+Both models must live in the query package. Each expanded column must match the model's scan order. For a smaller result, select the columns you need and give duplicate names distinct aliases. Nullable scalar columns become pointers.
+
+## Rank Rows in SQL
+
+The [dashboard report](../cmd/ormgen/testdata/namedsql/dashboard.sql) uses a common table expression and a window function. The cast lets sqlc infer the rank type. This is the SQLite and PostgreSQL version. MySQL and MariaDB use `SIGNED` in the cast.
+
+```sql
+-- name: Ranked :many
+WITH ranked AS (
+    SELECT id, CAST(ROW_NUMBER() OVER (ORDER BY id DESC) AS INTEGER) AS pos
+    FROM fixture_people
+)
+SELECT id, pos FROM ranked ORDER BY pos;
+```
+
+Call `db.Query[Dashboard]().Ranked(ctx)` from the same package. The ORM routes statements starting with `WITH` to the writer because a CTE can change rows.
+
+## Update Rows with Named Parameters
+
+Use `sqlc.arg` to name each input. Here the tenant and soft-delete predicates limit the update in [account.sql](../integration/examples/modelsql/account.sql).
+
+```sql
+-- name: Rename :execrows
+UPDATE accounts SET name = sqlc.arg(name)
+WHERE id = sqlc.arg(id) AND tenant_id = sqlc.arg(tenant_id)
+    AND deleted_at IS NULL;
+```
+
+```go
+changed, err := accounts.Rename(ctx, modelsql.AccountRenameParams{
+	ID:       account.ID,
+	TenantID: account.TenantID,
+	Name:     "Acme Studio",
+})
+if err != nil {
+	return err
+}
+fmt.Println(changed, "account renamed")
+// 1 account renamed
+```
+
+| Annotation | Generated return values |
+| --- | --- |
+| `:one` | A row and an error. An empty result returns `sql.ErrNoRows`. |
+| `:many` | A slice and an error. |
+| `:exec` | An error. |
+| `:execrows` | The driver's affected row count and an error. |
+
+Use `:one` or `:many` with `RETURNING` on databases that support the statement. See the [SQLite version update](../integration/examples/modelsql/account.sql) and [rollback checks](../integration/model_sql_test.go).
+
+For transformed values, use direct column assignments and select the original columns. The generator uses field rules when sqlc identifies the source column and the model is in the same package. [ChangePayload](../cmd/ormgen/testdata/namedsql/person.sql) accepts a Go slice, runs the model codec, compresses the result, and encrypts it. The [consumer test](../cmd/ormgen/testdata/namedsql/app_test.go) checks the stored bytes and rolls back a second change.
+
+SQL literals, computed expressions, and reports in a separate package work with the stored representation. Keep transformed fields out of predicates and sort keys. Named mutations do not invoke record save hooks.
+
+## Read a Write Before Commit
+
+Use the callback's `tx` for both calls. The SQL summary sees the new row before commit. Returning an error rolls back the insert. The [rollback test](../integration/model_sql_test.go) checks the database after the callback returns.
+
+```go
+return db.Transaction(ctx, func(tx orm.DB) error {
+	accounts := tx.Query[modelsql.Account]()
+	account := modelsql.Account{TenantID: 7, Name: "New account"}
+	if err := accounts.Insert(ctx, &account); err != nil {
+		return err
+	}
+	summary, err := accounts.Summary(ctx, modelsql.AccountSummaryParams{
+		ID:       account.ID,
+		TenantID: account.TenantID,
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Println(summary.Name, "has", summary.TagCount, "tags")
+	// New account has 0 tags
+	return nil
+})
+```
+
+## Generate the SQL Methods
+
+Run the [executable walkthrough](../integration/named_sql_example_test.go) from this checkout with Go 1.27 or newer. The generated Go files are checked in, so running the example needs no sqlc installation.
+
+```bash
+go -C integration test -run '^Example_namedSQL$' -count=1 .
+```
+
+To edit the queries, install the `sqlite3` CLI and [sqlc v1.31.1](https://github.com/sqlc-dev/sqlc/releases/tag/v1.31.1) on your `PATH`. Run these commands from the repository root in a POSIX shell. They build this branch's generator and load the example schema into a temporary database.
+
+```bash
+(
+	set -e
+	work=$(mktemp -d)
+	trap 'rm -f "$work/app.db" "$work/ormgen" && rmdir "$work"' EXIT
+	export ORM_DATABASE="$work/app.db"
+	sqlite3 "$ORM_DATABASE" < integration/catalog/schema.sql
+	go -C cmd/ormgen build -o "$work/ormgen" .
+	"$work/ormgen" sync -native -dir integration/examples
+	"$work/ormgen" sync -native -dir integration/examples -check
+)
+```
+
+`ormgen` reads the schema and asks sqlc to analyze the queries. You maintain the SQL and commit each package's `queries_gen.go`. You don't need a separate `sqlc.yaml` or a second client. Use `-check` in CI to catch stale methods.
+
+**The SQL owns the predicates.** Include tenant and soft-delete conditions in the statement. Start from a fresh query because named SQL rejects builder state such as `Filter`, `Sort`, and `Limit`. Sessions with policies, table routing, resolvers, or shards return `orm.ErrScope`.
+
+Generate against the database your app uses. Set `ORM_DATABASE` to the migrated database and choose `-driver sqlite`, `-driver postgres`, or `-driver mysql` (also for MariaDB). Use the current PostgreSQL schema or the selected MySQL database. Generated methods reject drivers outside the selected list. Use `sqlc.arg` or your engine's own placeholders. The generator does not translate SQL between dialects.
+
+Attach SQL methods to a model with a primary key or use a SQL-only group. Use a cast when sqlc cannot infer a supported Go type. Generated SQL methods do not support arrays or expanding slice parameters.
+
+For a one-off query, use [RawAs](#use-explicit-sql). If you already generate a separate sqlc client, [share its transaction](../SESSIONS.md#share-a-transaction-with-sqlc).
+
+## Use Explicit SQL
+
+For a query you only need once, pass SQL directly to `RawAs`. This path works with the released runtime and needs no generator.
+
+Which check last failed for each monitor? Use a window function to rank failures in SQL. Give the columns names that match your Go fields and pass the status separately.
+
+```go
+type Failure struct {
+	MonitorID int64
+	CheckID   int64
+}
+
+const query = `WITH ranked AS (
+    SELECT monitor_id, id AS check_id,
+           ROW_NUMBER() OVER (PARTITION BY monitor_id ORDER BY id DESC) AS pos
+    FROM checks
+    WHERE status = ?
+)
+SELECT monitor_id, check_id FROM ranked WHERE pos = 1 ORDER BY monitor_id`
+
+failures, err := db.RawAs[Failure](ctx, query, "down")
+```
+
+`RawAs` returns `[]Failure`. It matches `check_id` to `CheckID` by name, so reordering the SELECT list leaves the result intact. Each column must match exactly one exported field and vice versa, even for an empty result. Use distinct aliases for duplicate names, `db:"-"` for local fields and pointers or `sql.Null[T]` for nullable values.
+
+This SQLite example uses `?` placeholders. Use `$1`, `$2` and so on with PostgreSQL. For a streaming callback, use [`Raw`](https://pkg.go.dev/goforj.dev/orm#DB.Raw).
+
+Inside a transaction, `tx.Raw` and `tx.RawAs` now reuse the transaction directly. Return query and scan errors from the transaction callback so the ORM rolls back the work. If you use `BindTx`, roll back the underlying `*sql.Tx` yourself on error.
+
+If you previously caught an error and continued, wrap the call in a nested `tx.Transaction` and return the error from that callback. The nested transaction creates a savepoint so the outer transaction can continue. Standalone calls still run in their own transaction. The ORM also keeps a savepoint around calls with `Before` or `After` hooks inside a transaction.
+
+Both methods require an unscoped writer and reject policies, table routing, resolvers and shard sessions. Keep tenant filters in the SQL.
+
+## Queries That Need SQL
+
+These SQLite examples use the application's `*sql.DB` directly. They bypass ORM policies, hooks, and routing. For a shared transaction, run the statements on the same `*sql.Tx` you pass to `BindTx`. Adapt placeholders to your driver.
+
+Count qualifying groups in the database when you only need a scalar count.
+
+```go
+const countGroups = `SELECT COUNT(*) FROM (
+    SELECT monitor_id FROM checks
+    WHERE status = ?
+    GROUP BY monitor_id HAVING COUNT(*) >= ?
+) AS failures`
+var groupCount int64
+err = pool.QueryRowContext(ctx, countGroups, "down", 2).Scan(&groupCount)
+```
+
+Count distinct monitor and status pairs in one statement. The outer count avoids loading each pair into Go.
+
+```go
+const countPairs = `SELECT COUNT(*) FROM (
+    SELECT DISTINCT monitor_id, status FROM checks
+    WHERE (monitor_id, status) IN ((?, ?), (?, ?))
+) AS pairs`
+var pairCount int64
+err = pool.QueryRowContext(ctx, countPairs, 1, "down", 2, "up").Scan(&pairCount)
+```
+
+Join the same table twice to count ordered pairs of checks with the same status. The second join needs several predicates.
+
+```go
+const repeats = `SELECT COUNT(*) FROM monitors AS m
+JOIN checks AS first ON first.monitor_id = m.id
+JOIN checks AS later ON later.monitor_id = first.monitor_id
+    AND later.status = first.status AND later.id > first.id
+WHERE m.enabled = ?`
+var repeated int64
+err = pool.QueryRowContext(ctx, repeats, true).Scan(&repeated)
+```
+
+Combine disabled monitors with monitors that have failed. UNION removes duplicates.
+
+```go
+const attention = `SELECT COUNT(*) FROM (
+    SELECT id FROM monitors WHERE enabled = ?
+    UNION
+    SELECT monitor_id FROM checks WHERE status = ?
+) AS matching`
+var services int64
+err = pool.QueryRowContext(ctx, attention, false, "down").Scan(&services)
+```

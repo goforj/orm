@@ -9,7 +9,7 @@ import (
 	"goforj.dev/orm/benchmarks/models/blog"
 )
 
-// TestRelationshipExamples keeps the public feed and editorial archive in the README executable.
+// TestRelationshipExamples keeps the query cookbook's feed and archive examples executable.
 func TestRelationshipExamples(t *testing.T) {
 	pool := must(sql.Open("sqlite3", ":memory:"))
 	defer pool.Close()

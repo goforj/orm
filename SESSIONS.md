@@ -125,7 +125,7 @@ The automatic cache holds up to 16 distinct SQL statements per pool and 128 acro
 
 Use `db = db.WithoutAutomaticStatementReuse()` to leave preparation to the driver on that session. Other copies of the original session can still reuse statements. This setting leaves explicit caches available.
 
-To control capacity and cleanup yourself, use [`db.WithStatementCache`](README.md#reuse-prepared-statements) to share prepared statements across requests. Pass a positive capacity and an unpinned, unprepared pool session. The cleanup function releases the statements and invalidates copies of the cached session. The original session still works. Transactions bypass the pool cache and can use `tx.Prepared` independently.
+To control capacity and cleanup yourself, use [`db.WithStatementCache`](docs/writes.md#reuse-prepared-statements) to share prepared statements across requests. Pass a positive capacity and an unpinned, unprepared pool session. The cleanup function releases the statements and invalidates copies of the cached session. The original session still works. Transactions bypass the pool cache and can use `tx.Prepared` independently.
 
 If your SQLite [authorizer](https://www.sqlite.org/c3ref/set_authorizer.html) checks permissions that vary by request, avoid sharing prepared statements across those requests. SQLite calls the authorizer when it compiles a statement. A later execution can reuse that statement without checking the new permissions.
 

@@ -60,7 +60,7 @@ if grep -E '^(gorm\.io/|github.com/(goforj/null|jackc/pgx|go-sql-driver/mysql))'
 go vet ./...
 go test -race ./...
 
-# The README starts with empty tables and must also work on a second run.
+# The model guide starts with empty tables and must also work on a second run.
 sqlite3 "$tmp/first.sqlite" < "$root/dashboard/schema.sql"
 go build -o "$tmp/firstquery" ./firstquery
 for run in 1 2; do

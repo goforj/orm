@@ -1,6 +1,7 @@
-"""Generate both READMEs from their tested programs and models."""
+"""Generate the READMEs and guides from tested programs and models."""
 import csv
 import re
+from html import escape
 from pathlib import Path
 from statistics import median
 from textwrap import dedent
@@ -69,21 +70,35 @@ def declaration(path, signature):
     return text[start:text.index("\n}", start) + 2]
 
 
-def render(template, destination, **blocks):
-    """Require one placeholder for each example in the template."""
-    text = (root / template).read_text()
-    markers = re.findall(r"\{\{(\w+)\}\}", text)
+def guide_index(guides):
+    """Keep old README fragments as links to the corresponding guide sections."""
+    groups = []
+    for path, template in guides.items():
+        title, body = template.split("\n", 1)
+        links = []
+        for heading in re.findall(r"^#{2,3} (.+)$", body, re.MULTILINE):
+            slug = re.sub(r"[^\w -]", "", heading.lower()).replace(" ", "-")
+            links.append(f'<a name="{slug}" href="{path}#{slug}">{escape(heading)}</a>')
+        groups.append(f'**[{title[2:]}]({path})**\n\n' + " · ".join(links))
+    return "\n\n".join(groups)
+
+
+def render(pages, **blocks):
+    """Require each tested example to appear once across the supplied templates."""
+    markers = [name for text in pages.values() for name in re.findall(r"\{\{(\w+)\}\}", text)]
     if sorted(markers) != sorted(blocks):
-        raise ValueError(f"Unexpected or missing examples in {template}: {markers}")
-    for name, block in blocks.items():
-        text = text.replace("{{" + name + "}}", block)
-    (root / destination).write_text(text)
+        raise ValueError(f"Unexpected or missing examples in {list(pages)}: {markers}")
+    for destination, text in pages.items():
+        text = re.sub(r"\{\{(\w+)\}\}", lambda match: blocks[match[1]], text)
+        (root / destination).write_text(text)
 
 
 cookbook = (root / "integration/cookbook_test.go").read_text()
 cookbook += "\n" + (root / "benchmarks/models/examples_test.go").read_text()
 recipes = {name: snippet(cookbook, name) for name in re.findall(r"// readme:begin (\w+)", cookbook)}
-example = (root / "integration/examples/quickstart/main.go").read_text()
+quickstart = root / "integration/examples/quickstart"
+example = (quickstart / "main.go").read_text()
+output = (quickstart / "main_test.go").read_text().split("// Output:\n", 1)[1].split("\n}", 1)[0]
 named = (root / "integration/named_sql_example_test.go").read_text()
 
 
@@ -100,9 +115,14 @@ preview, comparison, sample_count = client_benchmarks()
 accounts = statements("integration/examples/modelsql/account.sql")
 people = statements("cmd/ormgen/testdata/namedsql/person.sql")
 reports = statements("cmd/ormgen/testdata/namedsql/dashboard.sql")
-session = snippet(example, "open") + "\n"
+guides = {
+    f"docs/{name}.md": (root / f"docs/{name}.md.tmpl").read_text()
+    for name in ("models", "queries", "writes", "sql", "testing")
+}
 render(
-    "docs/orm.md.tmpl", "README.md",
+    {"README.md": (root / "docs/orm.md.tmpl").read_text(), **guides},
+    guide_index=guide_index(guides),
+    tagged_call=snippet(named, "tagged_accounts").split("\nif err != nil {", 1)[0],
     read_preview=preview,
     client_benchmarks=comparison,
     benchmark_samples=sample_count,
@@ -117,7 +137,10 @@ render(
     summary_type=declaration("integration/examples/modelsql/queries_gen.go", "type AccountSummary struct"),
     firstquery=(root / "testdata/nativeapp/firstquery/main.go").read_text().rstrip(),
     fixtures=snippet((root / "integration/ormtest_test.go").read_text(), "fixtures"),
-    read=session + snippet(example, "read"),
+    quickstart_output=dedent(output).replace("// ", "# "),
+    session=snippet(example, "open"),
+    read=snippet(example, "read"),
+    disable=snippet(example, "disable"),
     overview_counts=snippet(example, "overview_counts"),
     nested=snippet(example, "nested"),
     insert=snippet(example, "insert"),
@@ -129,7 +152,7 @@ render(
     relationships=declaration("dashboard/monitor.go", "func (Monitor) Relationships("),
 )
 render(
-    "docs/readme.md.tmpl", "gorm/README.md",
+    {"gorm/README.md": (root / "docs/readme.md.tmpl").read_text()},
     query=snippet((root / "gorm/examples/quickstart/main.go").read_text(), "query"),
     declarations=declaration("gorm/examples/dashboard/uptime/monitor.go", "func (Monitor) Relationships("),
 )

@@ -44,7 +44,9 @@ func run(ctx context.Context, pool *sql.DB) error {
 	}
 
 	// readme:begin open
-	db := orm.Open(pool, orm.Config{Dialect: orm.SQLite})
+	db := orm.Open(pool, orm.Config{
+		Dialect: orm.SQLite,
+	})
 	// readme:end open
 
 	// readme:begin insert
@@ -59,9 +61,11 @@ func run(ctx context.Context, pool *sql.DB) error {
 	}
 
 	// readme:begin read
+	m := dashboard.Monitors()
+
 	active := db.Query[dashboard.Monitor]().
-		Filter(dashboard.Monitors().Enabled.Eq(true)).
-		Sort(dashboard.Monitors().ID.Desc()).
+		Filter(m.Enabled.Eq(true)).
+		Sort(m.ID.Desc()).
 		Limit(50)
 
 	monitors, err := active.WithChecks().All(ctx)
@@ -72,8 +76,8 @@ func run(ctx context.Context, pool *sql.DB) error {
 
 	for _, monitor := range monitors {
 		for _, check := range monitor.Checks {
-			fmt.Println(monitor.Name, check.Status)
-			// Checkout up
+			fmt.Println(monitor.Name, "is", check.Status)
+			// Checkout is up
 		}
 	}
 
@@ -83,8 +87,9 @@ func run(ctx context.Context, pool *sql.DB) error {
 		Checks int64
 	}
 
+	checks := dashboard.Monitor{}.WithChecks()
 	summaries, err := active.Report[Summary]().
-		WithCount(dashboard.Monitor{}.WithChecks()).
+		WithCount(checks).
 		All(ctx)
 	// readme:end overview_counts
 	if err != nil {
@@ -119,16 +124,32 @@ func run(ctx context.Context, pool *sql.DB) error {
 
 	for _, monitor := range page {
 		for _, note := range monitor.Notes {
-			fmt.Println(monitor.Name, note.Body)
-			// Checkout Production
+			fmt.Println("Monitor note:", note.Body)
+			// Monitor note: Production
 		}
 		for _, check := range monitor.Checks {
 			for _, note := range check.Notes {
-				fmt.Println(check.Status, note.Body)
-				// up HTTP 200
+				fmt.Println("Check note:", note.Body)
+				// Check note: HTTP 200
 			}
 		}
 	}
 	// readme:end nested
+
+	id := monitor.ID
+	// readme:begin disable
+	err = db.Query[dashboard.Monitor]().
+		UpdateOne(ctx, id, m.Enabled.Set(false))
+	// readme:end disable
+	if err != nil {
+		return err
+	}
+	saved, err := db.Query[dashboard.Monitor]().ByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if saved.Enabled || saved.Name != monitor.Name || saved.LastStatus != "up" {
+		return fmt.Errorf("unexpected monitor after disabling checks: %+v", saved)
+	}
 	return nil
 }

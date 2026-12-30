@@ -46,11 +46,11 @@ func Example_namedSQL() {
 func showNamedSQL(ctx context.Context, db orm.DB) error {
 	// readme:begin tagged_accounts
 	accounts := db.Query[modelsql.Account]()
-	tagged, err := accounts.Tagged(ctx, 7, "gold")
+	gold, err := accounts.Tagged(ctx, 7, "gold")
 	if err != nil {
 		return err
 	}
-	for _, account := range tagged {
+	for _, account := range gold {
 		fmt.Println(account.Name)
 	}
 	// Acme
