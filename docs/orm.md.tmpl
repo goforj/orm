@@ -1,15 +1,23 @@
-# GoForj ORM
+<p align="center">
+  <img src="https://raw.githubusercontent.com/goforj/orm/main/docs/assets/logo.png" width="300" alt="GoForj ORM">
+</p>
 
-<img align="right" src="https://raw.githubusercontent.com/goforj/orm/main/docs/assets/logo.png" width="94" alt="GoForj ORM">
+<p align="center">
+  Write type-safe queries in Go or SQL. Keep your <code>*sql.DB</code>.
+</p>
 
-Write type-safe queries in Go or SQL. Keep your `*sql.DB`.
-
-<p>
+<p align="center">
   <a href="https://pkg.go.dev/goforj.dev/orm"><img src="https://pkg.go.dev/badge/goforj.dev/orm.svg" alt="Go Reference"></a>
   <a href="https://github.com/goforj/orm/releases/tag/v0.14.0"><img src="https://img.shields.io/badge/version-v0.14.0-blue" alt="Version v0.14.0"></a>
 </p>
 
-[Run it](#run-the-example) · [Examples](#examples) · [Install](#installation) · [Guides](#guides) · [Benchmarks](#performance)
+<p align="center">
+  <a href="#run-the-example">Run it</a> ·
+  <a href="#examples">Examples</a> ·
+  <a href="#installation">Install</a> ·
+  <a href="#guides">Guides</a> ·
+  <a href="#performance">Benchmarks</a>
+</p>
 
 <a name="start-with-the-model"></a>
 
