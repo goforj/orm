@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -137,7 +138,7 @@ func TestEqualityFilterRejectionParity(t *testing.T) {
 		}
 		base := root.WhereID(7)
 		for _, q := range []Query[int]{base.Query, base.Where("a = ?", 2).Query, base.Query} {
-			if _, err := (SQLStatement{}).Bind(q).Exec(t.Context()); err == nil || err.Error() != "named SQL requires a fresh model query" {
+			if _, err := (SQLStatement{}).Bind(q).Exec(t.Context()); err == nil || !strings.Contains(err.Error(), "cannot inherit filters") {
 				t.Fatal(err)
 			}
 			if err := q.Load(t.Context(), nil); err == nil || err.Error() != "Load requires a plain root" {

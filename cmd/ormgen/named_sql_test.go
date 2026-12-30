@@ -57,6 +57,17 @@ func TestNamedSQLSync(t *testing.T) {
 		return b
 	}
 	generated := read()
+	if !bytes.HasPrefix(generated, []byte(modelSQLHeader)) || bytes.HasPrefix(generated, []byte(syncHeader)) {
+		t.Fatal("an older generator could replace the model SQL bindings")
+	}
+	// An upgrade must work without deleting a previously generated file.
+	previous := bytes.Replace(generated, []byte(modelSQLHeader), []byte(syncHeader), 1)
+	if err := os.WriteFile(filepath.Join(dir, "queries_gen.go"), previous, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := schemaCommand("sync", flags); err != nil || !bytes.Equal(read(), generated) {
+		t.Fatal("could not upgrade existing model SQL bindings", err)
+	}
 	want, err := os.ReadFile("../../integration/examples/models/queries_gen.go")
 	if err != nil || !bytes.Equal(generated, want) {
 		t.Fatal("regenerate the SQL example", err)
@@ -108,20 +119,25 @@ func (*AccountQuery) Custom() {}`)
 		t.Fatal(err)
 	}
 	for stmt, detail := range map[string]string{
-		"-- name: Mixed :many\nSELECT id FROM accounts WHERE id = sqlc.arg(id) LIMIT ?;": "use sequential placeholders",
-		"-- name: Summary :one\nSELECT missing FROM accounts;":                           "accounts.sql:2",
-		"-- name: Custom :many\nSELECT * FROM accounts;":                                 "AccountQuery.Custom",
-		"-- name: ByID :one\nSELECT * FROM accounts;":                                    "method already exists",
-		"-- name: Remove :exec\nSELECT id FROM accounts;":                                "expected INSERT",
+		"-- name: OptionalAccount :many\nSELECT a.* FROM profiles p LEFT JOIN accounts a ON a.id = p.account_id;": "accounts.sql: OptionalAccount: Account has a nullable key in this result. Use sqlc.embed",
+		"-- name: Swapped :many\nSELECT name, id, tenant_id, version, deleted_at FROM accounts;":                  "to return Account, select the mapped columns in this order: id, tenant_id, name, version, deleted_at",
+		"-- name: Mixed :many\nSELECT id FROM accounts WHERE id = sqlc.arg(id) LIMIT ?;":                          "use sequential placeholders",
+		"-- name: Summary :one\nSELECT missing FROM accounts;":                                                    "accounts.sql:2",
+		"-- name: Custom :many\nSELECT * FROM accounts;":                                                          "AccountQuery.Custom",
+		"-- name: ByID :one\nSELECT * FROM accounts;":                                                             "method already exists",
+		"-- name: Remove :exec\nSELECT id FROM accounts;":                                                         "expected INSERT",
 	} {
 		if err := os.WriteFile(path, []byte(stmt), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if err := schemaCommand("sync", flags); err == nil || !strings.Contains(err.Error(), detail) {
-			t.Fatalf("%q: %v", stmt, err)
-		}
-		if !bytes.Equal(read(), generated) {
-			t.Fatal("failed sync overwrote bindings")
+		for _, mode := range [][]string{nil, {"-check"}, {"-diff"}} {
+			err := schemaCommand("sync", append(flags, mode...))
+			if err == nil || !strings.Contains(err.Error(), detail) {
+				t.Fatalf("sync %v with %q: %v", mode, stmt, err)
+			}
+			if !bytes.Equal(read(), generated) {
+				t.Fatal("failed sync overwrote bindings")
+			}
 		}
 	}
 	if err := os.Remove(path); err != nil {
@@ -133,8 +149,8 @@ func (*AccountQuery) Custom() {}`)
 	if err := schemaCommand("sync", flags); err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(read(), []byte("AccountSummary")) {
-		t.Fatal("stale method survived sync")
+	if data := read(); bytes.Contains(data, []byte("AccountSummary")) || !bytes.HasPrefix(data, []byte(syncHeader)) {
+		t.Fatal("stale method or model SQL header survived sync")
 	}
 }
 
@@ -160,18 +176,21 @@ func TestNamedSQLOwners(t *testing.T) {
 	for _, tc := range []struct {
 		name, file, text, want, failure string
 		owners                          []model
+		legacy                          bool
 	}{
-		{"declared table", "people.sql", selectAll, modelRead, "", []model{person}},
-		{"sqlc schema filename", "_schema.sql", "-- name: Everyone :many\nSELECT * FROM _schema;", modelRead, "", []model{entry}},
-		{"model CTE uses writer", "people.sql", "-- name: Ranked :many\nWITH p AS (SELECT id FROM people) SELECT id FROM p;", "func (q PersonQuery) Ranked(ctx context.Context)", "", []model{person}},
-		{"SQL input overlaps generated field", "people.sql", "-- name: Filtered :many\nSELECT * FROM people WHERE id = sqlc.arg(source) AND CAST(id AS TEXT) = CAST(sqlc.arg(arg1) AS TEXT);", "func (q PersonQuery) Filtered(sourceValue int64, arg1 string)", "", []model{person}},
-		{"model filename", "person.sql", selectAll, modelRead, "", []model{person}},
-		{"no guessed plural", "persons.sql", selectAll, "", "", []model{person}},
-		{"ordinary script", "people.sql", "SELECT 1;", "", "", []model{person}},
-		{"standalone marker", "people.sql", "-- orm:queries\n" + selectAll, "func (q PeopleQuery) Everyone(ctx context.Context)", "", []model{person}},
-		{"model precedence", "people.sql", selectAll, "func (q PeopleQuery) Everyone() PeopleEveryoneQuery", "", []model{person, {Name: "People", SQL: "other"}}},
-		{"keyless table", "people.sql", selectAll, "", "requires a keyed model", []model{{Name: "Person", SQL: "people", Keyless: true}}},
-		{"reserved query type", "people.sql", selectAll + "\n-- name: EveryoneQuery :one\nSELECT COUNT(*) AS total FROM people;", "", "check SQL file and statement names", []model{person}},
+		{"declared table", "people.sql", selectAll, modelRead, "", []model{person}, false},
+		{"sqlc schema filename", "_schema.sql", "-- name: Everyone :many\nSELECT * FROM _schema;", modelRead, "", []model{entry}, false},
+		{"model CTE uses writer", "people.sql", "-- name: Ranked :many\nWITH p AS (SELECT id FROM people) SELECT id FROM p;", "func (q PersonQuery) Ranked(ctx context.Context)", "", []model{person}, false},
+		{"SQL input overlaps generated field", "people.sql", "-- name: Filtered :many\nSELECT * FROM people WHERE id = sqlc.arg(source) AND CAST(id AS TEXT) = CAST(sqlc.arg(arg1) AS TEXT);", "func (q PersonQuery) Filtered(sourceValue int64, arg1 string)", "", []model{person}, false},
+		{"model filename", "person.sql", selectAll, modelRead, "", []model{person}, false},
+		{"unchanged mutation", "person.sql", "-- name: Remove :exec\nDELETE FROM people;", "func (q PersonQuery) Remove(ctx context.Context)", "", []model{person}, true},
+		{"table mutation", "people.sql", "-- name: Remove :exec\nDELETE FROM people;", "func (q PersonQuery) Remove(ctx context.Context)", "", []model{person}, false},
+		{"no guessed plural", "persons.sql", selectAll, "", "", []model{person}, false},
+		{"ordinary script", "people.sql", "SELECT 1;", "", "", []model{person}, false},
+		{"standalone marker", "people.sql", "-- orm:queries\n" + selectAll, "func (q PeopleQuery) Everyone(ctx context.Context)", "", []model{person}, true},
+		{"model precedence", "people.sql", selectAll, "func (q PeopleQuery) Everyone() PeopleEveryoneQuery", "", []model{person, {Name: "People", SQL: "other"}}, false},
+		{"keyless table", "people.sql", selectAll, "", "requires a keyed model", []model{{Name: "Person", SQL: "people", Keyless: true}}, false},
+		{"reserved query type", "people.sql", selectAll + "\n-- name: EveryoneQuery :one\nSELECT COUNT(*) AS total FROM people;", "", "check SQL file and statement names", []model{person}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -187,6 +206,15 @@ func TestNamedSQLOwners(t *testing.T) {
 			}
 			if err != nil || tc.want == "" && len(got) != 0 || !strings.Contains(string(got), tc.want) {
 				t.Fatalf("expected %q, got %s, %v", tc.want, got, err)
+			}
+			if len(got) > 0 {
+				wantHeader := modelSQLHeader
+				if tc.legacy {
+					wantHeader = syncHeader
+				}
+				if !bytes.HasPrefix(got, []byte(wantHeader)) {
+					t.Fatalf("wrong generator ownership header, want %q", wantHeader)
+				}
 			}
 		})
 	}
@@ -311,6 +339,28 @@ func TestSQLGroupSync(t *testing.T) {
 	if err != nil || !bytes.Equal(got, want) {
 		t.Fatal("regenerate analytics queries", err)
 	}
+	for _, tc := range []struct{ file, code, conflict string }{
+		{"types.go", "type DashboardByTag struct{}", "DashboardByTag"},
+		{"dashboard_test.go", "type Dashboard struct{}", "Dashboard"},
+		{"types.go", "const DashboardQuery = 0", "DashboardQuery"},
+		{"methods.go", "func (*DashboardQuery) ByTag() {}", "DashboardQuery.ByTag"},
+		{"methods.go", "type Alias = Dashboard\nfunc (Alias) Query() {}", "Dashboard.Query"},
+	} {
+		write(tc.file, []byte("package analytics\n"+tc.code+"\n"))
+		for _, mode := range [][]string{nil, {"-check"}, {"-diff"}} {
+			err := schemaCommand("sync", append(flags, mode...))
+			if err == nil || !strings.Contains(err.Error(), tc.conflict) {
+				t.Fatalf("sync %v with %s: want conflict %q, got %v", mode, tc.code, tc.conflict, err)
+			}
+			if after, err := os.ReadFile(target); err != nil || !bytes.Equal(after, got) {
+				t.Fatal("conflicting declaration changed the last good report", err)
+			}
+		}
+		if err := os.Remove(filepath.Join(dir, tc.file)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("external_test.go", []byte("package analytics_test\ntype DashboardByTag struct{}\n"))
 	if err := schemaCommand("sync", append(flags, "-check")); err != nil {
 		t.Fatal(err)
 	}

@@ -45,7 +45,9 @@ If you generated methods with ormgen v0.6.1, your checked-in Go files still work
 | `:many` | `accounts.Tagged(ctx, 7, "gold")` | `accounts.Tagged(7, "gold").All(ctx)` |
 | `:one` | `accounts.Summary(ctx, params)` | `accounts.Summary(params).First(ctx)` |
 
-Keep passing `ctx` first to writes, statements beginning with `WITH`, and standalone reports. The runtime, schema, and SQL text can stay the same.
+Keep passing `ctx` first to writes, statements beginning with `WITH`, and standalone reports. Check the column order on full model reads. If the database lists the primary key second, replace `SELECT *` with the column list that `sync` suggests.
+
+Use the same generator in development and CI. Older generators report `schema sync does not own` for files marked `model SQL v2`. This protects the new methods from an accidental downgrade. Check the [GoForj CLI pin](docs/sql.md#generate-on-save-with-goforj) before adopting model SQL in a managed build.
 
 #### Verify a migration
 

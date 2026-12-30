@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -110,7 +111,13 @@ func reviewCalls(body string) ([]string, error) {
 // TestCookbookDX enforces the call sites in the README and query guides, including approved exceptions.
 func TestCookbookDX(t *testing.T) {
 	seen := map[string]bool{}
-	for _, path := range []string{root + "/integration/cookbook_test.go", root + "/integration/examples/quickstart/main.go"} {
+	for _, path := range []string{
+		root + "/integration/cookbook_test.go",
+		root + "/integration/examples/quickstart/main.go",
+		root + "/integration/named_sql_example_test.go",
+		root + "/integration/ormtest_test.go",
+		root + "/benchmarks/models/examples_test.go",
+	} {
 		_, file := parse(t, path)
 		for _, imp := range file.Imports {
 			if imp.Path.Value == `"goforj.dev/orm"` && imp.Name != nil {
@@ -185,6 +192,7 @@ func TestQuerySurface(t *testing.T) {
 		t.Fatal(err)
 	}
 	methods := types.NewMethodSet(pkg.Scope().Lookup("MonitorQuery").Type())
+	checkSQLNames(t, methods)
 	var exported, private []string
 	for i := range methods.Len() {
 		if method := methods.At(i).Obj(); method.Exported() {
@@ -217,7 +225,46 @@ func TestQuerySurface(t *testing.T) {
 	}
 }
 
-// TestGeneratedBudget keeps per-field methods out of both representative applications.
+// checkSQLNames prevents a new builder method from being shadowed by a named
+// statement. Relationship methods belong to each model and are checked separately.
+func checkSQLNames(t *testing.T, methods *types.MethodSet) {
+	t.Helper()
+	want := []string{"Bound", "Query"}
+	for i := range methods.Len() {
+		method := methods.At(i)
+		if len(method.Index()) > 1 && method.Obj().Exported() {
+			want = append(want, method.Obj().Name())
+		}
+	}
+	slices.Sort(want)
+	_, file := parse(t, root+"/cmd/ormgen/sql_render.go")
+	for node := range ast.Preorder(file) {
+		spec, ok := node.(*ast.ValueSpec)
+		if !ok || len(spec.Names) != 1 || spec.Names[0].Name != "reservedSQLNames" {
+			continue
+		}
+		if len(spec.Values) != 1 {
+			t.Fatal("expected one reservedSQLNames value")
+		}
+		literal, ok := spec.Values[0].(*ast.BasicLit)
+		if !ok {
+			t.Fatal("reservedSQLNames must list the model query names")
+		}
+		value, err := strconv.Unquote(literal.Value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := strings.Fields(value)
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("update reservedSQLNames for generated model queries\ngot: %v\nwant: %v", got, want)
+		}
+		return
+	}
+	t.Fatal("missing reservedSQLNames in ormgen")
+}
+
+// TestGeneratedBudget keeps per-field methods out of representative applications.
 func TestGeneratedBudget(t *testing.T) {
 	for _, fixture := range []struct {
 		path           string
@@ -226,6 +273,7 @@ func TestGeneratedBudget(t *testing.T) {
 	}{
 		{"dashboard/queries_gen.go", 20, 278, 2},
 		{"integration/catalog/queries_gen.go", 19, 374, 5},
+		{"integration/examples/models/queries_gen.go", 10, 158, 1},
 	} {
 		fs, file := parse(t, filepath.Join(root, fixture.path))
 		methods, tables := 0, 0

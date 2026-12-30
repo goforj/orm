@@ -178,11 +178,17 @@ func TestModelSQLScope(t *testing.T) {
 	pool, db := modelSQLFixture(t)
 	ctx := t.Context()
 	q := db.Query[models.Account]()
-	for _, modified := range []models.AccountQuery{
-		q.Filter(models.Accounts().ID.Eq(2)), q.Limit(1), q.OnlyDeleted(), q.Sort(models.Accounts().ID.Desc()),
+	for _, tc := range []struct {
+		query  models.AccountQuery
+		clause string
+	}{
+		{q.Filter(models.Accounts().ID.Eq(2)), "filters"},
+		{q.Limit(1), "pagination"},
+		{q.OnlyDeleted(), "visibility rules"},
+		{q.Sort(models.Accounts().ID.Desc()), "sorting"},
 	} {
-		if _, err := modified.Tagged(7, "gold").All(ctx); err == nil {
-			t.Fatal("ignored builder state")
+		if _, err := tc.query.Tagged(7, "gold").All(ctx); err == nil || !strings.Contains(err.Error(), tc.clause) {
+			t.Fatalf("expected named SQL to identify %s, got %v", tc.clause, err)
 		}
 	}
 	scoped := orm.Open(pool, orm.Config{Dialect: orm.SQLite, Policy: tenantPolicy})

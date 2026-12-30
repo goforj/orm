@@ -51,6 +51,8 @@ ORDER BY a.id;
 
 [Generate the methods](#generate-the-sql-methods) and type `accounts.` in your editor. You'll find `Tagged` next to `Filter` and `ByID`. The join selects every mapped account column in binding order, so `All(ctx)` returns `[]models.Account`. Call `First(ctx)` to read just the first match. An empty result gives you an empty slice from `All` or `sql.ErrNoRows` from `First`.
 
+For a full model, select each mapped column once under its original name. If `a.*` puts the primary key in the wrong position, `ormgen sync` lists the columns in the order to select. This keeps the model’s codecs and `AfterFind` hook active. A partial row or a renamed column gets a separate result type.
+
 Build `tagged := accounts.Tagged(7, "gold")` once and reuse it. Each call to `tagged.First(ctx)` or `tagged.All(ctx)` runs the SQL again. Generated reads copy nullable inputs and byte slices when you build the query, so you can reuse the original variable or buffer.
 
 **Put the filters in the SQL.** Include tenant and soft-delete conditions, sorting, and limits in the statement. Start with a fresh model query. A call such as `accounts.Limit(1).Tagged(7, "gold").All(ctx)` returns an error because it would discard the limit. Sessions with policies, table routing, resolvers, or shards return `orm.ErrScope`.
@@ -111,7 +113,9 @@ ORDER BY p.id;
 
 `people.Details().All(ctx)` returns a slice of `PersonDetails`. Each item has a `Person` and a `*Team`. Check `item.Team != nil` before reading its title. The test also checks the team's JSON labels and the person's custom field codec.
 
-Both models must live in the query package. Each expanded column must match the model's scan order. For a smaller result, select the columns you need and give duplicate names distinct aliases. Nullable scalar columns become pointers.
+Both models must live in the query package, with their mapped columns in schema order. When a `LEFT JOIN` can leave a team missing, use `sqlc.embed(t)` for the optional side. In a query on `Team`, selecting just `t.*` would force the scanner to put a NULL key into `Team.ID`. The generator flags that case before replacing your bindings.
+
+For a smaller result, select individual columns and give duplicate names distinct aliases. Nullable scalar columns become pointers.
 
 ## Update Rows with Named Parameters
 
@@ -209,9 +213,11 @@ for _, row := range rows {
 
 ## Generate on Save with GoForj
 
-In a [GoForj v0.62.0](https://github.com/goforj/goforj/releases/tag/v0.62.0) Project with a managed database build, install [sqlc v1.31.1](https://github.com/sqlc-dev/sqlc/releases/tag/v1.31.1) on your `PATH` and apply the migrations to the default development database. Start `forj dev` from the Project root. The CLI installs its pinned `ormgen` on first use.
+In a [GoForj v0.64.0](https://github.com/goforj/goforj/releases/tag/v0.64.0) Project with a managed database build, install [sqlc v1.31.1](https://github.com/sqlc-dev/sqlc/releases/tag/v1.31.1) on your `PATH` and apply the migrations to the default development database. Start `forj dev` from the Project root. The CLI installs its pinned `ormgen` on first use.
 
-Save the report above as `internal/analytics/dashboard.sql`. Before compiling, GoForj writes `internal/analytics/queries_gen.go`. Import the analytics package to call `db.Query[analytics.Dashboard]().ByTag(ctx, tenantID)`. The pinned generator in that release uses `account.sql` and executes reads with `ctx` first. To try the model chains above, [build the generator from this checkout](#generate-the-sql-methods).
+Save the report above as `internal/analytics/dashboard.sql`. Before compiling, GoForj writes `internal/analytics/queries_gen.go`. Import the analytics package to call `db.Query[analytics.Dashboard]().ByTag(ctx, tenantID)`.
+
+**Check the generator version before enabling model SQL.** GoForj v0.64.0 [pins ormgen v0.6.1](https://github.com/goforj/goforj/blob/v0.64.0/internal/ormtool/ormtool.go). That generator looks for `account.sql` and takes `ctx` first. Installing another version on your `PATH` does not change the CLI pin. Try [the model example](#generate-the-sql-methods) separately until the managed build uses the same generator.
 
 If a statement fails, fix the SQL and save again. The last successful bindings stay in place. Restart `forj dev` after changing the schema outside the Project. Commit the SQL and generated Go files together so ordinary builds can use them without a database connection.
 

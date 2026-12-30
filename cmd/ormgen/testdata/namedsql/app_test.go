@@ -2,11 +2,13 @@ package native
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"errors"
 	"os"
 	stdslices "slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -38,6 +40,17 @@ func unmark(b []byte, p string) ([]byte, error) {
 		return nil, errors.New("missing marker")
 	}
 	return data, nil
+}
+
+// findHookKey isolates per-read assertions from the surrounding fixture.
+type findHookKey struct{}
+
+// AfterFind lets the test verify the value a model hook receives after decoding.
+func (p *Person) AfterFind(ctx context.Context, _ orm.DB) error {
+	if hook, ok := ctx.Value(findHookKey{}).(func(*Person) error); ok {
+		return hook(p)
+	}
+	return nil
 }
 
 // TestStatements checks the same generated methods on every configured database.
@@ -73,6 +86,7 @@ func TestStatements(t *testing.T) {
 		}
 	}
 	checkReadInputs(t, q)
+	checkReadHooks(t, q)
 	var person Person
 	person, err = q.Named("Ann").First(ctx)
 	if err != nil || person.ID != 1 || !stdslices.Equal(person.Payload, []string{"a"}) {
@@ -149,6 +163,31 @@ func TestStatements(t *testing.T) {
 	}
 	if _, err := q.ReadPayload(1).First(ctx); err == nil {
 		t.Fatal("expected decode error")
+	}
+}
+
+// checkReadHooks verifies that handwritten reads keep the model's post-scan guarantees.
+func checkReadHooks(t *testing.T, q PersonQuery) {
+	t.Helper()
+	var found []int64
+	ctx := context.WithValue(t.Context(), findHookKey{}, func(p *Person) error {
+		if len(p.Payload) != 1 {
+			return errors.New("hook ran before the payload was decoded")
+		}
+		found = append(found, p.ID)
+		return nil
+	})
+	var people []Person
+	people, err := q.Everyone().All(ctx)
+	if err != nil || len(people) != 2 || !stdslices.Equal(found, []int64{1, 2}) {
+		t.Fatal(people, found, err)
+	}
+	ctx = context.WithValue(t.Context(), findHookKey{}, func(p *Person) error {
+		p.ID++
+		return nil
+	})
+	if _, err := q.Named("Ann").First(ctx); err == nil || !strings.Contains(err.Error(), "hook changed record identity") {
+		t.Fatalf("expected identity protection, got %v", err)
 	}
 }
 

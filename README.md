@@ -13,6 +13,7 @@
 
 <p align="center">
   <a href="#run-the-example">Run it</a> ·
+  <a href="#write-queries-in-sql">SQL</a> ·
   <a href="#examples">Examples</a> ·
   <a href="#installation">Install</a> ·
   <a href="#guides">Guides</a> ·
@@ -38,7 +39,7 @@ monitors, err := active.WithChecks().All(ctx)
 
 The first query selects the monitors, highest ID first. `WithChecks()` fetches their checks in a second query. A monitor with 100 checks still takes one slot on the page.
 
-You write the [Monitor struct](dashboard/monitor.go). `ormgen` generates `Monitors()` and `WithChecks()`. If you pass `"yes"` to `m.Enabled.Eq`, Go catches the type error at compile time.
+You write the [Monitor struct](dashboard/monitor.go). `ormgen` generates `Monitors()` and `WithChecks()`. Go checks each filter at compile time, so `m.Enabled.Eq("yes")` fails to build.
 
 <details>
 <summary>See the Monitor model and its relationships</summary>
@@ -102,9 +103,63 @@ summaries, err := active.Report[Summary]().
 
 One query returns a `[]Summary` with a row for each monitor, including those with zero checks. Checkout's row is `Summary{Name: "Checkout", Checks: 1}`.
 
+## Write Queries in SQL
+
+Start both queries from `accounts`. Use `Filter` to list every account in tenant 7. Use `Tagged`, generated from [accounts.sql](integration/examples/models/accounts.sql), to find the ones with a gold tag. Both return `[]models.Account`.
+
+```go
+accounts := db.Query[models.Account]()
+a := models.Accounts()
+
+all, err := accounts.
+	Filter(a.TenantID.Eq(7)).
+	All(ctx)
+if err != nil {
+	return err
+}
+fmt.Println(len(all), "accounts")
+// 3 accounts
+
+gold, err := accounts.
+	Tagged(7, "gold").
+	All(ctx)
+if err != nil {
+	return err
+}
+for _, account := range gold {
+	fmt.Println(account.Name)
+}
+// Acme
+// Elm
+```
+
+<details>
+<summary>See the SQL behind Tagged</summary>
+
+Save `accounts.sql` beside [account.go](integration/examples/models/account.go). The filename matches the table. The sqlc comment names the method and declares that it can return multiple rows.
+
+```sql
+-- name: Tagged :many
+SELECT a.*
+FROM accounts AS a
+JOIN memberships AS m ON m.account_id = a.id
+JOIN tags AS t ON t.id = m.tag_id
+              AND t.tenant_id = a.tenant_id
+WHERE a.tenant_id = ?
+  AND t.label = ?
+  AND a.deleted_at IS NULL
+ORDER BY a.id;
+```
+
+</details>
+
+For one match, call `accounts.Tagged(7, "gold").First(ctx)`. Start from a fresh query and put the tenant, soft-delete, and sorting rules in the SQL file. Chaining `Filter` before `Tagged` returns an error when the query runs.
+
+[Run this example](docs/sql.md#generate-the-sql-methods), [select a few columns](docs/sql.md#return-a-custom-result), or [write a report without a model](docs/sql.md#write-a-report-without-a-model).
+
 ## Examples
 
-[Find](#find-and-filter) · [Pages](#page-through-results) · [Relationships](#load-related-checks) · [Writes](#create-a-monitor) · [SQL](#write-queries-in-sql)
+[Find](#find-and-filter) · [Pages](#page-through-results) · [Relationships](#load-related-checks) · [Writes](#create-a-monitor)
 
 The [read examples](integration/cookbook_test.go) use three monitors. Checks are listed oldest first.
 
@@ -392,65 +447,11 @@ See [bulk writes](docs/writes.md#insert-rows-and-children), [concurrent edits](d
 
 </details>
 
-## Write Queries in SQL
-
-Which accounts in tenant 7 have the gold tag? Use the built-in `Filter` method for the tenant and the join in [accounts.sql](integration/examples/models/accounts.sql) for the tag. Both queries return `[]models.Account`.
-
-```go
-accounts := db.Query[models.Account]()
-a := models.Accounts()
-
-all, err := accounts.
-	Filter(a.TenantID.Eq(7)).
-	All(ctx)
-if err != nil {
-	return err
-}
-fmt.Println(len(all), "accounts")
-// 3 accounts
-
-gold, err := accounts.
-	Tagged(7, "gold").
-	All(ctx)
-if err != nil {
-	return err
-}
-for _, account := range gold {
-	fmt.Println(account.Name)
-}
-// Acme
-// Elm
-```
-
-<details>
-<summary>See the SQL behind Tagged</summary>
-
-Save `accounts.sql` beside [account.go](integration/examples/models/account.go). The filename matches the table. The sqlc comment names the method and declares that it can return multiple rows.
-
-```sql
--- name: Tagged :many
-SELECT a.*
-FROM accounts AS a
-JOIN memberships AS m ON m.account_id = a.id
-JOIN tags AS t ON t.id = m.tag_id
-              AND t.tenant_id = a.tenant_id
-WHERE a.tenant_id = ?
-  AND t.label = ?
-  AND a.deleted_at IS NULL
-ORDER BY a.id;
-```
-
-Include tenant and soft-delete conditions in the SQL. Use `accounts.Tagged(7, "gold").First(ctx)` for just the first match.
-
-</details>
-
-[Run this example](docs/sql.md#generate-the-sql-methods), [select a few columns](docs/sql.md#return-a-custom-result), or [write a report without a model](docs/sql.md#write-a-report-without-a-model).
-
 <a name="generate-a-model-package"></a>
 
 ## Installation
 
-The core depends only on the Go standard library. Install the runtime and `ormgen` in your Go module with Go 1.27 or newer.
+The core depends only on the Go standard library. With Go 1.27 or newer, install the released runtime and generator in your module.
 
 ```bash
 go get goforj.dev/orm@v0.14.0

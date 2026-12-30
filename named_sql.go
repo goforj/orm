@@ -3,7 +3,6 @@ package orm
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"slices"
 )
@@ -35,13 +34,28 @@ func checkNamedQuery[T any](q Query[T]) error {
 	if q.err != nil {
 		return q.err
 	}
-	if q.prefix != nil || q.filtered() || len(q.loads) != 0 || q.order != "" ||
-		q.offset != 0 || q.hint != 0 ||
-		q.limit != -1 || q.lock || len(q.rules) != 0 || q.deletedOnly || q.distinct ||
-		q.mysqlBatch || q.appendOnly || q.wait != 0 {
-		return errors.New("named SQL requires a fresh model query")
+	var conflict string
+	switch {
+	case q.prefix != nil || q.filtered():
+		conflict = "filters"
+	case len(q.loads) != 0:
+		conflict = "relationship loads"
+	case q.order != "":
+		conflict = "sorting"
+	case q.limit != -1 || q.offset != 0 || q.hint != 0:
+		conflict = "pagination"
+	case q.lock || q.wait != 0:
+		conflict = "row locks"
+	case len(q.rules) != 0 || q.deletedOnly:
+		conflict = "visibility rules"
+	case q.distinct:
+		conflict = "DISTINCT"
+	case q.mysqlBatch || q.appendOnly:
+		conflict = "write options"
+	default:
+		return validateMapping(&q, q.db.cfg)
 	}
-	return validateMapping(&q, q.db.cfg)
+	return fmt.Errorf("named SQL cannot inherit %s. Start with a fresh model query and express the constraint in SQL", conflict)
 }
 
 // SQLStatement records the dialect and execution semantics selected by ormgen.

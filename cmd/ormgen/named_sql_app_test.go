@@ -71,6 +71,23 @@ func TestNamedSQLApp(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		// A complete row on the nullable side of a join needs a pointer.
+		// Check the driver's sqlc metadata before the consumer runs Details.
+		path := filepath.Join(root, prefix+"people.sql")
+		original, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		query := fmt.Sprintf("-- name: TeamMembers :many\nSELECT p.* FROM %[1]steams t LEFT JOIN %[1]speople p ON p.team_id=t.id;", prefix)
+		if err := os.WriteFile(path, []byte(query), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := runSync(testCatalogDB(db), root, false, syncOutput{native: true, check: true}); err == nil || !strings.Contains(err.Error(), "TeamMembers: Person has a nullable key") {
+			t.Fatalf("expected guidance for an optional model, got %v", err)
+		}
+		if err := os.WriteFile(path, original, 0600); err != nil {
+			t.Fatal(err)
+		}
 		runGeneratedApp(t, root, dialect)
 	})
 }

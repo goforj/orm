@@ -48,6 +48,25 @@ cp -R internal "$tmp/snapshot"
 "$tmp/ormgen" sync
 "$tmp/ormgen" sync -check
 diff -ru "$tmp/snapshot" internal
+# Generate the README example independently so its accounts table has one owner.
+if command -v sqlc >/dev/null 2>&1; then
+    mkdir -p examples/models examples/analytics
+    cp "$root/integration/examples/models/account.go" "$root/integration/examples/models/accounts.sql" examples/models/
+    cp "$root/integration/examples/analytics/dashboard.sql" examples/analytics/
+    "$tmp/ormgen" sync -native -dir examples
+    "$tmp/ormgen" sync -native -dir examples -check
+    cp "$root/integration/catalog/schema.sql" examples/
+    sed 's|goforj.dev/orm/integration/examples/|example.com/app/examples/|g' \
+        "$root/integration/named_sql_example_test.go" >examples/named_sql_example_test.go
+    cat >examples/schema_test.go <<'GO'
+package integration_test
+
+import _ "embed"
+
+//go:embed schema.sql
+var schema string
+GO
+fi
 cp -R "$root/integration/sqlc/reports" internal/reports
 cp "$root/testdata/nativeapp/app_test.go" .
 cp -R "$root/testdata/nativeapp/firstquery" .

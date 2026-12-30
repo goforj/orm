@@ -166,6 +166,8 @@ go run .
 
 If you use another module path, change the `example.com/app` prefix in the import. In a server, open the pool once at startup, pass `orm.DB` to the code that runs queries, and close the pool at shutdown.
 
+Call `m := dashboard.Monitors()` wherever you build a query. The generated package initializes the column descriptors once. Each call returns a value copy you can use with any session. It opens no connections and needs no application cache.
+
 ## Keep Models in Sync
 
 After a migration, update the Go fields you want to map. A model can omit database columns. For a renamed column, rename the Go field or add a trailing mapping comment such as `//orm:column display_name`. Preview the diff, run `ormgen sync`, and commit the model and generated changes together.
