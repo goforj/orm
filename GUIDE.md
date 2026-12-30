@@ -28,7 +28,7 @@ Run `sync -check` in CI against a database with your migrations applied. Models 
 
 The generator accepts `-driver sqlite` and a file path in `ORM_DATABASE`. Your application chooses its own SQLite driver. Keep `orm.SQLite` as the dialect when changing drivers.
 
-With Go 1.27 or newer, run `go get goforj.dev/sqlite@v1.0.0` and import `goforj.dev/sqlite`. The [quick start](integration/examples/quickstart/main.go) uses `sql.Open(sqlite.DriverName, ":memory:")`. For a persistent database, pass a filename instead. Use the driver's constant because the name `"sqlite"` can refer to another registered driver.
+With Go 1.27 or newer, run `go get goforj.dev/sqlite@v1.0.1` and import `goforj.dev/sqlite`. The [quick start](integration/examples/quickstart/main.go) uses `sql.Open(sqlite.DriverName, ":memory:")`. For a persistent database, pass a filename instead. Use the driver's constant because the name `"sqlite"` can refer to another registered driver.
 
 For GORM, import `goforj.dev/sqlite/gorm` and keep calling `gorm.Open(sqlite.Open(path))`. If you already supply a pool to the ORM, you can continue using your existing driver.
 

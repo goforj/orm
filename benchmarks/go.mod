@@ -7,7 +7,7 @@ require (
 	goforj.dev/orm v0.14.0
 	goforj.dev/orm/gorm v0.4.0
 	goforj.dev/orm/plugins/gormbridge v0.4.0
-	goforj.dev/sqlite v1.0.0
+	goforj.dev/sqlite v1.0.1
 	gorm.io/driver/mysql v1.6.0
 	gorm.io/driver/postgres v1.6.3
 	gorm.io/gorm v1.31.2
