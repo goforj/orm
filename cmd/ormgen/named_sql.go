@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -105,8 +106,9 @@ func standalonePackage(dir string, files []os.DirEntry) (string, error) {
 // sqlMethods tracks imports required by the generated statement signatures.
 type sqlMethods struct {
 	bytes.Buffer
-	needsTime   bool
-	needsSlices bool
+	app        *ast.File
+	needsTime  bool
+	slicesName string
 }
 
 // addNamedSQL leaves standalone sqlc files alone unless their author opts in.
@@ -119,7 +121,7 @@ func addNamedSQL(db *catalog, dir string, app *ast.File, models []model, source 
 	if app != nil {
 		pkg = app.Name.Name
 	}
-	var methods sqlMethods
+	methods := sqlMethods{app: app}
 	owners := make(map[string]model, len(models))
 	tables := make(map[string]string, len(models))
 	for _, m := range models {
@@ -240,8 +242,12 @@ func (%[1]s) Query(db orm.DB) %[1]sQuery {
 	if !imports[`"context"`] {
 		fmt.Fprintln(&extra, `import "context"`)
 	}
-	if methods.needsSlices && !imports[`"slices"`] {
-		fmt.Fprintln(&extra, `import "slices"`)
+	if name := methods.slicesName; name != "" && !imports[`"slices"`] {
+		if name == "slices" {
+			fmt.Fprintln(&extra, `import "slices"`)
+		} else {
+			fmt.Fprintf(&extra, "import %s %q\n", name, "slices")
+		}
 	}
 	if methods.needsTime && !imports[`"time"`] {
 		fmt.Fprintln(&extra, `import "time"`)
@@ -535,7 +541,7 @@ func sqlInputName(field string, used []string, read bool) string {
 	reserved := []string{"ctx", "q", "orm", "statement", "int64", "string", "bool", "float64", "any", "error"}
 	if read {
 		switch name {
-		case "source", "rows", "new", "nil", "slices":
+		case "source", "rows", "captured", "new", "nil", "slices":
 			name += "Value"
 		}
 	}
@@ -749,19 +755,41 @@ func (s sqlStatement) render(out *sqlMethods, m model, file, dialect string, mod
 	return nil
 }
 
-// captureInput gives a deferred read the same ownership of mutable inputs as a
-// typed filter. Keep nil pointers distinct from pointers to zero values.
-func (out *sqlMethods) captureInput(name, typ string) string {
-	switch typ {
-	case "[]byte":
-		out.needsSlices = true
-		return fmt.Sprintf("%[1]s = slices.Clone(%[1]s)\n", name)
-	case "*[]byte":
-		out.needsSlices = true
-		return fmt.Sprintf("if %[1]s != nil { %[1]s = new(slices.Clone(*%[1]s)) }\n", name)
+// sqlSlicesName avoids package declarations and imports that the generated
+// file may need for model field types. SQL argument names never start with _.
+func sqlSlicesName(app *ast.File) string {
+	name := "slices"
+	if app == nil {
+		return name
 	}
-	if strings.HasPrefix(typ, "*") {
-		return fmt.Sprintf("if %[1]s != nil { %[1]s = new(*%[1]s) }\n", name)
+	for packageNameUsed(app, name) || slices.ContainsFunc(app.Imports, func(spec *ast.ImportSpec) bool {
+		path, _ := strconv.Unquote(spec.Path.Value)
+		return path != "slices" && importName(spec, path) == name
+	}) {
+		name = "_" + name
+	}
+	return name
+}
+
+// captureInput gives a deferred read the same ownership of mutable inputs as a
+// typed filter. A local copy also works when the package declares its own new.
+func (out *sqlMethods) captureInput(name, typ string) string {
+	base, pointer := strings.CutPrefix(typ, "*")
+	value := name
+	if pointer {
+		value = "*" + name
+	}
+	if base == "[]byte" {
+		if out.slicesName == "" {
+			out.slicesName = sqlSlicesName(out.app)
+		}
+		value = out.slicesName + ".Clone(" + value + ")"
+		if !pointer {
+			return fmt.Sprintf("%s = %s\n", name, value)
+		}
+	}
+	if pointer {
+		return fmt.Sprintf("if %[1]s != nil { captured := %[2]s\n%[1]s = &captured }\n", name, value)
 	}
 	return ""
 }

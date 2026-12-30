@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"database/sql"
 	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -190,6 +192,33 @@ func TestNamedSQLOwners(t *testing.T) {
 	}
 }
 
+// TestSQLSlicesName covers both ordinary byte filters and packages that already
+// use the standard library name or the first fallback for a different purpose.
+func TestSQLSlicesName(t *testing.T) {
+	for _, tc := range []struct{ source, want string }{
+		{"", "slices"},
+		{`import "slices"`, "slices"},
+		{`import slices "example.com/data"`, "_slices"},
+		{"var slices, _slices int", "__slices"},
+	} {
+		app, err := parser.ParseFile(token.NewFileSet(), "model.go", "package models\n"+tc.source, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := sqlSlicesName(app); got != tc.want {
+			t.Errorf("with %q got %q, want %q", tc.source, got, tc.want)
+		}
+	}
+}
+
+// TestSQLByteInput keeps the ordinary clone path free of aliases.
+func TestSQLByteInput(t *testing.T) {
+	var methods sqlMethods
+	if got := methods.captureInput("token", "[]byte"); got != "token = slices.Clone(token)\n" {
+		t.Fatal(got)
+	}
+}
+
 // TestSQLInputName checks the identifiers used by both the receiver and its methods.
 func TestSQLInputName(t *testing.T) {
 	for _, tc := range []struct {
@@ -205,6 +234,7 @@ func TestSQLInputName(t *testing.T) {
 		{"Rows", []string{"id"}, true, "rowsValue"},
 		{"Slices", nil, true, "slicesValue"},
 		{"New", nil, true, "newValue"},
+		{"Captured", nil, true, "capturedValue"},
 		{"Nil", nil, true, "nilValue"},
 		{"Arg1", []string{"arg1"}, true, "arg1Value"},
 		{"Source", []string{"sourceValue"}, true, "sourceValueValue"},

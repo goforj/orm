@@ -6,7 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"os"
-	"slices"
+	stdslices "slices"
 	"testing"
 	"time"
 
@@ -75,7 +75,7 @@ func TestStatements(t *testing.T) {
 	checkReadInputs(t, q)
 	var person Person
 	person, err = q.Named("Ann").First(ctx)
-	if err != nil || person.ID != 1 || !slices.Equal(person.Payload, []string{"a"}) {
+	if err != nil || person.ID != 1 || !stdslices.Equal(person.Payload, []string{"a"}) {
 		t.Fatal(person, err)
 	}
 	if _, err := q.Named("Missing").First(ctx); !errors.Is(err, sql.ErrNoRows) {
@@ -87,10 +87,10 @@ func TestStatements(t *testing.T) {
 		t.Fatal(first, err)
 	}
 	details, err := joined.All(ctx)
-	if err != nil || len(details) != 2 || details[0].Team == nil || details[0].Team.Title != "Sales" || details[1].Team != nil || !slices.Equal(details[1].Person.Payload, []string{"b"}) {
+	if err != nil || len(details) != 2 || details[0].Team == nil || details[0].Team.Title != "Sales" || details[1].Team != nil || !stdslices.Equal(details[1].Person.Payload, []string{"b"}) {
 		t.Fatal(details, err)
 	}
-	if !slices.Equal(details[0].Team.Labels, sales.Labels) {
+	if !stdslices.Equal(details[0].Team.Labels, sales.Labels) {
 		t.Fatal("embedded JSON was not decoded")
 	}
 	report := db.Query[Dashboard]()
@@ -126,7 +126,7 @@ func TestStatements(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if !slices.Equal(row.Payload, []string{"temporary"}) {
+		if !stdslices.Equal(row.Payload, []string{"temporary"}) {
 			return errors.New("uncommitted update not visible")
 		}
 		return discard
@@ -135,7 +135,7 @@ func TestStatements(t *testing.T) {
 		t.Fatal(err)
 	}
 	people, err := q.Everyone().All(ctx)
-	if err != nil || len(people) != 2 || people[0].Name != "Ann" || !slices.Equal(people[0].Payload, []string{"changed"}) || !slices.Equal(people[1].Payload, []string{"b"}) {
+	if err != nil || len(people) != 2 || people[0].Name != "Ann" || !stdslices.Equal(people[0].Payload, []string{"changed"}) || !stdslices.Equal(people[1].Payload, []string{"b"}) {
 		t.Fatal(people, err)
 	}
 	if _, err := q.WhereID(2).ChangePayload(ctx, nil, 1); err == nil {
