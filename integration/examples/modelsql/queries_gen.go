@@ -88,7 +88,7 @@ func (q AccountQuery) Summary(ctx context.Context, params AccountSummaryParams) 
 
 // Tagged runs the statement in account.sql on the current session.
 func (q AccountQuery) Tagged(ctx context.Context, tenantID int64, label string) ([]Account, error) {
-	statement := orm.SQLStatement{Dialect: "sqlite", Text: "SELECT a.id, a.tenant_id, a.name, a.version, a.deleted_at\nFROM accounts AS a\nJOIN memberships AS m ON m.account_id = a.id\nJOIN tags AS t ON t.id = m.tag_id AND t.tenant_id = a.tenant_id\nWHERE a.tenant_id = ? AND t.label = ? AND a.deleted_at IS NULL\nORDER BY a.id", Write: false, One: false}
+	statement := orm.SQLStatement{Dialect: "sqlite", Text: "SELECT a.id, a.tenant_id, a.name, a.version, a.deleted_at\nFROM accounts AS a\nJOIN memberships AS m ON m.account_id = a.id\nJOIN tags AS t ON t.id = m.tag_id\n              AND t.tenant_id = a.tenant_id\nWHERE a.tenant_id = ?\n  AND t.label = ?\n  AND a.deleted_at IS NULL\nORDER BY a.id", Write: false, One: false}
 	return statement.Models(ctx, q.Query, tenantID, label)
 }
 

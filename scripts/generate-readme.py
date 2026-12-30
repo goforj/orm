@@ -84,10 +84,16 @@ def guide_index(guides):
 
 
 def render(pages, **blocks):
-    """Require each tested example to appear once across the supplied templates."""
-    markers = [name for text in pages.values() for name in re.findall(r"\{\{(\w+)\}\}", text)]
-    if sorted(markers) != sorted(blocks):
-        raise ValueError(f"Unexpected or missing examples in {list(pages)}: {markers}")
+    """Share examples across guides while checking coverage and duplicates per page."""
+    used = set()
+    for destination, text in pages.items():
+        markers = re.findall(r"\{\{(\w+)\}\}", text)
+        if len(markers) != len(set(markers)):
+            raise ValueError(f"Duplicate example in {destination}")
+        used.update(markers)
+    if used != blocks.keys():
+        unknown, unused = sorted(used - blocks.keys()), sorted(blocks.keys() - used)
+        raise ValueError(f"Unknown examples: {unknown}, unused: {unused}")
     for destination, text in pages.items():
         text = re.sub(r"\{\{(\w+)\}\}", lambda match: blocks[match[1]], text)
         (root / destination).write_text(text)
@@ -146,7 +152,8 @@ render(
     insert=snippet(example, "insert"),
     document_fields=declaration("integration/catalog/document.go", "func (m Document) Fields("),
     envelope_fields=declaration("integration/catalog/envelope.go", "func (m Envelope) Fields("),
-    model=declaration("dashboard/monitor.go", "type Monitor struct"),
+    model=declaration("dashboard/monitor.go", "//orm:columns\ntype Monitor struct"),
+    monitor_table=declaration("dashboard/monitor.go", "func (Monitor) TableName("),
     check_notes=declaration("dashboard/check.go", "func (Check) Relationships("),
     record=declaration("dashboard/check.go", "func RecordCheck("),
     relationships=declaration("dashboard/monitor.go", "func (Monitor) Relationships("),

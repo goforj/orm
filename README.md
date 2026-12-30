@@ -9,7 +9,7 @@ Write type-safe queries in Go or SQL. Keep your `*sql.DB`.
   <a href="https://github.com/goforj/orm/releases/tag/v0.14.0"><img src="https://img.shields.io/badge/version-v0.14.0-blue" alt="Version v0.14.0"></a>
 </p>
 
-[Run the example](#run-the-example) · [Install](#installation) · [Guides](#guides) · [Benchmarks](#performance)
+[Run it](#run-the-example) · [Examples](#examples) · [Install](#installation) · [Guides](#guides) · [Benchmarks](#performance)
 
 <a name="start-with-the-model"></a>
 
@@ -31,6 +31,37 @@ monitors, err := active.WithChecks().All(ctx)
 The first query selects the monitors, highest ID first. `WithChecks()` fetches their checks in a second query. A monitor with 100 checks still takes one slot on the page.
 
 You write the [Monitor struct](dashboard/monitor.go). `ormgen` generates `Monitors()` and `WithChecks()`. If you pass `"yes"` to `m.Enabled.Eq`, Go catches the type error at compile time.
+
+<details>
+<summary>See the Monitor model and its relationships</summary>
+
+In [monitor.go](dashboard/monitor.go), you define the columns, table name, and relationships. `ormgen` adds the fields between the markers.
+
+```go
+//orm:columns
+type Monitor struct {
+	ID         int64
+	Name       string
+	Enabled    bool
+	LastStatus string
+	OwnerID    *int64
+	//orm:begin relationships
+	Checks []Check
+	Notes  []Note
+	//orm:end relationships
+}
+
+func (Monitor) TableName() string { return "monitors" }
+
+func (Monitor) Relationships(r orm.Relationships) {
+	r.HasMany(Check{}.MonitorID)
+	r.MorphMany(Note{}.OwnerID, Note{}.OwnerKind, "monitor")
+}
+```
+
+Checks belong to a monitor by ID. Notes also store the owner's type, so a monitor and a check can share an ID without sharing notes. See [how to declare relationships](docs/models.md#declare-relationships).
+
+</details>
 
 ### Run the Example
 
@@ -61,18 +92,323 @@ summaries, err := active.Report[Summary]().
 	All(ctx)
 ```
 
-One query returns a `[]Summary` with a count for each monitor, including zero. The example returns `Summary{Name: "Checkout", Checks: 1}` for Checkout.
+One query returns a `[]Summary` with a row for each monitor, including those with zero checks. Checkout's row is `Summary{Name: "Checkout", Checks: 1}`.
+
+## Examples
+
+[Find](#find-and-filter) · [Pages](#page-through-results) · [Relationships](#load-related-checks) · [Writes](#create-a-monitor) · [SQL](#write-queries-in-sql)
+
+The [read examples](integration/cookbook_test.go) use three monitors. Checks are listed oldest first.
+
+| ID | Name | Enabled | Checks |
+| --- | --- | --- | --- |
+| 1 | Checkout | Yes | up, down, down |
+| 2 | Search | Yes | up |
+| 3 | Worker | No | None |
+
+Run the cookbook tests from the repository root. They include the SQLite setup, error handling, and expected results.
+
+```bash
+go -C integration test -run Cookbook .
+```
+
+### Find and Filter
+
+Start with two reusable filters. `active` selects enabled monitors and `failed` selects failed checks.
+
+```go
+m := dashboard.Monitors()
+c := dashboard.Checks()
+
+monitors := db.Query[dashboard.Monitor]()
+checks := db.Query[dashboard.Check]()
+active := monitors.Filter(m.Enabled.Eq(true))
+failed := checks.Filter(c.Status.Eq("down"))
+```
+
+Look up Checkout by ID. The same lookup with ID 3 returns `sql.ErrNoRows` because Worker is disabled.
+
+```go
+checkout, err := active.ByID(ctx, 1)
+```
+
+After checking `err`, use the monitor ID to see whether Checkout has ever failed.
+
+```go
+found, err := failed.
+	Filter(c.MonitorID.Eq(checkout.ID)).
+	Exists(ctx)
+```
+
+`found` is `true`. The database checks for a match without sending the check history back to Go.
+
+<details>
+<summary>Combine AND, OR, and NULL conditions</summary>
+
+Match either a name starting with `Che` in the ID range 1 to 2, or a missing owner. Exclude idle and paused monitors in both cases.
+
+```go
+checkoutName := m.ID.Between(1, 2).
+	And(m.Name.Like("Che%"))
+matches, err := active.
+	Filter(
+		checkoutName.Or(m.OwnerID.IsNull()),
+		m.LastStatus.NotIn("idle", "paused"),
+	).
+	All(ctx)
+```
+
+Checkout matches by ID and name. Search matches because it has no owner.
+
+</details>
+
+<details>
+<summary>Read one field, distinct values, or a count</summary>
+
+Read Checkout's name as a `string`.
+
+```go
+name, err := m.Name.
+	From(monitors.WhereID(1)).
+	First(ctx)
+```
+
+Get the distinct statuses, `"up"` and `"down"`, as a `[]string`.
+
+```go
+unique, err := c.Status.From(checks).
+	Distinct(ctx)
+```
+
+Count the two failures without loading either check.
+
+```go
+total, err := failed.Count(ctx)
+```
+
+</details>
+
+### Page through Results
+
+Fetch the second enabled monitor and the total number of matches.
+
+```go
+page, count, err := active.
+	Sort(m.ID.Asc()).
+	Offset(1).
+	Limit(1).
+	AllWithCount(ctx)
+```
+
+The page contains Search. A separate count query returns 2 because Checkout and Search both match the filter.
+
+<details>
+<summary>Continue from a cursor</summary>
+
+Keep the filters and sort order. When `more` is true, pass the last row back to get the next page.
+
+```go
+owners := m.OwnerID.Asc().NullsLast()
+q := active.
+	Sort(owners, m.ID.Desc()).
+	Limit(1)
+part, more, err := q.PageAfter(ctx, nil)
+if err == nil && more {
+	last := &part[len(part)-1]
+	part, more, err = q.PageAfter(ctx, last)
+}
+```
+
+For longer jobs, [stream rows or process batches](docs/queries.md#page-and-stream).
+
+</details>
+
+### Load Related Checks
+
+Load the latest failure **per monitor**. Apply `Limit(1)` to the checks so you still get every enabled monitor.
+
+```go
+down := dashboard.Monitor{}.WithChecks().
+	Filter(c.Status.Eq("down"))
+withLatest, err := active.
+	With(down.Sort(c.ID.Desc()).Limit(1)).
+	Sort(m.ID.Asc()).
+	All(ctx)
+```
+
+Checkout gets one failed check. Search stays in the result with an empty `Checks` slice.
+
+To find monitors with at least two failures, filter with `WhereHasAtLeast` and load all matching checks.
+
+```go
+unhealthy, err := active.
+	WhereHasAtLeast(down, 2).
+	With(down).
+	All(ctx)
+```
+
+Only Checkout matches. Its `Checks` slice contains both failures.
+
+<details>
+<summary>Missing checks and nested notes</summary>
+
+Find Worker by looking for an empty check history. Start with `monitors` to include disabled rows.
+
+```go
+history := dashboard.Monitor{}.WithChecks()
+untested, err := monitors.
+	WhereMissing(history).
+	All(ctx)
+```
+
+Load notes on Checkout and on its checks. Checkout's note says `"primary"`. Its latest check has the note `"timeout"`.
+
+```go
+checkNotes := dashboard.Check{}.WithNotes()
+graph, err := monitors.
+	WithNotes().
+	WithChecks(checkNotes).
+	ByID(ctx, checkout.ID)
+```
+
+</details>
+
+<details>
+<summary>Join checks and rank monitors by failures</summary>
+
+Select just the monitor name and check status. Each failure produces a pair, so Checkout appears twice.
+
+```go
+type App struct{ Name string }
+type Check struct{ Status string }
+
+pairs, err := active.InnerJoinAs[App, Check](
+	ctx, m.ID, failed, c.MonitorID,
+)
+```
+
+For one row per monitor ID, group the failures. Checkout is the only monitor with at least two.
+
+```go
+ranked, err := failed.GroupBy(c.MonitorID).
+	HavingAtLeast(2).
+	OrderByCountDesc().
+	Limit(32).
+	Count(ctx)
+```
+
+</details>
+
+<details>
+<summary>Inspect the SQL without running the query</summary>
+
+```go
+statement, arguments, err := active.
+	Filter(m.ID.NotIn(2, 3)).
+	Inspect(ctx)
+```
+
+`statement` contains placeholders. `arguments` counts the three bound values, one for `Enabled` and two for the excluded IDs. To see every query a request runs, [enable query logging](docs/testing.md#see-which-sql-ran).
+
+</details>
+
+### Create a Monitor
+
+Back in the [quick start](integration/examples/quickstart/main.go), create Checkout in an empty table. Pass a pointer so `Insert` can set `monitor.ID`.
+
+```go
+monitor := dashboard.Monitor{
+	Name:    "Checkout",
+	Enabled: true,
+}
+err := db.Query[dashboard.Monitor]().
+	Insert(ctx, &monitor)
+```
 
 ### Update One Field
 
-To pause a monitor, pass its ID and the field to change.
+Pause Checkout by ID. Select the field with `m` from the [first query](#quick-start).
 
 ```go
+id := monitor.ID
 err = db.Query[dashboard.Monitor]().
 	UpdateOne(ctx, id, m.Enabled.Set(false))
 ```
 
-`Set(false)` disables the monitor and leaves its name and last status intact. If the ID matches no visible row, `UpdateOne` returns `sql.ErrNoRows`.
+`Set(false)` leaves the name and last status intact. If the ID matches no visible row, `UpdateOne` returns `sql.ErrNoRows`.
+
+<details>
+<summary>Save a check and its status in one transaction</summary>
+
+In the [dashboard package](dashboard/check.go), both writes use `tx`. If the monitor is missing, the update fails and the insert rolls back.
+
+```go
+func RecordCheck(ctx context.Context, db orm.DB, monitorID int64, status string) error {
+	return db.Transaction(ctx, func(tx orm.DB) error {
+		check := Check{MonitorID: monitorID, Status: status}
+		if err := tx.Query[Check]().Insert(ctx, &check); err != nil {
+			return err
+		}
+		return tx.Query[Monitor]().UpdateOne(ctx, monitorID, Monitors().LastStatus.Set(status))
+	})
+}
+```
+
+</details>
+
+<details>
+<summary>Upsert by name and delete by ID</summary>
+
+The [schema](dashboard/schema.sql) makes monitor names unique. Use `monitors` and `m` from [Find and Filter](#find-and-filter) to insert Worker. If Worker already exists, update only `Enabled`.
+
+```go
+worker := dashboard.Monitor{
+	Name:    "Worker",
+	Enabled: true,
+}
+saved, err := monitors.
+	OnConflict(m.Name).
+	Replace(m.Enabled).
+	UpsertReturning(ctx, worker)
+```
+
+After checking `err`, delete the saved row by its ID. This model has no soft-delete column, so the delete is permanent.
+
+```go
+removed, err := monitors.
+	WhereID(saved.ID).
+	Delete(ctx)
+```
+
+See [bulk writes](docs/writes.md#insert-rows-and-children), [concurrent edits](docs/writes.md#defaults-and-concurrent-edits), and [soft deletes](docs/writes.md#delete-and-restore).
+
+</details>
+
+## Write Queries in SQL
+
+In [account.sql](integration/examples/modelsql/account.sql), name a join `Tagged` and declare that it returns multiple rows. Include the tenant and soft-delete filters in the SQL.
+
+```sql
+-- name: Tagged :many
+SELECT a.*
+FROM accounts AS a
+JOIN memberships AS m ON m.account_id = a.id
+JOIN tags AS t ON t.id = m.tag_id
+              AND t.tenant_id = a.tenant_id
+WHERE a.tenant_id = ?
+  AND t.label = ?
+  AND a.deleted_at IS NULL
+ORDER BY a.id;
+```
+
+After you [generate the method](docs/sql.md#generate-the-sql-methods), call it with a tenant ID and a tag.
+
+```go
+accounts := db.Query[modelsql.Account]()
+gold, err := accounts.Tagged(ctx, 7, "gold")
+```
+
+In the [SQL example](integration/named_sql_example_test.go), `gold` is a `[]modelsql.Account` containing Acme and Elm. You can also [generate a report without a model](docs/sql.md#write-a-report-without-a-model).
 
 <a name="generate-a-model-package"></a>
 
@@ -97,17 +433,6 @@ db := orm.Open(pool, orm.Config{
 
 Use `orm.Postgres` for PostgreSQL or `orm.MySQL` for MySQL and MariaDB. [Choose the same database when generating models](docs/models.md#start-with-your-tables).
 
-## Write Queries in SQL
-
-A SQL file can add a method to a model. In [account.sql](integration/examples/modelsql/account.sql), the comment `-- name: Tagged :many` gives the join its [Go method](docs/sql.md#add-a-join-to-a-model).
-
-```go
-accounts := db.Query[modelsql.Account]()
-gold, err := accounts.Tagged(ctx, 7, "gold")
-```
-
-The query returns Acme and Elm, the two accounts tagged `gold` for tenant 7. You can also [generate a report without a model](docs/sql.md#write-a-report-without-a-model).
-
 <a name="where-to-start"></a>
 <a name="query-index"></a>
 <a name="query-cookbook"></a>
@@ -119,7 +444,7 @@ The query returns Acme and Elm, the two accounts tagged `gold` for tenant 7. You
 | :--- | :--- |
 | [Models](docs/models.md) | Create a SQLite app, map tables to structs, and declare relationships. |
 | [Queries](docs/queries.md) | Filter rows, page through results, and load related records. |
-| [Writes](docs/writes.md) | Save a check and update its monitor in one transaction. |
+| [Writes](docs/writes.md) | Save a check and its status in one transaction. |
 | [SQL](docs/sql.md) | Turn a join into a Go method or run a one-off query. |
 | [Testing](docs/testing.md) | Create fixtures, check results, and see which SQL ran. |
 | [Sessions](SESSIONS.md) | Share a transaction with sqlc or GORM and scope queries to a tenant. |

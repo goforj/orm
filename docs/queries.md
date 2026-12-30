@@ -15,13 +15,16 @@ go -C integration test -run Cookbook -count=1 .
 Use the [session](../README.md#installation) and [dashboard models](../dashboard) with your request context. The tests use two enabled monitors. Checkout has three checks and Search has one. Worker is disabled and has no checks.
 
 ```go
+m := dashboard.Monitors()
+c := dashboard.Checks()
+
 monitors := db.Query[dashboard.Monitor]()
 checks := db.Query[dashboard.Check]()
-active := monitors.Filter(dashboard.Monitors().Enabled.Eq(true))
-failed := checks.Filter(dashboard.Checks().Status.Eq("down"))
+active := monitors.Filter(m.Enabled.Eq(true))
+failed := checks.Filter(c.Status.Eq("down"))
 ```
 
-Use `m := dashboard.Monitors()` and `c := dashboard.Checks()` when a query refers to several columns. Go [rejects columns from another model](../testdata/nativeapp/invalid.go.txt) at compile time. Check `err` before using each result.
+Use `m` for monitor columns and `c` for check columns. Go [rejects columns from another model](../testdata/nativeapp/invalid.go.txt) at compile time. Check `err` before using each result.
 
 If your package already defines `Monitors`, sync reports the conflict. Use `dashboard.Monitor{}.Columns()` in that case. Existing `dashboard.Monitor{}.Query(db)` calls still work.
 
@@ -45,7 +48,7 @@ checkout, err := active.ByID(ctx, 1)
 Choose the first or last row with an explicit order. Without an order, the database can return any match.
 
 ```go
-latest, err := failed.Sort(dashboard.Checks().ID.Desc()).First(ctx)
+latest, err := failed.Sort(c.ID.Desc()).First(ctx)
 ```
 
 Fetch a set of keys in a predictable order. An empty ID slice matches nothing.
@@ -54,7 +57,7 @@ Fetch a set of keys in a predictable order. An empty ID slice matches nothing.
 ids := []int64{1, 2}
 rows, err := monitors.
 	WhereIDs(ids).
-	Sort(dashboard.Monitors().Name.Asc()).
+	Sort(m.Name.Asc()).
 	All(ctx)
 ```
 
@@ -62,7 +65,7 @@ Check whether any row matches without loading the model.
 
 ```go
 found, err := failed.
-	Filter(dashboard.Checks().MonitorID.Eq(checkout.ID)).
+	Filter(c.MonitorID.Eq(checkout.ID)).
 	Exists(ctx)
 ```
 
@@ -77,7 +80,7 @@ total, err := failed.Count(ctx)
 Use `Eq` for Boolean values, just as you would for a name or ID. If a request supplies a `bool` named `wantEnabled`, pass it directly to the filter.
 
 ```go
-matching := monitors.Filter(dashboard.Monitors().Enabled.Eq(wantEnabled))
+matching := monitors.Filter(m.Enabled.Eq(wantEnabled))
 ```
 
 With `true`, the query selects Checkout and Search. With `false`, it selects Worker. Neither value matches NULL. Use `IsNull()` to find missing values on a nullable column.
@@ -89,8 +92,8 @@ If you count rows by a Boolean column on PostgreSQL, the [optional pgx integrati
 Use `And` and `Or` to group conditions. Here the enabled and status filters apply to both alternatives. Keep `WhereAny` for branches built from separate queries.
 
 ```go
-m := dashboard.Monitors()
-checkoutName := m.ID.Between(1, 2).And(m.Name.Like("Che%"))
+checkoutName := m.ID.Between(1, 2).
+	And(m.Name.Like("Che%"))
 matches, err := active.
 	Filter(
 		checkoutName.Or(m.OwnerID.IsNull()),
@@ -102,7 +105,6 @@ matches, err := active.
 Match each monitor with a specific status. Two independent `In` filters would also return the other combinations. The ORM compiles matching groups of equality checks into a single row comparison with `IN`.
 
 ```go
-c := dashboard.Checks()
 primary := c.MonitorID.Eq(1).And(c.Status.Eq("down"))
 secondary := c.MonitorID.Eq(2).And(c.Status.Eq("up"))
 selectedChecks, err := checks.
@@ -143,7 +145,9 @@ sorted, err := active.Sort(effective.Asc(), m.ID.Asc()).All(ctx)
 Inspect a parameterized statement before execution. The second result counts arguments and keeps values private.
 
 ```go
-statement, arguments, err := active.Filter(m.ID.NotIn(2, 3)).Inspect(ctx)
+statement, arguments, err := active.
+	Filter(m.ID.NotIn(2, 3)).
+	Inspect(ctx)
 ```
 
 Call `Inspect` on a report or a grouped count to review its projection, filters, and grouping without fetching rows.
@@ -168,12 +172,14 @@ page, count, err := active.
 For a continuation, keep the same filters and order. Pass the last row back only when another page exists.
 
 ```go
-ordered := active.
-	Sort(m.OwnerID.Asc().NullsLast(), m.ID.Desc()).
+owners := m.OwnerID.Asc().NullsLast()
+q := active.
+	Sort(owners, m.ID.Desc()).
 	Limit(1)
-part, more, err := ordered.PageAfter(ctx, nil)
+part, more, err := q.PageAfter(ctx, nil)
 if err == nil && more {
-	part, more, err = ordered.PageAfter(ctx, &part[len(part)-1])
+	last := &part[len(part)-1]
+	part, more, err = q.PageAfter(ctx, last)
 }
 ```
 
@@ -276,9 +282,10 @@ blogs, err := db.Query[blog.Blog]().WhereHas(activePosts).All(ctx)
 In the dashboard example, notes on a monitor and notes on a check share a table and use different owner kinds.
 
 ```go
+checkNotes := dashboard.Check{}.WithNotes()
 graph, err := monitors.
 	WithNotes().
-	WithChecks(dashboard.Check{}.WithNotes()).
+	WithChecks(checkNotes).
 	ByID(ctx, checkout.ID)
 ```
 
@@ -290,7 +297,8 @@ Repeated loads of the same path share a query and retain nested children. If fil
 Load the newest matching child **per parent**. The order and limit belong to the relationship. A parent with no match stays in the result.
 
 ```go
-down := dashboard.Monitor{}.WithChecks().Filter(c.Status.Eq("down"))
+down := dashboard.Monitor{}.WithChecks().
+	Filter(c.Status.Eq("down"))
 withLatest, err := active.
 	With(down.Sort(c.ID.Desc()).Limit(1)).
 	Sort(m.ID.Asc()).
@@ -300,13 +308,19 @@ withLatest, err := active.
 Filter parents by the number of matching children. Load the same path explicitly when the response also needs those children.
 
 ```go
-unhealthy, err := active.WhereHasAtLeast(down, 2).With(down).All(ctx)
+unhealthy, err := active.
+	WhereHasAtLeast(down, 2).
+	With(down).
+	All(ctx)
 ```
 
 Find monitors without any checks. A filtered path would test only the matching children.
 
 ```go
-untested, err := monitors.WhereMissing(dashboard.Monitor{}.WithChecks()).All(ctx)
+history := dashboard.Monitor{}.WithChecks()
+untested, err := monitors.
+	WhereMissing(history).
+	All(ctx)
 ```
 
 To show all checks for public monitors with a failure, reuse `active` and the `down` path. The relationship supplies the join keys. Only the parent filter uses `down`.
@@ -375,9 +389,10 @@ joined, err := active.Join(ctx, m.ID, failed, c.MonitorID)
 When you only need the monitor name and check status, use `InnerJoinAs` to select those fields. The join keys can stay out of both results.
 
 ```go
-type Service struct{ Name string }
-type Failure struct{ Status string }
-pairs, err := active.InnerJoinAs[Service, Failure](
+type App struct{ Name string }
+type Check struct{ Status string }
+
+pairs, err := active.InnerJoinAs[App, Check](
 	ctx, m.ID, failed, c.MonitorID,
 )
 ```
@@ -391,7 +406,7 @@ type OptionalCheck struct {
 	ID     *int64
 	Status *string
 }
-allPairs, err := active.LeftJoinAs[Service, OptionalCheck](
+allPairs, err := active.LeftJoinAs[App, OptionalCheck](
 	ctx, m.ID, failed, c.MonitorID,
 )
 ```
@@ -428,7 +443,9 @@ The result contains `CHECKOUT` with owner 9 and `SEARCH` with owner 0. The store
 Read a single value from one matching row.
 
 ```go
-name, err := m.Name.From(monitors.WhereID(1)).First(ctx)
+name, err := m.Name.
+	From(monitors.WhereID(1)).
+	First(ctx)
 ```
 
 Read one column from many rows. The column supplies the Go result type.
@@ -440,7 +457,8 @@ statuses, err := c.Status.From(checks.Sort(c.ID.Asc())).All(ctx)
 Get the distinct statuses for this set of checks.
 
 ```go
-unique, err := c.Status.From(checks).Distinct(ctx)
+unique, err := c.Status.From(checks).
+	Distinct(ctx)
 ```
 
 ## Aggregate and Rank

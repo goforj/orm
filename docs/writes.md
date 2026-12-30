@@ -9,10 +9,12 @@ The [SQLite example](../integration/examples/quickstart/main.go) records a check
 The [quick start](../README.md#quick-start) creates Checkout before it reads the page. Pass a pointer to `Insert` so it can set `monitor.ID`.
 
 ```go
-monitor := dashboard.Monitor{Name: "Checkout", Enabled: true}
-if err := db.Query[dashboard.Monitor]().Insert(ctx, &monitor); err != nil {
-	return err
+monitor := dashboard.Monitor{
+	Name:    "Checkout",
+	Enabled: true,
 }
+err := db.Query[dashboard.Monitor]().
+	Insert(ctx, &monitor)
 ```
 
 When a check finishes, save the history row and update the monitor's status together. The [dashboard package](../dashboard/check.go) uses the same `tx` for both writes.
@@ -156,13 +158,17 @@ err = monitors.OnConflict(dashboard.Monitors().Name).
 	Upsert(ctx, incoming)
 ```
 
-Read the stored row on the same writer before commit. The typed conflict target binds both the key and the replacement fields.
+Read the stored row on the same writer before commit. Use `m := dashboard.Monitors()` to name the conflict key and the field to replace.
 
 ```go
+worker := dashboard.Monitor{
+	Name:    "Worker",
+	Enabled: true,
+}
 saved, err := monitors.
-	OnConflict(dashboard.Monitors().Name).
-	Replace(dashboard.Monitors().Enabled).
-	UpsertReturning(ctx, dashboard.Monitor{Name: "Worker", Enabled: true})
+	OnConflict(m.Name).
+	Replace(m.Enabled).
+	UpsertReturning(ctx, worker)
 ```
 
 Bulk upserts skip per-record create hooks. See [competing indexes and concurrent writers](../integration/contention_test.go) before relying on a particular statement count.
@@ -170,7 +176,9 @@ Bulk upserts skip per-record create hooks. See [competing indexes and concurrent
 On a model without a soft-delete column, a filtered delete removes matching rows. Use `DeleteRecord` when per-record callbacks must run.
 
 ```go
-removed, err := monitors.WhereID(saved.ID).Delete(ctx)
+removed, err := monitors.
+	WhereID(saved.ID).
+	Delete(ctx)
 ```
 
 ## Defaults and Concurrent Edits

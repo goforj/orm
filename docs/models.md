@@ -85,6 +85,7 @@ ormgen sync -dir internal/monitoring/dashboard -check
 Check [monitor.go](../dashboard/monitor.go) for the two relationship fields that sync adds.
 
 ```go
+//orm:columns
 type Monitor struct {
 	ID         int64
 	Name       string

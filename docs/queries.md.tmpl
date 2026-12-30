@@ -18,7 +18,7 @@ Use the [session](../README.md#installation) and [dashboard models](../dashboard
 {{models}}
 ```
 
-Use `m := dashboard.Monitors()` and `c := dashboard.Checks()` when a query refers to several columns. Go [rejects columns from another model](../testdata/nativeapp/invalid.go.txt) at compile time. Check `err` before using each result.
+Use `m` for monitor columns and `c` for check columns. Go [rejects columns from another model](../testdata/nativeapp/invalid.go.txt) at compile time. Check `err` before using each result.
 
 If your package already defines `Monitors`, sync reports the conflict. Use `dashboard.Monitor{}.Columns()` in that case. Existing `dashboard.Monitor{}.Query(db)` calls still work.
 

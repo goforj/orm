@@ -50,11 +50,16 @@ func run(ctx context.Context, pool *sql.DB) error {
 	// readme:end open
 
 	// readme:begin insert
-	monitor := dashboard.Monitor{Name: "Checkout", Enabled: true}
-	if err := db.Query[dashboard.Monitor]().Insert(ctx, &monitor); err != nil {
+	monitor := dashboard.Monitor{
+		Name:    "Checkout",
+		Enabled: true,
+	}
+	err := db.Query[dashboard.Monitor]().
+		Insert(ctx, &monitor)
+	// readme:end insert
+	if err != nil {
 		return err
 	}
-	// readme:end insert
 
 	if err := dashboard.RecordCheck(ctx, db, monitor.ID, "up"); err != nil {
 		return err
@@ -136,8 +141,8 @@ func run(ctx context.Context, pool *sql.DB) error {
 	}
 	// readme:end nested
 
-	id := monitor.ID
 	// readme:begin disable
+	id := monitor.ID
 	err = db.Query[dashboard.Monitor]().
 		UpdateOne(ctx, id, m.Enabled.Set(false))
 	// readme:end disable

@@ -123,7 +123,7 @@ Replace only the named fields on a conflict. For a compound unique index, includ
 {{upsert}}
 ```
 
-Read the stored row on the same writer before commit. The typed conflict target binds both the key and the replacement fields.
+Read the stored row on the same writer before commit. Use `m := dashboard.Monitors()` to name the conflict key and the field to replace.
 
 ```go
 {{readback}}

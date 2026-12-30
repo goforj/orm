@@ -76,8 +76,11 @@ To list the accounts behind a count, put [account.sql](../integration/examples/m
 SELECT a.*
 FROM accounts AS a
 JOIN memberships AS m ON m.account_id = a.id
-JOIN tags AS t ON t.id = m.tag_id AND t.tenant_id = a.tenant_id
-WHERE a.tenant_id = ? AND t.label = ? AND a.deleted_at IS NULL
+JOIN tags AS t ON t.id = m.tag_id
+              AND t.tenant_id = a.tenant_id
+WHERE a.tenant_id = ?
+  AND t.label = ?
+  AND a.deleted_at IS NULL
 ORDER BY a.id;
 ```
 

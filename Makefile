@@ -22,6 +22,7 @@ generate:
 	./scripts/generate
 
 check-generated: generate
+	python3 -B scripts/test_readme.py
 	go -C benchmarks test -count=1 ./contract
 	python3 scripts/check-query-docs.py
 	git diff --exit-code -- README.md gorm/README.md \
