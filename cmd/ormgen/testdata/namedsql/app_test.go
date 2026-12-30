@@ -72,7 +72,20 @@ func TestStatements(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	details, err := q.Details(ctx)
+	var person Person
+	person, err = q.Named("Ann").First(ctx)
+	if err != nil || person.ID != 1 || !slices.Equal(person.Payload, []string{"a"}) {
+		t.Fatal(person, err)
+	}
+	if _, err := q.Named("Missing").First(ctx); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal(err)
+	}
+	joined := q.Details()
+	first, err := joined.First(ctx)
+	if err != nil || first.Person.ID != person.ID || first.Team == nil || first.Team.Title != "Sales" {
+		t.Fatal(first, err)
+	}
+	details, err := joined.All(ctx)
 	if err != nil || len(details) != 2 || details[0].Team == nil || details[0].Team.Title != "Sales" || details[1].Team != nil || !slices.Equal(details[1].Person.Payload, []string{"b"}) {
 		t.Fatal(details, err)
 	}
@@ -108,7 +121,7 @@ func TestStatements(t *testing.T) {
 		if _, err := q.ChangePayload(ctx, []string{"temporary"}, 1); err != nil {
 			return err
 		}
-		row, err := q.ReadPayload(ctx, 1)
+		row, err := q.ReadPayload(1).First(ctx)
 		if err != nil {
 			return err
 		}
@@ -120,20 +133,20 @@ func TestStatements(t *testing.T) {
 	if !errors.Is(err, discard) {
 		t.Fatal(err)
 	}
-	people, err := q.Everyone(ctx)
+	people, err := q.Everyone().All(ctx)
 	if err != nil || len(people) != 2 || people[0].Name != "Ann" || !slices.Equal(people[0].Payload, []string{"changed"}) || !slices.Equal(people[1].Payload, []string{"b"}) {
 		t.Fatal(people, err)
 	}
 	if _, err := q.WhereID(2).ChangePayload(ctx, nil, 1); err == nil {
 		t.Fatal("mutation lost filter")
 	}
-	if _, err := orm.Open(pool, orm.Config{Dialect: dialect}).Query[Person]().Everyone(ctx); err == nil {
+	if _, err := orm.Open(pool, orm.Config{Dialect: dialect}).Query[Person]().Everyone().All(ctx); err == nil {
 		t.Fatal("missing providers")
 	}
 	if _, err := pool.Exec("UPDATE fixture_people SET payload='invalid' WHERE id=1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.ReadPayload(ctx, 1); err == nil {
+	if _, err := q.ReadPayload(1).First(ctx); err == nil {
 		t.Fatal("expected decode error")
 	}
 }

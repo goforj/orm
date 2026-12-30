@@ -32,8 +32,8 @@ func TestNamedSQLSync(t *testing.T) {
 	if _, err := pool.Exec(string(schema)); err != nil {
 		t.Fatal(err)
 	}
-	for _, file := range []string{"account.sql", "account.go"} {
-		data, err := os.ReadFile("../../integration/examples/modelsql/" + file)
+	for _, file := range []string{"accounts.sql", "account.go"} {
+		data, err := os.ReadFile("../../integration/examples/models/" + file)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -54,17 +54,30 @@ func TestNamedSQLSync(t *testing.T) {
 		return b
 	}
 	generated := read()
-	want, err := os.ReadFile("../../integration/examples/modelsql/queries_gen.go")
+	want, err := os.ReadFile("../../integration/examples/models/queries_gen.go")
 	if err != nil || !bytes.Equal(generated, want) {
 		t.Fatal("regenerate the SQL example", err)
 	}
 	if err := schemaCommand("sync", append(flags, "-check")); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, "account.sql")
+	path := filepath.Join(dir, "accounts.sql")
+	legacy := filepath.Join(dir, "account.sql")
+	if err := os.WriteFile(legacy, []byte("-- name: Other :many\nSELECT * FROM accounts;"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := schemaCommand("sync", flags); err == nil || !strings.Contains(err.Error(), "account.sql and accounts.sql both generate Account") {
+		t.Fatal("expected duplicate model ownership", err)
+	}
+	if !bytes.Equal(read(), generated) {
+		t.Fatal("ambiguous model ownership overwrote the last good bindings")
+	}
+	if err := os.Remove(legacy); err != nil {
+		t.Fatal(err)
+	}
 	for stmt, detail := range map[string]string{
 		"-- name: Mixed :many\nSELECT id FROM accounts WHERE id = sqlc.arg(id) LIMIT ?;": "use sequential placeholders",
-		"-- name: Summary :one\nSELECT missing FROM accounts;":                           "account.sql:2",
+		"-- name: Summary :one\nSELECT missing FROM accounts;":                           "accounts.sql:2",
 		"-- name: ByID :one\nSELECT * FROM accounts;":                                    "method already exists",
 		"-- name: Remove :exec\nSELECT id FROM accounts;":                                "expected INSERT",
 	} {
@@ -89,6 +102,83 @@ func TestNamedSQLSync(t *testing.T) {
 	}
 	if bytes.Contains(read(), []byte("AccountSummary")) {
 		t.Fatal("stale method survived sync")
+	}
+}
+
+// TestNamedSQLOwners keeps the declared table distinct from an inferred plural or report.
+func TestNamedSQLOwners(t *testing.T) {
+	if _, err := exec.LookPath("sqlc"); err != nil {
+		t.Skip("requires sqlc v1.31.1")
+	}
+	pool, err := sql.Open(sqlite.DriverName, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if _, err := pool.Exec("CREATE TABLE people (id INTEGER PRIMARY KEY)"); err != nil {
+		t.Fatal(err)
+	}
+	db := &catalog{dialect: "sqlite", query: pool.Query}
+	person := model{Name: "Person", SQL: "people", Fields: []field{{Name: "ID", SQL: "id", Kind: "scalar", Type: "int64"}}}
+	const selectAll = "-- name: Everyone :many\nSELECT * FROM people;"
+	const modelRead = "func (q PersonQuery) Everyone() PersonEveryoneQuery"
+	for _, tc := range []struct {
+		name, file, text, want, failure string
+		owners                          []model
+	}{
+		{"declared table", "people.sql", selectAll, modelRead, "", []model{person}},
+		{"model CTE uses writer", "people.sql", "-- name: Ranked :many\nWITH p AS (SELECT id FROM people) SELECT id FROM p;", "func (q PersonQuery) Ranked(ctx context.Context)", "", []model{person}},
+		{"SQL input overlaps generated field", "people.sql", "-- name: Filtered :many\nSELECT * FROM people WHERE id = sqlc.arg(source) AND CAST(id AS TEXT) = CAST(sqlc.arg(arg1) AS TEXT);", "func (q PersonQuery) Filtered(sourceValue int64, arg1 string)", "", []model{person}},
+		{"model filename", "person.sql", selectAll, modelRead, "", []model{person}},
+		{"no guessed plural", "persons.sql", selectAll, "", "", []model{person}},
+		{"ordinary script", "people.sql", "SELECT 1;", "", "", []model{person}},
+		{"standalone marker", "people.sql", "-- orm:queries\n" + selectAll, "func (q PeopleQuery) Everyone(ctx context.Context)", "", []model{person}},
+		{"model precedence", "people.sql", selectAll, "func (q PeopleQuery) Everyone() PeopleEveryoneQuery", "", []model{person, {Name: "People", SQL: "other"}}},
+		{"keyless table", "people.sql", selectAll, "", "requires a keyed model", []model{{Name: "Person", SQL: "people", Keyless: true}}},
+		{"reserved query type", "people.sql", selectAll + "\n-- name: EveryoneQuery :one\nSELECT COUNT(*) AS total FROM people;", "", "check SQL file and statement names", []model{person}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, tc.file), []byte(tc.text), 0600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := addNamedSQL(db, dir, "app", tc.owners, nil)
+			if tc.failure != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.failure) {
+					t.Fatalf("expected %q, got %v", tc.failure, err)
+				}
+				return
+			}
+			if err != nil || tc.want == "" && len(got) != 0 || !strings.Contains(string(got), tc.want) {
+				t.Fatalf("expected %q, got %s, %v", tc.want, got, err)
+			}
+		})
+	}
+}
+
+// TestSQLInputName checks the identifiers used by both the receiver and its methods.
+func TestSQLInputName(t *testing.T) {
+	for _, tc := range []struct {
+		field string
+		used  []string
+		read  bool
+		want  string
+	}{
+		{"ID", nil, true, "id"},
+		{"Source", nil, false, "source"},
+		{"Rows", nil, false, "rows"},
+		{"Source", nil, true, "sourceValue"},
+		{"Rows", []string{"id"}, true, "rowsValue"},
+		{"Arg1", []string{"arg1"}, true, "arg1Value"},
+		{"Source", []string{"sourceValue"}, true, "sourceValueValue"},
+		{"Q", []string{"arg2"}, true, "arg2Value"},
+		{"Status", nil, true, "status"},
+		{"Type", nil, true, "arg1"},
+		{"Ctx", nil, false, "arg1"},
+	} {
+		if got := sqlInputName(tc.field, tc.used, tc.read); got != tc.want {
+			t.Errorf("%s after %v (read=%t): got %s, want %s", tc.field, tc.used, tc.read, got, tc.want)
+		}
 	}
 }
 

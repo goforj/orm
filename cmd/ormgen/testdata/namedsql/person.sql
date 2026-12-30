@@ -7,6 +7,9 @@ ORDER BY p.id;
 -- name: Everyone :many
 SELECT * FROM fixture_people ORDER BY id;
 
+-- name: Named :one
+SELECT * FROM fixture_people WHERE name=sqlc.arg(name);
+
 -- name: ReadPayload :one
 SELECT payload FROM fixture_people WHERE id=sqlc.arg(id);
 

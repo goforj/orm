@@ -7,7 +7,7 @@ import (
 
 	"goforj.dev/orm"
 	"goforj.dev/orm/integration/examples/analytics"
-	"goforj.dev/orm/integration/examples/modelsql"
+	"goforj.dev/orm/integration/examples/models"
 	"goforj.dev/sqlite"
 )
 
@@ -23,7 +23,7 @@ func Example_namedSQL() {
 		panic(err)
 	}
 	if _, err := pool.Exec(`
-		INSERT INTO accounts(id, tenant_id, name) VALUES (1, 7, 'Acme'), (2, 7, 'Elm');
+		INSERT INTO accounts(id, tenant_id, name) VALUES (1, 7, 'Acme'), (2, 7, 'Elm'), (3, 7, 'Oak');
 		INSERT INTO tags(id, tenant_id, label) VALUES ('g', 7, 'gold'), ('s', 7, 'silver');
 		INSERT INTO memberships VALUES (1, 'g'), (2, 'g'), (1, 's');`); err != nil {
 		panic(err)
@@ -33,6 +33,7 @@ func Example_namedSQL() {
 		panic(err)
 	}
 	// Output:
+	// 3 accounts
 	// Acme
 	// Elm
 	// Acme has 2 tags
@@ -45,8 +46,21 @@ func Example_namedSQL() {
 // showNamedSQL uses the same session for fluent lookups and handwritten queries.
 func showNamedSQL(ctx context.Context, db orm.DB) error {
 	// readme:begin tagged_accounts
-	accounts := db.Query[modelsql.Account]()
-	gold, err := accounts.Tagged(ctx, 7, "gold")
+	accounts := db.Query[models.Account]()
+	a := models.Accounts()
+
+	all, err := accounts.
+		Filter(a.TenantID.Eq(7)).
+		All(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Println(len(all), "accounts")
+	// 3 accounts
+
+	gold, err := accounts.
+		Tagged(7, "gold").
+		All(ctx)
 	if err != nil {
 		return err
 	}
@@ -58,14 +72,14 @@ func showNamedSQL(ctx context.Context, db orm.DB) error {
 	// readme:end tagged_accounts
 
 	// readme:begin tag_summary
-	account, err := accounts.ByID(ctx, 1)
+	account, err := accounts.Tagged(7, "gold").First(ctx)
 	if err != nil {
 		return err
 	}
-	summary, err := accounts.Summary(ctx, modelsql.AccountSummaryParams{
+	summary, err := accounts.Summary(models.AccountSummaryParams{
 		ID:       account.ID,
 		TenantID: account.TenantID,
-	})
+	}).First(ctx)
 	if err != nil {
 		return err
 	}
@@ -86,7 +100,7 @@ func showNamedSQL(ctx context.Context, db orm.DB) error {
 	// readme:end tag_report
 
 	// readme:begin rename_account
-	changed, err := accounts.Rename(ctx, modelsql.AccountRenameParams{
+	changed, err := accounts.Rename(ctx, models.AccountRenameParams{
 		ID:       account.ID,
 		TenantID: account.TenantID,
 		Name:     "Acme Studio",
@@ -100,15 +114,15 @@ func showNamedSQL(ctx context.Context, db orm.DB) error {
 
 	// readme:begin tag_transaction
 	return db.Transaction(ctx, func(tx orm.DB) error {
-		accounts := tx.Query[modelsql.Account]()
-		account := modelsql.Account{TenantID: 7, Name: "New account"}
+		accounts := tx.Query[models.Account]()
+		account := models.Account{TenantID: 7, Name: "New account"}
 		if err := accounts.Insert(ctx, &account); err != nil {
 			return err
 		}
-		summary, err := accounts.Summary(ctx, modelsql.AccountSummaryParams{
+		summary, err := accounts.Summary(models.AccountSummaryParams{
 			ID:       account.ID,
 			TenantID: account.TenantID,
-		})
+		}).First(ctx)
 		if err != nil {
 			return err
 		}

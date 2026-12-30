@@ -118,7 +118,7 @@ def statements(path):
 
 
 preview, comparison, sample_count = client_benchmarks()
-accounts = statements("integration/examples/modelsql/account.sql")
+accounts = statements("integration/examples/models/accounts.sql")
 people = statements("cmd/ormgen/testdata/namedsql/person.sql")
 reports = statements("cmd/ormgen/testdata/namedsql/dashboard.sql")
 guides = {
@@ -128,7 +128,6 @@ guides = {
 render(
     {"README.md": (root / "docs/orm.md.tmpl").read_text(), **guides},
     guide_index=guide_index(guides),
-    tagged_call=snippet(named, "tagged_accounts").split("\nif err != nil {", 1)[0],
     read_preview=preview,
     client_benchmarks=comparison,
     benchmark_samples=sample_count,
@@ -140,7 +139,7 @@ render(
     embed_sql=people["Details"],
     rank_sql=reports["Ranked"].replace("RANK_TYPE", "INTEGER"),
     tagged_sql=accounts["Tagged"],
-    summary_type=declaration("integration/examples/modelsql/queries_gen.go", "type AccountSummary struct"),
+    summary_type=declaration("integration/examples/models/queries_gen.go", "type AccountSummary struct"),
     firstquery=(root / "testdata/nativeapp/firstquery/main.go").read_text().rstrip(),
     fixtures=snippet((root / "integration/ormtest_test.go").read_text(), "fixtures"),
     quickstart_output=dedent(output).replace("// ", "# "),

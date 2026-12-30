@@ -4,7 +4,7 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behaviors | Native | Partial | Explicit SQL | Missing | Excluded |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 217 | 193 | 6 | 11 | 3 | 4 |
+| 218 | 193 | 6 | 12 | 3 | 4 |
 
 26 rows link to direct comparisons and 40 to benchmarks. Links identify source code. They do not certify a passing run or support on every database. Empty cells indicate no separate evidence of that kind. Each example runs inside a cookbook test.
 
@@ -160,10 +160,11 @@ This report lists the behaviors in the [inventory](capabilities.csv). Read the [
 
 | Behavior | Support | Example | Test | GORM comparison | Benchmark |
 | --- | --- | --- | --- | --- | --- |
-| Generate model methods from SQL files | sql | | [ModelSQL](../integration/model_sql_test.go#L33) | | [ModelSQL](../integration/model_sql_test.go#L101) |
-| Generate a SQL-only report without record methods | sql | | [DashboardSQL](../integration/model_sql_test.go#L157) | | |
+| Generate model methods from SQL files | sql | | [ModelSQL](../integration/model_sql_test.go#L35) | | [ModelSQL](../integration/model_sql_test.go#L209) |
+| Read the same model with All or First from a named SELECT | sql | | [ModelSQLRead](../integration/model_sql_test.go#L80) | | |
+| Generate a SQL-only report without record methods | sql | | [DashboardSQL](../integration/model_sql_test.go#L265) | | |
 | Scan embedded models and apply storage rules in named SQL | sql | | [NamedSQLApp](../cmd/ormgen/named_sql_app_test.go#L16) | | |
-| Roll back named mutations on result conversion errors | sql | | [NamedMutations](../integration/model_sql_test.go#L202) | | |
+| Roll back named mutations on result conversion errors | sql | | [NamedMutations](../integration/model_sql_test.go#L310) | | |
 | Map SQL column labels to a result struct | sql | | [RawAs](../integration/raw_as_test.go#L16) | | [RawAs](../benchmarks/raw_as_test.go#L12) |
 | Rank rows in a common table expression | sql | [window](../integration/cookbook_test.go#L1002) | [WindowReport](../benchmarks/shapes_test.go#L94) | [WindowReport](../benchmarks/shapes_test.go#L94) | |
 | Combine results with a union | sql | [union](../integration/cookbook_test.go#L1060) | | | |

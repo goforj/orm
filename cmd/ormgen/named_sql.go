@@ -114,9 +114,11 @@ func addNamedSQL(db *catalog, dir, pkg string, models []model, source []byte) ([
 		return nil, err
 	}
 	var methods sqlMethods
-	owners := make(map[string]model)
+	owners := make(map[string]model, len(models))
+	tables := make(map[string]string, len(models))
 	for _, m := range models {
 		owners[m.Name] = m
+		tables[m.SQL] = m.Name
 	}
 	var schema string
 	variantSchemas := map[string]string{}
@@ -126,11 +128,18 @@ func addNamedSQL(db *catalog, dir, pkg string, models []model, source []byte) ([
 		if !file.Type().IsRegular() || !strings.HasSuffix(name, ".sql") {
 			continue
 		}
-		owner := goName(strings.TrimSuffix(name, ".sql"))
+		stem := strings.TrimSuffix(name, ".sql")
+		owner := goName(stem)
 		m, modelBacked := owners[owner]
-		data, group, err := queryFile(filepath.Join(dir, name), modelBacked)
+		tableOwner, tableBacked := tables[stem]
+		data, group, err := queryFile(filepath.Join(dir, name), modelBacked || tableBacked)
 		if err != nil {
 			return nil, err
+		}
+		// Existing model filenames and explicit report groups keep their ownership.
+		if !group && !modelBacked && tableBacked {
+			owner = tableOwner
+			m, modelBacked = owners[owner]
 		}
 		if !group && (!modelBacked || !bytes.Contains(data, []byte("-- name:"))) {
 			continue
@@ -439,7 +448,27 @@ func (c sqlColumn) embeddedModel(models []model) (model, bool, error) {
 	return model{}, false, fmt.Errorf("sqlc.embed(%s) requires a keyed model in this package", c.Embed.Name)
 }
 
-// render puts each terminal operation on the generated query for its owning file.
+// sqlInputName keeps SQL parameters distinct from generated fields, methods,
+// and earlier fallback names such as arg1.
+func sqlInputName(field string, used []string, read bool) string {
+	name := strings.ToLower(field[:1]) + field[1:]
+	if field == "ID" {
+		name = "id"
+	}
+	reserved := []string{"ctx", "q", "orm", "statement", "int64", "string", "bool", "float64", "any", "error"}
+	if read && (name == "source" || name == "rows") {
+		name += "Value"
+	}
+	if !token.IsIdentifier(name) || slices.Contains(reserved, name) {
+		name = fmt.Sprintf("arg%d", len(used)+1)
+	}
+	for slices.Contains(used, name) {
+		name += "Value"
+	}
+	return name
+}
+
+// render attaches each statement to the query for its owning file.
 func (s sqlStatement) render(out *sqlMethods, m model, file, dialect string, models []model) error {
 	one := s.Cmd == ":one"
 	execOnly := s.Cmd == ":exec" || s.Cmd == ":execrows"
@@ -470,6 +499,8 @@ func (s sqlStatement) render(out *sqlMethods, m model, file, dialect string, mod
 	}
 	result := m.Name
 	full := m.SQL != "" && s.completeModel(m)
+	// WITH can contain writes. Never turn a potential mutation into a lazy read.
+	read := m.SQL != "" && verb == "SELECT"
 
 	var bind strings.Builder
 	size := 0
@@ -521,7 +552,8 @@ func (s sqlStatement) render(out *sqlMethods, m model, file, dialect string, mod
 	if !one {
 		ret = "[]" + result
 	}
-	var params, args strings.Builder
+	var params, inputs []string
+	var args strings.Builder
 	var fields, types []string
 	named := len(s.Params) > 2
 	for i, p := range s.Params {
@@ -553,6 +585,9 @@ func (s sqlStatement) render(out *sqlMethods, m model, file, dialect string, mod
 		types = append(types, t)
 	}
 	argument := func(i int, expr string) string {
+		if read {
+			return "q." + expr
+		}
 		c := s.Params[i].Column
 		if owner, _ := c.storedField(models); owner != "" {
 			return fmt.Sprintf("statement.Value(&ormMapping%s,%q,%s)", owner, c.Original, expr)
@@ -562,7 +597,8 @@ func (s sqlStatement) render(out *sqlMethods, m model, file, dialect string, mod
 	if named {
 		input := m.Name + s.Name + "Params"
 		fmt.Fprintf(out, "\n// %s names the inputs to %s.\ntype %s struct {\n", input, s.Name, input)
-		fmt.Fprintf(&params, ", params %s", input)
+		params = append(params, "params "+input)
+		inputs = append(inputs, "params")
 		for i, f := range fields {
 			fmt.Fprintln(out, f, types[i])
 			fmt.Fprintf(&args, ", %s", argument(i, "params."+f))
@@ -570,27 +606,32 @@ func (s sqlStatement) render(out *sqlMethods, m model, file, dialect string, mod
 		fmt.Fprintln(out, "}")
 	} else {
 		for i, f := range fields {
-			name := strings.ToLower(f[:1]) + f[1:]
-			if f == "ID" {
-				name = "id"
-			}
-			if !token.IsIdentifier(name) || slices.Contains([]string{"ctx", "q", "orm", "statement", "int64", "string", "bool", "float64", "any", "error"}, name) {
-				name = fmt.Sprintf("arg%d", i+1)
-			}
-			fmt.Fprintf(&params, ", %s %s", name, types[i])
+			name := sqlInputName(f, inputs, read)
+			params = append(params, name+" "+types[i])
+			inputs = append(inputs, name)
 			fmt.Fprintf(&args, ", %s", argument(i, name))
 		}
 	}
-	fmt.Fprintf(out, "\n// %s runs the statement in %s on the current session.\nfunc (q %sQuery) %s(ctx context.Context%s", s.Name, file, m.Name, s.Name, params.String())
-	switch s.Cmd {
-	case ":exec":
-		fmt.Fprintln(out, ") error {")
-	case ":execrows":
-		fmt.Fprintln(out, ") (int64,error) {")
-	default:
-		fmt.Fprintf(out, ") (%s, error) {\n", ret)
+	source, oneExpr := "q.Query", fmt.Sprint(one)
+	if read {
+		s.readMethod(out, m, file, result, params, inputs)
+		source = "q.source"
+		if !one {
+			oneExpr = "one"
+		}
+	} else {
+		params = append([]string{"ctx context.Context"}, params...)
+		fmt.Fprintf(out, "\n// %s runs the statement in %s on the current session.\nfunc (q %sQuery) %s(%s", s.Name, file, m.Name, s.Name, strings.Join(params, ", "))
+		switch s.Cmd {
+		case ":exec":
+			fmt.Fprintln(out, ") error {")
+		case ":execrows":
+			fmt.Fprintln(out, ") (int64,error) {")
+		default:
+			fmt.Fprintf(out, ") (%s, error) {\n", ret)
+		}
 	}
-	fmt.Fprintf(out, "statement:=orm.SQLStatement{Dialect:%q,Text:%q,Write:%t,One:%t", dialect, strings.TrimSpace(s.Text), verb != "SELECT", one)
+	fmt.Fprintf(out, "statement:=orm.SQLStatement{Dialect:%q,Text:%q,Write:%t,One:%s", dialect, strings.TrimSpace(s.Text), verb != "SELECT", oneExpr)
 	switch {
 	case m.SQL == "":
 		fmt.Fprintln(out, ",DB:q.db}")
@@ -600,7 +641,7 @@ func (s sqlStatement) render(out *sqlMethods, m model, file, dialect string, mod
 	case full:
 		fmt.Fprintln(out, "}")
 	default:
-		fmt.Fprintln(out, "}.Bind(q.Query)")
+		fmt.Fprintf(out, "}.Bind(%s)\n", source)
 	}
 	if execOnly {
 		if s.Cmd == ":exec" {
@@ -615,7 +656,7 @@ func (s sqlStatement) render(out *sqlMethods, m model, file, dialect string, mod
 		fmt.Fprint(out, "statement.First(")
 	}
 	if full {
-		fmt.Fprintf(out, "statement.Models(ctx,q.Query%s)", args.String())
+		fmt.Fprintf(out, "statement.Models(ctx,%s%s)", source, args.String())
 	} else {
 		fmt.Fprintf(out, "statement.Projection(ctx,%d,func(row *%s,d *orm.SQLRow){\n%s}%s)", size, result, bind.String(), args.String())
 	}
@@ -624,4 +665,28 @@ func (s sqlStatement) render(out *sqlMethods, m model, file, dialect string, mod
 	}
 	fmt.Fprintln(out, "\n}")
 	return nil
+}
+
+// readMethod keeps the inputs on a value so building a read needs neither a
+// closure nor an open connection. A :one statement cannot be used with All.
+func (s sqlStatement) readMethod(out *sqlMethods, m model, file, result string, params, inputs []string) {
+	query := m.Name + s.Name + "Query"
+	fmt.Fprintf(out, "\n// %s binds the inputs to %s without executing SQL.\ntype %s struct {\nsource orm.Query[%s]\n", query, s.Name, query, m.Name)
+	for _, param := range params {
+		fmt.Fprintln(out, param)
+	}
+	fmt.Fprintln(out, "}")
+	fmt.Fprintf(out, "\n// %s builds the query in %s for the current session.\nfunc (q %sQuery) %s(%s) %s {\n", s.Name, file, m.Name, s.Name, strings.Join(params, ", "), query)
+	fmt.Fprintf(out, "return %s{source:q.Query", query)
+	for _, name := range inputs {
+		fmt.Fprintf(out, ",%s:%s", name, name)
+	}
+	fmt.Fprintln(out, "}\n}")
+	fmt.Fprintf(out, "\n// First reads one row or returns sql.ErrNoRows if none match.\nfunc (q %s) First(ctx context.Context) (%s,error) {\n", query, result)
+	if s.Cmd == ":one" {
+		return
+	}
+	fmt.Fprintln(out, "return orm.SQLStatement{}.First(q.rows(ctx,true))\n}")
+	fmt.Fprintf(out, "\n// All reads every row in the order specified by the SQL.\nfunc (q %s) All(ctx context.Context) ([]%s,error) { return q.rows(ctx,false) }\n", query, result)
+	fmt.Fprintf(out, "\n// rows shares the mapped scan between First and All.\nfunc (q %s) rows(ctx context.Context, one bool) ([]%s,error) {\n", query, result)
 }

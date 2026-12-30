@@ -51,6 +51,9 @@ func TestNamedSQLApp(t *testing.T) {
 				t.Fatal(err)
 			}
 			src := strings.NewReplacer("fixture_", prefix, "RANK_TYPE", cast, "TEXT_TYPE", textCast).Replace(string(data))
+			if file == "person.sql" {
+				file = prefix + "people.sql"
+			}
 			if err := os.WriteFile(filepath.Join(root, file), []byte(src), 0600); err != nil {
 				t.Fatal(err)
 			}

@@ -394,7 +394,38 @@ See [bulk writes](docs/writes.md#insert-rows-and-children), [concurrent edits](d
 
 ## Write Queries in SQL
 
-In [account.sql](integration/examples/modelsql/account.sql), name a join `Tagged` and declare that it returns multiple rows. Include the tenant and soft-delete filters in the SQL.
+Which accounts in tenant 7 have the gold tag? Use the built-in `Filter` method for the tenant and the join in [accounts.sql](integration/examples/models/accounts.sql) for the tag. Both queries return `[]models.Account`.
+
+```go
+accounts := db.Query[models.Account]()
+a := models.Accounts()
+
+all, err := accounts.
+	Filter(a.TenantID.Eq(7)).
+	All(ctx)
+if err != nil {
+	return err
+}
+fmt.Println(len(all), "accounts")
+// 3 accounts
+
+gold, err := accounts.
+	Tagged(7, "gold").
+	All(ctx)
+if err != nil {
+	return err
+}
+for _, account := range gold {
+	fmt.Println(account.Name)
+}
+// Acme
+// Elm
+```
+
+<details>
+<summary>See the SQL behind Tagged</summary>
+
+Save `accounts.sql` beside [account.go](integration/examples/models/account.go). The filename matches the table. The sqlc comment names the method and declares that it can return multiple rows.
 
 ```sql
 -- name: Tagged :many
@@ -409,14 +440,11 @@ WHERE a.tenant_id = ?
 ORDER BY a.id;
 ```
 
-After you [generate the method](docs/sql.md#generate-the-sql-methods), call it with a tenant ID and a tag.
+Include tenant and soft-delete conditions in the SQL. Use `accounts.Tagged(7, "gold").First(ctx)` for just the first match.
 
-```go
-accounts := db.Query[modelsql.Account]()
-gold, err := accounts.Tagged(ctx, 7, "gold")
-```
+</details>
 
-In the [SQL example](integration/named_sql_example_test.go), `gold` is a `[]modelsql.Account` containing Acme and Elm. You can also [generate a report without a model](docs/sql.md#write-a-report-without-a-model).
+[Run this example](docs/sql.md#generate-the-sql-methods), [select a few columns](docs/sql.md#return-a-custom-result), or [write a report without a model](docs/sql.md#write-a-report-without-a-model).
 
 <a name="generate-a-model-package"></a>
 
@@ -428,6 +456,8 @@ The core depends only on the Go standard library. Install the runtime and `ormge
 go get goforj.dev/orm@v0.14.0
 go install goforj.dev/orm/cmd/ormgen@v0.6.1
 ```
+
+For the `Tagged(...).All(ctx)` example, [build the generator from this checkout](docs/sql.md#generate-the-sql-methods). The released `ormgen` v0.6.1 uses `account.sql` and `Tagged(ctx, 7, "gold")`.
 
 [Generate models from your tables](docs/models.md) or [use existing structs](docs/models.md#preview-and-apply-the-changes). Commit the generated Go files so builds can run without a database.
 
@@ -476,7 +506,7 @@ Use `orm.Postgres` for PostgreSQL or `orm.MySQL` for MySQL and MariaDB. [Choose 
 
 **[Write Queries in SQL](docs/sql.md)**
 
-<a name="write-a-report-without-a-model" href="docs/sql.md#write-a-report-without-a-model">Write a Report without a Model</a> · <a name="generate-on-save-with-goforj" href="docs/sql.md#generate-on-save-with-goforj">Generate on Save with GoForj</a> · <a name="run-one-report-on-sqlite-and-mysql" href="docs/sql.md#run-one-report-on-sqlite-and-mysql">Run One Report on SQLite and MySQL</a> · <a name="add-a-join-to-a-model" href="docs/sql.md#add-a-join-to-a-model">Add a Join to a Model</a> · <a name="return-a-custom-result" href="docs/sql.md#return-a-custom-result">Return a Custom Result</a> · <a name="return-both-sides-of-a-join" href="docs/sql.md#return-both-sides-of-a-join">Return Both Sides of a Join</a> · <a name="rank-rows-in-sql" href="docs/sql.md#rank-rows-in-sql">Rank Rows in SQL</a> · <a name="update-rows-with-named-parameters" href="docs/sql.md#update-rows-with-named-parameters">Update Rows with Named Parameters</a> · <a name="read-a-write-before-commit" href="docs/sql.md#read-a-write-before-commit">Read a Write Before Commit</a> · <a name="generate-the-sql-methods" href="docs/sql.md#generate-the-sql-methods">Generate the SQL Methods</a> · <a name="use-explicit-sql" href="docs/sql.md#use-explicit-sql">Use Explicit SQL</a> · <a name="queries-that-need-sql" href="docs/sql.md#queries-that-need-sql">Queries That Need SQL</a>
+<a name="add-a-join-to-a-model" href="docs/sql.md#add-a-join-to-a-model">Add a Join to a Model</a> · <a name="return-a-custom-result" href="docs/sql.md#return-a-custom-result">Return a Custom Result</a> · <a name="return-both-sides-of-a-join" href="docs/sql.md#return-both-sides-of-a-join">Return Both Sides of a Join</a> · <a name="update-rows-with-named-parameters" href="docs/sql.md#update-rows-with-named-parameters">Update Rows with Named Parameters</a> · <a name="read-a-write-before-commit" href="docs/sql.md#read-a-write-before-commit">Read a Write Before Commit</a> · <a name="write-a-report-without-a-model" href="docs/sql.md#write-a-report-without-a-model">Write a Report without a Model</a> · <a name="generate-on-save-with-goforj" href="docs/sql.md#generate-on-save-with-goforj">Generate on Save with GoForj</a> · <a name="run-one-report-on-sqlite-and-mysql" href="docs/sql.md#run-one-report-on-sqlite-and-mysql">Run One Report on SQLite and MySQL</a> · <a name="rank-rows-in-sql" href="docs/sql.md#rank-rows-in-sql">Rank Rows in SQL</a> · <a name="generate-the-sql-methods" href="docs/sql.md#generate-the-sql-methods">Generate the SQL Methods</a> · <a name="use-explicit-sql" href="docs/sql.md#use-explicit-sql">Use Explicit SQL</a> · <a name="queries-that-need-sql" href="docs/sql.md#queries-that-need-sql">Queries That Need SQL</a>
 
 **[Test and Debug Queries](docs/testing.md)**
 

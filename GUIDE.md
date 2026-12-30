@@ -34,6 +34,19 @@ For GORM, import `goforj.dev/sqlite/gorm` and keep calling `gorm.Open(sqlite.Ope
 
 ### Existing applications
 
+#### Regenerate Model SQL
+
+The generator in this checkout recognizes both `account.sql` for a model named `Account` and `accounts.sql` for its declared table. Keep named statements in one of those files. Move unrelated SQL files with matching names and `-- name:` annotations outside the model package.
+
+If you generated methods with ormgen v0.6.1, your checked-in Go files still work. Preview the changes with `ormgen sync -native -diff -dir internal/models` before [regenerating](docs/sql.md#generate-the-sql-methods). Go cannot expose two signatures for the same method. After regeneration, move the context to the end of each model SELECT.
+
+| Annotation | Previous call | New call |
+| --- | --- | --- |
+| `:many` | `accounts.Tagged(ctx, 7, "gold")` | `accounts.Tagged(7, "gold").All(ctx)` |
+| `:one` | `accounts.Summary(ctx, params)` | `accounts.Summary(params).First(ctx)` |
+
+Keep passing `ctx` first to writes, statements beginning with `WITH`, and standalone reports. The runtime, schema, and SQL text can stay the same.
+
 #### Verify a migration
 
 Start with [one operation on the existing pool](SESSIONS.md#migrate-one-gorm-operation). Run both implementations on separate copies of the same fixture. Compare returned values and inspect the stored rows through `database/sql` before switching callers.

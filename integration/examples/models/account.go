@@ -1,5 +1,5 @@
-// Package modelsql demonstrates model queries generated from handwritten SQL.
-package modelsql
+// Package models shares one account mapping between Go filters and handwritten SQL.
+package models
 
 import "goforj.dev/orm"
 

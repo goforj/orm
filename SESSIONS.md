@@ -2,7 +2,9 @@
 
 ## Share a transaction with sqlc
 
-One application pool can serve both model queries and generated SQL. With sqlc's `database/sql` target, pass the same `*sql.Tx` to both clients. This example writes through the ORM and reads through sqlc before the caller commits.
+If you [generate SQL methods on your model](docs/sql.md#add-a-join-to-a-model), use `accounts := tx.Query[models.Account]()` inside the transaction. Calls to `accounts.Insert` and `accounts.Summary` share that transaction.
+
+If you already generate a separate sqlc client with the `database/sql` target, pass the same `*sql.Tx` to both clients. This example writes through the ORM and reads through sqlc before the caller commits.
 
 ```go
 tx, err := pool.BeginTx(ctx, nil)
