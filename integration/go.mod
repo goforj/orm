@@ -8,7 +8,7 @@ require (
 	goforj.dev/orm v0.14.0
 	goforj.dev/orm/plugins/dberrors v0.4.0
 	goforj.dev/orm/plugins/pgx v0.1.0
-	goforj.dev/sqlite v1.0.0
+	goforj.dev/sqlite v1.0.1
 )
 
 require (

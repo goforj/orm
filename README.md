@@ -361,7 +361,7 @@ func run(ctx context.Context) error {
 Install the example's SQLite driver and run the program twice. Each run prints the same line. The second run reuses the existing row.
 
 ```sh
-go get goforj.dev/sqlite@v1.0.0
+go get goforj.dev/sqlite@v1.0.1
 go run .
 # Checkout has 0 checks
 go run .

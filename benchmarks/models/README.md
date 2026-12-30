@@ -2,7 +2,7 @@
 
 Compare GoForj ORM, GORM, Laravel Go, Bun, Ent and handwritten Go `database/sql` on [PostgreSQL, MySQL, MariaDB and SQLite](https://goforj.dev/performance#bench-database). Use Go 1.27 or newer, Git, and Docker with Linux containers. The supplemental suites also need a C compiler and local Git tags. Run on an idle machine with consistent Docker resource settings.
 
-The [v0.14.0 comparison](https://github.com/goforj/orm/tree/113158946b212ea035230e910fea7cec867f147a/benchmarks/models) uses the default ORM settings. The PostgreSQL client binds the Boolean filter with `Eq(true)`. The optional [pgx integration](../../SESSIONS.md#count-boolean-values-with-pgx) is disabled in this comparison. To reproduce an earlier chart, select **Reproduce** on that chart and use the linked revision.
+The [pinned comparison](go.mod) uses the default ORM settings. The PostgreSQL client binds the Boolean filter with `Eq(true)`. The optional [pgx integration](../../SESSIONS.md#count-boolean-values-with-pgx) is disabled in this comparison. To reproduce an earlier chart, select **Reproduce** on that chart and use the linked revision.
 
 ## Compare a local change
 
