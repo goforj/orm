@@ -15,7 +15,7 @@ import (
 
 // TestMain lets the coordinator launch real sample processes using the test binary.
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == "slot" {
+	if len(os.Args) > 1 && (os.Args[1] == "slot" || os.Args[1] == "version") {
 		main()
 		return
 	}

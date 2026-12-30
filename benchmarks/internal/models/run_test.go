@@ -83,8 +83,9 @@ func TestRoundCollection(t *testing.T) {
 	}
 }
 
-// TestOfflineCheck exercises the full snapshot shape without requiring a Docker daemon.
-func TestOfflineCheck(t *testing.T) {
+// validSnapshot supplies a complete four-engine capture without requiring a Docker daemon.
+func validSnapshot(t *testing.T) (string, snapshot) {
+	t.Helper()
 	root, err := filepath.Abs("../../..")
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +99,7 @@ func TestOfflineCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"pgx", "mysql", "sqlite3"} {
+	for _, name := range []string{"pgx", "mysql", "sqlite3", "goforjSQLite"} {
 		if !strings.HasPrefix(pins[name], "v") {
 			t.Fatal("missing driver version", name)
 		}
@@ -117,6 +118,13 @@ func TestOfflineCheck(t *testing.T) {
 			r.Runs = append(r.Runs, validRun(i, iterations))
 		}
 	}
+	s.SQLite.Driver = mattnDriver
+	return root, s
+}
+
+// TestOfflineCheck rejects invalid inputs even when the rest of the snapshot is intact.
+func TestOfflineCheck(t *testing.T) {
+	root, s := validSnapshot(t)
 	path := filepath.Join(t.TempDir(), "results.json")
 	if err := save(path, &s); err != nil {
 		t.Fatal(err)
@@ -138,7 +146,7 @@ func TestOfflineCheck(t *testing.T) {
 		copy := s.Postgres
 		copy.Runs = append([]run(nil), copy.Runs...)
 		change(&copy)
-		if err := copy.verify("postgres", hash, pins); err == nil {
+		if err := copy.verify("postgres", s.Postgres.Fingerprint, s.Postgres.Versions); err == nil {
 			t.Errorf("accepted %s", name)
 		}
 	}
@@ -155,7 +163,7 @@ func TestOfflineCheck(t *testing.T) {
 func TestOptions(t *testing.T) {
 	root := t.TempDir()
 	for _, args := range [][]string{{"--smoke", "path"}, {"--bad"}, {"--update"}, {"--check", "a", "b"}} {
-		if _, _, err := options(root, args); err == nil {
+		if _, _, err := options(root, args, "results.json"); err == nil {
 			t.Errorf("accepted %v", args)
 		}
 	}
@@ -167,7 +175,7 @@ func TestOptions(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{nil, {"--check"}, {"--update", root}, {"--smoke"}} {
-		mode, path, err := options(root, args)
+		mode, path, err := options(root, args, "results.json")
 		if err != nil || mode != "--smoke" && path != filepath.Join(dir, "results.json") {
 			t.Fatal(fmt.Sprint(args), path, err)
 		}

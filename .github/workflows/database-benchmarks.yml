@@ -40,7 +40,7 @@ jobs:
       - name: Measure database workloads in sequence
         run: |
           go -C benchmarks run ./cmd/bench models
-          mv benchmarks/models/results.json "$RUNNER_TEMP/report/"
+          mv benchmarks/models/results.json benchmarks/models/sqlite.json "$RUNNER_TEMP/report/"
           go -C benchmarks run ./cmd/bench supplement --history "$HISTORY" "$RUNNER_TEMP/report"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

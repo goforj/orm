@@ -10,9 +10,9 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
-	"github.com/mattn/go-sqlite3"
 	"goforj.dev/orm"
 	"goforj.dev/orm/benchmarks/models/blog"
 	"gorm.io/driver/mysql"
@@ -328,7 +328,7 @@ func sample(client, op string, n int, fixture, source string, yield func()) map[
 		yield()
 	}
 	var state, engine string
-	if err := db.QueryRow(string(must(os.ReadFile(stateFile)))).Scan(&state, &engine); err != nil {
+	if err := db.QueryRow(strings.TrimSpace(string(must(os.ReadFile(stateFile))))).Scan(&state, &engine); err != nil {
 		panic(err)
 	}
 	must(db.Exec(dropTables))
@@ -346,6 +346,7 @@ func sample(client, op string, n int, fixture, source string, yield func()) map[
 func main() {
 	switch engine {
 	case "", "sqlite":
+		driverName = must(sqliteDriverName(os.Getenv("MODEL_SQLITE_DRIVER")))
 	case "postgres":
 		dialect = orm.Postgres
 		driverName, dsn = "pgx", "postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable"
@@ -367,8 +368,7 @@ func main() {
 		return
 	}
 	if client == "version" {
-		version, _, _ := sqlite3.Version()
-		if err := json.NewEncoder(os.Stdout).Encode([]string{version, runtime.GOARCH}); err != nil {
+		if err := json.NewEncoder(os.Stdout).Encode(workerVersion()); err != nil {
 			panic(err)
 		}
 		return

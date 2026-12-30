@@ -211,7 +211,7 @@ func TestBooleanCollection(t *testing.T) {
 				}
 				return strings.Join(lines, "\n"), nil
 			}
-			err := r.collectBooleanCount(exec, count)
+			err := collectBooleanCounts([]collection{{&r, exec}}, count)
 			if fault == "" {
 				if err != nil || r.BooleanCount == nil || calls != count {
 					t.Fatal(err, calls)

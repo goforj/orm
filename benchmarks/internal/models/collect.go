@@ -12,6 +12,7 @@ import (
 
 type report struct {
 	Database     string                         `json:"database"`
+	Driver       string                         `json:"driver,omitempty"`
 	Date         string                         `json:"date"`
 	CPU          string                         `json:"cpu"`
 	Arch         string                         `json:"arch"`
@@ -53,24 +54,76 @@ func (r *report) verify(db, hash string, pins map[string]string) error {
 	return r.BooleanCount.verify(db, rounds, iterations)
 }
 
-// collect captures SQL once per client before rotating measured workloads.
+// collect runs the same collection path for engines with a single driver.
 func (r *report) collect(exec execute, smoke bool) error {
+	return collectReports([]collection{{r, exec}}, smoke)
+}
+
+// collection keeps each driver's traces, measurements and diagnostics on the same connection settings.
+type collection struct {
+	data *report
+	exec execute
+}
+
+// collectReports alternates the first SQLite driver each round while preserving each client's schedule.
+func collectReports(all []collection, smoke bool) error {
+	count, n := rounds, iterations
+	if smoke {
+		count, n = 1, 10
+	}
+	for _, c := range all {
+		if err := c.data.prepare(c.exec, n); err != nil {
+			return err
+		}
+	}
+	for round := range count {
+		for i := range all {
+			c := all[driverIndex(round, i, len(all))]
+			if err := c.data.collectRound(c.exec, round); err != nil {
+				return fmt.Errorf("%s round %d: %w", c.data.label(), round+1, err)
+			}
+		}
+	}
+	if err := collectBooleanCounts(all, count); err != nil {
+		return err
+	}
+	for _, c := range all {
+		if smoke {
+			fmt.Println(c.data.label(), "preflight passed")
+		} else {
+			fmt.Println(c.data.label(), "rounds complete")
+		}
+	}
+	return nil
+}
+
+// driverIndex reverses the initial alternation after two six-round cycles.
+// Each driver then goes first once for every client position and workload direction.
+func driverIndex(round, position, drivers int) int {
+	return (round + round/(2*len(clients)) + position) % drivers
+}
+
+// label distinguishes the two in-process runs in progress and failure messages.
+func (r *report) label() string {
+	if r.Driver != "" {
+		return r.Driver
+	}
+	return r.Database
+}
+
+// prepare checks the selected driver and captures each client's SQL outside timed work.
+func (r *report) prepare(exec execute, n int) error {
 	info, err := exec("models", "version")
 	if err != nil {
 		return err
 	}
 	var version []string
-	if err := json.Unmarshal([]byte(info), &version); err != nil || len(version) != 2 {
-		return fmt.Errorf("invalid client version response %q", info)
+	if err := json.Unmarshal([]byte(info), &version); err != nil || len(version) < 2 || !slices.Equal(version[2:], driverIdentity(r.Driver)) {
+		return fmt.Errorf("%s: invalid client version response %q", r.label(), info)
 	}
 	r.SQLite, r.Arch = version[0], version[1]
 	r.Date = time.Now().UTC().Format(time.DateOnly)
-	r.Schedule, r.Iterations = schedule, iterations
-	count := rounds
-	if smoke {
-		// Exercise the handoff between two complete read/write cycles.
-		count, r.Iterations = 1, 10
-	}
+	r.Schedule, r.Iterations = schedule, n
 	r.Statements = make(map[string]map[string][]string)
 	for _, c := range clients {
 		out, err := exec(append([]string{"models", "trace", c}, operations...)...)
@@ -83,24 +136,15 @@ func (r *report) collect(exec execute, smoke bool) error {
 		}
 		r.Statements[c] = trace
 	}
-	if err := verifyStatements(r.Database, r.Statements); err != nil {
-		return err
+	return verifyStatements(r.Database, r.Statements)
+}
+
+// driverIdentity leaves the version response for network databases unchanged.
+func driverIdentity(driver string) []string {
+	if driver == "" {
+		return nil
 	}
-	for i := 0; i < count; i++ {
-		if err := r.collectRound(exec, i); err != nil {
-			return fmt.Errorf("%s round %d: %w", r.Database, i+1, err)
-		}
-	}
-	if err := r.collectBooleanCount(exec, count); err != nil {
-		return err
-	}
-	if smoke {
-		fmt.Println(r.Database, "preflight passed")
-	} else {
-		// Keep server teardown outside the final workload's host monitoring window.
-		fmt.Println(r.Database, "rounds complete")
-	}
-	return nil
+	return []string{driver}
 }
 
 // collectRound commits a round only after every client has verified its final state.
@@ -111,7 +155,7 @@ func (r *report) collectRound(exec execute, round int) error {
 	}
 	for _, op := range workloadOrder(round) {
 		if r.Iterations == iterations {
-			fmt.Printf("%s round %d/%d  %s\n", r.Database, round+1, rounds, op)
+			fmt.Printf("%s round %d/%d  %s\n", r.label(), round+1, rounds, op)
 		}
 		order := clientOrder(round, op)
 		args := workloadCommand(r.Database, op, r.Iterations, round)
