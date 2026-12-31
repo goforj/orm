@@ -105,7 +105,7 @@ One query returns a `[]Summary` with a row for each monitor, including those wit
 
 ## Write Queries in SQL
 
-[Run the checked-in example](docs/sql.md#generate-the-sql-methods) with Go 1.27. To generate `Tagged` yourself, build `ormgen` from this checkout. The [released generator and managed GoForj build](docs/sql.md#generate-on-save-with-goforj) still use `Tagged(ctx, 7, "gold")`.
+[Run the checked-in example](docs/sql.md#generate-the-sql-methods) with Go 1.27. To generate `Tagged` yourself, build `ormgen` from this checkout.
 
 Start both queries from `accounts`. Use `Filter` to list every account in tenant 7. Use `Tagged`, generated from [accounts.sql](integration/examples/models/accounts.sql), to find the ones with a gold tag. Both return `[]models.Account`.
 
@@ -134,6 +134,8 @@ for _, account := range gold {
 // Acme
 // Elm
 ```
+
+**Which call should I use?** The [released generator and managed GoForj build](docs/sql.md#generate-on-save-with-goforj) use `accounts.Tagged(ctx, 7, "gold")`. After regenerating with this checkout, use `accounts.Tagged(7, "gold").All(ctx)`. Only model reads starting with `SELECT` move `ctx` to the end. [Statements starting with `WITH`, writes and standalone reports](docs/sql.md#when-does-the-query-run) still take `ctx` first.
 
 <details>
 <summary>See the SQL behind Tagged</summary>

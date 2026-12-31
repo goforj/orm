@@ -4,7 +4,7 @@
 
 Use `Filter` for a condition you build in Go and `Tagged` for a join you write in SQL. Both methods belong to `AccountQuery` and run on the same session. Both return `[]models.Account` when you call `All(ctx)`.
 
-[Run this example](#generate-the-sql-methods) with Go 1.27. To edit the SQL, use sqlc v1.31.1 and build `ormgen` from this checkout. [GoForj v0.64.0](#generate-on-save-with-goforj) still uses the earlier call signature.
+[Run this example](#generate-the-sql-methods) with Go 1.27. To edit the SQL, use sqlc v1.31.1 and build `ormgen` from this checkout. With [GoForj v0.64.0](#generate-on-save-with-goforj), call `accounts.Tagged(ctx, 7, "gold")` instead.
 
 Tenant 7 has three accounts. Acme and Elm have the gold tag. Acme also has silver. Oak has no tags.
 
@@ -271,6 +271,8 @@ In a [GoForj v0.64.0](https://github.com/goforj/goforj/releases/tag/v0.64.0) Pro
 Save the report above as `internal/analytics/dashboard.sql`. Before compiling, GoForj writes `internal/analytics/queries_gen.go`. Import the analytics package to call `db.Query[analytics.Dashboard]().ByTag(ctx, tenantID)`.
 
 **Check the generator version before enabling model SQL.** GoForj v0.64.0 [pins ormgen v0.6.1](https://github.com/goforj/goforj/blob/v0.64.0/internal/ormtool/ormtool.go). That generator looks for `account.sql` and takes `ctx` first. Installing another version on your `PATH` does not change the CLI pin. Try [the model example](#generate-the-sql-methods) separately until the managed build uses the same generator.
+
+If you see `schema sync does not own`, check the header of `queries_gen.go`. A `model SQL v2` marker means a newer generator wrote it. Keep the file intact and use the same generator in development and CI. When you [regenerate model SQL](../GUIDE.md#regenerate-model-sql), change `accounts.Tagged(ctx, 7, "gold")` to `accounts.Tagged(7, "gold").All(ctx)`. Leave `ctx` first for statements starting with `WITH`.
 
 If a statement fails, fix the SQL and save again. The last successful bindings stay in place. Restart `forj dev` after changing the schema outside the Project. Commit the SQL and generated Go files together so ordinary builds can use them without a database connection.
 
