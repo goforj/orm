@@ -4,6 +4,12 @@ FROM fixture_people p
 LEFT JOIN fixture_teams t ON t.id=p.team_id
 ORDER BY p.id;
 
+-- name: TeamSecrets :many
+SELECT p.id, t.secret, t.labels, t.profile, t.badges, t.address, t.metadata
+FROM fixture_people p
+LEFT JOIN fixture_teams t ON t.id=p.team_id
+ORDER BY p.id;
+
 -- name: Assigned :many
 SELECT sqlc.embed(t), p.name
 FROM fixture_people p

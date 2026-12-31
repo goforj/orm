@@ -19,7 +19,7 @@ func TestNamedSQLApp(t *testing.T) {
 	}
 	testCatalog(t, func(t *testing.T, db *gorm.DB) {
 		root := filepath.Join(t.TempDir(), "native")
-		if err := os.Mkdir(root, 0700); err != nil {
+		if err := os.MkdirAll(filepath.Join(root, "payload"), 0700); err != nil {
 			t.Fatal(err)
 		}
 		prefix := fmt.Sprintf("orm_sql_%d_", time.Now().UnixNano())
@@ -28,13 +28,20 @@ func TestNamedSQLApp(t *testing.T) {
 		if dialect == "postgres" {
 			binary = "BYTEA"
 		}
-		for table, ddl := range map[string]string{
+		files := []string{"models.go", "person.sql", "team.sql", "review.sql", "dashboard.sql", "app_test.go", "payload/data.go"}
+		tables := map[string]string{
 			"tokens":  fmt.Sprintf("person_id BIGINT NOT NULL, token %s NOT NULL, extra %s", binary, binary),
-			"reviews": "id BIGINT NOT NULL PRIMARY KEY, created_at TIMESTAMP NOT NULL",
+			"reviews": "id BIGINT NOT NULL PRIMARY KEY, created_at TIMESTAMP NOT NULL, day DATE NOT NULL, alternate DATE",
 			"people":  "id BIGINT NOT NULL PRIMARY KEY, name TEXT NOT NULL, team_id BIGINT, payload TEXT NOT NULL",
 			// Physical order differs from Team's binding, including the stored field and primary key.
-			"teams": "labels TEXT NOT NULL, id BIGINT NOT NULL PRIMARY KEY, title TEXT NOT NULL",
-		} {
+			"teams": "labels TEXT NOT NULL, id BIGINT NOT NULL PRIMARY KEY, title TEXT NOT NULL, secret TEXT NOT NULL, note TEXT, profile TEXT, badges TEXT NOT NULL, address TEXT NOT NULL, metadata TEXT NOT NULL",
+		}
+		if dialect == "sqlite" {
+			// SQLite preserves the declared BOOLEAN type in the catalog.
+			tables["signals"] = "id INTEGER PRIMARY KEY, active BOOLEAN NOT NULL"
+			files = append(files, "signals.sql", "signals_test.go")
+		}
+		for table, ddl := range tables {
 			if err := db.Exec("CREATE TABLE " + prefix + table + " (" + ddl + ")").Error; err != nil {
 				t.Fatal(err)
 			}
@@ -44,7 +51,7 @@ func TestNamedSQLApp(t *testing.T) {
 				}
 			})
 		}
-		if err := db.Exec("INSERT INTO " + prefix + "reviews (id, created_at) VALUES (1,'2026-01-01 12:00:00'), (2,'2026-01-03 12:00:00')").Error; err != nil {
+		if err := db.Exec("INSERT INTO " + prefix + "reviews (id, created_at, day) VALUES (1,'2026-01-01 12:00:00','2026-01-01'), (2,'2026-01-03 12:00:00','2026-01-03')").Error; err != nil {
 			t.Fatal(err)
 		}
 		if err := db.Exec("INSERT INTO "+prefix+"tokens (person_id,token,extra) VALUES (1,?,?)", []byte("a"), []byte("b")).Error; err != nil {
@@ -54,7 +61,7 @@ func TestNamedSQLApp(t *testing.T) {
 		if dialect == "mysql" {
 			cast, textCast = "SIGNED", "CHAR"
 		}
-		for _, file := range []string{"models.go", "person.sql", "team.sql", "dashboard.sql", "app_test.go"} {
+		for _, file := range files {
 			data, err := os.ReadFile(filepath.Join("testdata", "namedsql", file))
 			if err != nil {
 				t.Fatal(err)

@@ -84,6 +84,7 @@ type sqlMethods struct {
 	app              *ast.File
 	imports          map[string]string
 	requiresModelSQL bool
+	dateArgument     string
 	extraImports     strings.Builder
 	warnings         io.Writer
 	embedMappings    map[string]string

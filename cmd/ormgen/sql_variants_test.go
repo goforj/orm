@@ -43,11 +43,11 @@ func TestSharedReport(t *testing.T) {
 				if engine == "mysql" {
 					typ = "BIGINT UNSIGNED"
 				}
-				if _, err := pool.Exec("CREATE TABLE " + table + " (event_id " + typ + " NOT NULL)"); err != nil {
+				if _, err := pool.Exec("CREATE TABLE " + table + " (event_id " + typ + " NOT NULL, delivered DATE NOT NULL)"); err != nil {
 					t.Fatal(err)
 				}
 				defer pool.Exec("DROP TABLE " + table)
-				if _, err := pool.Exec("INSERT INTO " + table + " VALUES (7),(7),(8)"); err != nil {
+				if _, err := pool.Exec("INSERT INTO " + table + " VALUES (7,'2026-01-01'),(7,'2026-01-01'),(7,'2026-01-02'),(8,'2026-01-01')"); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -55,7 +55,7 @@ func TestSharedReport(t *testing.T) {
 -- name: DeliveryCounts :many
 SELECT event_id, COUNT(*) AS total
 FROM %s
-WHERE event_id = sqlc.arg(event_id)
+WHERE event_id = sqlc.arg(event_id) AND delivered = sqlc.arg(day)
 GROUP BY event_id;`, table)
 			if err := os.WriteFile(filepath.Join(root, "board.sql"), []byte(query), 0600); err != nil {
 				t.Fatal(err)
@@ -89,7 +89,7 @@ GROUP BY event_id;`, table)
 			if _, err := pool.Exec("DROP TABLE " + table); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := pool.Exec("CREATE TABLE " + table + " (event_id TEXT NOT NULL)"); err != nil {
+			if _, err := pool.Exec("CREATE TABLE " + table + " (event_id TEXT NOT NULL, delivered DATE NOT NULL)"); err != nil {
 				t.Fatal(err)
 			}
 			if err := schemaCommand("sync", flags); err == nil || !strings.Contains(err.Error(), "event_id has incompatible types") {
@@ -132,6 +132,16 @@ func TestVariantTypes(t *testing.T) {
 	}
 	if err := date.mergeType(date, false); err == nil {
 		t.Fatal("accepted unknown result type")
+	}
+	day := column("cutoff", "DATE")
+	if err := day.mergeType(column("cutoff", "pg_catalog.date"), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := day.mergeType(date, true); err == nil {
+		t.Fatal("accepted incompatible date and timestamp inputs")
+	}
+	if err := day.mergeType(day, false); err == nil {
+		t.Fatal("accepted an untyped DATE projection")
 	}
 	stmt := sqlStatement{Name: "ByID", Params: []sqlParam{{Number: 1, Column: signed}}, Columns: []sqlColumn{signed}}
 	for _, v := range []sqlStatement{

@@ -31,6 +31,7 @@ func (o *optionList) Set(value string) error { *o = append(*o, value); return ni
 // field describes one supported scalar or relation destination.
 type field struct {
 	columnType            string
+	storageNeedsPointer   bool
 	Name, Type, SQL, Kind string
 	Mapper                string
 	PointerElements       bool
@@ -262,11 +263,9 @@ func modelDirective(group *ast.GenDecl, spec *ast.TypeSpec, directive string) bo
 
 // inspectCatalog resolves composite identity fields against mapped Go names after applying overrides.
 func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides optionList, primary map[string][]string, native bool, rules ...storageRule) ([]model, error) {
-	serialized := make(map[string]bool)
+	storage := make(map[string]bool)
 	for _, rule := range rules {
-		if rule.serializer != "" {
-			serialized[rule.model+"."+rule.field] = true
-		}
+		storage[rule.model+"."+rule.field] = rule.serializer != ""
 	}
 	tables, err := parseOptions(names, false)
 	if err != nil {
@@ -280,6 +279,7 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 	cleanup := map[string]bool{}
 	typedColumns := map[string]bool{}
 	aliases := map[string]*ast.TypeSpec{}
+	localTypes := map[string]*ast.TypeSpec{}
 	structs := map[string]*ast.StructType{}
 	for _, decl := range file.Decls {
 		group, ok := decl.(*ast.GenDecl)
@@ -288,6 +288,9 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 		}
 		for _, item := range group.Specs {
 			spec := item.(*ast.TypeSpec)
+			if len(storage) != 0 {
+				localTypes[spec.Name.Name] = spec
+			}
 			if spec.Assign.IsValid() {
 				aliases[spec.Name.Name] = spec
 			}
@@ -383,7 +386,11 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 				delete(cols, name+"."+n)
 			}
 			typ := timestampField(fset, file, f.Type, aliases, native)
-			if serialized[name+"."+n] && typ == "" {
+			serialized, stored := storage[name+"."+n]
+			if stored {
+				col.storageNeedsPointer = storageNeedsPointer(fset, file, f.Type, localTypes)
+			}
+			if serialized && typ == "" {
 				col.Type, col.Imports, err = scalarExpression(fset, file, f.Type, true)
 				if err != nil {
 					return nil, fmt.Errorf("%s.%s: %w", name, n, err)

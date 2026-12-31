@@ -1,6 +1,62 @@
 package main
 
-import "testing"
+import (
+	"go/parser"
+	"go/token"
+	"testing"
+)
+
+// TestStoredProjectionNullability covers named, imported and composite codec destinations.
+func TestStoredProjectionNullability(t *testing.T) {
+	const src = `package models
+import data "encoding/json"
+import other "example.com/other"
+import "time"
+type Payload struct { N int }
+type List[T any] []T
+type Tags = List[string]
+type Code string
+type Document struct {
+	ID int64
+	Name string
+	Alias Code
+	Link *string
+	Data []byte
+	Parts [2]string
+	Indexes map[string]bool
+	Values any
+	Meta interface{}
+	Tags Tags
+	Profile Payload
+	Raw data.RawMessage
+	Custom other.RawMessage
+	CreatedAt time.Time
+}
+`
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "models.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := map[string]bool{
+		"Name": true, "Alias": true, "Link": false, "Data": false, "Parts": true,
+		"Indexes": false, "Values": false, "Meta": false, "Tags": false,
+		"Profile": true, "Raw": false, "Custom": false, "CreatedAt": true,
+	}
+	var rules []storageRule
+	for name := range expected {
+		rules = append(rules, storageRule{model: "Document", field: name, serializer: "JSON"})
+	}
+	models, err := inspectCatalog(fset, file, optionList{"Document=documents"}, nil, nil, true, rules...)
+	if err != nil || len(models) != 1 {
+		t.Fatal(models, err)
+	}
+	for name, want := range expected {
+		if f, ok := models[0].fieldNamed(name); !ok || f.storageNeedsPointer != want {
+			t.Errorf("%s: got %+v, want pointer %t", name, f, want)
+		}
+	}
+}
 
 // TestMatchModel distinguishes complete records from projections with a similar shape.
 func TestMatchModel(t *testing.T) {

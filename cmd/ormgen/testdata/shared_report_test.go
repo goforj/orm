@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -23,7 +24,8 @@ func TestDeliveryCounts(t *testing.T) {
 		defer pool.Close()
 		db := orm.Open(pool, orm.Config{Dialect: orm.Dialect(engine)})
 		var eventID int64 = 7
-		rows, err := db.Query[Board]().DeliveryCounts(t.Context(), eventID)
+		day := time.Date(2026, 1, 1, 23, 30, 0, 0, time.FixedZone("west", -8*3600))
+		rows, err := db.Query[Board]().DeliveryCounts(t.Context(), eventID, day)
 		if err != nil || len(rows) != 1 || rows[0].EventID != eventID || rows[0].Total != 2 {
 			t.Fatal(engine, rows, err)
 		}

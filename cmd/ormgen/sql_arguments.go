@@ -14,7 +14,8 @@ func sqlInputName(field string, used []string, read bool) string {
 	if field == "ID" {
 		name = "id"
 	}
-	reserved := []string{"ctx", "q", "orm", "statement", "err", "int64", "string", "bool", "float64", "any", "error"}
+	// An input called false would make One: false depend on the caller's value.
+	reserved := []string{"ctx", "q", "orm", "statement", "err", "int64", "string", "bool", "float64", "any", "error", "true", "false"}
 	if read {
 		switch name {
 		case "source", "rows", "captured", "new", "nil", "slices":
@@ -50,6 +51,24 @@ func (out *sqlMethods) captureInput(name, typ string) string {
 	return ""
 }
 
+// useDateArgument emits one private binder for the package. A driver can
+// convert a time.Time to the connection's zone before discarding its clock.
+func (out *sqlMethods) useDateArgument() {
+	if out.dateArgument != "" {
+		return
+	}
+	out.dateArgument = sqlPrivateName(out.app, "_ormDate", "")
+	fmt.Fprintf(out, `
+// %[1]s binds the calendar day in the caller's location without a zone conversion.
+func %[1]s(day *%[2]s.Time) any {
+	if day == nil {
+		return nil
+	}
+	return day.Format(%[2]s.DateOnly)
+}
+`, out.dateArgument, out.usePackage("time"))
+}
+
 // sqlArguments separates the method signature, deferred copies and values sent to the driver.
 type sqlArguments struct {
 	params, inputs []string
@@ -75,7 +94,10 @@ func (s sqlStatement) arguments(out *sqlMethods, m model, dialect string, models
 				return sqlArguments{}, fmt.Errorf("stored field %s cannot be used as a query parameter", p.Column.Original)
 			}
 			t, err = out.storedType(stored)
-		case p.Column.timeInput():
+		case p.Column.timeInput() || p.Column.dateInput():
+			if p.Column.dateInput() {
+				out.useDateArgument()
+			}
 			t = out.usePackage("time") + ".Time"
 			if !p.Column.NotNull {
 				t = "*" + t
@@ -99,11 +121,17 @@ func (s sqlStatement) arguments(out *sqlMethods, m model, dialect string, models
 	argument := func(i int, expr string) string {
 		if read {
 			capture.WriteString(out.captureInput(expr, types[i]))
-			return "q." + expr
+			expr = "q." + expr
 		}
 		c := s.Params[i].Column
 		if owner := owners[i]; owner != "" {
 			return fmt.Sprintf("statement.Value(&ormMapping%s,%q,%s)", owner, c.Original, expr)
+		}
+		if c.dateInput() {
+			if c.NotNull {
+				expr = "&" + expr
+			}
+			return out.dateArgument + "(" + expr + ")"
 		}
 		return expr
 	}

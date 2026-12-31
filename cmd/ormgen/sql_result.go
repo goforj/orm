@@ -19,6 +19,11 @@ func (c sqlColumn) scalarName() string {
 	return name
 }
 
+// dateInput identifies calendar dates that must keep the caller's local day.
+func (c sqlColumn) dateInput() bool {
+	return !c.Array && !c.Slice && c.scalarName() == "date"
+}
+
 // timeInput accepts instants as driver parameters. Aggregate results can be
 // text even for timestamp columns, so result types still require explicit casts.
 func (c sqlColumn) timeInput() bool {
@@ -257,6 +262,9 @@ func (s sqlStatement) projection(out *sqlMethods, m model, models []model) (sqlR
 			typ, err := out.storedType(stored)
 			if err != nil {
 				return sqlResult{}, err
+			}
+			if !c.NotNull && stored.storageNeedsPointer {
+				typ = "*" + typ
 			}
 			fmt.Fprintln(&fields, field, typ)
 			fmt.Fprintf(&bind, "d.Stored(&ormMapping%s, %q, &row.%s)\n", owner, c.Original, field)

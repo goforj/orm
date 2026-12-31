@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	stdslices "slices"
 	"strings"
@@ -75,7 +76,11 @@ func TestStatements(t *testing.T) {
 	}
 	defer pool.Close()
 	db := orm.Open(pool, orm.Config{Dialect: dialect, Compression: marker{}, Encryption: marker{}})
-	sales := Team{ID: 1, Title: "Sales", Labels: json.RawMessage(`["retail"]`)}
+	sales := Team{
+		ID: 1, Title: "Sales", Labels: json.RawMessage(`["retail"]`),
+		Profile: TeamProfile{Region: "West"}, Badges: Badges{},
+		Address: net.IPv4(192, 0, 2, 1), Metadata: json.RawMessage("null"),
+	}
 	if err := db.Query[Team]().Insert(ctx, &sales); err != nil {
 		t.Fatal(err)
 	}
@@ -88,6 +93,7 @@ func TestStatements(t *testing.T) {
 	}
 	checkReadInputs(t, q)
 	checkReadHooks(t, q)
+	checkReviewDates(t, db.Query[Review]())
 	var person Person
 	person, err = q.Named("Ann").First(ctx)
 	if err != nil || person.ID != 1 || !stdslices.Equal(person.Payload, []string{"a"}) {
@@ -107,6 +113,28 @@ func TestStatements(t *testing.T) {
 	}
 	if details[0].Team.ID != sales.ID || !stdslices.Equal(details[0].Team.Labels, sales.Labels) {
 		t.Fatal("embedded JSON was not decoded")
+	}
+	if details[0].Team.Note.Valid {
+		t.Fatal("embedded scanner lost SQL NULL")
+	}
+	secrets, err := q.TeamSecrets().All(ctx)
+	if err != nil || len(secrets) != 2 || secrets[0].Secret == nil || *secrets[0].Secret != "" || secrets[1].Secret != nil {
+		t.Fatal("stored projection must distinguish empty from missing", secrets, err)
+	}
+	if !bytes.Equal(secrets[0].Labels, sales.Labels) || secrets[1].Labels != nil {
+		t.Fatal("stored projection lost its nullable JSON type", secrets)
+	}
+	if secrets[0].Profile == nil || *secrets[0].Profile != sales.Profile || secrets[1].Profile != nil {
+		t.Fatal("stored projection lost the optional profile", secrets)
+	}
+	if secrets[0].Badges == nil || len(secrets[0].Badges) != 0 || secrets[1].Badges != nil {
+		t.Fatal("named slice must distinguish empty from missing", secrets)
+	}
+	if !sales.Address.Equal(secrets[0].Address) || secrets[1].Address != nil {
+		t.Fatal("stored projection changed the imported IP type", secrets)
+	}
+	if string(secrets[0].Metadata) != "null" || secrets[1].Metadata != nil {
+		t.Fatal("stored projection confused JSON null and SQL NULL", secrets)
 	}
 	assigned, err := q.Assigned().First(ctx)
 	if err != nil || assigned.Name != "Ann" || assigned.Team.ID != sales.ID || assigned.Team.Title != sales.Title || !stdslices.Equal(assigned.Team.Labels, sales.Labels) {
@@ -189,6 +217,49 @@ func TestStatements(t *testing.T) {
 	}
 	if _, err := q.ReadPayload(1).First(ctx); err == nil {
 		t.Fatal("expected decode error")
+	}
+}
+
+// checkReviewDates crosses midnight in UTC so a driver-side time conversion would select the wrong row.
+func checkReviewDates(t *testing.T, q ReviewQuery) {
+	t.Helper()
+	ctx := t.Context()
+	day := stdtime.Date(2026, 1, 1, 0, 30, 0, 0, stdtime.FixedZone("east", 14*3600))
+	rows, err := q.OnDay(day).All(ctx)
+	if err != nil || len(rows) != 1 || rows[0].ID != 1 || rows[0].Alternate != nil {
+		t.Fatal("calendar date", rows, err)
+	}
+	window := ReviewDuringParams{StartDay: day, EndDay: day.AddDate(0, 0, 1)}
+	if row, err := q.During(window).First(ctx); err != nil || row.ID != 1 {
+		t.Fatal("date range", row, err)
+	}
+	if n, err := q.ChangeDate(ctx, &day, 1); err != nil || n != 1 {
+		t.Fatal("set date", n, err)
+	}
+	read := q.OnAlternate(&day)
+	day = day.AddDate(0, 0, 1)
+	row, err := read.First(ctx)
+	if err != nil || row.ID != 1 || row.Alternate == nil || row.Alternate.Format(stdtime.DateOnly) != "2026-01-01" {
+		t.Fatal("captured date", row, err)
+	}
+	if n, err := q.ChangeDate(ctx, nil, 1); err != nil || n != 1 {
+		t.Fatal("clear date", n, err)
+	}
+	if row, err := q.OnDay(window.StartDay).First(ctx); err != nil || row.Alternate != nil {
+		t.Fatal("expected NULL date", row, err)
+	}
+	if rows, err := q.OnAlternate(nil).All(ctx); err != nil || len(rows) != 0 {
+		t.Fatal("NULL date comparison", rows, err)
+	}
+	// The SQLite driver includes a time when the ordinary model writes a time.Time.
+	inserted := Review{ID: 3, Day: stdtime.Date(2026, 1, 1, 12, 0, 0, 0, stdtime.UTC)}
+	inserted.CreatedAt = inserted.Day.AddDate(0, 0, 4)
+	if err := q.Insert(ctx, &inserted); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = q.During(window).All(ctx)
+	if err != nil || len(rows) != 2 || rows[0].ID != 1 || rows[1].ID != inserted.ID {
+		t.Fatal("date range across SQL and model inserts", rows, err)
 	}
 }
 

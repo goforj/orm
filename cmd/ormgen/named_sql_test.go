@@ -322,6 +322,10 @@ func TestSQLInputName(t *testing.T) {
 		{"Type", nil, true, "arg1"},
 		{"Ctx", nil, false, "arg1"},
 		{"Err", nil, false, "arg1"},
+		{"True", nil, false, "arg1"},
+		{"False", nil, false, "arg1"},
+		{"True", nil, true, "arg1"},
+		{"False", []string{"arg2"}, true, "arg2Value"},
 	} {
 		if got := sqlInputName(tc.field, tc.used, tc.read); got != tc.want {
 			t.Errorf("%s after %v (read=%t): got %s, want %s", tc.field, tc.used, tc.read, got, tc.want)
@@ -475,6 +479,14 @@ func TestSQLTimeInput(t *testing.T) {
 	col.Array = true
 	if col.timeInput() {
 		t.Fatal("array treated as a scalar timestamp")
+	}
+	col.Type.Name = "DATE"
+	if col.dateInput() {
+		t.Fatal("array treated as a calendar date")
+	}
+	col.Array, col.Slice = false, true
+	if col.dateInput() {
+		t.Fatal("slice treated as a calendar date")
 	}
 }
 
