@@ -201,7 +201,9 @@ In a [GoForj v0.64.0](https://github.com/goforj/goforj/releases/tag/v0.64.0) Pro
 
 Save the report above as `internal/analytics/dashboard.sql`. Before compiling, GoForj writes `internal/analytics/queries_gen.go`. Import the analytics package to call `db.Query[analytics.Dashboard]().ByTag(ctx, tenantID)`.
 
-**Check the managed generator.** Run `forj --version` and look up `internal/ormtool.Version` at that CLI tag. GoForj v0.64.0 [pins ormgen v0.6.1](https://github.com/goforj/goforj/blob/v0.64.0/internal/ormtool/ormtool.go#L12). That generator looks for `account.sql` and takes `ctx` first. Installing another version on your `PATH` leaves the CLI pin unchanged. Try [the model example](#generate-the-sql-methods) separately until the managed build uses the same generator.
+**Check the managed generator.** Run `forj --version` and `go list -m goforj.dev goforj.dev/orm` from the Project root. The CLI selects ormgen for `forj dev`. The App compiles `make:model` from the Project's `goforj.dev` dependency. Check `internal/ormtool.Version` at both revisions before regenerating. An older maker can refuse to update files marked `model SQL v2`.
+
+GoForj v0.64.0 [pins ormgen v0.6.1](https://github.com/goforj/goforj/blob/v0.64.0/internal/ormtool/ormtool.go#L12). That generator looks for `account.sql` and takes `ctx` first. Installing another version on your `PATH` leaves the CLI pin unchanged. Try [the model example](#generate-the-sql-methods) separately until the managed build uses the same generator.
 
 If you see `schema sync does not own`, check the header of `queries_gen.go`. A `model SQL v2` marker means a newer generator wrote it. Keep the file intact and use the same generator in development and CI. When you [regenerate model SQL](../GUIDE.md#regenerate-model-sql), change `accounts.Tagged(ctx, 7, "gold")` to `accounts.Tagged(7, "gold").All(ctx)`. Leave `ctx` first for statements starting with `WITH`.
 
