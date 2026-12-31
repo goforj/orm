@@ -2,15 +2,16 @@ package native
 
 import (
 	"bytes"
-	"context"
+	stdcontext "context"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"os"
 	stdslices "slices"
 	"strings"
 	"testing"
-	"time"
+	stdtime "time"
 
 	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -46,7 +47,7 @@ func unmark(b []byte, p string) ([]byte, error) {
 type findHookKey struct{}
 
 // AfterFind lets the test verify the value a model hook receives after decoding.
-func (p *Person) AfterFind(ctx context.Context, _ orm.DB) error {
+func (p *Person) AfterFind(ctx stdcontext.Context, _ orm.DB) error {
 	if hook, ok := ctx.Value(findHookKey{}).(func(*Person) error); ok {
 		return hook(p)
 	}
@@ -74,7 +75,7 @@ func TestStatements(t *testing.T) {
 	}
 	defer pool.Close()
 	db := orm.Open(pool, orm.Config{Dialect: dialect, Compression: marker{}, Encryption: marker{}})
-	sales := Team{ID: 1, Title: "Sales", Labels: []string{"retail"}}
+	sales := Team{ID: 1, Title: "Sales", Labels: json.RawMessage(`["retail"]`)}
 	if err := db.Query[Team]().Insert(ctx, &sales); err != nil {
 		t.Fatal(err)
 	}
@@ -115,6 +116,15 @@ func TestStatements(t *testing.T) {
 	if err != nil || teamRow.ID != sales.ID || teamRow.Title != sales.Title || !stdslices.Equal(teamRow.Labels, sales.Labels) {
 		t.Fatal("embedded scan changed the normal model binding", teamRow, err)
 	}
+	teams := db.Query[Team]()
+	labels := json.RawMessage(`["direct"]`)
+	if n, err := teams.ChangeLabels(ctx, labels, sales.ID); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	saved, err := teams.ReadLabels(sales.ID).First(ctx)
+	if err != nil || !bytes.Equal(saved.Labels, labels) {
+		t.Fatal("stored projection lost its logical JSON type", saved, err)
+	}
 	peers, err := q.Peers().All(ctx)
 	if err != nil || len(peers) != 2 || peers[0].Name != "Ann" || peers[1].ID != 2 {
 		t.Fatal(peers, err)
@@ -124,7 +134,7 @@ func TestStatements(t *testing.T) {
 		t.Fatal(peer, err)
 	}
 	report := db.Query[Dashboard]()
-	due, err := report.Due(ctx, time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC))
+	due, err := report.Due(ctx, stdtime.Date(2026, 1, 2, 0, 0, 0, 0, stdtime.UTC))
 	if err != nil || len(due) != 1 || due[0].Total != 1 {
 		t.Fatal(due, err)
 	}
@@ -186,7 +196,7 @@ func TestStatements(t *testing.T) {
 func checkReadHooks(t *testing.T, q PersonQuery) {
 	t.Helper()
 	var found []int64
-	ctx := context.WithValue(t.Context(), findHookKey{}, func(p *Person) error {
+	ctx := stdcontext.WithValue(t.Context(), findHookKey{}, func(p *Person) error {
 		if len(p.Payload) != 1 {
 			return errors.New("hook ran before the payload was decoded")
 		}
@@ -198,7 +208,13 @@ func checkReadHooks(t *testing.T, q PersonQuery) {
 	if err != nil || len(people) != 2 || !stdslices.Equal(found, []int64{1, 2}) {
 		t.Fatal(people, found, err)
 	}
-	ctx = context.WithValue(t.Context(), findHookKey{}, func(p *Person) error {
+	// Embedded rows use their codecs, but projections do not run record hooks.
+	found = nil
+	joined, err := q.Details().All(ctx)
+	if err != nil || len(joined) != 2 || len(found) != 0 || !stdslices.Equal(joined[0].Person.Payload, []string{"a"}) {
+		t.Fatalf("embedded projection: rows=%v, callbacks=%v, err=%v", joined, found, err)
+	}
+	ctx = stdcontext.WithValue(t.Context(), findHookKey{}, func(p *Person) error {
 		p.ID++
 		return nil
 	})

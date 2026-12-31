@@ -2,10 +2,8 @@ package main
 
 import (
 	"fmt"
-	"go/ast"
 	"go/token"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -16,7 +14,7 @@ func sqlInputName(field string, used []string, read bool) string {
 	if field == "ID" {
 		name = "id"
 	}
-	reserved := []string{"ctx", "q", "orm", "statement", "int64", "string", "bool", "float64", "any", "error"}
+	reserved := []string{"ctx", "q", "orm", "statement", "err", "int64", "string", "bool", "float64", "any", "error"}
 	if read {
 		switch name {
 		case "source", "rows", "captured", "new", "nil", "slices":
@@ -32,26 +30,6 @@ func sqlInputName(field string, used []string, read bool) string {
 	return name
 }
 
-// sqlSlicesName avoids package declarations and imports that the generated
-// file may need for model field types. SQL argument names never start with _.
-func sqlSlicesName(app *ast.File) string {
-	return sqlPrivateName(app, "slices", "slices")
-}
-
-// sqlPrivateName keeps generated helpers out of the application's namespace.
-func sqlPrivateName(app *ast.File, name, ownPath string) string {
-	if app == nil {
-		return name
-	}
-	for packageNameUsed(app, name) || slices.ContainsFunc(app.Imports, func(spec *ast.ImportSpec) bool {
-		path, _ := strconv.Unquote(spec.Path.Value)
-		return path != ownPath && importName(spec, path) == name
-	}) {
-		name = "_" + name
-	}
-	return name
-}
-
 // captureInput gives a deferred read the same ownership of mutable inputs as a
 // typed filter. A local copy also works when the package declares its own new.
 func (out *sqlMethods) captureInput(name, typ string) string {
@@ -61,10 +39,7 @@ func (out *sqlMethods) captureInput(name, typ string) string {
 		value = "*" + name
 	}
 	if base == "[]byte" {
-		if out.slicesName == "" {
-			out.slicesName = sqlSlicesName(out.app)
-		}
-		value = out.slicesName + ".Clone(" + value + ")"
+		value = out.usePackage("slices") + ".Clone(" + value + ")"
 		if !pointer {
 			return fmt.Sprintf("%s = %s\n", name, value)
 		}
@@ -85,27 +60,31 @@ type sqlArguments struct {
 func (s sqlStatement) arguments(out *sqlMethods, m model, dialect string, models []model, read, mutation bool) (sqlArguments, error) {
 	var params, inputs []string
 	var args strings.Builder
-	var fields, types []string
+	var fields, types, owners []string
 	named := len(s.Params) > 2
 	for i, p := range s.Params {
 		if err := p.checkSlot(dialect, i+1); err != nil {
 			return sqlArguments{}, err
 		}
-		owner, t := p.Column.storedField(models)
-		if owner == "" && p.Column.timeInput() {
-			out.needsTime = true
-			t = "time.Time"
+		owner, stored := p.Column.storedField(models)
+		var t string
+		var err error
+		switch {
+		case owner != "":
+			if !mutation {
+				return sqlArguments{}, fmt.Errorf("stored field %s cannot be used as a query parameter", p.Column.Original)
+			}
+			t, err = out.storedType(stored)
+		case p.Column.timeInput():
+			t = out.usePackage("time") + ".Time"
 			if !p.Column.NotNull {
-				t = "*time.Time"
+				t = "*" + t
 			}
-		} else if owner == "" {
-			var err error
+		default:
 			t, err = p.Column.scalar()
-			if err != nil {
-				return sqlArguments{}, err
-			}
-		} else if !mutation {
-			return sqlArguments{}, fmt.Errorf("stored field %s cannot be used as a query parameter", p.Column.Original)
+		}
+		if err != nil {
+			return sqlArguments{}, err
 		}
 		field := goName(p.Column.Name)
 		if !token.IsIdentifier(field) || !token.IsExported(field) || slices.Contains(fields, field) {
@@ -114,6 +93,7 @@ func (s sqlStatement) arguments(out *sqlMethods, m model, dialect string, models
 		named = named || slices.Contains(types, t)
 		fields = append(fields, field)
 		types = append(types, t)
+		owners = append(owners, owner)
 	}
 	var capture strings.Builder
 	argument := func(i int, expr string) string {
@@ -122,7 +102,7 @@ func (s sqlStatement) arguments(out *sqlMethods, m model, dialect string, models
 			return "q." + expr
 		}
 		c := s.Params[i].Column
-		if owner, _ := c.storedField(models); owner != "" {
+		if owner := owners[i]; owner != "" {
 			return fmt.Sprintf("statement.Value(&ormMapping%s,%q,%s)", owner, c.Original, expr)
 		}
 		return expr

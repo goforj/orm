@@ -1,69 +1,55 @@
 package main
 
 import (
-	"regexp"
 	"slices"
 	"strings"
 )
 
-// resultToken keeps quoted identifiers distinct and string literals intact.
-const resultToken = `/\*.*?\*/|'(?:''|[^'])*'|"(?:""|[^"])*"|\[[^\]]*\]|` +
-	"`(?:``|[^`])*`|" + `[\pL_][\pL\pN_$]*|[^[:space:]]`
-
-// MySQL requires whitespace after two dashes. Treating subtraction as a
-// comment could otherwise hide a UNION branch from the origin check.
-var (
-	resultTokens      = regexp.MustCompile(`(?s)--[^\n]*|` + resultToken)
-	mysqlResultTokens = regexp.MustCompile(`(?s)(?:--[ \t\r]|#)[^\n]*|` + resultToken)
-)
-
-// outerSQL omits nested queries and literals from clause discovery. sqlc has
-// already parsed the statement and expanded stars, including qualified stars.
-func outerSQL(dialect, text string) []string {
-	pattern := resultTokens
-	if dialect == "mysql" {
-		pattern = mysqlResultTokens
+// identifier removes identifier delimiters after the lexer has folded bare
+// PostgreSQL words. A quoted "ID" and a bare id can name different keys.
+func (m modelSelection) identifier(token string) string {
+	if token == "" {
+		return ""
 	}
-	var tokens []string
-	depth := 0
-	for _, token := range pattern.FindAllString(text, -1) {
-		switch {
-		case strings.HasPrefix(token, "--"), strings.HasPrefix(token, "/*"), dialect == "mysql" && token[0] == '#':
-			continue
-		case token == "(":
-			depth++
-			continue
-		case token == ")":
-			if depth == 0 {
-				return nil
-			}
-			depth--
-			token = "()"
-		}
-		if depth == 0 {
-			tokens = append(tokens, token)
-		}
-	}
-	if depth != 0 {
-		return nil
-	}
-	return tokens
-}
-
-// sqlName matches sqlc's unquoted column or table name without treating a
-// quoted identifier as a keyword.
-func sqlName(token, name string) bool {
 	switch token[0] {
 	case '"', '`', '[':
-		return len(token) >= 2 && token[1:len(token)-1] == name
-	default:
-		return strings.EqualFold(token, name)
+		if len(token) < 2 || token[0] == '"' && m.dialect == "mysql" {
+			// MySQL normally interprets double quotes as string delimiters.
+			return ""
+		}
+		quote := token[:1]
+		token = token[1 : len(token)-1]
+		if quote != "[" {
+			token = strings.ReplaceAll(token, quote+quote, quote)
+		}
 	}
+	if m.dialect == "sqlite" {
+		return foldSQLName(token)
+	}
+	return token
+}
+
+// sqlName compares a table or alias with the name sqlc resolved.
+func (m modelSelection) sqlName(token, name string) bool {
+	if m.dialect == "sqlite" {
+		name = foldSQLName(name)
+	}
+	return m.identifier(token) == name
+}
+
+// columnName allows MySQL's case-insensitive columns without treating
+// distinct table aliases as the same record.
+func (m modelSelection) columnName(token, name string) bool {
+	if m.dialect == "mysql" {
+		return foldSQLName(m.identifier(token)) == foldSQLName(name)
+	}
+	return m.sqlName(token, name)
 }
 
 // modelSelection identifies the columns of one full model or sqlc.embed
 // within the expanded result list.
 type modelSelection struct {
+	dialect string
 	table   string
 	columns []sqlColumn
 	offset  int
@@ -79,19 +65,15 @@ func (m modelSelection) source(tokens []string) (string, bool) {
 		}
 		return false
 	})
-	if start < 0 || slices.ContainsFunc(tokens[:start], func(t string) bool { return sqlName(t, m.table) }) {
+	if start < 0 || slices.ContainsFunc(tokens[:start], func(t string) bool { return m.sqlName(t, m.table) }) {
 		return "", false
 	}
 	tokens = tokens[start:]
 	if !strings.EqualFold(tokens[0], "select") {
-		i := slices.IndexFunc(tokens, func(t string) bool { return strings.EqualFold(t, "returning") })
-		if i < 0 {
-			return "", false
-		}
-		return m.columnSource(tokens[i+1:], false)
+		return m.returningSource(tokens)
 	}
-	// sqlc gives us metadata for the first SELECT only. Check the other
-	// branches against that same ordered set of columns before trusting it.
+	// sqlc describes only the first SELECT. Even EXCEPT and INTERSECT
+	// can change a key's type (for example, bigint to double precision).
 	var first string
 	for i := 0; ; i++ {
 		end := slices.IndexFunc(tokens, setOperator)
@@ -120,6 +102,53 @@ func (m modelSelection) source(tokens []string) (string, bool) {
 	}
 }
 
+// returningSource proves the write target or an explicitly qualified
+// PostgreSQL FROM/USING row. Derived tables can mix two records even when
+// sqlc reports the same original table for every returned column.
+func (m modelSelection) returningSource(tokens []string) (string, bool) {
+	i := slices.IndexFunc(tokens, func(t string) bool { return strings.EqualFold(t, "returning") })
+	if i < 2 {
+		return "", false
+	}
+	target := tokens[1:i]
+	insert := strings.EqualFold(tokens[0], "insert")
+	// SQLite permits INSERT OR REPLACE and UPDATE OR IGNORE.
+	if len(target) >= 2 && strings.EqualFold(target[0], "or") {
+		target = target[2:]
+	}
+	if insert || strings.EqualFold(tokens[0], "delete") {
+		keyword := "from"
+		if insert {
+			keyword = "into"
+		}
+		if len(target) == 0 || !strings.EqualFold(target[0], keyword) {
+			return "", false
+		}
+		target = target[1:]
+	}
+	list := tokens[i+1:]
+	if ref, direct := m.tableRef(target, insert); direct {
+		if source, ok := m.columnSource(list, true); ok && (source == "" || m.matches(ref, source)) {
+			return source, true
+		}
+	}
+	if m.dialect != "postgres" || insert {
+		return "", false
+	}
+	clause := "from"
+	if strings.EqualFold(tokens[0], "delete") {
+		clause = "using"
+	}
+	start := slices.Index(target, clause)
+	source, ok := m.columnSource(list, false)
+	if start < 0 || !ok || source == "" {
+		return "", false
+	}
+	return source, slices.ContainsFunc(m.directSources(target[start:]), func(ref tableSource) bool {
+		return m.matches(ref, source)
+	})
+}
+
 // outerJoin flags a possible missing row in a secondary result list.
 func outerJoin(token string) bool {
 	switch strings.ToUpper(token) {
@@ -141,7 +170,7 @@ func setOperator(token string) bool {
 // selectSource matches an expanded result list to a direct reference to the model table.
 func (m modelSelection) selectSource(tokens []string) (string, bool) {
 	from := slices.IndexFunc(tokens, func(t string) bool { return strings.EqualFold(t, "from") })
-	if from < 2 || !strings.EqualFold(tokens[0], "select") {
+	if from < 2 || !strings.EqualFold(tokens[0], "select") || syntheticGroups(tokens[from:]) {
 		return "", false
 	}
 	list := tokens[1:from]
@@ -151,7 +180,7 @@ func (m modelSelection) selectSource(tokens []string) (string, bool) {
 			list = list[2:]
 		}
 	}
-	refs := directSources(tokens[from:], m.table)
+	refs := m.directSources(tokens[from:])
 	source, ok := m.columnSource(list, len(refs) == 1)
 	if !ok || len(refs) == 0 {
 		return "", false
@@ -160,14 +189,43 @@ func (m modelSelection) selectSource(tokens []string) (string, bool) {
 		if len(refs) != 1 {
 			return "", false
 		}
-		if !sqlName(refs[0].name, m.table) {
+		if !m.sqlName(refs[0].name, m.table) {
 			source = refs[0].name
 		}
 		return source, true
 	}
 	return source, slices.ContainsFunc(refs, func(ref tableSource) bool {
-		return ref.matches(source)
+		return m.matches(ref, source)
 	})
+}
+
+// syntheticGroups detects subtotals that can replace a stored value with
+// NULL while retaining the row's primary key and original column metadata.
+func syntheticGroups(tokens []string) bool {
+	grouped := false
+	for i := 1; i < len(tokens); i++ {
+		// PostgreSQL permits p.order as a grouping column before ROLLUP.
+		if tokens[i-1] == "." {
+			continue
+		}
+		if !grouped {
+			grouped = strings.EqualFold(tokens[i-1], "group") && strings.EqualFold(tokens[i], "by")
+			continue
+		}
+		switch strings.ToUpper(tokens[i]) {
+		case "HAVING", "ORDER", "LIMIT", "WINDOW", "FOR":
+			return false
+		case "ROLLUP", "CUBE":
+			if strings.EqualFold(tokens[i-1], "with") || i+1 < len(tokens) && tokens[i+1] == "()" {
+				return true
+			}
+		case "SETS":
+			if strings.EqualFold(tokens[i-1], "grouping") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // columnSource accepts only references to the original columns. Expressions
@@ -190,19 +248,19 @@ func (m modelSelection) columnSource(list []string, single bool) (string, bool) 
 				qualifier, list = qualifier+"."+list[0], list[2:]
 			}
 		}
-		if i > 0 && qualifier != source && (!single || qualifier != "" && source != "") {
+		if i > 0 && (!single || qualifier != "" && source != "") && !m.sameAlias(qualifier, source) {
 			return "", false
 		}
 		if qualifier != "" {
 			source = qualifier
 		}
-		if len(list) == 0 || !sqlName(list[0], col.Original) {
+		if len(list) == 0 || !m.columnName(list[0], col.Original) {
 			return "", false
 		}
 		list = list[1:]
-		if len(list) >= 2 && strings.EqualFold(list[0], "as") && sqlName(list[1], col.Name) {
+		if len(list) >= 2 && strings.EqualFold(list[0], "as") && m.columnName(list[1], col.Name) {
 			list = list[2:]
-		} else if len(list) > 0 && sqlName(list[0], col.Name) {
+		} else if len(list) > 0 && m.columnName(list[0], col.Name) {
 			list = list[1:]
 		}
 		if i+1 < len(m.columns) {
@@ -220,52 +278,91 @@ type tableSource struct {
 	schema, name string
 }
 
-// matches accepts an unaliased table with or without its schema. sqlc can
-// also expand a quoted alias's star without the surrounding quotes.
-func (s tableSource) matches(source string) bool {
-	if source == s.name || s.schema != "" && source == s.schema+"."+s.name {
+// sameAlias compares simple aliases in either spelling emitted by sqlc.
+// Qualified paths cannot be reduced to a quoted name containing a dot.
+func (m modelSelection) sameAlias(a, b string) bool {
+	if a == b {
 		return true
 	}
-	return len(s.name) == len(source)+2 && sqlName(s.name, source) && strings.ToLower(source) == source
+	if a == "" || b == "" || strings.Contains(a, ".") || strings.Contains(b, ".") {
+		return false
+	}
+	return m.identifier(a) != "" && m.identifier(a) == m.identifier(b)
+}
+
+// matches requires both the schema and table for qualified paths.
+func (m modelSelection) matches(ref tableSource, source string) bool {
+	return m.sameAlias(ref.name, source) || ref.schema != "" && source == ref.schema+"."+ref.name
 }
 
 // directSources rules out a derived table that has already mixed two records.
-func directSources(from []string, table string) []tableSource {
+func (m modelSelection) directSources(from []string) []tableSource {
 	var refs []tableSource
 	for i, token := range from {
+		if i > 0 && from[i-1] == "." {
+			continue
+		}
 		switch strings.ToUpper(token) {
 		case "WHERE", "GROUP", "ORDER", "LIMIT", "HAVING", "WINDOW", "FOR":
 			return refs
 		case "FROM", "JOIN", ",":
+		case "USING":
+			if i != 0 {
+				continue
+			}
 		default:
 			continue
 		}
-		ref := from[i+1:]
-		var source tableSource
-		if len(ref) >= 3 && ref[1] == "." {
-			source.schema = ref[0]
-			ref = ref[2:]
+		if ref, ok := m.tableRef(from[i+1:], false); ok {
+			refs = append(refs, ref)
 		}
-		if len(ref) == 0 || !sqlName(ref[0], table) {
-			continue
-		}
-		source.name = ref[0]
-		end := 1
-		if len(ref) >= 3 && strings.EqualFold(ref[1], "as") {
-			source, end = tableSource{name: ref[2]}, 3
-		} else if len(ref) >= 2 {
-			switch strings.ToUpper(ref[1]) {
-			case "JOIN", "LEFT", "RIGHT", "FULL", "CROSS", "INNER", "NATURAL", "ON", "USING", "WHERE", "GROUP", "ORDER", "LIMIT", "HAVING", "WINDOW", "FOR", ",", "()":
-			default:
-				source, end = tableSource{name: ref[1]}, 2
-			}
-		}
-		// PostgreSQL permits FROM people AS p(name, id). The names can
-		// switch columns by position without changing sqlc's metadata.
-		if len(ref) > end && ref[end] == "()" {
-			continue
-		}
-		refs = append(refs, source)
 	}
 	return refs
+}
+
+// tableRef resolves a direct reference to the model's table. An INSERT
+// column list specifies the destination and cannot rename the result fields.
+func (m modelSelection) tableRef(ref []string, insert bool) (tableSource, bool) {
+	if m.dialect == "postgres" && len(ref) > 0 && strings.EqualFold(ref[0], "ONLY") {
+		ref = ref[1:]
+	}
+	var source tableSource
+	if len(ref) >= 3 && ref[1] == "." {
+		source.schema = ref[0]
+		ref = ref[2:]
+	}
+	if len(ref) == 0 || !m.sqlName(ref[0], m.table) {
+		return tableSource{}, false
+	}
+	source.name = ref[0]
+	ref = ref[1:]
+	if m.dialect == "mysql" && len(ref) >= 2 && strings.EqualFold(ref[0], "partition") && ref[1] == "()" {
+		ref = ref[2:]
+	}
+	if m.dialect == "postgres" && len(ref) > 0 && ref[0] == "*" {
+		ref = ref[1:]
+	}
+	if len(ref) >= 2 && strings.EqualFold(ref[0], "as") {
+		source, ref = tableSource{name: ref[1]}, ref[2:]
+	} else if len(ref) > 0 && !endsTableRef(ref[0]) {
+		source, ref = tableSource{name: ref[0]}, ref[1:]
+	}
+	// PostgreSQL permits FROM people AS p(name, id). The names can
+	// switch columns by position without changing sqlc's metadata.
+	if !insert && len(ref) > 0 && ref[0] == "()" {
+		return tableSource{}, false
+	}
+	return source, true
+}
+
+// endsTableRef separates an implicit alias from a join, clause or table modifier.
+func endsTableRef(token string) bool {
+	switch strings.ToUpper(token) {
+	case "SET", "VALUES", "DEFAULT", "OVERRIDING", "SELECT",
+		"TABLESAMPLE", "*", "USE", "IGNORE", "FORCE", "INDEXED", "NOT",
+		"JOIN", "LEFT", "RIGHT", "FULL", "CROSS", "INNER", "NATURAL", "ON", "USING",
+		"WHERE", "GROUP", "ORDER", "LIMIT", "HAVING", "WINDOW", "FOR", ",", "()":
+		return true
+	}
+	return false
 }

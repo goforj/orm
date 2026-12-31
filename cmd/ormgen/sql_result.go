@@ -100,18 +100,18 @@ func (s sqlStatement) matchModel(m model) (modelLayout, bool) {
 }
 
 // storedField resolves sqlc's original column even when the SQL uses an alias.
-func (c sqlColumn) storedField(models []model) (string, string) {
+func (c sqlColumn) storedField(models []model) (string, field) {
 	for _, m := range models {
 		if m.SQL != c.Table.Name || m.storage[c.Original] == "" {
 			continue
 		}
 		for _, f := range m.Fields {
 			if f.SQL == c.Original {
-				return m.Name, f.Type
+				return m.Name, f
 			}
 		}
 	}
-	return "", ""
+	return "", field{}
 }
 
 // embeddedModel checks the expanded columns before assigning any scan destinations.
@@ -157,10 +157,11 @@ func (out *sqlMethods) embedMapping(m model, layout modelLayout) string {
 
 // sqlResult describes the Go row and how the driver should populate it.
 type sqlResult struct {
-	name string
-	full bool
-	size int
-	bind string
+	name           string
+	full           bool
+	size           int
+	bind           string
+	suggestedOrder string
 }
 
 // nullableModelError suggests only an embed that sqlc can expand. The macro
@@ -184,30 +185,40 @@ func (s sqlStatement) result(out *sqlMethods, m model, dialect string, models []
 	if s.Cmd == ":exec" || s.Cmd == ":execrows" {
 		return sqlResult{}, nil
 	}
-	if m.SQL != "" {
-		if layout, ok := s.matchModel(m); ok {
-			selection := modelSelection{table: m.SQL, columns: s.Columns}
-			source, direct := selection.source(outerSQL(dialect, s.Text))
-			switch {
-			case !direct:
-				return sqlResult{}, fmt.Errorf("cannot map %s to one source row. Select the original columns directly from one table alias, or rename a column with AS for a projection", m.Name)
-			case layout.optional:
-				return sqlResult{}, s.nullableModelError(m, source)
-			case !layout.reordered:
-				return sqlResult{name: m.Name, full: true}, nil
-			case read:
-				var columns []string
-				if source != "" {
-					source += "."
-				}
-				for _, field := range m.scanFields() {
-					columns = append(columns, source+field.SQL)
-				}
-				return sqlResult{}, fmt.Errorf("to return %s, select the mapped columns in this order: %s", m.Name, strings.Join(columns, ", "))
-			}
-		}
+	if m.SQL == "" {
+		return s.projection(out, m, models)
 	}
-	return s.projection(out, m, models)
+	layout, complete := s.matchModel(m)
+	if !complete {
+		return s.projection(out, m, models)
+	}
+	selection := modelSelection{dialect: dialect, table: m.SQL, columns: s.Columns}
+	source, direct := selection.source(outerSQL(dialect, s.Text))
+	if !direct {
+		return sqlResult{}, fmt.Errorf("cannot map %s to one source row. Select the original columns directly from one table alias, or rename a column with AS for a projection", m.Name)
+	}
+	if layout.optional {
+		return sqlResult{}, s.nullableModelError(m, source)
+	}
+	if !layout.reordered {
+		return sqlResult{name: m.Name, full: true}, nil
+	}
+	var columns []string
+	if source != "" {
+		source += "."
+	}
+	for _, field := range m.scanFields() {
+		columns = append(columns, source+field.SQL)
+	}
+	order := strings.Join(columns, ", ")
+	if read {
+		return sqlResult{}, fmt.Errorf("to return %s, select the mapped columns in this order: %s", m.Name, order)
+	}
+	// WITH and RETURNING already have context-first callers that depend
+	// on the projection type. Let the author opt in by reordering the SQL.
+	result, err := s.projection(out, m, models)
+	result.suggestedOrder = order
+	return result, err
 }
 
 // projection keeps partial rows, aliases and aggregates distinct from the model.
@@ -242,7 +253,11 @@ func (s sqlStatement) projection(out *sqlMethods, m model, models []model) (sqlR
 			return sqlResult{}, fmt.Errorf("give column %d a distinct SQL alias", i+1)
 		}
 		seen[field] = true
-		if owner, typ := c.storedField(models); owner != "" {
+		if owner, stored := c.storedField(models); owner != "" {
+			typ, err := out.storedType(stored)
+			if err != nil {
+				return sqlResult{}, err
+			}
 			fmt.Fprintln(&fields, field, typ)
 			fmt.Fprintf(&bind, "d.Stored(&ormMapping%s, %q, &row.%s)\n", owner, c.Original, field)
 			continue

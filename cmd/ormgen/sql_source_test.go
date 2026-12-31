@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -20,8 +21,6 @@ func TestModelSource(t *testing.T) {
 		{"second alias", "select b.id, b.name from people a join people b on b.id = a.id", "b", true},
 		{"quoted alias", `SELECT "a"."id", "a".name FROM people AS "a"`, `"a"`, true},
 		{"expanded alias", `SELECT a.id, a.name FROM people AS "a"`, "a", true},
-		{"mysql", "SELECT `a`.`id`, `a`.name FROM `people` `a` WHERE name = 'JOIN people'", "`a`", true},
-		{"sqlite", "SELECT [a].[id], [a].[name] FROM [people] [a]", "[a]", true},
 		{"qualified table", "SELECT people.id, people.name FROM public.people WHERE id = $1", "people", true},
 		{"qualified fields", "SELECT public.people.id, public.people.name FROM public.people", "public.people", true},
 		{"different schemas", "SELECT live.people.id, old.people.name FROM live.people JOIN old.people ON true", "", false},
@@ -47,7 +46,6 @@ func TestModelSource(t *testing.T) {
 		{"self join", "SELECT a.id,b.name FROM people a JOIN people b ON a.id<>b.id", "", false},
 		{"left join", "SELECT a.id,b.name FROM people a LEFT JOIN people b ON a.id=b.id", "", false},
 		{"different quoted aliases", `SELECT "A".id,"a".name FROM people "A" JOIN people "a" ON true`, "", false},
-		{"different bare aliases", "SELECT a.id,a.name FROM people A JOIN (SELECT id,name FROM people) a ON true", "", false},
 		{"derived source", "SELECT x.id,x.name FROM (SELECT a.id,b.name FROM people a JOIN people b ON true) x", "", false},
 		{"shadowing CTE", "WITH people AS (SELECT a.id,b.name FROM people a, people b) SELECT id,name FROM people", "", false},
 		{"subquery", "SELECT a.id,(SELECT name FROM people LIMIT 1) AS name FROM people a", "", false},
@@ -60,16 +58,40 @@ func TestModelSource(t *testing.T) {
 		{"missing column", "SELECT a.id, FROM people a", "", false},
 		{"missing source", "SELECT id, name", "", false},
 		{"missing select", "SELECT id,name FROM people UNION VALUES (1, 'x')", "", false},
+		{"insert returning", "INSERT INTO people (id,name) VALUES (1,'Ann') RETURNING id,name", "", true},
+		{"insert without into", "INSERT people RETURNING id,name", "", false},
+		{"wrong insert target", "INSERT INTO jobs (id,name) VALUES (1,'Ann') RETURNING id,name", "", false},
+		{"delete without from", "DELETE people RETURNING id,name", "", false},
+		{"grouped join", "SELECT p.id,p.name FROM people p JOIN jobs j USING (id) GROUP BY p.id,p.name ORDER BY p.id", "p", true},
+		{"returning other alias", "UPDATE people p SET name='x' FROM people x WHERE p.id<>x.id RETURNING x.id,x.name", "x", true},
+		{"returning using", "DELETE FROM jobs USING people x WHERE jobs.id=x.id RETURNING x.id,x.name", "x", true},
+		{"using derived", "DELETE FROM people p USING (SELECT a.id,b.name FROM people a, people b) x RETURNING x.id,x.name", "", false},
+		{"aliased join", "SELECT p.id,p.name FROM (people p JOIN jobs j ON p.id=j.id) x JOIN (SELECT a.id,b.name FROM people a, people b) p ON true", "", false},
+		{"aliased join columns", "SELECT x.id,x.name FROM (people x JOIN jobs j ON true) x(name,id)", "", false},
+		{"nested join", "SELECT p.id,p.name FROM ((people p JOIN jobs j ON true) JOIN teams t ON true) WHERE p.id=2", "p", true},
+		{"nested derived", "SELECT x.id,x.name FROM ((SELECT a.id,b.name FROM people a, people b)) x", "", false},
 		{"missing returning", "DELETE FROM people", "", false},
 		{"missing verb", "", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			selection := modelSelection{table: "people", columns: cols}
+			selection := modelSelection{dialect: "postgres", table: "people", columns: cols}
 			source, ok := selection.source(outerSQL("postgres", tc.query))
 			if ok != tc.ok || ok && source != tc.source {
 				t.Fatalf("source = %q, accepted = %v for %s", source, ok, tc.query)
 			}
 		})
+	}
+}
+
+// TestMissingModelColumns rejects inconsistent embed offsets before selecting
+// an unrelated column as the first field of a model.
+func TestMissingModelColumns(t *testing.T) {
+	m := modelSelection{dialect: "postgres", table: "people", offset: 1, columns: []sqlColumn{{Original: "id"}}}
+	if _, ok := m.source(outerSQL(m.dialect, "SELECT p.id FROM people p")); ok {
+		t.Fatal("missing leading result column accepted")
+	}
+	if m.sqlName("", m.table) {
+		t.Fatal("empty identifier matched the table")
 	}
 }
 
@@ -166,5 +188,189 @@ func TestEmbeddedScanOrder(t *testing.T) {
 	}
 	if _, _, err := col.embeddedModel(nil); err == nil || !strings.Contains(err.Error(), "keyed model") {
 		t.Fatal("expected a diagnostic for an absent model", err)
+	}
+}
+
+// TestSourceIdentifiers keeps MySQL table aliases case sensitive while allowing
+// PostgreSQL and SQLite to resolve unquoted names using their own rules.
+func TestSourceIdentifiers(t *testing.T) {
+	selection := modelSelection{table: "people", columns: []sqlColumn{{Name: "id", Original: "id"}, {Name: "name", Original: "name"}}}
+	for _, tc := range []struct {
+		dialect, query, want string
+		ok                   bool
+	}{
+		{"mysql", "SELECT `a`.`id`, `a`.name FROM `people` `a` WHERE name = 'JOIN people'", "`a`", true},
+		{"sqlite", "UPDATE OR IGNORE people SET name='x' RETURNING id,name", "", true},
+		{"sqlite", "INSERT OR REPLACE INTO people(id,name) VALUES (1,'Ann') RETURNING id,name", "", true},
+		{"mysql", "SELECT a.ID,a.NAME FROM people a", "a", true},
+		{"mysql", "SELECT \"id\",name FROM people", "", false},
+		{"sqlite", "SELECT [a].[id], [a].[name] FROM [people] [a]", "[a]", true},
+		{"mysql", "SELECT a.id,a.name FROM people A JOIN (SELECT id,name FROM people) a ON true", "", false},
+		{"mysql", "SELECT P.id,p.name FROM people P JOIN people p ON P.id<>p.id", "", false},
+		{"postgres", "SELECT P.id,p.name FROM people AS p", "p", true},
+		{"sqlite", "SELECT P.id,p.name FROM people AS p", "p", true},
+		{"postgres", `SELECT "P".id,p.name FROM people "P" JOIN people p ON true`, "", false},
+	} {
+		selection.dialect = tc.dialect
+		source, ok := selection.source(outerSQL(tc.dialect, tc.query))
+		if ok != tc.ok || source != tc.want {
+			t.Errorf("%s: got %q, %t for %s", tc.dialect, source, ok, tc.query)
+		}
+	}
+}
+
+// TestSQLModelOrigins exercises both scan paths with real sqlc metadata.
+// sqlc describes only the first SELECT in a set, so a later arm must never
+// combine an ID from one record with the name of a different record.
+func TestSQLModelOrigins(t *testing.T) {
+	if _, err := exec.LookPath("sqlc"); err != nil {
+		t.Skip("requires sqlc v1.31.1")
+	}
+	const people = "CREATE TABLE people (id BIGINT NOT NULL PRIMARY KEY, name TEXT NOT NULL);"
+	person := model{Name: "Person", SQL: "people", Fields: []field{
+		{Name: "ID", SQL: "id", Type: "int64", Kind: "scalar", NotNull: true},
+		{Name: "Name", SQL: "name", Type: "string", Kind: "scalar", NotNull: true},
+	}}
+	const mixed = " UNION ALL SELECT a.id, b.name FROM people a JOIN people b ON a.id <> b.id"
+	for _, tc := range []struct {
+		name, dialect, query string
+		valid                bool
+	}{
+		{"plain", "postgres", "SELECT a.id, a.name FROM people a", true},
+		{"unquoted alias", "postgres", "SELECT A.id, a.name FROM people AS a", true},
+		{"sqlite alias", "sqlite", "SELECT A.id, a.name FROM people AS a", true},
+		{"only", "postgres", "SELECT a.id, a.name FROM ONLY people a", true},
+		{"grouped", "postgres", "SELECT a.id, a.name FROM people a GROUP BY a.id, a.name", true},
+		{"qualified keyword", "postgres", "SELECT a.id, a.name FROM people a JOIN jobs j ON j.id=a.id GROUP BY j.order, ROLLUP(a.id,a.name)", false},
+		{"grouping sets", "postgres", "SELECT a.id, a.name FROM people a GROUP BY GROUPING SETS ((a.id,a.name),(a.id))", false},
+		{"cube", "postgres", "SELECT a.id, a.name FROM people a GROUP BY CUBE(a.id,a.name) HAVING a.id IS NOT NULL", false},
+		{"rollup", "postgres", "SELECT a.id, a.name FROM people a GROUP BY ROLLUP(a.id,a.name) HAVING a.id IS NOT NULL", false},
+		{"mysql rollup", "mysql", "SELECT a.id, a.name FROM people a GROUP BY a.id, a.name WITH ROLLUP HAVING a.id IS NOT NULL", false},
+		{"only parenthesized", "postgres", "SELECT a.id, a.name FROM ONLY (people) a", true},
+		{"join group", "postgres", "SELECT a.id, a.name FROM (people a JOIN jobs j ON j.id=a.id)", true},
+		{"set operand", "postgres", "SELECT a.id, a.name FROM people a UNION ALL (SELECT id, name FROM people)", true},
+		{"dollar quote", "postgres", "SELECT a.id, a.name FROM people a WHERE a.name=$q$($q$", true},
+		{"escape literal", "postgres", `SELECT a.id, a.name FROM people a WHERE a.name=E'a\'('`, true},
+		{"nested comment", "postgres", "SELECT a.id, a.name FROM people a WHERE a.name='normal' /* outer /*inner*/ ( */", true},
+		{"mysql escape", "mysql", `SELECT a.id, a.name FROM people a WHERE a.name='a\'('`, true},
+		{"mysql mix", "mysql", "SELECT a.id, a.name FROM people a" + mixed, false},
+		{"mysql escaped mix", "mysql", `SELECT a.id, a.name FROM people a WHERE a.name='a\'b'` + mixed, false},
+		{"mysql executable comment", "mysql", "SELECT a.id, a.name FROM people a /*!" + mixed + " */", false},
+		{"postgres grouped mix", "postgres", "SELECT a.id, a.name FROM people a UNION ALL (SELECT a.id, b.name FROM people a JOIN people b ON a.id <> b.id)", false},
+	} {
+		for _, embed := range []bool{false, true} {
+			query, name := tc.query, tc.name
+			if embed {
+				name += "/embed"
+				query = "SELECT sqlc.embed(a) FROM " + strings.SplitN(tc.query, " FROM ", 2)[1]
+			}
+			t.Run(name, func(t *testing.T) {
+				schema := people
+				if tc.dialect == "postgres" {
+					schema += ` CREATE TABLE jobs (id BIGINT NOT NULL, "order" BIGINT NOT NULL);`
+				}
+				stmts, err := analyzeSQL(tc.dialect, schema, "person.sql", []byte("-- name: Browse :many\n"+query+";\n"))
+				if embed && !tc.valid {
+					if err == nil || !strings.Contains(err.Error(), "cannot trace sqlc.embed") {
+						t.Fatalf("expected an embedded source error, got %v", err)
+					}
+					return
+				}
+				if err != nil || len(stmts) != 1 {
+					t.Fatalf("analysis returned %d statements, %v", len(stmts), err)
+				}
+				var methods sqlMethods
+				err = stmts[0].render(&methods, person, "person.sql", tc.dialect, []model{person})
+				if !tc.valid {
+					if err == nil || !strings.Contains(err.Error(), "cannot map Person") {
+						t.Fatalf("expected a model source error, got %v", err)
+					}
+					return
+				}
+				want := "statement.Models("
+				if embed {
+					want = "d.Model("
+				}
+				if err != nil || !strings.Contains(methods.String(), want) {
+					t.Fatalf("expected %q for %s, got %v\n%s", want, query, err, methods.String())
+				}
+			})
+		}
+	}
+}
+
+// TestSQLSourceDialects verifies the original names that sqlc reports when
+// a dialect changes the spelling of a column or qualifies a returned record.
+func TestSQLSourceDialects(t *testing.T) {
+	if _, err := exec.LookPath("sqlc"); err != nil {
+		t.Skip("requires sqlc v1.31.1")
+	}
+	const schema = "CREATE TABLE people (id BIGINT NOT NULL PRIMARY KEY, name TEXT NOT NULL);"
+	person := model{Name: "Person", SQL: "people", Key: "int64", KeySQL: "id", KeyField: "ID", Fields: []field{
+		{Name: "ID", SQL: "id", Type: "int64", Kind: "scalar", NotNull: true},
+		{Name: "Name", SQL: "name", Type: "string", Kind: "scalar", NotNull: true},
+	}}
+	for _, tc := range []struct {
+		name, dialect, query string
+		direct               bool
+	}{
+		{"quoted alias", "postgres", `SELECT "P".* FROM people AS "P"`, true},
+		{"mixed alias spelling", "postgres", `SELECT p.id,"p".name FROM people p`, true},
+		{"except key coercion", "postgres", "SELECT id, name FROM people EXCEPT SELECT 0::double precision, 'Ann'", false},
+		{"intersect key coercion", "postgres", "SELECT id, name FROM people INTERSECT SELECT 1::double precision, 'Ann'", false},
+		{"filter by existence", "postgres", "SELECT p.id, p.name FROM people p WHERE NOT EXISTS (SELECT 1 FROM people x WHERE x.id = p.id AND x.name = 'Ann')", true},
+		{"inheritance", "postgres", "SELECT people.id, people.name FROM people *", true},
+		{"sample", "postgres", "SELECT people.id, people.name FROM people TABLESAMPLE BERNOULLI (100)", true},
+		{"mysql case", "mysql", "SELECT ID, NAME FROM people", true},
+		{"mysql qualifier", "mysql", "SELECT p.ID, p.NAME FROM people p", true},
+		{"mysql quotes", "mysql", "SELECT `ID`, `NAME` FROM people", true},
+		{"index hint", "mysql", "SELECT people.id, people.name FROM people USE INDEX (PRIMARY)", true},
+		{"mysql partition", "mysql", "SELECT people.id, people.name FROM people PARTITION (p0)", true},
+		{"mysql partition alias", "mysql", "SELECT p.id, p.name FROM people PARTITION (p0) AS p", true},
+		{"no index", "sqlite", "SELECT people.id, people.name FROM people NOT INDEXED", true},
+		{"insert", "postgres", "INSERT INTO people (id, name) VALUES (1, 'Ann') RETURNING id, name", true},
+		{"update", "postgres", "UPDATE people p SET name='x' RETURNING p.id, name", true},
+		{"other person", "postgres", "UPDATE people p SET name='x' FROM people x WHERE p.id<>x.id RETURNING x.id, x.name", true},
+		{"derived row", "postgres", "UPDATE people p SET name='x' FROM (SELECT a.id,b.name FROM people a JOIN people b ON a.id<>b.id) x WHERE p.id=x.id RETURNING x.id,x.name", false},
+		{"positional names", "postgres", "UPDATE people p SET name='x' FROM people x(name,id) WHERE true RETURNING x.id,x.name", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkModelSource(t, person, tc.dialect, schema, tc.query, tc.direct)
+		})
+	}
+}
+
+// TestQuotedUnionKey protects records with two columns that differ only by
+// case. sqlc supplies no metadata for the second branch of the UNION.
+func TestQuotedUnionKey(t *testing.T) {
+	if _, err := exec.LookPath("sqlc"); err != nil {
+		t.Skip("requires sqlc v1.31.1")
+	}
+	const schema = `CREATE TABLE people ("ID" BIGINT NOT NULL PRIMARY KEY, id BIGINT NOT NULL, name TEXT NOT NULL);`
+	person := model{Name: "Person", SQL: "people", Key: "int64", KeySQL: "ID", KeyField: "ID", Fields: []field{
+		{Name: "ID", SQL: "ID", Type: "int64", Kind: "scalar", NotNull: true},
+		{Name: "OtherID", SQL: "id", Type: "int64", Kind: "scalar", NotNull: true},
+		{Name: "Name", SQL: "name", Type: "string", Kind: "scalar", NotNull: true},
+	}}
+	const first = `SELECT p."ID", p.id, p.name FROM people p UNION ALL `
+	checkModelSource(t, person, "postgres", schema, first+`SELECT p."ID", p.id, p.name FROM people p`, true)
+	checkModelSource(t, person, "postgres", schema, first+`SELECT p.id, p.id, p.name FROM people p`, false)
+}
+
+// checkModelSource requires a full model or an actionable identity error.
+// Falling back to a projection would silently change the generated Go API.
+func checkModelSource(t *testing.T, person model, dialect, schema, query string, direct bool) {
+	t.Helper()
+	stmts, err := analyzeSQL(dialect, schema, "person.sql", []byte("-- name: Browse :many\n"+query+";\n"))
+	if err != nil || len(stmts) != 1 {
+		t.Fatalf("analysis of %s returned %d statements, %v", query, len(stmts), err)
+	}
+	result, err := stmts[0].result(&sqlMethods{}, person, dialect, []model{person}, strings.HasPrefix(query, "SELECT"))
+	if direct {
+		if err != nil || !result.full {
+			t.Fatalf("expected Person for %s, got %q, %v", query, result.name, err)
+		}
+	} else if err == nil || !strings.Contains(err.Error(), "cannot map Person") {
+		t.Fatalf("expected a model source error for %s, got %q, %v", query, result.name, err)
 	}
 }

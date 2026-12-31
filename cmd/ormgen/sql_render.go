@@ -63,10 +63,12 @@ type sqlMethod struct {
 
 // render leaves WITH statements eager because a CTE can contain a write.
 func (s sqlStatement) render(out *sqlMethods, m model, file, dialect string, models []model) error {
-	var verb string
-	if words := strings.Fields(s.Text); len(words) != 0 {
-		verb = strings.ToUpper(words[0])
+	lexer := sqlLexer{dialect, s.Text}
+	first, ok := lexer.next()
+	if !ok {
+		return fmt.Errorf("cannot determine the SQL command. Start with a statement outside executable comments")
 	}
+	verb := strings.ToUpper(first)
 	mutation := verb == "UPDATE" || verb == "DELETE" || verb == "INSERT"
 	if err := s.validate(m, verb, mutation); err != nil {
 		return err
@@ -79,6 +81,9 @@ func (s sqlStatement) render(out *sqlMethods, m model, file, dialect string, mod
 	args, err := s.arguments(out, m, dialect, models, read, mutation)
 	if err != nil {
 		return err
+	}
+	if result.suggestedOrder != "" && out.warnings != nil {
+		fmt.Fprintf(out.warnings, "%s: %s returns the %s projection. To return %s, use this column order: %s\n", file, s.Name, result.name, m.Name, result.suggestedOrder)
 	}
 	method := sqlMethod{
 		sqlStatement: s, owner: m.Name, file: file, dialect: dialect,
@@ -95,7 +100,7 @@ func (s sqlStatement) render(out *sqlMethods, m model, file, dialect string, mod
 
 // directMethod keeps standalone reports and writes on their context-first API.
 func (s sqlMethod) directMethod(out *sqlMethods) {
-	params := append([]string{"ctx context.Context"}, s.args.params...)
+	params := append([]string{"ctx " + out.usePackage("context") + ".Context"}, s.args.params...)
 	fmt.Fprintf(out, "\n// %s runs the statement in %s on the current session.\nfunc (q %sQuery) %s(%s", s.Name, s.file, s.owner, s.Name, strings.Join(params, ", "))
 	switch s.Cmd {
 	case ":exec":
@@ -114,6 +119,7 @@ func (s sqlMethod) directMethod(out *sqlMethods) {
 // closure nor an open connection. A :one statement cannot be used with All.
 func (s sqlMethod) readMethod(out *sqlMethods) {
 	query := s.owner + s.Name + "Query"
+	ctx := out.usePackage("context") + ".Context"
 	fmt.Fprintf(out, "\n// %s binds the inputs to %s without executing SQL.\ntype %s struct {\nsource orm.Query[%s]\n", query, s.Name, query, s.owner)
 	for _, param := range s.args.params {
 		fmt.Fprintln(out, param)
@@ -134,14 +140,14 @@ func (s sqlMethod) readMethod(out *sqlMethods) {
 	fmt.Fprintln(out, "}\n}")
 	fmt.Fprintln(out, "\n// First scans one row or returns sql.ErrNoRows if none match.")
 	fmt.Fprintln(out, "// Add LIMIT 1 to the SQL if the database should return at most one row.")
-	fmt.Fprintf(out, "func (q %s) First(ctx context.Context) (%s,error) {\n", query, s.result.name)
+	fmt.Fprintf(out, "func (q %s) First(ctx %s) (%s,error) {\n", query, ctx, s.result.name)
 	if s.Cmd == ":one" {
 		s.execution(out, "q.source", "true")
 		return
 	}
 	fmt.Fprintln(out, "return orm.SQLStatement{}.First(q.rows(ctx,true))\n}")
-	fmt.Fprintf(out, "\n// All reads every row in the order specified by the SQL.\nfunc (q %s) All(ctx context.Context) ([]%s,error) { return q.rows(ctx,false) }\n", query, s.result.name)
-	fmt.Fprintf(out, "\n// rows shares the mapped scan between First and All.\nfunc (q %s) rows(ctx context.Context, one bool) ([]%s,error) {\n", query, s.result.name)
+	fmt.Fprintf(out, "\n// All reads every row in the order specified by the SQL.\nfunc (q %s) All(ctx %s) ([]%s,error) { return q.rows(ctx,false) }\n", query, ctx, s.result.name)
+	fmt.Fprintf(out, "\n// rows shares the mapped scan between First and All.\nfunc (q %s) rows(ctx %s, one bool) ([]%s,error) {\n", query, ctx, s.result.name)
 	s.execution(out, "q.source", "one")
 }
 

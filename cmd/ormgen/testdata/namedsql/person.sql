@@ -39,4 +39,4 @@ SELECT payload FROM fixture_people WHERE id=sqlc.arg(id);
 UPDATE fixture_people SET payload=sqlc.arg(payload) WHERE id=sqlc.arg(id);
 
 -- name: Rename :exec
-UPDATE fixture_people SET name=sqlc.arg(name) WHERE id=sqlc.arg(id);
+UPDATE fixture_people SET name=sqlc.arg(err) WHERE id=sqlc.arg(id);

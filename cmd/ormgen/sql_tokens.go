@@ -1,0 +1,195 @@
+package main
+
+import (
+	"regexp"
+	"strings"
+)
+
+var (
+	sqlWord   = regexp.MustCompile(`^[\pL_][\pL\pN_$]*`)
+	dollarTag = regexp.MustCompile(`^\$([\pL_][\pL\pN_]*)?\$`)
+)
+
+// sqlLexer reads sqlc's expanded SQL without rewriting the statement sent to
+// the driver. Both dispatch and row identity must agree on what is executable.
+type sqlLexer struct {
+	dialect, text string
+}
+
+// next skips ordinary comments and keeps quoted text opaque. An empty token
+// means end of input. A false result means the statement cannot be traced.
+func (l *sqlLexer) next() (string, bool) {
+	mysql, postgres := l.dialect == "mysql", l.dialect == "postgres"
+	for {
+		s := strings.TrimLeft(l.text, " \r\n\t\v\f")
+		if s == "" {
+			return "", true
+		}
+		switch {
+		case strings.HasPrefix(s, "--") && (!mysql || len(s) == 2 || s[2] <= ' '), mysql && s[0] == '#':
+			end := strings.IndexAny(s, "\r\n")
+			if end < 0 {
+				return "", true
+			}
+			l.text = s[end:]
+			continue
+		case strings.HasPrefix(s, "/*"):
+			// MySQL and MariaDB can execute these comments conditionally. The
+			// server version and the resulting SELECT branches are unknown.
+			if mysql && (strings.HasPrefix(s, "/*!") || strings.HasPrefix(s, "/*M!")) {
+				return "", false
+			}
+			end := sqlCommentEnd(s, postgres)
+			if end == 0 {
+				return "", false
+			}
+			l.text = s[end:]
+			continue
+		}
+		end := 1
+		switch {
+		case postgres && (strings.HasPrefix(s, "E'") || strings.HasPrefix(s, "e'")):
+			s = s[1:]
+			end = sqlQuoteEnd(s, true)
+		case s[0] == '\'' || s[0] == '"' || s[0] == '`' || s[0] == '[' && l.dialect == "sqlite":
+			end = sqlQuoteEnd(s, mysql && s[0] != '`')
+		case postgres && s[0] == '$':
+			if tag := dollarTag.FindString(s); tag != "" {
+				i := strings.Index(s[len(tag):], tag)
+				if i < 0 {
+					return "", false
+				}
+				end = 2*len(tag) + i
+			}
+		default:
+			if word := sqlWord.FindString(s); word != "" {
+				l.text = s[len(word):]
+				if !mysql {
+					word = foldSQLName(word)
+				}
+				return word, true
+			}
+		}
+		if end == 0 {
+			return "", false
+		}
+		l.text = s[end:]
+		return s[:end], true
+	}
+}
+
+// foldSQLName folds unquoted ASCII identifiers while preserving distinct
+// Unicode identifiers and the spelling of case-sensitive MySQL aliases.
+func foldSQLName(name string) string {
+	return strings.Map(func(r rune) rune {
+		if 'A' <= r && r <= 'Z' {
+			return r + ('a' - 'A')
+		}
+		return r
+	}, name)
+}
+
+// sqlQuoteEnd handles doubled delimiters and dialects with backslash escapes.
+func sqlQuoteEnd(s string, escapes bool) int {
+	quote := s[0]
+	if quote == '[' {
+		quote = ']'
+	}
+	for i := 1; i < len(s); i++ {
+		switch {
+		case escapes && s[i] == '\\':
+			i++
+		case s[i] == quote:
+			if quote != ']' && i+1 < len(s) && s[i+1] == quote {
+				i++
+				continue
+			}
+			return i + 1
+		}
+	}
+	return 0
+}
+
+// sqlCommentEnd allows nested block comments only on PostgreSQL.
+func sqlCommentEnd(s string, nested bool) int {
+	depth := 1
+	for i := 2; i+1 < len(s); i++ {
+		switch {
+		case nested && s[i:i+2] == "/*":
+			depth++
+			i++
+		case s[i:i+2] == "*/":
+			depth--
+			if depth == 0 {
+				return i + 2
+			}
+			i++
+		}
+	}
+	return 0
+}
+
+// outerSQL keeps every result branch visible, including a parenthesized
+// UNION operand. Subqueries, expressions and CTE bodies each occupy one token.
+func outerSQL(dialect, text string) []string {
+	lexer := sqlLexer{dialect, text}
+	var tokens []string
+	var groups []int
+	for {
+		token, ok := lexer.next()
+		if !ok {
+			return nil
+		}
+		switch token {
+		case "":
+			if len(groups) != 0 {
+				return nil
+			}
+			return tokens
+		case "(":
+			groups = append(groups, len(tokens))
+		case ")":
+			if len(groups) == 0 {
+				return nil
+			}
+			start := groups[len(groups)-1]
+			groups = groups[:len(groups)-1]
+			prefix := tokens[:start]
+			if !startsSetBranch(prefix) && !lexer.visibleRelation(prefix, tokens[start:]) {
+				tokens = append(prefix, "()")
+			}
+		default:
+			tokens = append(tokens, token)
+		}
+	}
+}
+
+// visibleRelation keeps unaliased join groups in the enclosing FROM scope.
+// A derived SELECT or an alias on the whole group hides its inner names.
+// The lexer is copied so looking ahead cannot consume the next clause.
+func (l sqlLexer) visibleRelation(prefix, group []string) bool {
+	if len(prefix) == 0 || len(group) == 0 {
+		return false
+	}
+	switch strings.ToUpper(prefix[len(prefix)-1]) {
+	case "ONLY":
+		return l.dialect == "postgres" && (len(group) == 1 || len(group) == 3 && group[1] == ".")
+	case "FROM", "JOIN":
+		switch strings.ToUpper(group[0]) {
+		case "SELECT", "WITH", "VALUES", "TABLE":
+			return false
+		}
+		next, ok := l.next()
+		return ok && (next == "" || next == ")" || next == ";" || endsTableRef(next) || setOperator(next))
+	}
+	return false
+}
+
+// startsSetBranch distinguishes UNION ALL (SELECT ...) from a nested filter.
+func startsSetBranch(tokens []string) bool {
+	i := len(tokens) - 1
+	if i >= 0 && (strings.EqualFold(tokens[i], "all") || strings.EqualFold(tokens[i], "distinct")) {
+		i--
+	}
+	return i >= 0 && setOperator(tokens[i])
+}

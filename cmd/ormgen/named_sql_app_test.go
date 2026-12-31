@@ -54,7 +54,7 @@ func TestNamedSQLApp(t *testing.T) {
 		if dialect == "mysql" {
 			cast, textCast = "SIGNED", "CHAR"
 		}
-		for _, file := range []string{"models.go", "person.sql", "dashboard.sql", "app_test.go"} {
+		for _, file := range []string{"models.go", "person.sql", "team.sql", "dashboard.sql", "app_test.go"} {
 			data, err := os.ReadFile(filepath.Join("testdata", "namedsql", file))
 			if err != nil {
 				t.Fatal(err)

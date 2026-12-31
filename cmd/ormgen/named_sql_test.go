@@ -84,6 +84,7 @@ func TestNamedSQLSync(t *testing.T) {
 	for _, tc := range []struct{ code, conflict string }{
 		{"type AccountTaggedQuery struct{}", "AccountTaggedQuery"},
 		{"const AccountSummaryParams = 1", "AccountSummaryParams"},
+		{"var orm = 0", "import name orm"},
 		{`import AccountTaggedQuery "errors"
 var _ = AccountTaggedQuery.New`, "AccountTaggedQuery"},
 		{"func () Tagged() {}", "requires exactly one receiver"},
@@ -246,7 +247,7 @@ func TestNamedSQLOwners(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, tc.file), []byte(tc.text), 0600); err != nil {
 				t.Fatal(err)
 			}
-			got, err := addNamedSQL(db, dir, &ast.File{Name: ast.NewIdent("app")}, tc.owners, nil)
+			got, err := addNamedSQL(db, dir, &ast.File{Name: ast.NewIdent("app")}, tc.owners, nil, nil)
 			if tc.failure != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.failure) {
 					t.Fatalf("expected %q, got %v", tc.failure, err)
@@ -282,7 +283,8 @@ func TestSQLSlicesName(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := sqlSlicesName(app); got != tc.want {
+		methods := sqlMethods{app: app}
+		if got := methods.usePackage("slices"); got != tc.want {
 			t.Errorf("with %q got %q, want %q", tc.source, got, tc.want)
 		}
 	}
@@ -319,6 +321,7 @@ func TestSQLInputName(t *testing.T) {
 		{"Status", nil, true, "status"},
 		{"Type", nil, true, "arg1"},
 		{"Ctx", nil, false, "arg1"},
+		{"Err", nil, false, "arg1"},
 	} {
 		if got := sqlInputName(tc.field, tc.used, tc.read); got != tc.want {
 			t.Errorf("%s after %v (read=%t): got %s, want %s", tc.field, tc.used, tc.read, got, tc.want)
@@ -390,6 +393,7 @@ func TestSQLGroupSync(t *testing.T) {
 	}
 	for _, tc := range []struct{ file, code, conflict string }{
 		{"types.go", "type DashboardByTag struct{}", "DashboardByTag"},
+		{"types.go", `import "example.com/app/DashboardQuery"`, "DashboardQuery"},
 		{"dashboard_test.go", "type Dashboard struct{}", "Dashboard"},
 		{"types.go", "const DashboardQuery = 0", "DashboardQuery"},
 		{"methods.go", "func (*DashboardQuery) ByTag() {}", "DashboardQuery.ByTag"},
@@ -462,7 +466,7 @@ func TestSQLTimeInput(t *testing.T) {
 	if err := stmt.render(&methods, model{Name: "Reviews"}, "reviews.sql", "sqlite", nil); err != nil {
 		t.Fatal(err)
 	}
-	if !methods.needsTime || !strings.Contains(methods.String(), "cutoff *time.Time") {
+	if methods.imports["time"] != "time" || !strings.Contains(methods.String(), "cutoff *time.Time") {
 		t.Fatal(methods.String())
 	}
 	if _, err := col.scalar(); err == nil {
@@ -492,5 +496,122 @@ func TestSQLScalarSize(t *testing.T) {
 	cutoff.Type.Name = "timestamp(3)"
 	if !cutoff.timeInput() {
 		t.Fatal("sized timestamp lost its input type")
+	}
+}
+
+// TestSQLExistingImports keeps generated signatures consistent with the model
+// file when a field type has already introduced an import.
+func TestSQLExistingImports(t *testing.T) {
+	app := &ast.File{Name: ast.NewIdent("models")}
+	for _, alias := range []string{"_", "."} {
+		out := sqlMethods{app: app}
+		if err := out.modelImports([]byte("package models\nimport " + alias + " \"time\"")); err != nil {
+			t.Fatal(err)
+		}
+		if name := out.usePackage("time"); name != "time" || out.extraImports.String() != "import \"time\"\n" {
+			t.Fatalf("invalid package qualifier %q after import %s", name, alias)
+		}
+	}
+	out := sqlMethods{app: app}
+	if err := out.modelImports([]byte("not a package")); err == nil {
+		t.Fatal("expected malformed input to fail before adding methods")
+	}
+	if err := out.modelImports([]byte("package models\nimport clock \"time\"")); err != nil {
+		t.Fatal(err)
+	}
+	if name := out.usePackage("time"); name != "clock" || out.extraImports.Len() != 0 {
+		t.Fatalf("redeclared existing import as %q", name)
+	}
+	for range 2 {
+		out.usePackage("context")
+	}
+	if s := out.extraImports.String(); s != "import \"context\"\n" {
+		t.Fatal(s)
+	}
+}
+
+// TestSQLStoredImports covers two model files sharing a type under different
+// aliases and a generated method that already uses a package's preferred name.
+func TestSQLStoredImports(t *testing.T) {
+	var out sqlMethods
+	for _, typ := range []string{"time.Time", "*time.Time"} {
+		if got, err := out.storedType(field{Type: typ}); err != nil || got != typ {
+			t.Fatal(got, err)
+		}
+	}
+	if out.extraImports.String() != "import \"time\"\n" {
+		t.Fatal(out.extraImports.String())
+	}
+	app, err := parser.ParseFile(token.NewFileSet(), "model.go", "package models\nvar time = 0", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliased := sqlMethods{app: app}
+	if got, err := aliased.storedType(field{Type: "*time.Time"}); err != nil || got != "*_time.Time" {
+		t.Fatal(got, err)
+	}
+	f := field{Type: "map[string][]time.Value", Imports: map[string]scalarPackage{
+		"time": {path: "example.org/time"},
+	}}
+	if got, err := out.storedType(f); err != nil || got != "map[string][]_time.Value" {
+		t.Fatal(got, err)
+	}
+	f.Type = "*clock.Value"
+	f.Imports = map[string]scalarPackage{"clock": {path: "example.org/time", explicit: true}}
+	if got, err := out.storedType(f); err != nil || got != "*_time.Value" {
+		t.Fatal(got, err)
+	}
+	if strings.Count(out.extraImports.String(), "example.org/time") != 1 {
+		t.Fatal(out.extraImports.String())
+	}
+	f.Type = "clock."
+	if _, err := out.storedType(f); err == nil {
+		t.Fatal("malformed stored type accepted")
+	}
+}
+
+// TestSQLEagerColumnOrder preserves established projection types while giving
+// WITH and RETURNING callers the same column guidance as deferred reads.
+func TestSQLEagerColumnOrder(t *testing.T) {
+	if _, err := exec.LookPath("sqlc"); err != nil {
+		t.Skip("requires sqlc v1.31.1")
+	}
+	pool, err := sql.Open(sqlite.DriverName, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if _, err := pool.Exec("CREATE TABLE people (name TEXT NOT NULL, id INTEGER PRIMARY KEY)"); err != nil {
+		t.Fatal(err)
+	}
+	db := &catalog{dialect: "sqlite", query: pool.Query}
+	m := model{Name: "Person", SQL: "people", Fields: []field{
+		{Name: "Name", SQL: "name", Kind: "scalar", Type: "string"},
+		{Name: "ID", SQL: "id", Kind: "scalar", Type: "int64"},
+	}}
+	for _, tc := range []struct{ sql, result, suggestion string }{
+		{"WITH ids AS (SELECT id FROM people) SELECT p.* FROM people p JOIN ids ON ids.id=p.id", "PersonBrowse", "p.id, p.name"},
+		{"UPDATE people SET name='Ann' WHERE id=1 RETURNING *", "PersonBrowse", "id, name"},
+		{"UPDATE people SET name='Ann' WHERE id=1 RETURNING id,name", "Person", ""},
+		{"WITH ids AS (SELECT id FROM people) SELECT p.id,p.name FROM people p JOIN ids ON ids.id=p.id", "Person", ""},
+		{"UPDATE people SET name='Ann' WHERE id=1 RETURNING name", "PersonBrowse", ""},
+	} {
+		dir := t.TempDir()
+		data := []byte("-- name: Browse :many\n" + tc.sql + ";")
+		if err := os.WriteFile(filepath.Join(dir, "people.sql"), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		var warnings strings.Builder
+		out, err := addNamedSQL(db, dir, &ast.File{Name: ast.NewIdent("models")}, []model{m}, nil, &warnings)
+		if err != nil || !bytes.Contains(out, []byte("Browse(ctx context.Context) ([]"+tc.result+", error)")) {
+			t.Fatalf("%s: %v, %s", tc.sql, err, out)
+		}
+		want := ""
+		if tc.suggestion != "" {
+			want = "people.sql: Browse returns the PersonBrowse projection. To return Person, use this column order: " + tc.suggestion + "\n"
+		}
+		if got := warnings.String(); got != want {
+			t.Errorf("%s: got warning %q, want %q", tc.sql, got, want)
+		}
 	}
 }

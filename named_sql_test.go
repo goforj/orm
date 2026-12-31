@@ -3,9 +3,25 @@ package orm
 import (
 	"database/sql"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 )
+
+// TestNamedQueryState keeps a new builder option from being silently dropped
+// when a developer switches to handwritten SQL on the same model.
+func TestNamedQueryState(t *testing.T) {
+	query := reflect.TypeFor[Query[int]]()
+	for i := range query.NumField() {
+		switch name := query.Field(i).Name; name {
+		case "db", "model", "plans", "err": // Session, binding and prior error travel with the query.
+		case "prefix", "filters", "single", "loads", "order", "offset", "hint", "limit", "rules", "lock", "deletedOnly", "distinct", "mysqlBatch", "appendOnly", "wait":
+			// TestNamedQueryDiagnostics exercises the rejected state.
+		default:
+			t.Errorf("decide how checkNamedQuery handles Query.%s and test it", name)
+		}
+	}
+}
 
 // TestNamedQueryDiagnostics keeps the rejected clause visible even when no SQL runs.
 func TestNamedQueryDiagnostics(t *testing.T) {
@@ -15,6 +31,7 @@ func TestNamedQueryDiagnostics(t *testing.T) {
 	}{
 		{Query[int]{prefix: &filterBlock{}}, "filters"},
 		{Query[int]{filters: []predicate{{}}}, "filters"},
+		{Query[int]{single: equalityFilter{column: "id"}}, "filters"},
 		{Query[int]{loads: []Load[int]{nil}}, "relationship loads"},
 		{Query[int]{order: "id"}, "sorting"},
 		{Query[int]{limit: 0}, "pagination"},

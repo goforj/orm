@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -81,20 +82,21 @@ func queryFile(path string, modelBacked bool) ([]byte, bool, error) {
 type sqlMethods struct {
 	bytes.Buffer
 	app              *ast.File
-	needsTime        bool
+	imports          map[string]string
 	requiresModelSQL bool
-	slicesName       string
+	extraImports     strings.Builder
+	warnings         io.Writer
 	embedMappings    map[string]string
 }
 
 // addNamedSQL leaves standalone sqlc files alone unless their author opts in.
-func addNamedSQL(db *catalog, dir string, app *ast.File, models []model, source []byte) ([]byte, error) {
+func addNamedSQL(db *catalog, dir string, app *ast.File, models []model, source []byte, warnings io.Writer) ([]byte, error) {
 	files, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
 	pkg := app.Name.Name
-	methods := sqlMethods{app: app}
+	methods := sqlMethods{app: app, warnings: warnings}
 	owners := make(map[string]model, len(models))
 	tables := make(map[string]string, len(models))
 	for _, m := range models {
@@ -139,6 +141,9 @@ func addNamedSQL(db *catalog, dir string, app *ast.File, models []model, source 
 		}
 		seen[owner] = name
 		if schema == "" {
+			if err := methods.modelImports(source); err != nil {
+				return nil, fmt.Errorf("%s: %w", dir, err)
+			}
 			schema, err = db.sqlSchema()
 			if err != nil {
 				return nil, err
@@ -202,30 +207,7 @@ func (%[1]s) Query(db orm.DB) %[1]sQuery {
 	if methods.requiresModelSQL {
 		source = bytes.Replace(source, []byte(syncHeader), []byte(modelSQLHeader), 1)
 	}
-	file, err := parser.ParseFile(token.NewFileSet(), "queries_gen.go", source, parser.ImportsOnly)
-	if err != nil {
-		return nil, err
-	}
-	imports := map[string]bool{}
-	for _, imp := range file.Imports {
-		imports[imp.Path.Value] = true
-	}
-	var extra bytes.Buffer
-	extra.Write(header)
-	if !imports[`"context"`] {
-		fmt.Fprintln(&extra, `import "context"`)
-	}
-	if name := methods.slicesName; name != "" && !imports[`"slices"`] {
-		if name == "slices" {
-			fmt.Fprintln(&extra, `import "slices"`)
-		} else {
-			fmt.Fprintf(&extra, "import %s %q\n", name, "slices")
-		}
-	}
-	if methods.needsTime && !imports[`"time"`] {
-		fmt.Fprintln(&extra, `import "time"`)
-	}
-	source = bytes.Replace(source, header, extra.Bytes(), 1)
+	source = bytes.Replace(source, header, append(header, methods.extraImports.String()...), 1)
 	// A result name can collide with another report or its generated query type.
 	// Catch duplicate declarations before replacing a working package.
 	start := len(source)
@@ -258,9 +240,8 @@ func checkSQLNames(app, generated *ast.File, start token.Pos) error {
 					aliases[s.Name.Name] = s
 				}
 			case *ast.ImportSpec:
-				if s.Name != nil {
-					imports[s.Name.Name] = true
-				}
+				path, _ := strconv.Unquote(s.Path.Value)
+				imports[importName(s, path)] = true
 			}
 		}
 	}
@@ -355,7 +336,7 @@ func analyzeSQL(dialect, schema, name string, data []byte) ([]sqlStatement, erro
 				return nil, fmt.Errorf("%s: missing embed metadata for %s", s.Name, c.Embed.Name)
 			}
 			c.Expanded = cols[offset : offset+count]
-			selection := modelSelection{table: c.Embed.Name, columns: c.Expanded, offset: offset}
+			selection := modelSelection{dialect: dialect, table: c.Embed.Name, columns: c.Expanded, offset: offset}
 			if _, ok := selection.source(tokens); !ok {
 				return nil, fmt.Errorf("%s: cannot trace sqlc.embed to one row of %s. Select individual columns with distinct aliases for a projection", s.Name, c.Embed.Name)
 			}
