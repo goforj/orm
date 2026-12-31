@@ -58,7 +58,7 @@ type modelSelection struct {
 // source checks the alias missing from sqlc's column metadata. A self-join
 // gives both records the same table and original column names.
 func (m modelSelection) source(tokens []string) (string, bool) {
-	start := slices.IndexFunc(tokens, func(t string) bool {
+	start := clauseIndex(tokens, func(t string) bool {
 		switch strings.ToUpper(t) {
 		case "SELECT", "UPDATE", "INSERT", "DELETE":
 			return true
@@ -76,12 +76,12 @@ func (m modelSelection) source(tokens []string) (string, bool) {
 	// can change a key's type (for example, bigint to double precision).
 	var first string
 	for i := 0; ; i++ {
-		end := slices.IndexFunc(tokens, setOperator)
+		end := clauseIndex(tokens, setOperator)
 		if end < 0 {
 			end = len(tokens)
 		}
 		part := tokens[:end]
-		if i > 0 && slices.ContainsFunc(part, outerJoin) {
+		if i > 0 && clauseIndex(part, outerJoin) >= 0 {
 			// The other branches' key nullability is absent from sqlc's metadata.
 			return "", false
 		}
@@ -106,7 +106,7 @@ func (m modelSelection) source(tokens []string) (string, bool) {
 // PostgreSQL FROM/USING row. Derived tables can mix two records even when
 // sqlc reports the same original table for every returned column.
 func (m modelSelection) returningSource(tokens []string) (string, bool) {
-	i := slices.IndexFunc(tokens, func(t string) bool { return strings.EqualFold(t, "returning") })
+	i := clauseIndex(tokens, func(t string) bool { return strings.EqualFold(t, "returning") })
 	if i < 2 {
 		return "", false
 	}
@@ -139,7 +139,7 @@ func (m modelSelection) returningSource(tokens []string) (string, bool) {
 	if strings.EqualFold(tokens[0], "delete") {
 		clause = "using"
 	}
-	start := slices.Index(target, clause)
+	start := clauseIndex(target, func(t string) bool { return t == clause })
 	source, ok := m.columnSource(list, false)
 	if start < 0 || !ok || source == "" {
 		return "", false
@@ -147,6 +147,22 @@ func (m modelSelection) returningSource(tokens []string) (string, bool) {
 	return source, slices.ContainsFunc(m.directSources(target[start:]), func(ref tableSource) bool {
 		return m.matches(ref, source)
 	})
+}
+
+// qualifiedWord marks the next part of a name such as p.union. The lexer
+// keeps decimal points inside numeric tokens.
+func qualifiedWord(tokens []string, i int) bool {
+	return i > 0 && tokens[i-1] == "."
+}
+
+// clauseIndex ignores qualified identifiers such as p.from and p.union.
+func clauseIndex(tokens []string, match func(string) bool) int {
+	for i, token := range tokens {
+		if match(token) && !qualifiedWord(tokens, i) {
+			return i
+		}
+	}
+	return -1
 }
 
 // outerJoin flags a possible missing row in a secondary result list.
@@ -167,14 +183,30 @@ func setOperator(token string) bool {
 	return false
 }
 
+// mysqlSelectOption recognizes modifiers before the first result column.
+// These affect execution or deduplication without changing column provenance.
+func mysqlSelectOption(token string) bool {
+	switch strings.ToUpper(token) {
+	case "ALL", "DISTINCT", "DISTINCTROW", "HIGH_PRIORITY", "STRAIGHT_JOIN",
+		"SQL_SMALL_RESULT", "SQL_BIG_RESULT", "SQL_BUFFER_RESULT", "SQL_CACHE",
+		"SQL_NO_CACHE", "SQL_CALC_FOUND_ROWS":
+		return true
+	}
+	return false
+}
+
 // selectSource matches an expanded result list to a direct reference to the model table.
 func (m modelSelection) selectSource(tokens []string) (string, bool) {
-	from := slices.IndexFunc(tokens, func(t string) bool { return strings.EqualFold(t, "from") })
+	from := clauseIndex(tokens, func(t string) bool { return strings.EqualFold(t, "from") })
 	if from < 2 || !strings.EqualFold(tokens[0], "select") || syntheticGroups(tokens[from:]) {
 		return "", false
 	}
 	list := tokens[1:from]
-	if strings.EqualFold(list[0], "all") || strings.EqualFold(list[0], "distinct") {
+	if m.dialect == "mysql" {
+		for len(list) > 1 && list[1] != "." && mysqlSelectOption(list[0]) {
+			list = list[1:]
+		}
+	} else if strings.EqualFold(list[0], "all") || strings.EqualFold(list[0], "distinct") {
 		list = list[1:]
 		if len(list) >= 2 && strings.EqualFold(list[0], "on") && list[1] == "()" {
 			list = list[2:]
@@ -205,7 +237,7 @@ func syntheticGroups(tokens []string) bool {
 	grouped := false
 	for i := 1; i < len(tokens); i++ {
 		// PostgreSQL permits p.order as a grouping column before ROLLUP.
-		if tokens[i-1] == "." {
+		if qualifiedWord(tokens, i) {
 			continue
 		}
 		if !grouped {
@@ -295,23 +327,30 @@ func (m modelSelection) matches(ref tableSource, source string) bool {
 	return m.sameAlias(ref.name, source) || ref.schema != "" && source == ref.schema+"."+ref.name
 }
 
+// joinKeyword keeps dialect-specific joins distinct from aliases on other engines.
+func joinKeyword(dialect, token string) bool {
+	return strings.EqualFold(token, "join") || dialect == "mysql" && strings.EqualFold(token, "straight_join")
+}
+
 // directSources rules out a derived table that has already mixed two records.
 func (m modelSelection) directSources(from []string) []tableSource {
 	var refs []tableSource
 	for i, token := range from {
-		if i > 0 && from[i-1] == "." {
+		if qualifiedWord(from, i) {
 			continue
 		}
 		switch strings.ToUpper(token) {
 		case "WHERE", "GROUP", "ORDER", "LIMIT", "HAVING", "WINDOW", "FOR":
 			return refs
-		case "FROM", "JOIN", ",":
+		case "FROM", ",":
 		case "USING":
 			if i != 0 {
 				continue
 			}
 		default:
-			continue
+			if !joinKeyword(m.dialect, token) {
+				continue
+			}
 		}
 		if ref, ok := m.tableRef(from[i+1:], false); ok {
 			refs = append(refs, ref)
@@ -344,7 +383,7 @@ func (m modelSelection) tableRef(ref []string, insert bool) (tableSource, bool) 
 	}
 	if len(ref) >= 2 && strings.EqualFold(ref[0], "as") {
 		source, ref = tableSource{name: ref[1]}, ref[2:]
-	} else if len(ref) > 0 && !endsTableRef(ref[0]) {
+	} else if len(ref) > 0 && !endsTableRef(m.dialect, ref[0]) {
 		source, ref = tableSource{name: ref[0]}, ref[1:]
 	}
 	// PostgreSQL permits FROM people AS p(name, id). The names can
@@ -356,13 +395,13 @@ func (m modelSelection) tableRef(ref []string, insert bool) (tableSource, bool) 
 }
 
 // endsTableRef separates an implicit alias from a join, clause or table modifier.
-func endsTableRef(token string) bool {
+func endsTableRef(dialect, token string) bool {
 	switch strings.ToUpper(token) {
 	case "SET", "VALUES", "DEFAULT", "OVERRIDING", "SELECT",
 		"TABLESAMPLE", "*", "USE", "IGNORE", "FORCE", "INDEXED", "NOT",
-		"JOIN", "LEFT", "RIGHT", "FULL", "CROSS", "INNER", "NATURAL", "ON", "USING",
+		"LEFT", "RIGHT", "FULL", "CROSS", "INNER", "NATURAL", "ON", "USING",
 		"WHERE", "GROUP", "ORDER", "LIMIT", "HAVING", "WINDOW", "FOR", ",", "()":
 		return true
 	}
-	return false
+	return joinKeyword(dialect, token)
 }

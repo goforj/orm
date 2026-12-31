@@ -9,6 +9,9 @@ import (
 // TestSQLTokens checks where the outer SELECT resumes after a literal or a
 // comment. A hidden set operator would let a second record pass as a model.
 func TestSQLTokens(t *testing.T) {
+	if got := outerSQL("postgres", "1_000. UNION SELECT 1.25, p.union(2)"); !slices.Equal(got, []string{"1_000.", "union", "select", "1.25", ",", "p", ".", "union", "()"}) {
+		t.Fatalf("decimal or qualified identifier changed the outer clauses: %v", got)
+	}
 	if got := outerSQL("postgres", "SELECT COUNT(*) FROM people WHERE id = lastval()"); !slices.Equal(got, []string{"select", "count", "()", "from", "people", "where", "id", "=", "lastval", "()"}) {
 		t.Fatalf("nested expressions escaped the outer result list: %v", got)
 	}

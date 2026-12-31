@@ -7,6 +7,7 @@ import (
 
 var (
 	sqlWord   = regexp.MustCompile(`^[\pL_][\pL\pN_$]*`)
+	decimal   = regexp.MustCompile(`^[0-9][0-9_]*(\.[0-9_]*)?`)
 	dollarTag = regexp.MustCompile(`^\$([\pL_][\pL\pN_]*)?\$`)
 )
 
@@ -48,6 +49,10 @@ func (l *sqlLexer) next() (string, bool) {
 		}
 		end := 1
 		switch {
+		case s[0] >= '0' && s[0] <= '9':
+			// In 1_000. UNION the period belongs to the number. Leaving it
+			// separate would hide an entire result branch as a qualified name.
+			end = len(decimal.FindString(s))
 		case postgres && (strings.HasPrefix(s, "E'") || strings.HasPrefix(s, "e'")):
 			s = s[1:]
 			end = sqlQuoteEnd(s, true)
@@ -171,16 +176,17 @@ func (l sqlLexer) visibleRelation(prefix, group []string) bool {
 	if len(prefix) == 0 || len(group) == 0 {
 		return false
 	}
-	switch strings.ToUpper(prefix[len(prefix)-1]) {
-	case "ONLY":
+	prev := prefix[len(prefix)-1]
+	switch {
+	case strings.EqualFold(prev, "only"):
 		return l.dialect == "postgres" && (len(group) == 1 || len(group) == 3 && group[1] == ".")
-	case "FROM", "JOIN":
+	case strings.EqualFold(prev, "from") || joinKeyword(l.dialect, prev):
 		switch strings.ToUpper(group[0]) {
 		case "SELECT", "WITH", "VALUES", "TABLE":
 			return false
 		}
 		next, ok := l.next()
-		return ok && (next == "" || next == ")" || next == ";" || endsTableRef(next) || setOperator(next))
+		return ok && (next == "" || next == ")" || next == ";" || endsTableRef(l.dialect, next) || setOperator(next))
 	}
 	return false
 }
@@ -191,5 +197,5 @@ func startsSetBranch(tokens []string) bool {
 	if i >= 0 && (strings.EqualFold(tokens[i], "all") || strings.EqualFold(tokens[i], "distinct")) {
 		i--
 	}
-	return i >= 0 && setOperator(tokens[i])
+	return i >= 0 && setOperator(tokens[i]) && !qualifiedWord(tokens, i)
 }

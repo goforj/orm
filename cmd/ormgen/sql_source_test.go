@@ -316,6 +316,7 @@ func TestSQLSourceDialects(t *testing.T) {
 	}{
 		{"quoted alias", "postgres", `SELECT "P".* FROM people AS "P"`, true},
 		{"mixed alias spelling", "postgres", `SELECT p.id,"p".name FROM people p`, true},
+		{"separator before mixed union", "postgres", "SELECT p.id,p.name FROM people p WHERE p.id > 1_000. UNION ALL SELECT p.id,q.name FROM people p JOIN people q ON p.id<>q.id", false},
 		{"except key coercion", "postgres", "SELECT id, name FROM people EXCEPT SELECT 0::double precision, 'Ann'", false},
 		{"intersect key coercion", "postgres", "SELECT id, name FROM people INTERSECT SELECT 1::double precision, 'Ann'", false},
 		{"filter by existence", "postgres", "SELECT p.id, p.name FROM people p WHERE NOT EXISTS (SELECT 1 FROM people x WHERE x.id = p.id AND x.name = 'Ann')", true},
@@ -323,6 +324,16 @@ func TestSQLSourceDialects(t *testing.T) {
 		{"sample", "postgres", "SELECT people.id, people.name FROM people TABLESAMPLE BERNOULLI (100)", true},
 		{"mysql case", "mysql", "SELECT ID, NAME FROM people", true},
 		{"mysql qualifier", "mysql", "SELECT p.ID, p.NAME FROM people p", true},
+		{"straight join left", "mysql", "SELECT people.* FROM people STRAIGHT_JOIN people AS peers ON peers.id=people.id", true},
+		{"straight join alias", "mysql", "SELECT p.* FROM people AS p STRAIGHT_JOIN people AS peers ON peers.id=p.id", true},
+		{"straight join right", "mysql", "SELECT peers.* FROM people AS p STRAIGHT_JOIN people AS peers ON peers.id=p.id", true},
+		{"straight join mixed", "mysql", "SELECT p.id,q.name FROM people p STRAIGHT_JOIN people q ON p.id<>q.id", false},
+		{"straight join modifier", "mysql", "SELECT STRAIGHT_JOIN p.* FROM people p JOIN people q ON p.id=q.id", true},
+		{"distinctrow", "mysql", "SELECT DISTINCTROW p.* FROM people p", true},
+		{"high priority", "mysql", "SELECT HIGH_PRIORITY p.* FROM people p", true},
+		{"stacked modifiers", "mysql", "SELECT DISTINCT SQL_SMALL_RESULT p.* FROM people p", true},
+		{"found rows", "mysql", "SELECT SQL_CALC_FOUND_ROWS p.* FROM people p LIMIT 1", true},
+		{"straight join alias on postgres", "postgres", "SELECT straight_join.* FROM people straight_join", true},
 		{"mysql quotes", "mysql", "SELECT `ID`, `NAME` FROM people", true},
 		{"index hint", "mysql", "SELECT people.id, people.name FROM people USE INDEX (PRIMARY)", true},
 		{"mysql partition", "mysql", "SELECT people.id, people.name FROM people PARTITION (p0)", true},
@@ -336,6 +347,28 @@ func TestSQLSourceDialects(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checkModelSource(t, person, tc.dialect, schema, tc.query, tc.direct)
+		})
+	}
+}
+
+// TestQualifiedKeywords checks actual sqlc metadata as well as the names in
+// later set branches, where sqlc only reports the first branch's columns.
+func TestQualifiedKeywords(t *testing.T) {
+	if _, err := exec.LookPath("sqlc"); err != nil {
+		t.Skip("requires sqlc v1.31.1")
+	}
+	for _, key := range []string{"from", "union", "intersect", "except", "order"} {
+		t.Run(key, func(t *testing.T) {
+			schema := `CREATE TABLE people (id BIGINT NOT NULL PRIMARY KEY, "` + key + `" TEXT NOT NULL);`
+			person := model{Name: "Person", SQL: "people", Key: "int64", KeySQL: "id", KeyField: "ID", Fields: []field{
+				{Name: "ID", SQL: "id", Type: "int64", Kind: "scalar", NotNull: true},
+				{Name: "Value", SQL: key, Type: "string", Kind: "scalar", NotNull: true},
+			}}
+			read := "SELECT p.id,p." + key + " FROM people p WHERE p." + key + " IS NOT NULL"
+			checkModelSource(t, person, "postgres", schema, read, true)
+			checkModelSource(t, person, "postgres", schema, read+" UNION ALL "+read, true)
+			mixed := "SELECT p.id,q." + key + " FROM people p JOIN people q ON p.id<>q.id"
+			checkModelSource(t, person, "postgres", schema, read+" AND p.id > 1. UNION ALL "+mixed, false)
 		})
 	}
 }
