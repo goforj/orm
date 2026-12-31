@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/jackc/pgx/v5 v5.14.1
-	goforj.dev/orm v0.14.0
+	goforj.dev/orm v0.14.1
 )
 
 require (

@@ -1,6 +1,6 @@
 # Extended SQLite benchmarks
 
-This standalone module compares the published `goforj.dev/orm v0.14.0` with sqlc-generated code and handwritten SQL. It writes a verified JSON report for batch writes, irregular relationships, and concurrent pool traffic.
+This standalone module compares the published `goforj.dev/orm v0.14.1` with sqlc-generated code and handwritten SQL. It writes a verified JSON report for batch writes, irregular relationships, and concurrent pool traffic.
 
 ## Commands
 
@@ -28,7 +28,7 @@ Regenerate both clients after changing the SQL or schema.
 make generate
 ```
 
-`generate.sh` installs sqlc v1.31.1 and ormgen v0.6.1 into a temporary directory. It creates a temporary database from `schema.sql`, regenerates both clients, and runs the ormgen freshness check. Set `SQLC` and `ORMGEN` to absolute executable paths to reuse those versions. The script checks the sqlc version.
+`generate.sh` installs sqlc v1.31.1 and ormgen v0.7.0 into a temporary directory. It creates a temporary database from `schema.sql`, regenerates both clients, and runs the ormgen freshness check. Set `SQLC` and `ORMGEN` to absolute executable paths to reuse those versions. The script checks the sqlc version.
 
 Both generators read [namedsql/statements.sql](namedsql/statements.sql). Edit that file or [schema.sql](schema.sql), then regenerate. The sqlc configuration is [sqlc.yaml](sqlc.yaml). Do not edit either client's generated Go files.
 

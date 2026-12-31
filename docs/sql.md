@@ -4,7 +4,7 @@
 
 Use `Filter` for a condition you build in Go and `Tagged` for a join you write in SQL. Both methods belong to `AccountQuery` and run on the same session. Both return `[]models.Account` when you call `All(ctx)`.
 
-[Run this example](#generate-the-sql-methods) with Go 1.27. To edit the SQL, use sqlc v1.31.1 and build `ormgen` from this checkout. With [GoForj v0.64.0](#generate-on-save-with-goforj), call `accounts.Tagged(ctx, 7, "gold")` instead.
+[Run this example](#generate-the-sql-methods) with Go 1.27. To edit the SQL, install sqlc v1.31.1 and ormgen v0.7.0. With [GoForj v0.64.0](#generate-on-save-with-goforj), call `accounts.Tagged(ctx, 7, "gold")` instead.
 
 Tenant 7 has three accounts. Acme and Elm have the gold tag. Acme also has silver. Oak has no tags.
 
@@ -208,7 +208,7 @@ ORDER BY p.id;
 
 Both models must live in the query package and map every column of their tables. The generator matches embedded columns by name, even when the primary key comes second in the table. For the optional side of a `LEFT JOIN`, use `sqlc.embed(t)` to get a `*Team` field. A missing team yields `nil`. Selecting just `t.*` would leave a NULL key for `Team.ID`, so the generator flags that case before replacing your bindings.
 
-If the team exists and its note is NULL, `item.Team.Note.Valid` is false. The ORM passes NULL to the field's `sql.Scanner` only when the team exists. This behavior requires the ORM runtime from this checkout. The released v0.14.0 runtime reports an error for that note.
+If the team exists and its note is NULL, `item.Team.Note.Valid` is false. The ORM passes NULL to the field's `sql.Scanner` only when the team exists. Use ORM v0.14.1 or newer. In v0.14.0, reading that note returns an error.
 
 For a smaller result, select individual columns and give duplicate names distinct aliases. The [TeamSecrets query](../cmd/ormgen/testdata/namedsql/person.sql) selects a compressed string through a left join. Its `Secret` field is a `*string`. A missing team gives you `nil`, while an empty secret gives you a pointer to `""`.
 
@@ -324,7 +324,7 @@ In a standalone Go module, [run ormgen directly](#generate-the-sql-methods). Use
 
 ## Run One Report on SQLite and MySQL
 
-If you test on SQLite and deploy on MySQL, keep one copy of `dashboard.sql` in `internal/analytics`. Install `ormgen` v0.6.1 and [sqlc v1.31.1](https://github.com/sqlc-dev/sqlc/releases/tag/v1.31.1). Set `ORM_DATABASE_SQLITE` to your migrated SQLite file and `ORM_DATABASE_MYSQL` to your migrated MySQL DSN.
+If you test on SQLite and deploy on MySQL, keep one copy of `dashboard.sql` in `internal/analytics`. Install `ormgen` v0.7.0 and [sqlc v1.31.1](https://github.com/sqlc-dev/sqlc/releases/tag/v1.31.1). Set `ORM_DATABASE_SQLITE` to your migrated SQLite file and `ORM_DATABASE_MYSQL` to your migrated MySQL DSN.
 
 ```bash
 ormgen sync -native -driver sqlite,mysql -dir internal/analytics
@@ -363,7 +363,7 @@ Run the [executable walkthrough](../integration/named_sql_example_test.go) from 
 go -C integration test -run '^Example_namedSQL$' -count=1 .
 ```
 
-To edit the queries, install the `sqlite3` CLI and [sqlc v1.31.1](https://github.com/sqlc-dev/sqlc/releases/tag/v1.31.1) on your `PATH`. Run these commands from the repository root in a POSIX shell. They build this branch's generator and load the example schema into a temporary database.
+To edit the queries, install the `sqlite3` CLI and [sqlc v1.31.1](https://github.com/sqlc-dev/sqlc/releases/tag/v1.31.1) on your `PATH`. Run these commands from the repository root in a POSIX shell. They install ormgen v0.7.0 in a temporary directory and load the example schema into a temporary database.
 
 ```bash
 (
@@ -372,7 +372,7 @@ To edit the queries, install the `sqlite3` CLI and [sqlc v1.31.1](https://github
 	trap 'rm -f "$work/app.db" "$work/ormgen" && rmdir "$work"' EXIT
 	export ORM_DATABASE="$work/app.db"
 	sqlite3 "$ORM_DATABASE" < integration/catalog/schema.sql
-	go -C cmd/ormgen build -o "$work/ormgen" .
+	GOBIN="$work" go install goforj.dev/orm/cmd/ormgen@v0.7.0
 	"$work/ormgen" sync -native -dir integration/examples
 	"$work/ormgen" sync -native -dir integration/examples -check
 )
