@@ -39,7 +39,7 @@ monitors, err := active.WithChecks().All(ctx)
 
 The first query selects the monitors, highest ID first. `WithChecks()` fetches their checks in a second query. A monitor with 100 checks still takes one slot on the page.
 
-You write the [Monitor struct](dashboard/monitor.go). `ormgen` generates `Monitors()` and `WithChecks()`. Go checks each filter at compile time, so `m.Enabled.Eq("yes")` fails to build.
+You write the [Monitor struct](dashboard/monitor.go). `ormgen` generates `Monitors()` and `WithChecks()`. Call `Monitors()` where you need the columns. It returns a copy of the package’s column bindings without allocating or opening a connection. Go checks each filter at compile time, so `m.Enabled.Eq("yes")` fails to build.
 
 <details>
 <summary>See the Monitor model and its relationships</summary>
@@ -105,6 +105,8 @@ One query returns a `[]Summary` with a row for each monitor, including those wit
 
 ## Write Queries in SQL
 
+[Run the checked-in example](docs/sql.md#generate-the-sql-methods) with Go 1.27. To generate `Tagged` yourself, build `ormgen` from this checkout. The [released generator and managed GoForj build](docs/sql.md#generate-on-save-with-goforj) still use `Tagged(ctx, 7, "gold")`.
+
 Start both queries from `accounts`. Use `Filter` to list every account in tenant 7. Use `Tagged`, generated from [accounts.sql](integration/examples/models/accounts.sql), to find the ones with a gold tag. Both return `[]models.Account`.
 
 ```go
@@ -155,7 +157,7 @@ ORDER BY a.id;
 
 For one match, call `accounts.Tagged(7, "gold").First(ctx)`. It scans one row without adding `LIMIT 1` to your SQL. Start from a fresh query and put tenant and soft-delete filters, ordering, and limits in the SQL file. Chaining `Filter` before `Tagged` returns an error when the query runs.
 
-[Run this example](docs/sql.md#generate-the-sql-methods), [select a few columns](docs/sql.md#return-a-custom-result), or [write a report without a model](docs/sql.md#write-a-report-without-a-model).
+[See when SQL runs](docs/sql.md#when-does-the-query-run), [select a few columns](docs/sql.md#return-a-custom-result), or [write a report without a model](docs/sql.md#write-a-report-without-a-model).
 
 ## Examples
 
@@ -507,7 +509,7 @@ Use `orm.Postgres` for PostgreSQL or `orm.MySQL` for MySQL and MariaDB. [Choose 
 
 **[Write Queries in SQL](docs/sql.md)**
 
-<a name="add-a-join-to-a-model" href="docs/sql.md#add-a-join-to-a-model">Add a Join to a Model</a> · <a name="return-a-custom-result" href="docs/sql.md#return-a-custom-result">Return a Custom Result</a> · <a name="return-both-sides-of-a-join" href="docs/sql.md#return-both-sides-of-a-join">Return Both Sides of a Join</a> · <a name="update-rows-with-named-parameters" href="docs/sql.md#update-rows-with-named-parameters">Update Rows with Named Parameters</a> · <a name="read-a-write-before-commit" href="docs/sql.md#read-a-write-before-commit">Read a Write Before Commit</a> · <a name="write-a-report-without-a-model" href="docs/sql.md#write-a-report-without-a-model">Write a Report without a Model</a> · <a name="generate-on-save-with-goforj" href="docs/sql.md#generate-on-save-with-goforj">Generate on Save with GoForj</a> · <a name="run-one-report-on-sqlite-and-mysql" href="docs/sql.md#run-one-report-on-sqlite-and-mysql">Run One Report on SQLite and MySQL</a> · <a name="rank-rows-in-sql" href="docs/sql.md#rank-rows-in-sql">Rank Rows in SQL</a> · <a name="generate-the-sql-methods" href="docs/sql.md#generate-the-sql-methods">Generate the SQL Methods</a> · <a name="use-explicit-sql" href="docs/sql.md#use-explicit-sql">Use Explicit SQL</a> · <a name="queries-that-need-sql" href="docs/sql.md#queries-that-need-sql">Queries That Need SQL</a>
+<a name="when-does-the-query-run" href="docs/sql.md#when-does-the-query-run">When Does the Query Run?</a> · <a name="add-a-join-to-a-model" href="docs/sql.md#add-a-join-to-a-model">Add a Join to a Model</a> · <a name="return-a-custom-result" href="docs/sql.md#return-a-custom-result">Return a Custom Result</a> · <a name="return-both-sides-of-a-join" href="docs/sql.md#return-both-sides-of-a-join">Return Both Sides of a Join</a> · <a name="update-rows-with-named-parameters" href="docs/sql.md#update-rows-with-named-parameters">Update Rows with Named Parameters</a> · <a name="read-a-write-before-commit" href="docs/sql.md#read-a-write-before-commit">Read a Write Before Commit</a> · <a name="write-a-report-without-a-model" href="docs/sql.md#write-a-report-without-a-model">Write a Report without a Model</a> · <a name="generate-on-save-with-goforj" href="docs/sql.md#generate-on-save-with-goforj">Generate on Save with GoForj</a> · <a name="run-one-report-on-sqlite-and-mysql" href="docs/sql.md#run-one-report-on-sqlite-and-mysql">Run One Report on SQLite and MySQL</a> · <a name="rank-rows-in-sql" href="docs/sql.md#rank-rows-in-sql">Rank Rows in SQL</a> · <a name="generate-the-sql-methods" href="docs/sql.md#generate-the-sql-methods">Generate the SQL Methods</a> · <a name="use-explicit-sql" href="docs/sql.md#use-explicit-sql">Use Explicit SQL</a> · <a name="queries-that-need-sql" href="docs/sql.md#queries-that-need-sql">Queries That Need SQL</a>
 
 **[Test and Debug Queries](docs/testing.md)**
 

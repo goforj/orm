@@ -4,11 +4,25 @@
 
 Use `Filter` for a condition you build in Go and `Tagged` for a join you write in SQL. Both methods belong to `AccountQuery` and run on the same session. Both return `[]models.Account` when you call `All(ctx)`.
 
-The [runnable example](#generate-the-sql-methods) has three accounts in tenant 7. Acme and Elm have the gold tag. Acme also has silver. Oak has no tags.
+[Run this example](#generate-the-sql-methods) with Go 1.27. To edit the SQL, use sqlc v1.31.1 and build `ormgen` from this checkout. [GoForj v0.64.0](#generate-on-save-with-goforj) still uses the earlier call signature.
+
+Tenant 7 has three accounts. Acme and Elm have the gold tag. Acme also has silver. Oak has no tags.
 
 ```go
 {{tagged_accounts}}
 ```
+
+## When Does the Query Run?
+
+| Statement | Go call | When it runs |
+| --- | --- | --- |
+| Model `SELECT :many` | `accounts.Tagged(7, "gold").All(ctx)` | On each `All(ctx)` or `First(ctx)` call |
+| Model `SELECT :one` | `accounts.Summary(params).First(ctx)` | On `First(ctx)` only |
+| Write | `accounts.Rename(ctx, params)` | Immediately |
+| Statement starting with `WITH` | `report.Ranked(ctx)` | Immediately on the writer |
+| Standalone report | `report.ByTag(ctx, 7)` | Immediately |
+
+A common table expression can change rows. If you move a model read into a `WITH` statement, regenerate the method and pass `ctx` first, even when that particular query only reads.
 
 ## Add a Join to a Model
 
@@ -24,9 +38,13 @@ The fluent builder limits the database query when you call `First(ctx)`. On hand
 
 For a full model, select every mapped column from one table alias under its original name. If `a.*` puts the primary key in the wrong position, `ormgen sync` lists the columns in the order to select. This keeps the model's codecs and `AfterFind` hook active.
 
+A `WITH` or `RETURNING` statement with the same columns in a different order keeps its existing projection type. Check the warning from `ormgen sync` for the column order that returns the model. Reordering those columns changes the Go result type when you regenerate.
+
 When you join `accounts a` to `accounts b`, select `a.*` to return the first account. Mixing `a.id` with `b.name` could give you an account that saves someone else's name. To combine rows, give the second name a distinct alias, such as `b.name AS peer_name`. The [self-join examples](../cmd/ormgen/testdata/namedsql/person.sql) show both forms.
 
-For a `UNION`, each branch must select the same columns from one record in the same order. If the generator cannot verify the source or whether a key can be NULL, use a [custom result](#return-a-custom-result).
+For `UNION`, `INTERSECT`, and `EXCEPT`, select the same model columns in the same order on both sides. Even a set operation that only filters rows can change a key’s type. Use `WHERE EXISTS` or `WHERE NOT EXISTS` to filter against another result while keeping the original columns.
+
+Use a [custom result](#return-a-custom-result) for subtotals from `ROLLUP`, `CUBE`, or `GROUPING SETS`. A subtotal can keep a real ID while replacing a stored value with `NULL`. Keep MySQL and MariaDB executable comments out of full-model and embedded reads because the server can change the result shape.
 
 Build `tagged := accounts.Tagged(7, "gold")` once and reuse it. Each call to `tagged.First(ctx)` or `tagged.All(ctx)` runs the SQL again. Generated reads copy nullable inputs and byte slices when you build the query, so you can reuse the original variable or buffer.
 
@@ -60,7 +78,7 @@ Use `sqlc.embed` when the caller needs complete records from two tables. The [ge
 {{embed_sql}}
 ```
 
-`people.Details().All(ctx)` returns a slice of `PersonDetails`. Each item has a `Person` and a `*Team`. Check `item.Team != nil` before reading its title. The test also checks the team's JSON labels and the person's custom field codec.
+`people.Details().All(ctx)` returns a slice of `PersonDetails`. Each item has a `Person` and a `*Team`. Check `item.Team != nil` before reading its title. The ORM decodes the team's JSON labels and the person's custom field. This result is a projection, so it skips `AfterFind` on both embedded records. If you rely on that hook, select the complete model directly.
 
 Both models must live in the query package and map every column of their tables. The generator matches embedded columns by name, even when the primary key comes second in the table. For the optional side of a `LEFT JOIN`, use `sqlc.embed(t)` to get a `*Team` field. A missing team yields `nil`. Selecting just `t.*` would leave a NULL key for `Team.ID`, so the generator flags that case before replacing your bindings.
 
@@ -176,7 +194,7 @@ To edit the queries, install the `sqlite3` CLI and [sqlc v1.31.1](https://github
 )
 ```
 
-`ormgen` reads the schema and asks sqlc to analyze the queries. You maintain the SQL and commit each package's `queries_gen.go`. You don't need a separate `sqlc.yaml` or a second client. Use `-check` in CI to catch stale methods.
+`ormgen` reads the schema and asks sqlc to analyze the queries. You maintain the SQL and commit each package's `queries_gen.go`. You don't need a separate `sqlc.yaml` or a second client. Run `ormgen sync -native -check` in CI to catch stale methods, then run `go test ./...` to compile your callers and exercise the generated queries.
 
 Use one SQL file per model. The generator checks for a matching Go model name first (`account.sql`), then an exact table name (`accounts.sql`). If both files define queries for `Account`, combine the statements in one file. A standalone group starts with `-- orm:queries`.
 

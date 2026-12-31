@@ -128,7 +128,7 @@ Return one page and the matching total. The count and page are separate reads. U
 {{page}}
 ```
 
-For a continuation, keep the same filters and order. Pass the last row back only when another page exists.
+Set a positive `Limit` before `PageAfter`. For a continuation, keep the same filters and order. Pass the last row back only when another page exists.
 
 ```go
 {{cursor}}
@@ -142,7 +142,7 @@ Stream one model at a time. Return an error from the callback to stop. This exam
 {{each}}
 ```
 
-Process bounded batches after the page cursor closes. This is useful when each batch needs more queries.
+`Each` keeps the connection open during the callback. If your pool has one connection, another query in the callback can block waiting for it. Use `Batches` to close each page before the callback runs.
 
 ```go
 {{batches}}

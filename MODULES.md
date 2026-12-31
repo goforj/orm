@@ -34,6 +34,6 @@ After an authorized release, verify each exact module version with `GOWORK=off g
 
 ## Releasing model SQL
 
-Publish the generator under its own `cmd/ormgen/vX.Y.Z` tag. Verify the published tool against both `account.sql` and `accounts.sql` in separate packages. Run `sync` twice, then `sync -check`. Confirm the generated `Tagged(7, "gold").All(ctx)` compiles and returns the same accounts as the checked-in example.
+Install sqlc v1.31.1 and run `./scripts/check-module-release cmd/ormgen "$version"` and `./scripts/test-native-modules`. The clean consumer builds and runs the SQL example with both supported filenames. Publish the generator under its own `cmd/ormgen/vX.Y.Z` tag. Verify the published tool against both `account.sql` and `accounts.sql` in separate packages. Run `sync` twice, then `sync -check`. Confirm the generated `Tagged(7, "gold").All(ctx)` compiles and returns the same accounts as the checked-in example.
 
 Update GoForj’s [managed generator pin](https://github.com/goforj/goforj/blob/main/internal/ormtool/ormtool.go) after the tag is available. Exercise generation on save and a clean build with the same model package before recommending the new syntax in managed projects. A local `go install` leaves the managed pin unchanged.

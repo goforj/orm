@@ -1,6 +1,13 @@
 # Choosing a query method
 
-Start with `db.Query[dashboard.Monitor]()`. Use `dashboard.Monitors().Name` for a typed column. The model-first call `dashboard.Monitor{}.Query(db)` returns the same query type. Each filter returns a new query. Reuse the original to build another branch. The [cookbook](queries.md) shows complete calls.
+Start with `monitors := db.Query[dashboard.Monitor]()` and `m := dashboard.Monitors()`. Each filter returns a new query, so you can reuse `monitors` for the next operation.
+
+- [Find a record](queries.md#find-one-or-many) with `monitors.ByID(ctx, id)`.
+- [List matching rows](queries.md#combine-predicates) with `monitors.Filter(m.Enabled.Eq(true)).All(ctx)`.
+- [Change one field](writes.md#update-selected-fields) with `monitors.UpdateOne(ctx, id, m.Enabled.Set(false))`.
+- [Write the query in SQL](sql.md#when-does-the-query-run) when you need to control the statement. Start with a fresh model query and put the filters in SQL.
+
+The model-first call `dashboard.Monitor{}.Query(db)` returns the same query type. For older code that uses mapped names, see [existing applications](#existing-applications).
 
 ## Read and filter
 

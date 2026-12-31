@@ -169,7 +169,7 @@ page, count, err := active.
 	AllWithCount(ctx)
 ```
 
-For a continuation, keep the same filters and order. Pass the last row back only when another page exists.
+Set a positive `Limit` before `PageAfter`. For a continuation, keep the same filters and order. Pass the last row back only when another page exists.
 
 ```go
 owners := m.OwnerID.Asc().NullsLast()
@@ -194,7 +194,7 @@ err = active.Sort(m.ID.Asc()).Each(ctx, func(row dashboard.Monitor) error {
 })
 ```
 
-Process bounded batches after the page cursor closes. This is useful when each batch needs more queries.
+`Each` keeps the connection open during the callback. If your pool has one connection, another query in the callback can block waiting for it. Use `Batches` to close each page before the callback runs.
 
 ```go
 processed := 0

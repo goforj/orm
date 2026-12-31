@@ -32,7 +32,7 @@ Use your [database session](#installation) to fetch up to 50 enabled monitors an
 
 The first query selects the monitors, highest ID first. `WithChecks()` fetches their checks in a second query. A monitor with 100 checks still takes one slot on the page.
 
-You write the [Monitor struct](dashboard/monitor.go). `ormgen` generates `Monitors()` and `WithChecks()`. Go checks each filter at compile time, so `m.Enabled.Eq("yes")` fails to build.
+You write the [Monitor struct](dashboard/monitor.go). `ormgen` generates `Monitors()` and `WithChecks()`. Call `Monitors()` where you need the columns. It returns a copy of the package’s column bindings without allocating or opening a connection. Go checks each filter at compile time, so `m.Enabled.Eq("yes")` fails to build.
 
 <details>
 <summary>See the Monitor model and its relationships</summary>
@@ -74,6 +74,8 @@ One query returns a `[]Summary` with a row for each monitor, including those wit
 
 ## Write Queries in SQL
 
+[Run the checked-in example](docs/sql.md#generate-the-sql-methods) with Go 1.27. To generate `Tagged` yourself, build `ormgen` from this checkout. The [released generator and managed GoForj build](docs/sql.md#generate-on-save-with-goforj) still use `Tagged(ctx, 7, "gold")`.
+
 Start both queries from `accounts`. Use `Filter` to list every account in tenant 7. Use `Tagged`, generated from [accounts.sql](integration/examples/models/accounts.sql), to find the ones with a gold tag. Both return `[]models.Account`.
 
 ```go
@@ -93,7 +95,7 @@ Save `accounts.sql` beside [account.go](integration/examples/models/account.go).
 
 For one match, call `accounts.Tagged(7, "gold").First(ctx)`. It scans one row without adding `LIMIT 1` to your SQL. Start from a fresh query and put tenant and soft-delete filters, ordering, and limits in the SQL file. Chaining `Filter` before `Tagged` returns an error when the query runs.
 
-[Run this example](docs/sql.md#generate-the-sql-methods), [select a few columns](docs/sql.md#return-a-custom-result), or [write a report without a model](docs/sql.md#write-a-report-without-a-model).
+[See when SQL runs](docs/sql.md#when-does-the-query-run), [select a few columns](docs/sql.md#return-a-custom-result), or [write a report without a model](docs/sql.md#write-a-report-without-a-model).
 
 ## Examples
 
