@@ -13,6 +13,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,6 +32,7 @@ func (o *optionList) Set(value string) error { *o = append(*o, value); return ni
 // field describes one supported scalar or relation destination.
 type field struct {
 	columnType            string
+	storageNeedsPointer   bool
 	Name, Type, SQL, Kind string
 	Mapper                string
 	PointerElements       bool
@@ -262,11 +264,9 @@ func modelDirective(group *ast.GenDecl, spec *ast.TypeSpec, directive string) bo
 
 // inspectCatalog resolves composite identity fields against mapped Go names after applying overrides.
 func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides optionList, primary map[string][]string, native bool, rules ...storageRule) ([]model, error) {
-	serialized := make(map[string]bool)
+	storage := make(map[string]bool)
 	for _, rule := range rules {
-		if rule.serializer != "" {
-			serialized[rule.model+"."+rule.field] = true
-		}
+		storage[rule.model+"."+rule.field] = rule.serializer != ""
 	}
 	tables, err := parseOptions(names, false)
 	if err != nil {
@@ -280,6 +280,7 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 	cleanup := map[string]bool{}
 	typedColumns := map[string]bool{}
 	aliases := map[string]*ast.TypeSpec{}
+	localTypes := map[string]*ast.TypeSpec{}
 	structs := map[string]*ast.StructType{}
 	for _, decl := range file.Decls {
 		group, ok := decl.(*ast.GenDecl)
@@ -288,6 +289,9 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 		}
 		for _, item := range group.Specs {
 			spec := item.(*ast.TypeSpec)
+			if len(storage) != 0 {
+				localTypes[spec.Name.Name] = spec
+			}
 			if spec.Assign.IsValid() {
 				aliases[spec.Name.Name] = spec
 			}
@@ -383,7 +387,11 @@ func inspectCatalog(fset *token.FileSet, file *ast.File, names, overrides option
 				delete(cols, name+"."+n)
 			}
 			typ := timestampField(fset, file, f.Type, aliases, native)
-			if serialized[name+"."+n] && typ == "" {
+			serialized, stored := storage[name+"."+n]
+			if stored {
+				col.storageNeedsPointer = storageNeedsPointer(fset, file, f.Type, localTypes)
+			}
+			if serialized && typ == "" {
 				col.Type, col.Imports, err = scalarExpression(fset, file, f.Type, true)
 				if err != nil {
 					return nil, fmt.Errorf("%s.%s: %w", name, n, err)
@@ -603,19 +611,27 @@ func renderStore(pkg string, models []model) ([]byte, error) {
 
 // main handles help before opening a connection or touching model files.
 func main() {
-	if err := run(os.Args[1:], os.Stderr); err != nil && err != flag.ErrHelp {
+	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil && err != flag.ErrHelp {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
 // run keeps the original flag-only generator available to existing go:generate directives.
-func run(args []string, diagnostics io.Writer) error {
+func run(args []string, out, diagnostics io.Writer) error {
+	if len(args) == 1 && (args[0] == "version" || args[0] == "-version" || args[0] == "--version") {
+		version := "(devel)"
+		if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
+			version = info.Main.Version
+		}
+		_, err := fmt.Fprintln(out, "ormgen", version)
+		return err
+	}
 	if len(args) == 2 && args[0] == "help" {
 		args = []string{args[1], "-h"}
 	}
 	if len(args) > 0 && (args[0] == "sync" || args[0] == "make:model") {
-		return schemaCommandWithOutput(args[0], args[1:], os.Stdout, diagnostics)
+		return schemaCommandWithOutput(args[0], args[1:], out, diagnostics)
 	}
 	set := flag.NewFlagSet("ormgen", flag.ContinueOnError)
 	set.SetOutput(diagnostics)
@@ -624,6 +640,7 @@ func run(args []string, diagnostics io.Writer) error {
 
 Set ORM_DATABASE to a SQLite file or a PostgreSQL or MySQL DSN.
 
+  ormgen version
   ormgen make:model -table monitors -dir internal/uptime
   ormgen sync -dir internal/uptime -diff
   ormgen sync -dir internal/uptime

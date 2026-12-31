@@ -103,6 +103,7 @@ Joins,sql,Join a table twice with a non-equality condition,compound,,,,
 Joins,sql,Count distinct pairs in a derived table,tuples,,,,
 Joins,missing,Build a full outer join with typed projections,,,,,
 Advanced SQL,sql,Generate model methods from SQL files,,ModelSQL,,,ModelSQL
+Advanced SQL,sql,Read the same model with All or First from a named SELECT,,ModelSQLRead,,,
 Advanced SQL,sql,Generate a SQL-only report without record methods,,DashboardSQL,,,
 Advanced SQL,sql,Scan embedded models and apply storage rules in named SQL,,NamedSQLApp,,,
 Advanced SQL,sql,Roll back named mutations on result conversion errors,,NamedMutations,,,

@@ -41,7 +41,7 @@ func (c *sqlColumn) mergeType(other sqlColumn, input bool) error {
 	if c.NotNull != other.NotNull {
 		return fmt.Errorf("%s differs in nullability", c.Name)
 	}
-	if input && c.timeInput() && other.timeInput() {
+	if input && (c.timeInput() && other.timeInput() || c.dateInput() && other.dateInput()) {
 		return nil
 	}
 	left, err := c.scalar()

@@ -14,6 +14,28 @@ type storageRule struct {
 	pos                             token.Position
 }
 
+// storageNeedsPointer wraps a stored projection only when the Go value
+// cannot represent NULL. Keep imported types intact without requiring a
+// working build of the application or assuming an imported name is a struct.
+func storageNeedsPointer(fset *token.FileSet, file *ast.File, expr ast.Expr, localTypes map[string]*ast.TypeSpec) bool {
+	base, pointers, _ := scalarBase(expr, localTypes)
+	if pointers > 0 {
+		return false
+	}
+	switch typ := base.(type) {
+	case *ast.ArrayType:
+		return typ.Len != nil
+	case *ast.InterfaceType, *ast.MapType:
+		return false
+	case *ast.Ident:
+		return typ.Name != "any"
+	case *ast.SelectorExpr:
+		// The model generator already identifies time.Time, including aliases.
+		return scalarImport(fset, file, base, "Time", "time") != ""
+	}
+	return true
+}
+
 // storageRules accepts only unconditional statements so generation never executes user code.
 func storageRules(fset *token.FileSet, file *ast.File) ([]storageRule, error) {
 	var rules []storageRule

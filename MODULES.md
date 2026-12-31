@@ -31,3 +31,11 @@ The module test uses a temporary file proxy and an empty module cache. It instal
 For a release, run `./scripts/check-module-release . "$version"` first. It checks the module and prints a candidate tag without publishing. After the core is independently available, update the root requirement in each plugin and the local integration and comparison modules. Preserve the relative replacements. Run the preflight separately for each plugin. The checker rejects test-only modules and placeholder core versions, then tests each plugin in a disposable copy against its published dependency. Check `cmd/ormgen` and `gorm` independently. Pin the published GORM compatibility and bridge versions in the benchmarks module.
 
 After an authorized release, verify each exact module version with `GOWORK=off go list -m -json "$module@$version"` outside the checkout and install it in a clean consumer. Verify the resolved module path, version and absence of replacements. Do not infer nested module availability from a root release.
+
+## Releasing model SQL
+
+Check the core and generator separately. The `Tagged` walkthrough runs on the published v0.14.0 core. The fix for NULL scanner fields on optional embedded models lives in the core. Run the [generated application](cmd/ormgen/named_sql_app_test.go) against the candidate core before recommending that behavior to users.
+
+Install sqlc v1.31.1 and run `./scripts/check-module-release cmd/ormgen "$version"` and `./scripts/test-native-modules`. The clean consumer builds and runs the SQL example with both supported filenames. Publish the generator under its own `cmd/ormgen/vX.Y.Z` tag. Verify the published tool against both `account.sql` and `accounts.sql` in separate packages. Run `sync` twice, then `sync -check`. Confirm the generated `Tagged(7, "gold").All(ctx)` compiles and returns the same accounts as the checked-in example.
+
+Update GoForj’s [managed generator pin](https://github.com/goforj/goforj/blob/main/internal/ormtool/ormtool.go) after the tag is available. Exercise generation on save and a clean build with the same model package before recommending the new syntax in managed projects. A local `go install` leaves the managed pin unchanged.

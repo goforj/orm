@@ -1,7 +1,9 @@
 package orm
 
 import (
+	"database/sql"
 	"errors"
+	"fmt"
 	"reflect"
 )
 
@@ -89,6 +91,13 @@ func (r *SQLRow) Optional[T any](m *Model[T], target **T) {
 			value := optionalValue(slot)
 			field := reflect.ValueOf(dest[i]).Elem()
 			if value.IsNil() {
+				// The staging pointer suppresses Scan(nil) until we know a row exists.
+				if scanner, ok := dest[i].(sql.Scanner); ok {
+					if err := scanner.Scan(nil); err != nil {
+						return fmt.Errorf("orm: scan joined column %s: %w", m.Columns[i], err)
+					}
+					continue
+				}
 				if field.Kind() != reflect.Pointer && field.Kind() != reflect.Slice {
 					return errors.New("orm: unexpected NULL in joined model")
 				}

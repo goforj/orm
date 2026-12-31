@@ -11,7 +11,7 @@ import (
 	"goforj.dev/orm/integration/catalog"
 )
 
-// TestCookbookReads checks the README against a graph with ties, a nullable owner and an empty branch.
+// TestCookbookReads checks the query cookbook against a graph with ties, a nullable owner and an empty branch.
 func TestCookbookReads(t *testing.T) {
 	for _, dialect := range []orm.Dialect{orm.SQLite, orm.Postgres, orm.MySQL} {
 		t.Run(string(dialect), func(t *testing.T) {
@@ -20,7 +20,7 @@ func TestCookbookReads(t *testing.T) {
 	}
 }
 
-// cookbookReads runs the same README operations with each driver's parameter and scan rules.
+// cookbookReads runs the same examples with each driver's parameter and scan rules.
 func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	ctx := t.Context()
 	pool := poolFor(t, dialect)
@@ -38,10 +38,13 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	db := reportDB(t, pool, orm.Config{Dialect: dialect})
 
 	// readme:begin models
+	m := dashboard.Monitors()
+	c := dashboard.Checks()
+
 	monitors := db.Query[dashboard.Monitor]()
 	checks := db.Query[dashboard.Check]()
-	active := monitors.Filter(dashboard.Monitors().Enabled.Eq(true))
-	failed := checks.Filter(dashboard.Checks().Status.Eq("down"))
+	active := monitors.Filter(m.Enabled.Eq(true))
+	failed := checks.Filter(c.Status.Eq("down"))
 	// readme:end models
 
 	// readme:begin scope
@@ -61,8 +64,12 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 		t.Fatalf("key failed, error %v", err)
 	}
 
+	if _, err := active.ByID(ctx, 3); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected sql.ErrNoRows for disabled monitor, got %v", err)
+	}
+
 	// readme:begin first
-	latest, err := failed.Sort(dashboard.Checks().ID.Desc()).First(ctx)
+	latest, err := failed.Sort(c.ID.Desc()).First(ctx)
 	// readme:end first
 	if err != nil || latest.ID != 3 {
 		t.Fatalf("first failed, error %v", err)
@@ -72,7 +79,7 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	ids := []int64{1, 2}
 	rows, err := monitors.
 		WhereIDs(ids).
-		Sort(dashboard.Monitors().Name.Asc()).
+		Sort(m.Name.Asc()).
 		All(ctx)
 	// readme:end ids
 	if err != nil || len(rows) != 2 || rows[1].Name != "Search" {
@@ -81,7 +88,7 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 
 	// readme:begin exists
 	found, err := failed.
-		Filter(dashboard.Checks().MonitorID.Eq(checkout.ID)).
+		Filter(c.MonitorID.Eq(checkout.ID)).
 		Exists(ctx)
 	// readme:end exists
 	if err != nil || !found {
@@ -97,12 +104,11 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 
 	for _, wantEnabled := range []bool{true, false} {
 		// readme:begin boolean
-		matching := monitors.Filter(dashboard.Monitors().Enabled.Eq(wantEnabled))
+		matching := monitors.Filter(m.Enabled.Eq(wantEnabled))
 		// readme:end boolean
 		if text, args, err := matching.Inspect(ctx); err != nil || args != 1 {
 			t.Fatal(text, args, err)
 		}
-		m := dashboard.Monitors()
 		names, err := m.Name.From(matching.Sort(m.ID.Asc())).All(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -117,8 +123,8 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	}
 
 	// readme:begin predicates
-	m := dashboard.Monitors()
-	checkoutName := m.ID.Between(1, 2).And(m.Name.Like("Che%"))
+	checkoutName := m.ID.Between(1, 2).
+		And(m.Name.Like("Che%"))
 	matches, err := active.
 		Filter(
 			checkoutName.Or(m.OwnerID.IsNull()),
@@ -131,7 +137,6 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	}
 
 	// readme:begin paired
-	c := dashboard.Checks()
 	primary := c.MonitorID.Eq(1).And(c.Status.Eq("down"))
 	secondary := c.MonitorID.Eq(2).And(c.Status.Eq("up"))
 	selectedChecks, err := checks.
@@ -172,7 +177,9 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	}
 
 	// readme:begin inspect
-	statement, arguments, err := active.Filter(m.ID.NotIn(2, 3)).Inspect(ctx)
+	statement, arguments, err := active.
+		Filter(m.ID.NotIn(2, 3)).
+		Inspect(ctx)
 	// readme:end inspect
 	if err != nil || statement == "" || arguments != 3 {
 		t.Fatalf("inspect failed, error %v", err)
@@ -198,12 +205,14 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	}
 
 	// readme:begin cursor
-	ordered := active.
-		Sort(m.OwnerID.Asc().NullsLast(), m.ID.Desc()).
+	owners := m.OwnerID.Asc().NullsLast()
+	q := active.
+		Sort(owners, m.ID.Desc()).
 		Limit(1)
-	part, more, err := ordered.PageAfter(ctx, nil)
+	part, more, err := q.PageAfter(ctx, nil)
 	if err == nil && more {
-		part, more, err = ordered.PageAfter(ctx, &part[len(part)-1])
+		last := &part[len(part)-1]
+		part, more, err = q.PageAfter(ctx, last)
 	}
 	// readme:end cursor
 	if err != nil || len(part) != 1 || part[0].ID != 2 || more {
@@ -233,24 +242,31 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	}
 
 	// readme:begin graph
+	checkNotes := dashboard.Check{}.WithNotes()
 	graph, err := monitors.
 		WithNotes().
-		WithChecks(dashboard.Check{}.WithNotes()).
+		WithChecks(checkNotes).
 		ByID(ctx, checkout.ID)
 	// readme:end graph
-	if err != nil || len(graph.Notes) != 1 || len(graph.Checks) != 3 {
+	if err != nil || len(graph.Notes) != 1 || graph.Notes[0].Body != "primary" || len(graph.Checks) != 3 {
 		t.Fatalf("nested failed, error %v", err)
 	}
 	notes := 0
 	for _, check := range graph.Checks {
-		notes += len(check.Notes)
+		for _, note := range check.Notes {
+			if check.ID != 3 || note.Body != "timeout" {
+				t.Fatalf("unexpected note for check %d: %q", check.ID, note.Body)
+			}
+			notes++
+		}
 	}
 	if notes != 1 {
 		t.Fatal(notes)
 	}
 
 	// readme:begin preload
-	down := dashboard.Monitor{}.WithChecks().Filter(c.Status.Eq("down"))
+	down := dashboard.Monitor{}.WithChecks().
+		Filter(c.Status.Eq("down"))
 	withLatest, err := active.
 		With(down.Sort(c.ID.Desc()).Limit(1)).
 		Sort(m.ID.Asc()).
@@ -261,14 +277,20 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	}
 
 	// readme:begin has
-	unhealthy, err := active.WhereHasAtLeast(down, 2).With(down).All(ctx)
+	unhealthy, err := active.
+		WhereHasAtLeast(down, 2).
+		With(down).
+		All(ctx)
 	// readme:end has
 	if err != nil || len(unhealthy) != 1 || len(unhealthy[0].Checks) != 2 {
 		t.Fatalf("has failed, error %v", err)
 	}
 
 	// readme:begin missing
-	untested, err := monitors.WhereMissing(dashboard.Monitor{}.WithChecks()).All(ctx)
+	history := dashboard.Monitor{}.WithChecks()
+	untested, err := monitors.
+		WhereMissing(history).
+		All(ctx)
 	// readme:end missing
 	if err != nil || len(untested) != 1 || untested[0].ID != 3 {
 		t.Fatalf("missing failed, error %v", err)
@@ -320,9 +342,10 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	}
 
 	// readme:begin inner
-	type Service struct{ Name string }
-	type Failure struct{ Status string }
-	pairs, err := active.InnerJoinAs[Service, Failure](
+	type App struct{ Name string }
+	type Check struct{ Status string }
+
+	pairs, err := active.InnerJoinAs[App, Check](
 		ctx, m.ID, failed, c.MonitorID,
 	)
 	// readme:end inner
@@ -335,7 +358,7 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 		ID     *int64
 		Status *string
 	}
-	allPairs, err := active.LeftJoinAs[Service, OptionalCheck](
+	allPairs, err := active.LeftJoinAs[App, OptionalCheck](
 		ctx, m.ID, failed, c.MonitorID,
 	)
 	// readme:end left
@@ -378,7 +401,9 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	}
 
 	// readme:begin value
-	name, err := m.Name.From(monitors.WhereID(1)).First(ctx)
+	name, err := m.Name.
+		From(monitors.WhereID(1)).
+		First(ctx)
 	// readme:end value
 	if err != nil || name != "Checkout" {
 		t.Fatalf("value failed, error %v", err)
@@ -392,9 +417,10 @@ func cookbookReads(t *testing.T, dialect orm.Dialect) {
 	}
 
 	// readme:begin distinct
-	unique, err := c.Status.From(checks).Distinct(ctx)
+	unique, err := c.Status.From(checks).
+		Distinct(ctx)
 	// readme:end distinct
-	if err != nil || len(unique) != 2 {
+	if err != nil || len(unique) != 2 || !slices.Contains(unique, "up") || !slices.Contains(unique, "down") {
 		t.Fatalf("distinct failed, error %v", err)
 	}
 
@@ -535,7 +561,7 @@ func TestCookbookWrites(t *testing.T) {
 	}
 }
 
-// cookbookWrites runs the same README operations with each driver's parameter and scan rules.
+// cookbookWrites runs the same examples with each driver's parameter and scan rules.
 func cookbookWrites(t *testing.T, dialect orm.Dialect) {
 	ctx := t.Context()
 	pool := poolFor(t, dialect)
@@ -658,18 +684,25 @@ func cookbookWrites(t *testing.T, dialect orm.Dialect) {
 		t.Fatalf("upsert failed, error %v", err)
 	}
 
+	m := dashboard.Monitors()
 	// readme:begin readback
+	worker := dashboard.Monitor{
+		Name:    "Worker",
+		Enabled: true,
+	}
 	saved, err := monitors.
-		OnConflict(dashboard.Monitors().Name).
-		Replace(dashboard.Monitors().Enabled).
-		UpsertReturning(ctx, dashboard.Monitor{Name: "Worker", Enabled: true})
+		OnConflict(m.Name).
+		Replace(m.Enabled).
+		UpsertReturning(ctx, worker)
 	// readme:end readback
 	if err != nil || !saved.Enabled || saved.ID == 0 {
 		t.Fatalf("readback failed, error %v", err)
 	}
 
 	// readme:begin harddelete
-	removed, err := monitors.WhereID(saved.ID).Delete(ctx)
+	removed, err := monitors.
+		WhereID(saved.ID).
+		Delete(ctx)
 	// readme:end harddelete
 	if err != nil || removed != 1 {
 		t.Fatalf("harddelete failed, error %v", err)

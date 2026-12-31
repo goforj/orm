@@ -1,10 +1,66 @@
 package integration_test
 
 import (
+	"database/sql"
+	"errors"
 	"testing"
 
 	"goforj.dev/orm"
 )
+
+// requiredLabel lets the test verify that rejected NULLs retain their cause.
+type requiredLabel string
+
+// errLabelMissing is returned only if a scanner sees a database NULL.
+var errLabelMissing = errors.New("missing label")
+
+// Scan rejects a missing field on a present record.
+func (label *requiredLabel) Scan(src any) error {
+	if src == nil {
+		return errLabelMissing
+	}
+	*label = requiredLabel(src.(string))
+	return nil
+}
+
+// TestNamedSQLOptionalScanners separates a missing join from a nullable
+// value on a real record, including fields handled by application scanners.
+func TestNamedSQLOptionalScanners(t *testing.T) {
+	type team struct {
+		ID    int64
+		Label sql.NullString
+		Code  requiredLabel
+	}
+	type result struct{ Team *team }
+	m := orm.Model[team]{
+		Name: "teams", Columns: []string{"id", "label", "code"},
+		Bind: func(v *team, d []any) { d[0], d[1], d[2] = &v.ID, &v.Label, &v.Code },
+	}
+	bind := func(row *result, fields *orm.SQLRow) { fields.Optional(&m, &row.Team) }
+	stmt := orm.SQLStatement{DB: orm.Open(poolFor(t, orm.SQLite), orm.Config{Dialect: orm.SQLite}), Dialect: orm.SQLite,
+		Text: `SELECT NULL,NULL,NULL UNION ALL SELECT 1,NULL,'a' UNION ALL SELECT 2,'','b' UNION ALL SELECT 3,'Blue','c'`}
+	rows, err := stmt.Projection(t.Context(), 3, bind)
+	if err != nil || len(rows) != 4 || rows[0].Team != nil {
+		t.Fatal(rows, err)
+	}
+	for i, want := range []team{
+		{ID: 1, Code: "a"},
+		{ID: 2, Label: sql.NullString{Valid: true}, Code: "b"},
+		{ID: 3, Label: sql.NullString{Valid: true, String: "Blue"}, Code: "c"},
+	} {
+		if got := rows[i+1].Team; got == nil || *got != want {
+			t.Fatalf("team %d: got %v, want %v", i, got, want)
+		}
+	}
+	stmt.Text += " UNION ALL SELECT 4,'bad',NULL"
+	if got, err := stmt.Projection(t.Context(), 3, bind); !errors.Is(err, errLabelMissing) || got != nil {
+		t.Fatal("scanner failure returned partial rows or lost its cause", got, err)
+	}
+	stmt.Text = "SELECT NULL, 'bad', 'c'"
+	if got, err := stmt.Projection(t.Context(), 3, bind); err == nil || got != nil {
+		t.Fatal("NULL in a required scalar was accepted", got, err)
+	}
+}
 
 // TestNamedSQLProjectionBindingChanges adapts binary destinations selected after a plain first row.
 func TestNamedSQLProjectionBindingChanges(t *testing.T) {

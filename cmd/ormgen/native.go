@@ -234,11 +234,9 @@ func emitNativeModel(b *bytes.Buffer, m model) {
 			fmt.Fprintf(b, "Deleted:%q,\n", f.SQL)
 		}
 	}
-	fmt.Fprintf(b, "Bind:func(m *%s,d []any){", m.Name)
-	for i, f := range fields {
-		fmt.Fprintf(b, "d[%d]=&m.%s\n", i, f.Name)
-	}
-	fmt.Fprintf(b, "},\nValues:func(m *%s,d []any){", m.Name)
+	b.WriteString("Bind:")
+	emitModelBind(b, m.Name, fields)
+	fmt.Fprintf(b, ",\nValues:func(m *%s,d []any){", m.Name)
 	for i, f := range writes {
 		fmt.Fprintf(b, "d[%d]=m.%s\n", i, f.Name)
 	}
@@ -249,13 +247,27 @@ func emitNativeModel(b *bytes.Buffer, m model) {
 	b.WriteByte('\n')
 }
 
+// emitModelBind keeps the scanner's destinations in the order of its own column list.
+func emitModelBind(b *bytes.Buffer, modelName string, fields []field) {
+	fmt.Fprintf(b, "func(m *%s,d []any){", modelName)
+	for i, f := range fields {
+		fmt.Fprintf(b, "d[%d]=&m.%s\n", i, f.Name)
+	}
+	b.WriteString("}")
+}
+
 // emitColumns wraps wide tables at column boundaries so schema changes stay easy to review.
 func emitColumns(b *bytes.Buffer, name string, fields []field) {
+	fmt.Fprintf(b, "%s:[]string{%s},\n", name, columnLiterals(fields))
+}
+
+// columnLiterals keeps ordinary model bindings and embedded scans formatted alike.
+func columnLiterals(fields []field) string {
 	cols := make([]string, len(fields))
 	for i, f := range fields {
 		cols[i] = fmt.Sprintf("%q", f.SQL)
 	}
-	fmt.Fprintf(b, "%s:[]string{%s},\n", name, literalList(cols))
+	return literalList(cols)
 }
 
 // literalList keeps short literals inline and groups wide lists without splitting expressions.
