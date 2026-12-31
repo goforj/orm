@@ -120,6 +120,7 @@ def statements(path):
 preview, comparison, sample_count = client_benchmarks()
 accounts = statements("integration/examples/models/accounts.sql")
 people = statements("cmd/ormgen/testdata/namedsql/person.sql")
+reviews = statements("cmd/ormgen/testdata/namedsql/review.sql")
 reports = statements("cmd/ormgen/testdata/namedsql/dashboard.sql")
 guides = {
     f"docs/{name}.md": (root / f"docs/{name}.md.tmpl").read_text()
@@ -137,6 +138,8 @@ render(
     summary_sql=accounts["Summary"],
     rename_sql=accounts["Rename"],
     embed_sql=people["Details"],
+    on_day_sql=reviews["OnDay"],
+    during_sql=reviews["During"],
     rank_sql=reports["Ranked"].replace("RANK_TYPE", "INTEGER"),
     tagged_sql=accounts["Tagged"],
     summary_type=declaration("integration/examples/models/queries_gen.go", "type AccountSummary struct"),

@@ -49,6 +49,8 @@ Keep passing `ctx` first to writes, statements beginning with `WITH`, and standa
 
 When regenerating, check any query that returns a full model, including `WITH` statements. Use a single table alias for all its columns. For an optional record in a left join, use [`sqlc.embed`](docs/sql.md#return-both-sides-of-a-join) and check the resulting pointer for `nil`. To combine fields from different records, give one of the fields a distinct alias for a [custom result](docs/sql.md#return-a-custom-result).
 
+Review partial results that include stored fields on the optional side of a join. For example, a compressed `string` now generates a `*string` when the result can be NULL. Check for `nil` before dereferencing it. For embedded models with nullable scanner fields, use the runtime from this checkout to handle NULL on a present record.
+
 Use the same generator in development and CI. Older generators report `schema sync does not own` for files marked `model SQL v2`. This protects the new methods from an accidental downgrade. Check the [GoForj CLI pin](docs/sql.md#generate-on-save-with-goforj) before adopting model SQL in a managed build.
 
 #### Verify a migration

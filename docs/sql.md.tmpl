@@ -12,6 +12,10 @@ Tenant 7 has three accounts. Acme and Elm have the gold tag. Acme also has silve
 {{tagged_accounts}}
 ```
 
+**Put the filters in the SQL.** Start with a fresh model query. Include tenant and soft-delete conditions, sorting, and limits in the statement. A call such as `accounts.Limit(1).Tagged(7, "gold").All(ctx)` returns an error because it would discard the limit. Sessions with policies, table routing, resolvers, or shards return `orm.ErrScope`.
+
+Reading a complete account runs its `AfterFind` hook. [Embedded records](#return-both-sides-of-a-join) skip that hook. [Named writes](#update-rows-with-named-parameters) skip record save hooks.
+
 ## When Does the Query Run?
 
 | Statement | Go call | When it runs |
@@ -46,9 +50,7 @@ For `UNION`, `INTERSECT`, and `EXCEPT`, select the same model columns in the sam
 
 Use a [custom result](#return-a-custom-result) for subtotals from `ROLLUP`, `CUBE`, or `GROUPING SETS`. A subtotal can keep a real ID while replacing a stored value with `NULL`. Keep MySQL and MariaDB executable comments out of full-model and embedded reads because the server can change the result shape.
 
-Build `tagged := accounts.Tagged(7, "gold")` once and reuse it. Each call to `tagged.First(ctx)` or `tagged.All(ctx)` runs the SQL again. Generated reads copy nullable inputs and byte slices when you build the query, so you can reuse the original variable or buffer.
-
-**Put the filters in the SQL.** Include tenant and soft-delete conditions, sorting, and limits in the statement. Start with a fresh model query. A call such as `accounts.Limit(1).Tagged(7, "gold").All(ctx)` returns an error because it would discard the limit. Sessions with policies, table routing, resolvers, or shards return `orm.ErrScope`.
+Build `tagged := accounts.Tagged(7, "gold")` once and reuse it. Each call to `tagged.First(ctx)` or `tagged.All(ctx)` runs the SQL again. Generated reads copy nullable inputs and byte slices when you build the query, so you can reuse the original variable or buffer. Readers can share a query built on a connection pool. A query built inside a transaction stays on that transaction and returns `sql.ErrTxDone` after it ends.
 
 ## Return a Custom Result
 
@@ -70,6 +72,26 @@ Both IDs are integers. The generator uses a parameter struct when two inputs sha
 {{tag_summary}}
 ```
 
+## Filter by Calendar Date
+
+For a `DATE` column, pass a `time.Time` to the generated method. In [review.sql](../cmd/ormgen/testdata/namedsql/review.sql), `OnDay` selects reviews for one day.
+
+```sql
+{{on_day_sql}}
+```
+
+`reviews.OnDay(day).All(ctx)` binds the calendar date in the location of the supplied time. For example, January 1, 2026 at 00:30 in UTC+14 binds as `2026-01-01` even though it is still December 31 in UTC. Timestamp parameters keep their time of day.
+
+Use `sqlc.narg(alternate)` for a nullable date. The [generated app](../cmd/ormgen/testdata/namedsql/app_test.go) passes a `*time.Time` to `reviews.ChangeDate(ctx, &day, 1)` and clears the date with `reviews.ChangeDate(ctx, nil, 1)`. To find rows with no date, use `IS NULL` in the SQL.
+
+SQLite compares the stored text directly. Equality matches `2026-01-01` and misses `2026-01-01 12:00:00+00:00`. A model insert with the GoForj SQLite driver can store the second form. To read both forms, use a range that ends just before the next day.
+
+```sql
+{{during_sql}}
+```
+
+Pass `ReviewDuringParams{StartDay: day, EndDay: day.AddDate(0, 0, 1)}` to `reviews.During` and call `All(ctx)`. This compares the date as stored, without converting it to another time zone.
+
 ## Return Both Sides of a Join
 
 Use `sqlc.embed` when the caller needs complete records from two tables. The [generated consumer test](../cmd/ormgen/named_sql_app_test.go) creates a person with a team and one without a team. It uses this statement from [person.sql](../cmd/ormgen/testdata/namedsql/person.sql). The test replaces the `fixture_` table prefix to isolate each run.
@@ -82,7 +104,11 @@ Use `sqlc.embed` when the caller needs complete records from two tables. The [ge
 
 Both models must live in the query package and map every column of their tables. The generator matches embedded columns by name, even when the primary key comes second in the table. For the optional side of a `LEFT JOIN`, use `sqlc.embed(t)` to get a `*Team` field. A missing team yields `nil`. Selecting just `t.*` would leave a NULL key for `Team.ID`, so the generator flags that case before replacing your bindings.
 
-For a smaller result, select individual columns and give duplicate names distinct aliases. Nullable scalar columns become pointers.
+If the team exists and its note is NULL, `item.Team.Note.Valid` is false. The ORM passes NULL to the field's `sql.Scanner` only when the team exists. This behavior requires the ORM runtime from this checkout. The released v0.14.0 runtime reports an error for that note.
+
+For a smaller result, select individual columns and give duplicate names distinct aliases. The [TeamSecrets query](../cmd/ormgen/testdata/namedsql/person.sql) selects a compressed string through a left join. Its `Secret` field is a `*string`. A missing team gives you `nil`, while an empty secret gives you a pointer to `""`.
+
+Stored slices and maps keep their types. The generator also preserves application types imported from another package because it cannot infer their underlying type from the model file. If an imported value such as a struct cannot hold NULL, declare the field as a pointer or use `sqlc.embed` for the optional record.
 
 ## Update Rows with Named Parameters
 
