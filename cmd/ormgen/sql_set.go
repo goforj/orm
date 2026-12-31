@@ -157,27 +157,35 @@ func setItems(list []string) []setItem {
 	return items
 }
 
+// withoutAlias leaves the expression intact when its final identifier is
+// a qualified column or window name.
+func withoutAlias(expr []string) []string {
+	n := len(expr)
+	if n >= 3 && strings.EqualFold(expr[n-2], "as") {
+		return expr[:n-2]
+	}
+	if n >= 2 && expr[n-2] != "." && !strings.EqualFold(expr[n-2], "over") && (sqlWord.MatchString(expr[n-1]) || strings.ContainsAny(expr[n-1][:1], "`\"[")) {
+		return expr[:n-1]
+	}
+	return expr
+}
+
 // setExpression limits required fields to direct references, literals and
 // known non-null expressions. sqlc can report 1 + NULL as a required integer.
 func setExpression(expr []string) setItem {
+	expr = withoutAlias(expr)
 	qualifier := ""
 	for len(expr) >= 3 && expr[1] == "." {
 		qualifier = expr[0]
 		expr = expr[2:]
 	}
-	n := len(expr)
-	if n >= 3 && strings.EqualFold(expr[n-2], "as") {
-		expr = expr[:n-2]
-	} else if n >= 2 && !strings.EqualFold(expr[n-2], "over") && (sqlWord.MatchString(expr[n-1]) || strings.ContainsAny(expr[n-1][:1], "`\"[")) {
-		expr = expr[:n-1]
-	}
 	if qualifier == "" && (nonNullLiteral(expr) || countExpression(expr) || len(expr) == 2 && expr[1] == fallbackGroup) {
 		return requiredValue
 	}
-	if len(expr) == 1 && expr[0] == nullIfGroup || len(expr) == 2 && strings.EqualFold(expr[0], "nullif") {
+	if bareNullIf(expr) {
 		return uncastNullIf
 	}
-	if len(expr) != 1 || expr[0] == "()" || expr[0] == nestedSetGroup || expr[0] == "?" {
+	if len(expr) != 1 || expr[0] == "()" || expr[0] == nestedSetGroup || strings.HasPrefix(expr[0], wrappedNullIf) || expr[0] == "?" {
 		return nullableExpression
 	}
 	if qualifier == "" && (strings.EqualFold(expr[0], "null") || expr[0] == nullGroup) {

@@ -49,7 +49,7 @@ UNION ALL SELECT id, 1 + NULL FROM fixture_people WHERE id=2
 ORDER BY id;
 
 -- name: MaskedNames :many
-SELECT id, CAST(NULLIF(name, 'Bob') AS TEXT_TYPE) AS display_name
+SELECT id, (CAST(NULLIF(name, 'Bob') AS TEXT_TYPE)) AS display_name
 FROM fixture_people ORDER BY id;
 
 -- name: WithUnassigned :many

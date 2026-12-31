@@ -217,6 +217,7 @@ func TestNullIfProjections(t *testing.T) {
 	for _, tc := range []struct{ query, want string }{
 		{"SELECT NULLIF(name, '') AS label FROM people", "cannot infer the type of NULLIF for label"},
 		{"SELECT (NULLIF(name, '')) AS label FROM people", "cannot infer the type of NULLIF for label"},
+		{"SELECT ((NULLIF(name, ''))) AS label FROM people", "cannot infer the type of NULLIF for label"},
 		{"SELECT sqlc.embed(p), NULLIF(p.name, '') AS label FROM people p", "cannot infer the type of NULLIF for label"},
 		{"SELECT name AS label FROM people UNION ALL SELECT NULLIF(name,'') FROM people", "set branch 2: cannot infer the type of NULLIF"},
 	} {
@@ -228,15 +229,59 @@ func TestNullIfProjections(t *testing.T) {
 	}
 	for _, query := range []string{
 		"SELECT CAST(NULLIF(name, '') AS TEXT) AS label FROM people",
+		"SELECT (CAST(NULLIF(name, '') AS TEXT)) AS label FROM people",
+		"SELECT ((CAST((NULLIF(name, '')) AS TEXT))) AS label FROM people",
 		"SELECT NULLIF(name, '')::text AS label FROM people",
+		"SELECT (NULLIF(name, '')::text) AS label FROM people",
+		"SELECT ((NULLIF(name, '')::text)) AS label FROM people",
 	} {
 		data := []byte("-- name: Labels :many\n" + query + ";")
 		stmts, err := (model{}).analyzeFile("postgres", schema, "people.sql", data, nil)
 		if err != nil {
-			t.Fatal(err)
+			t.Errorf("%s: %v", query, err)
+			continue
 		}
 		if got, err := stmts[0].Columns[0].scalar(); err != nil || got != "*string" {
 			t.Errorf("%s: expected *string, got %s, %v", query, got, err)
+		}
+	}
+}
+
+// TestGroupedSQLiteCasts checks the case where sqlc drops the declared type
+// of a parenthesized cast next to an embedded record.
+func TestGroupedSQLiteCasts(t *testing.T) {
+	if _, err := exec.LookPath("sqlc"); err != nil {
+		t.Skip("requires sqlc v1.31.1")
+	}
+	const schema = "CREATE TABLE people (id BIGINT NOT NULL PRIMARY KEY, name TEXT NOT NULL);"
+	const query = `-- name: Labels :many
+SELECT sqlc.embed(p), ((CAST(NULLIF(p.name, '') AS TEXT))) AS label,
+       (CAST(NULLIF(p.id, 1) AS INTEGER)) AS code,
+       (CAST(NULLIF(p.id, 1) AS REAL)) AS score,
+       (CAST(NULLIF(p.name, '') AS BLOB)) AS data
+FROM people p;`
+	stmts, err := analyzeSQL("sqlite", schema, "people.sql", []byte(query))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := stmts[0]
+	if !s.adjustedResult || len(s.Columns) != 5 || len(s.Columns[0].Expanded) != 2 {
+		t.Fatalf("unexpected cast or embed metadata: %+v", s)
+	}
+	for i, want := range []string{"*string", "*int64", "*float64", "*[]byte"} {
+		if got, err := s.Columns[i+1].scalar(); err != nil || got != want {
+			t.Errorf("column %d: expected %s, got %s, %v", i+1, want, got, err)
+		}
+	}
+	for _, expr := range []string{
+		"(CAST(NULLIF(name, '') AS TEXT)) + 1",
+		"LENGTH((CAST(NULLIF(name, '') AS TEXT)))",
+		"(LENGTH(CAST(NULLIF(name, '') AS TEXT)))",
+		"(CAST(NULLIF(name, '') AS UNSUPPORTED))",
+		"name",
+	} {
+		if typ := groupedCastType(outerSQL("sqlite", expr)); typ != "" {
+			t.Errorf("%s inherited the inner type %s", expr, typ)
 		}
 	}
 }

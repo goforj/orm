@@ -199,6 +199,7 @@ func outerSQLPositions(dialect, text string) ([]string, []int) {
 const (
 	nullGroup      = "(NULL)"
 	nullIfGroup    = "(nullif)"
+	wrappedNullIf  = "(nullable)"
 	fallbackGroup  = "(fallback)"
 	nestedSetGroup = "(set)"
 )
@@ -219,10 +220,53 @@ func expressionGroup(prefix, group []string) string {
 			}
 		}
 	}
-	if len(prefix) > 0 && strings.EqualFold(prefix[len(prefix)-1], "nullif") || slices.Contains(group, nullIfGroup) {
+	if len(prefix) > 0 && strings.EqualFold(prefix[len(prefix)-1], "nullif") || bareNullIf(group) {
 		return nullIfGroup
 	}
+	if containsNullIf(group) {
+		// SQLite's analyzer loses the explicit cast type in (CAST(...)).
+		// Carry it through grouping, but never through an enclosing function.
+		n := len(group)
+		if n == 1 || n == 2 && strings.EqualFold(group[0], "cast") {
+			return group[n-1]
+		}
+		if n >= 3 && len(prefix) > 0 && strings.EqualFold(prefix[len(prefix)-1], "cast") && strings.EqualFold(group[n-2], "as") {
+			switch typ := strings.ToLower(group[n-1]); typ {
+			case "text", "integer", "real", "blob":
+				return wrappedNullIf + typ
+			}
+		}
+		return wrappedNullIf
+	}
 	return "()"
+}
+
+// bareNullIf keeps extra parentheses transparent for NULLIF itself. A
+// surrounding expression such as CAST or ::text supplies its own type.
+func bareNullIf(expr []string) bool {
+	return len(expr) == 1 && expr[0] == nullIfGroup ||
+		len(expr) == 2 && strings.EqualFold(expr[0], "nullif") && expr[1] == nullIfGroup
+}
+
+// containsNullIf retains the possibility of NULL even after an explicit cast.
+func containsNullIf(expr []string) bool {
+	return slices.ContainsFunc(expr, func(token string) bool {
+		return token == nullIfGroup || strings.HasPrefix(token, wrappedNullIf)
+	})
+}
+
+// groupedCastType trusts the declared type only when the entire result is
+// a parenthesized cast. LENGTH((CAST(... AS TEXT))) returns an integer.
+func groupedCastType(expr []string) string {
+	value := withoutAlias(expr)
+	if len(value) != 1 {
+		return ""
+	}
+	typ, cast := strings.CutPrefix(value[0], wrappedNullIf)
+	if !cast {
+		return ""
+	}
+	return typ
 }
 
 // sqlExpressions splits a SELECT list or function arguments after nested

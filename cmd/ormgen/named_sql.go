@@ -357,8 +357,11 @@ func analyzeSQL(dialect, schema, name string, data []byte) ([]sqlStatement, erro
 		for j := range s.Columns {
 			c := &s.Columns[j]
 			if c.Embed.Name == "" {
-				if s.adjustedResult && offset < len(cols) && !cols[offset].NotNull {
-					c.NotNull = false
+				if s.adjustedResult && offset < len(cols) {
+					c.NotNull = c.NotNull && cols[offset].NotNull
+					if c.Type.Name == "any" {
+						c.Type = cols[offset].Type
+					}
 				}
 				offset++
 				continue

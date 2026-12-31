@@ -197,7 +197,7 @@ func (s *sqlStatement) resolveProjection(dialect string) error {
 			}
 		}
 	}
-	if !outer && !slices.Contains(list, nullIfGroup) {
+	if !outer && !containsNullIf(list) {
 		return nil
 	}
 	for i, expr := range sqlExpressions(list) {
@@ -209,10 +209,16 @@ func (s *sqlStatement) resolveProjection(dialect string) error {
 		if item == uncastNullIf {
 			return fmt.Errorf("cannot infer the type of NULLIF for %s. Cast the expression to the intended result type", c.Name)
 		}
+		if dialect == "sqlite" && c.Type.Name == "any" {
+			if typ := groupedCastType(expr); typ != "" {
+				c.Type.Name = typ
+				s.adjustedResult = true
+			}
+		}
 		if !c.NotNull || item == requiredValue {
 			continue
 		}
-		optional := item.nullable() && (outer || slices.Contains(expr, nullIfGroup))
+		optional := item.nullable() && (outer || containsNullIf(expr))
 		if !optional && outer && c.Table.Name != "" {
 			m := modelSelection{dialect: dialect, table: c.Table.Name, columns: s.Columns[i : i+1], offset: i}
 			optional = m.optionalColumn(list, sources)
