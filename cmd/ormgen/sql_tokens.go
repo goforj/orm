@@ -1,6 +1,7 @@
 package main
 
 import (
+	"iter"
 	"regexp"
 	"slices"
 	"strings"
@@ -197,6 +198,7 @@ func outerSQLPositions(dialect, text string) ([]string, []int) {
 // Collapsed expression groups keep the outer SELECT list aligned with sqlc.
 const (
 	nullGroup      = "(NULL)"
+	nullIfGroup    = "(nullif)"
 	fallbackGroup  = "(fallback)"
 	nestedSetGroup = "(set)"
 )
@@ -211,16 +213,44 @@ func expressionGroup(prefix, group []string) string {
 		return nullGroup
 	}
 	if len(prefix) > 0 && strings.EqualFold(prefix[len(prefix)-1], "coalesce") {
-		for i, token := range group {
-			if i > 0 && group[i-1] != "," || i+1 < len(group) && group[i+1] != "," {
-				continue
-			}
-			if strings.HasPrefix(token, "'") || decimal.MatchString(token) || strings.EqualFold(token, "true") || strings.EqualFold(token, "false") {
+		for _, arg := range sqlExpressions(group) {
+			if nonNullLiteral(arg) {
 				return fallbackGroup
 			}
 		}
 	}
+	if len(prefix) > 0 && strings.EqualFold(prefix[len(prefix)-1], "nullif") || slices.Contains(group, nullIfGroup) {
+		return nullIfGroup
+	}
 	return "()"
+}
+
+// sqlExpressions splits a SELECT list or function arguments after nested
+// commas have been hidden by the lexer.
+func sqlExpressions(tokens []string) iter.Seq2[int, []string] {
+	return func(yield func(int, []string) bool) {
+		list := tokens
+		for i := 0; len(list) > 0; i++ {
+			at := slices.Index(list, ",")
+			if at < 0 {
+				at = len(list)
+			}
+			if !yield(i, list[:at]) {
+				return
+			}
+			list = list[min(at+1, len(list)):]
+		}
+	}
+}
+
+// nonNullLiteral excludes arithmetic such as 1 + NULL while accepting a
+// negative sentinel such as the -1 in COALESCE(parent_id, -1).
+func nonNullLiteral(expr []string) bool {
+	if len(expr) == 2 && (expr[0] == "-" || expr[0] == "+") {
+		return decimal.MatchString(expr[1])
+	}
+	return len(expr) == 1 && (strings.HasPrefix(expr[0], "'") || decimal.MatchString(expr[0]) ||
+		strings.EqualFold(expr[0], "true") || strings.EqualFold(expr[0], "false"))
 }
 
 // visibleRelation keeps unaliased join groups in the enclosing FROM scope.

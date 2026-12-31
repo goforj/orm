@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 )
@@ -149,60 +150,92 @@ func (m modelSelection) returningSource(tokens []string) (string, bool) {
 	})
 }
 
-// optionalSources supplements sqlc when a whole join group is optional or
-// a PostgreSQL write returns columns from an outer join. The result can be
-// absent even when every underlying table column is declared NOT NULL.
-func (s *sqlStatement) optionalSources(dialect string) {
-	tokens := outerSQL(dialect, s.Text)
+// resultParts isolates the first branch described by sqlc. A write exposes
+// its RETURNING list, even when a SELECT supplies the rows being inserted.
+func resultParts(dialect string, tokens []string) (list, sources []string) {
 	start := statementStart(tokens)
 	if start < 0 {
-		return
+		return nil, nil
 	}
 	tokens = tokens[start:]
-	if i := clauseIndex(tokens, setOperator); i >= 0 {
-		tokens = tokens[:i]
-	}
-	read := strings.EqualFold(tokens[0], "select")
-	clause := "from"
-	switch {
-	case read:
-		if !slices.Contains(tokens, "(") {
-			return
+	if strings.EqualFold(tokens[0], "select") {
+		if end := clauseIndex(tokens, setOperator); end >= 0 {
+			tokens = tokens[:end]
 		}
-	case dialect != "postgres" || strings.EqualFold(tokens[0], "insert"):
-		return
-	case strings.EqualFold(tokens[0], "delete"):
-		clause = "using"
-	}
-	from := clauseIndex(tokens, func(t string) bool { return strings.EqualFold(t, clause) })
-	if from < 1 {
-		return
-	}
-	list, sources := selectList(dialect, tokens[1:from]), tokens[from:]
-	if !read {
-		i := clauseIndex(sources, func(t string) bool { return strings.EqualFold(t, "returning") })
-		if i < 0 {
-			return
+		list = tokens[1:]
+		if from := clauseIndex(list, func(t string) bool { return strings.EqualFold(t, "from") }); from >= 0 {
+			list, sources = list[:from], list[from:]
 		}
-		list, sources = sources[i+1:], sources[:i]
+		return selectList(dialect, list), sources
 	}
-	for i, c := range s.Columns {
-		if !c.NotNull || c.Table.Name == "" {
-			continue
+	end := clauseIndex(tokens, func(t string) bool { return strings.EqualFold(t, "returning") })
+	if end < 0 {
+		return nil, nil
+	}
+	if dialect == "postgres" && !strings.EqualFold(tokens[0], "insert") {
+		clause := "from"
+		if strings.EqualFold(tokens[0], "delete") {
+			clause = "using"
 		}
-		m := modelSelection{dialect: dialect, table: c.Table.Name, columns: s.Columns[i : i+1], offset: i}
-		refs := m.directSources(sources)
-		source, ok := m.columnSource(list, true)
-		if !ok {
-			continue
+		if start := clauseIndex(tokens[:end], func(t string) bool { return t == clause }); start >= 0 {
+			sources = tokens[start:end]
 		}
-		for _, ref := range refs {
-			if ref.optional && (m.matches(ref, source) || read && source == "" && len(refs) == 1) {
-				s.Columns[i].NotNull = false
-				s.adjustedResult = true
+	}
+	return tokens[end+1:], sources
+}
+
+// resolveProjection corrects sqlc's required columns before embed expansion
+// is folded back into a model. A cast can hide the source of a missing value.
+func (s *sqlStatement) resolveProjection(dialect string) error {
+	list, sources := resultParts(dialect, outerSQL(dialect, s.Text))
+	outer := false
+	for i, token := range sources {
+		if joinKeyword(dialect, token) && !qualifiedWord(sources, i) {
+			if left, right := joinSides(sources[:i]); left || right {
+				outer = true
+				break
 			}
 		}
 	}
+	if !outer && !slices.Contains(list, nullIfGroup) {
+		return nil
+	}
+	for i, expr := range sqlExpressions(list) {
+		if i >= len(s.Columns) {
+			break
+		}
+		c := &s.Columns[i]
+		item := setExpression(expr)
+		if item == uncastNullIf {
+			return fmt.Errorf("cannot infer the type of NULLIF for %s. Cast the expression to the intended result type", c.Name)
+		}
+		if !c.NotNull || item == requiredValue {
+			continue
+		}
+		optional := item.nullable() && (outer || slices.Contains(expr, nullIfGroup))
+		if !optional && outer && c.Table.Name != "" {
+			m := modelSelection{dialect: dialect, table: c.Table.Name, columns: s.Columns[i : i+1], offset: i}
+			optional = m.optionalColumn(list, sources)
+		}
+		if optional {
+			c.NotNull = false
+			s.adjustedResult = true
+		}
+	}
+	return nil
+}
+
+// optionalColumn accepts an unqualified column only when a single source
+// can provide it. This also applies to PostgreSQL UPDATE FROM and DELETE USING.
+func (m modelSelection) optionalColumn(list, sources []string) bool {
+	source, ok := m.columnSource(list, true)
+	if !ok {
+		return false
+	}
+	refs := m.directSources(sources)
+	return slices.ContainsFunc(refs, func(ref tableSource) bool {
+		return ref.optional && (m.matches(ref, source) || source == "" && len(refs) == 1)
+	})
 }
 
 // qualifiedWord marks the next part of a name such as p.union. The lexer

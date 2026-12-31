@@ -129,6 +129,8 @@ fmt.Println(summary.Name, "has", summary.TagCount, "tags")
 // Acme has 2 tags
 ```
 
+To turn a sentinel value into SQL NULL, cast the result of `NULLIF` so the generator knows which Go type to use. For example, `CAST(NULLIF(name, '') AS TEXT) AS display_name` gives you a `*string` on PostgreSQL and SQLite. Use `CHAR` for the cast on MySQL and MariaDB. An empty name becomes `nil`.
+
 ### Combine Rows with UNION
 
 In [person.sql](../cmd/ormgen/testdata/namedsql/person.sql), the first row shows a person's name. The second shows another person's team name. What happens when that person has no team?

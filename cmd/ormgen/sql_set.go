@@ -59,11 +59,7 @@ func (s sqlStatement) setBranches(dialect string) ([]setBranch, error) {
 		if stop >= 0 {
 			part = part[:stop]
 		}
-		list := part[1:]
-		if from := clauseIndex(list, func(t string) bool { return strings.EqualFold(t, "from") }); from >= 0 {
-			list = list[:from]
-		}
-		list = selectList(dialect, list)
+		list, _ := resultParts(dialect, part)
 		branches = append(branches, setBranch{
 			query: prefix + probeSelect(text, part, ends[start:start+len(part)]),
 			items: setItems(list),
@@ -92,17 +88,23 @@ func (s sqlStatement) checkNestedSet(dialect string, tokens []string) error {
 	if !slices.Contains(tokens, nestedSetGroup) {
 		return nil
 	}
+	list, _ := resultParts(dialect, tokens)
+	items := setItems(list)
 	offset := 0
 	for i, c := range s.Columns {
 		if c.Embed.Name != "" {
 			offset += len(c.Expanded)
 			continue
 		}
-		if c.Table.Name != "" {
+		// An expression such as x.id + 0 loses its table in sqlc's output.
+		// Only an independently required value can bypass the source check.
+		verified := offset < len(items) && items[offset] == requiredValue
+		if !verified && c.Table.Name != "" {
 			m := modelSelection{dialect: dialect, table: c.Table.Name, columns: s.Columns[i : i+1], offset: offset}
-			if _, ok := m.source(tokens); !ok {
-				return fmt.Errorf("cannot verify %s through a nested set operation. Move the UNION, INTERSECT or EXCEPT to the outer SELECT, or use WHERE EXISTS for filtering", c.Name)
-			}
+			_, verified = m.source(tokens)
+		}
+		if !verified {
+			return fmt.Errorf("cannot verify %s through a nested set operation. Move the UNION, INTERSECT or EXCEPT to the outer SELECT, or use WHERE EXISTS for filtering", c.Name)
 		}
 		offset++
 	}
@@ -129,22 +131,28 @@ func probeSelect(text string, tokens []string, ends []int) string {
 	return query.String()
 }
 
-// setItem supplements sqlc's type with the facts it can lose in a set
-// operation. MySQL describes a bare NULL as required text in any column.
-type setItem struct {
-	literalNull, nullable bool
+// setItem records what an expression proves independently of sqlc. In
+// particular, MySQL describes a bare NULL as required text in any column.
+type setItem uint8
+
+const (
+	directColumn setItem = iota
+	requiredValue
+	nullableExpression
+	literalNull
+	uncastNullIf
+)
+
+// nullable marks expressions that can override a required type from sqlc.
+func (item setItem) nullable() bool {
+	return item != directColumn && item != requiredValue
 }
 
 // setItems splits only outer commas, preserving sqlc's physical column order.
 func setItems(list []string) []setItem {
 	var items []setItem
-	for len(list) > 0 {
-		at := slices.Index(list, ",")
-		if at < 0 {
-			at = len(list)
-		}
-		items = append(items, setExpression(list[:at]))
-		list = list[min(at+1, len(list)):]
+	for _, expr := range sqlExpressions(list) {
+		items = append(items, setExpression(expr))
 	}
 	return items
 }
@@ -160,19 +168,35 @@ func setExpression(expr []string) setItem {
 	n := len(expr)
 	if n >= 3 && strings.EqualFold(expr[n-2], "as") {
 		expr = expr[:n-2]
-	} else if n >= 2 && (sqlWord.MatchString(expr[n-1]) || strings.ContainsAny(expr[n-1][:1], "`\"[")) {
+	} else if n >= 2 && !strings.EqualFold(expr[n-2], "over") && (sqlWord.MatchString(expr[n-1]) || strings.ContainsAny(expr[n-1][:1], "`\"[")) {
 		expr = expr[:n-1]
 	}
-	if qualifier == "" && len(expr) == 2 && (expr[1] == fallbackGroup || strings.EqualFold(expr[0], "count") && (expr[1] == "()" || expr[1] == nullGroup)) {
-		return setItem{}
+	if qualifier == "" && (nonNullLiteral(expr) || countExpression(expr) || len(expr) == 2 && expr[1] == fallbackGroup) {
+		return requiredValue
+	}
+	if len(expr) == 1 && expr[0] == nullIfGroup || len(expr) == 2 && strings.EqualFold(expr[0], "nullif") {
+		return uncastNullIf
 	}
 	if len(expr) != 1 || expr[0] == "()" || expr[0] == nestedSetGroup || expr[0] == "?" {
-		return setItem{nullable: true}
+		return nullableExpression
 	}
 	if qualifier == "" && (strings.EqualFold(expr[0], "null") || expr[0] == nullGroup) {
-		return setItem{literalNull: true, nullable: true}
+		return literalNull
 	}
-	return setItem{}
+	return directColumn
+}
+
+// countExpression accepts modifiers that change which rows COUNT sees.
+// Arithmetic outside the aggregate can still turn its result into NULL.
+func countExpression(expr []string) bool {
+	if len(expr) < 2 || !strings.EqualFold(expr[0], "count") || !strings.HasPrefix(expr[1], "(") {
+		return false
+	}
+	tail := expr[2:]
+	if len(tail) >= 2 && strings.EqualFold(tail[0], "filter") && strings.HasPrefix(tail[1], "(") {
+		tail = tail[2:]
+	}
+	return len(tail) == 0 || len(tail) == 2 && strings.EqualFold(tail[0], "over")
 }
 
 // resolveSet asks sqlc about the remaining branches in a single invocation.
@@ -194,7 +218,9 @@ func (s *sqlStatement) resolveSet(dialect, schema, name string, models []model) 
 		if err := later[i].checkNestedSet(dialect, outerSQL(dialect, later[i].Text)); err != nil {
 			return fmt.Errorf("set branch %d: %w", i+2, err)
 		}
-		later[i].optionalSources(dialect)
+		if err := later[i].resolveProjection(dialect); err != nil {
+			return fmt.Errorf("set branch %d: %w", i+2, err)
+		}
 	}
 	return s.mergeSet(branches, later, models)
 }
@@ -224,15 +250,15 @@ func (s *sqlStatement) mergeSet(branches []setBranch, later []sqlStatement, mode
 			continue
 		}
 		first := branches[0].items[j]
-		unknown := first.literalNull
-		required := c.NotNull && !first.nullable
+		unknown := first == literalNull
+		required := c.NotNull && !first.nullable()
 		for i, stmt := range later {
 			branch := branches[i+1]
 			item, other := branch.items[j], stmt.Columns[j]
-			if branch.union && (item.nullable || !other.NotNull) {
+			if branch.union && (item.nullable() || !other.NotNull) {
 				required = false
 			}
-			if item.literalNull {
+			if item == literalNull {
 				continue
 			}
 			if unknown {

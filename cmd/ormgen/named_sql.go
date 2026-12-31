@@ -338,14 +338,18 @@ func analyzeSQL(dialect, schema, name string, data []byte) ([]sqlStatement, erro
 	for i := range stmts {
 		s := &stmts[i]
 		if !slices.ContainsFunc(s.Columns, func(c sqlColumn) bool { return c.Embed.Name != "" }) {
-			s.optionalSources(dialect)
+			if err := s.resolveProjection(dialect); err != nil {
+				return nil, fmt.Errorf("%s: %w", s.Name, err)
+			}
 			continue
 		}
 		flat, err := compileSQL(dialect, schema, name, []byte("-- name: Expanded "+s.Cmd+"\n"+s.Text+";"))
 		if err != nil {
 			return nil, fmt.Errorf("%s: expanded columns: %w", s.Name, err)
 		}
-		flat[0].optionalSources(dialect)
+		if err := flat[0].resolveProjection(dialect); err != nil {
+			return nil, fmt.Errorf("%s: %w", s.Name, err)
+		}
 		cols := flat[0].Columns
 		s.adjustedResult = flat[0].adjustedResult
 		tokens := outerSQL(dialect, s.Text)

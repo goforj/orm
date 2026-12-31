@@ -373,6 +373,14 @@ CREATE TABLE jobs (id BIGINT NOT NULL PRIMARY KEY, person_id BIGINT NOT NULL);`
 		{"simple join", update + "jobs k LEFT JOIN people x ON k.person_id=x.id" + returning + "x.id,x.name", "nullable key"},
 		{"embedded write", update + absent + returning + "sqlc.embed(x)", "d.Optional("},
 		{"projected write", update + absent + returning + "x.name AS label", "Label *string"},
+		{"unqualified write", update + "jobs k LEFT JOIN people x ON k.person_id=x.id" + returning + "name AS label", "Label *string"},
+		{"unqualified group", update + "jobs k LEFT JOIN (people x JOIN jobs z ON x.id=z.person_id) ON k.person_id=x.id" + returning + "name AS label", "Label *string"},
+		{"cast write", update + absent + returning + "CAST(x.name AS TEXT) AS label", "Label *string"},
+		{"cast read", "SELECT CAST(x.name AS TEXT) AS label FROM " + absent, "Label *string"},
+		{"write fallback", update + absent + returning + "COALESCE(x.name, '') AS label", "Label string"},
+		{"write nullif", update + absent + returning + "CAST(NULLIF(x.name, 'Ann') AS TEXT) AS label", "Label *string"},
+		{"write nullif without cast", update + absent + returning + "NULLIF(x.name, 'Ann') AS label", "cannot infer the type of NULLIF"},
+		{"preserved unqualified", update + "people x LEFT JOIN jobs k ON k.person_id=x.id WHERE j.id=x.id RETURNING name AS label", "Label string"},
 		{"preserved write", update + present + " WHERE j.id=x.id RETURNING x.id,x.name", "[]Person, error"},
 		{"embedded read", "SELECT sqlc.embed(x) FROM " + absent, "d.Optional("},
 		{"complete read", "SELECT x.id,x.name FROM " + absent, "nullable key"},
@@ -381,6 +389,12 @@ CREATE TABLE jobs (id BIGINT NOT NULL PRIMARY KEY, person_id BIGINT NOT NULL);`
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			stmts, err := person.analyzeFile("postgres", schema, "people.sql", []byte("-- name: Lookup :many\n"+tc.query+";"), []model{person})
+			if tc.want == "cannot infer the type of NULLIF" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("expected %q, got %v", tc.want, err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -505,5 +519,39 @@ func checkModelSource(t *testing.T, person model, dialect, schema, query string,
 		}
 	} else if err == nil || !strings.Contains(err.Error(), "cannot map Person") {
 		t.Fatalf("expected a model source error for %s, got %q, %v", query, result.name, err)
+	}
+}
+
+// TestReturningColumns keeps the writer's own values required when an
+// optional source supplies other columns from the same statement.
+func TestReturningColumns(t *testing.T) {
+	id := sqlColumn{Name: "id", Original: "id", NotNull: true}
+	id.Table.Name = "jobs"
+	name := sqlColumn{Name: "label", Original: "name", NotNull: true}
+	name.Table.Name = "people"
+	const write = "DELETE FROM jobs j USING jobs k LEFT JOIN people x ON x.id=k.person_id WHERE j.id=k.id"
+	for _, tc := range []struct {
+		text     string
+		nullable bool
+	}{
+		{write, false},
+		{write + " RETURNING j.id,name AS label", true},
+		{write + " RETURNING j.id,x.name AS label", true},
+		{write + " RETURNING j.id,COALESCE(x.name,'') AS label", false},
+		{write + " RETURNING j.id,j.id AS label", false},
+	} {
+		s := sqlStatement{Text: tc.text, Columns: []sqlColumn{id, name}}
+		if err := s.resolveProjection("postgres"); err != nil {
+			t.Fatal(err)
+		}
+		if !s.Columns[0].NotNull || s.Columns[1].NotNull == tc.nullable || s.adjustedResult != tc.nullable {
+			t.Errorf("%s: got %+v", tc.text, s.Columns)
+		}
+	}
+	// An :exec statement has no scan destinations, even when the SQL
+	// contains a RETURNING clause.
+	exec := sqlStatement{Text: write + " RETURNING x.name", Cmd: ":exec"}
+	if err := exec.resolveProjection("postgres"); err != nil || exec.adjustedResult {
+		t.Fatalf("unexpected result metadata for :exec: %v, %v", exec, err)
 	}
 }
