@@ -254,7 +254,7 @@ func measure(workload, api string, size, workers, samples, iterations int) (resu
 		r.Strategy = "database/sql SQL"
 	}
 	if api == "orm_sql" {
-		r.Strategy = "ormgen v0.6.1 typed named SQL; ORM session execution"
+		r.Strategy = "ormgen v0.7.0 typed named SQL; ORM session execution"
 	}
 	if api == "sqlc" {
 		r.Strategy = "sqlc v1.31.1 generated SQL"
@@ -477,7 +477,7 @@ func run(samples, iterations int) (report, error) {
 		"journal_mode":          "wal",
 		"synchronous":           "normal",
 		"sqlc":                  "v1.31.1",
-		"ormgen":                "v0.6.1",
+		"ormgen":                "v0.7.0",
 	}
 	modules := map[string]string{
 		"goforj.dev/orm":              "orm",

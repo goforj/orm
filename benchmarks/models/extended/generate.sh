@@ -9,7 +9,7 @@ if [ -z "${SQLC:-}" ]; then
  SQLC="$generate_work/sqlc"
 fi
 if [ -z "${ORMGEN:-}" ]; then
- GOBIN="$generate_work" go install goforj.dev/orm/cmd/ormgen@v0.6.1
+ GOBIN="$generate_work" go install goforj.dev/orm/cmd/ormgen@v0.7.0
  ORMGEN="$generate_work/ormgen"
 fi
 if [ "$("$SQLC" version)" != "v1.31.1" ]; then

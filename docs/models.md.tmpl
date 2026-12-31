@@ -22,8 +22,8 @@ If you already have tables, skip the temporary module. Start in your module root
 Install the runtime in your module and the generator on your machine.
 
 ```bash
-go get goforj.dev/orm@v0.14.0
-go install goforj.dev/orm/cmd/ormgen@v0.6.1
+go get goforj.dev/orm@v0.14.1
+go install goforj.dev/orm/cmd/ormgen@v0.7.0
 ```
 
 Add the Go binary directory to your `PATH` if needed. Run `ormgen -h` to see the available commands. The CLI and runtime have [separate versions](../MODULES.md).

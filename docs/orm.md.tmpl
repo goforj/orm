@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://pkg.go.dev/goforj.dev/orm"><img src="https://pkg.go.dev/badge/goforj.dev/orm.svg" alt="Go Reference"></a>
-  <a href="https://github.com/goforj/orm/releases/tag/v0.14.0"><img src="https://img.shields.io/badge/version-v0.14.0-blue" alt="Version v0.14.0"></a>
+  <a href="https://github.com/goforj/orm/releases/tag/v0.14.1"><img src="https://img.shields.io/badge/version-v0.14.1-blue" alt="Version v0.14.1"></a>
 </p>
 
 <p align="center">
@@ -74,7 +74,7 @@ One query returns a `[]Summary` with a row for each monitor, including those wit
 
 ## Write Queries in SQL
 
-[Run the checked-in example](docs/sql.md#generate-the-sql-methods) with Go 1.27. To generate `Tagged` yourself, build `ormgen` from this checkout.
+[Run the checked-in example](docs/sql.md#generate-the-sql-methods) with Go 1.27. To edit the SQL, [install ormgen v0.7.0](#installation) and sqlc v1.31.1.
 
 Start both queries from `accounts`. Use `Filter` to list every account in tenant 7. Use `Tagged`, generated from [accounts.sql](integration/examples/models/accounts.sql), to find the ones with a gold tag. Both return `[]models.Account`.
 
@@ -82,7 +82,7 @@ Start both queries from `accounts`. Use `Filter` to list every account in tenant
 {{tagged_accounts}}
 ```
 
-**Which call should I use?** The [released generator and managed GoForj build](docs/sql.md#generate-on-save-with-goforj) use `accounts.Tagged(ctx, 7, "gold")`. After regenerating with this checkout, use `accounts.Tagged(7, "gold").All(ctx)`. Only model reads starting with `SELECT` move `ctx` to the end. [Statements starting with `WITH`, writes and standalone reports](docs/sql.md#when-does-the-query-run) still take `ctx` first.
+With ormgen v0.7.0, finish a model `SELECT` with `.All(ctx)` or `.First(ctx)`. [Writes, statements starting with `WITH` and standalone reports](docs/sql.md#when-does-the-query-run) still take `ctx` first. [GoForj v0.64.0](docs/sql.md#generate-on-save-with-goforj) pins the older generator, so managed builds at that version use `accounts.Tagged(ctx, 7, "gold")`.
 
 <details>
 <summary>See the SQL behind Tagged</summary>
@@ -318,11 +318,11 @@ See [bulk writes](docs/writes.md#insert-rows-and-children), [concurrent edits](d
 The core depends only on the Go standard library. With Go 1.27 or newer, install the released runtime and generator in your module.
 
 ```bash
-go get goforj.dev/orm@v0.14.0
-go install goforj.dev/orm/cmd/ormgen@v0.6.1
+go get goforj.dev/orm@v0.14.1
+go install goforj.dev/orm/cmd/ormgen@v0.7.0
 ```
 
-For the `Tagged(...).All(ctx)` example, [build the generator from this checkout](docs/sql.md#generate-the-sql-methods). The released `ormgen` v0.6.1 uses `account.sql` and `Tagged(ctx, 7, "gold")`.
+For handwritten queries, install [sqlc v1.31.1](https://github.com/sqlc-dev/sqlc/releases/tag/v1.31.1). If you already use ormgen, [review the changed SELECT calls](GUIDE.md#regenerate-model-sql) before regenerating.
 
 [Generate models from your tables](docs/models.md) or [use existing structs](docs/models.md#preview-and-apply-the-changes). Commit the generated Go files so builds can run without a database.
 
