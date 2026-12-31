@@ -13,12 +13,9 @@ class ReadmeTests(unittest.TestCase):
         with patch.object(Path, "write_text"):
             cls.generator = runpy.run_path(str(Path(__file__).with_name("generate-readme.py")))
 
-    def test_guide_topics_fit_one_table_cell(self):
-        topics = self.generator["guide_topics"]("docs/sql.md", "# Queries\n## Joins & Keys\n### A|B\n")
-        self.assertEqual(topics, (
-            '<a name="joins--keys" href="docs/sql.md#joins--keys">Joins &amp; Keys</a> · '
-            '<a name="ab" href="docs/sql.md#ab">A&#124;B</a>'
-        ))
+    def test_guide_anchors_preserve_old_fragments_without_a_second_index(self):
+        anchors = self.generator["guide_anchors"]("# Queries\n## Joins & Keys\n### A|B\n")
+        self.assertEqual(anchors, '<a name="joins--keys"></a><a name="ab"></a>')
 
     def test_benchmark_tables_align_clients_and_workloads(self):
         timing, allocations = self.generator["comparison"].split("\n\n")
