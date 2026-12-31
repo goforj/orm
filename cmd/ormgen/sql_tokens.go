@@ -186,15 +186,41 @@ func outerSQLPositions(dialect, text string) ([]string, []int) {
 				ends = slices.Insert(ends, start, open)
 				break
 			}
-			token = "()"
-			if len(tokens) == start+1 && (strings.EqualFold(tokens[start], "null") || tokens[start] == "(NULL)") {
-				token = "(NULL)"
-			}
+			token = expressionGroup(prefix, tokens[start:])
 			tokens, ends = prefix, ends[:start]
 		}
 		tokens = append(tokens, token)
 		ends = append(ends, end)
 	}
+}
+
+// Collapsed expression groups keep the outer SELECT list aligned with sqlc.
+const (
+	nullGroup      = "(NULL)"
+	fallbackGroup  = "(fallback)"
+	nestedSetGroup = "(set)"
+)
+
+// expressionGroup preserves result facts before the lexer collapses
+// parentheses. An entire COALESCE argument must be a non-NULL literal.
+func expressionGroup(prefix, group []string) string {
+	if slices.Contains(group, nestedSetGroup) || clauseIndex(group, setOperator) >= 0 {
+		return nestedSetGroup
+	}
+	if len(group) == 1 && (strings.EqualFold(group[0], "null") || group[0] == nullGroup) {
+		return nullGroup
+	}
+	if len(prefix) > 0 && strings.EqualFold(prefix[len(prefix)-1], "coalesce") {
+		for i, token := range group {
+			if i > 0 && group[i-1] != "," || i+1 < len(group) && group[i+1] != "," {
+				continue
+			}
+			if strings.HasPrefix(token, "'") || decimal.MatchString(token) || strings.EqualFold(token, "true") || strings.EqualFold(token, "false") {
+				return fallbackGroup
+			}
+		}
+	}
+	return "()"
 }
 
 // visibleRelation keeps unaliased join groups in the enclosing FROM scope.

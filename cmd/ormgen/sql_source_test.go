@@ -239,6 +239,7 @@ func TestEmbeddedScanOrder(t *testing.T) {
 // PostgreSQL and SQLite to resolve unquoted names using their own rules.
 func TestSourceIdentifiers(t *testing.T) {
 	selection := modelSelection{table: "people", columns: []sqlColumn{{Name: "id", Original: "id"}, {Name: "name", Original: "name"}}}
+	const comma = "SELECT id,name FROM people UNION ALL SELECT p.id,p.name FROM people p, jobs j RIGHT JOIN jobs k ON k.id=j.id"
 	for _, tc := range []struct {
 		dialect, query, want string
 		ok                   bool
@@ -254,6 +255,9 @@ func TestSourceIdentifiers(t *testing.T) {
 		{"postgres", "SELECT P.id,p.name FROM people AS p", "p", true},
 		{"sqlite", "SELECT P.id,p.name FROM people AS p", "p", true},
 		{"postgres", `SELECT "P".id,p.name FROM people "P" JOIN people p ON true`, "", false},
+		{"postgres", comma, "", true},
+		{"mysql", comma, "", true},
+		{"sqlite", comma, "", false},
 	} {
 		selection.dialect = tc.dialect
 		source, ok := selection.source(outerSQL(tc.dialect, tc.query))
@@ -296,7 +300,6 @@ func TestSQLModelOrigins(t *testing.T) {
 		{"left function", "postgres", "SELECT a.id,a.name FROM people a UNION ALL SELECT b.id,b.name FROM people b WHERE LEFT(b.name,1)='B'", true},
 		{"right function", "mysql", "SELECT a.id,a.name FROM people a UNION ALL SELECT b.id,b.name FROM people b WHERE RIGHT(b.name,1)='b'", true},
 		{"preserved right", "postgres", "SELECT a.id,a.name FROM people a UNION ALL SELECT b.id,b.name FROM jobs j RIGHT JOIN people b ON j.id=b.id", true},
-		{"grouped optional", "postgres", "SELECT a.id,a.name FROM jobs j LEFT JOIN (people a JOIN people b ON a.id=b.id) ON j.id=a.id", false},
 		{"later grouped optional", "postgres", "SELECT a.id,a.name FROM people a UNION ALL SELECT b.id,b.name FROM jobs j LEFT JOIN (people b JOIN people p ON p.id=b.id) ON j.id=b.id", false},
 		{"dollar quote", "postgres", "SELECT a.id, a.name FROM people a WHERE a.name=$q$($q$", true},
 		{"escape literal", "postgres", `SELECT a.id, a.name FROM people a WHERE a.name=E'a\'('`, true},
@@ -345,6 +348,54 @@ func TestSQLModelOrigins(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestOptionalSQLSources covers PostgreSQL joins whose columns sqlc describes
+// as required even though an unmatched row returns NULL in every position.
+func TestOptionalSQLSources(t *testing.T) {
+	if _, err := exec.LookPath("sqlc"); err != nil {
+		t.Skip("requires sqlc v1.31.1")
+	}
+	const schema = `CREATE TABLE people (id BIGINT NOT NULL PRIMARY KEY, name TEXT NOT NULL);
+CREATE TABLE jobs (id BIGINT NOT NULL PRIMARY KEY, person_id BIGINT NOT NULL);`
+	person := model{Name: "Person", SQL: "people", Key: "int64", KeySQL: "id", KeyField: "ID", Fields: []field{
+		{Name: "ID", SQL: "id", Type: "int64", Kind: "scalar", NotNull: true},
+		{Name: "Name", SQL: "name", Type: "string", Kind: "scalar", NotNull: true},
+	}}
+	const group = "(people x JOIN people y ON x.id=y.id)"
+	const absent = "jobs k LEFT JOIN " + group + " ON k.person_id=x.id"
+	const present = group + " LEFT JOIN jobs k ON k.person_id=x.id"
+	const update = "UPDATE jobs j SET person_id=0 FROM "
+	const returning = " WHERE j.id=k.id RETURNING "
+	for _, tc := range []struct{ label, query, want string }{
+		{"missing model", update + absent + returning + "x.id,x.name", "nullable key"},
+		{"simple join", update + "jobs k LEFT JOIN people x ON k.person_id=x.id" + returning + "x.id,x.name", "nullable key"},
+		{"embedded write", update + absent + returning + "sqlc.embed(x)", "d.Optional("},
+		{"projected write", update + absent + returning + "x.name AS label", "Label *string"},
+		{"preserved write", update + present + " WHERE j.id=x.id RETURNING x.id,x.name", "[]Person, error"},
+		{"embedded read", "SELECT sqlc.embed(x) FROM " + absent, "d.Optional("},
+		{"complete read", "SELECT x.id,x.name FROM " + absent, "nullable key"},
+		{"projected read", "SELECT x.name AS label FROM " + absent, "Label *string"},
+		{"projected set", "SELECT name AS label FROM people UNION ALL SELECT x.name FROM " + absent, "Label *string"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			stmts, err := person.analyzeFile("postgres", schema, "people.sql", []byte("-- name: Lookup :many\n"+tc.query+";"), []model{person})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out sqlMethods
+			err = stmts[0].render(&out, person, "people.sql", "postgres", []model{person})
+			if tc.want == "nullable key" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("expected %q, got %v", tc.want, err)
+				}
+				return
+			}
+			if err != nil || !strings.Contains(out.String(), tc.want) {
+				t.Fatalf("expected %q, got %v\n%s", tc.want, err, out.String())
+			}
+		})
 	}
 }
 

@@ -13,7 +13,7 @@ func TestSetBranches(t *testing.T) {
 	const first = `SELECT p.id, 'UNION ALL' AS "from" FROM p`
 	const second = `SELECT q.id, LEFT(q.name, 1) FROM people q`
 	query := cte + first + " WHERE id=$1 UNION ALL (/* head */ " + second + " WHERE q.id=$2) ORDER BY id LIMIT 1"
-	branches, err := setBranches("postgres", query)
+	branches, err := (sqlStatement{Text: query}).setBranches("postgres")
 	if err != nil || len(branches) != 2 || branches[0].query != cte+first || branches[1].query != cte+second ||
 		len(branches[1].items) != 2 || !branches[1].union {
 		t.Fatalf("unexpected branches %v, %v", branches, err)
@@ -23,7 +23,7 @@ func TestSetBranches(t *testing.T) {
 		"INSERT INTO names SELECT name FROM people UNION SELECT name FROM teams RETURNING name",
 		"SELECT (SELECT name FROM people UNION SELECT name FROM teams) AS label",
 	} {
-		if branches, err := setBranches("postgres", query); err != nil || len(branches) > 0 {
+		if branches, err := (sqlStatement{Text: query}).setBranches("postgres"); err != nil || len(branches) > 0 {
 			t.Errorf("unexpected probe for %s: %v, %v", query, branches, err)
 		}
 	}
@@ -32,7 +32,7 @@ func TestSetBranches(t *testing.T) {
 		{"SELECT id FROM people UNION SELECT id FROM people GROUP BY ROLLUP(id)", "subtotals"},
 		{"SELECT id FROM people /*! UNION ALL SELECT NULL */", "outside executable comments"},
 	} {
-		if _, err := setBranches("mysql", tc.query); err == nil || !strings.Contains(err.Error(), tc.want) {
+		if _, err := (sqlStatement{Text: tc.query}).setBranches("mysql"); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: expected %s, got %v", tc.query, tc.want, err)
 		}
 	}
@@ -55,6 +55,9 @@ func TestSetProjections(t *testing.T) {
 				{label + " UNION ALL SELECT CAST(NULL AS CHAR) FROM people", "*string"},
 				{label + " UNION ALL SELECT 'NULL' FROM people", "string"},
 				{label + " UNION ALL " + label, "string"},
+				{"SELECT COUNT(*) AS label FROM people UNION ALL SELECT COUNT(name) FROM people", "int64"},
+				{label + " UNION ALL SELECT COALESCE(name, '') FROM people", "string"},
+				{"SELECT id AS label FROM people UNION ALL SELECT 1 + NULL FROM people", "*int64"},
 				{missing + " UNION ALL SELECT id FROM people", "*int64"},
 			} {
 				data := []byte("-- name: Names :many\n" + tc.query + ";")
@@ -68,6 +71,63 @@ func TestSetProjections(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestNestedSets distinguishes filtering against a set from selecting a
+// column whose type and nullability depend on hidden branches.
+func TestNestedSets(t *testing.T) {
+	if _, err := exec.LookPath("sqlc"); err != nil {
+		t.Skip("requires sqlc v1.31.1")
+	}
+	const schema = "CREATE TABLE people (id BIGINT NOT NULL PRIMARY KEY, name TEXT NOT NULL);"
+	const inner = "(SELECT id, name FROM people UNION ALL SELECT id, NULL FROM people)"
+	for _, tc := range []struct {
+		label, query string
+		valid        bool
+	}{
+		{"derived", "SELECT x.id, x.name AS display_name FROM " + inner + " x", false},
+		{"later", "SELECT id, name AS display_name FROM people UNION ALL SELECT x.id,x.name FROM " + inner + " x", false},
+		{"cte", "WITH x AS " + inner + " SELECT id, name AS display_name FROM x", false},
+		{"filter", "SELECT id, name AS display_name FROM people WHERE EXISTS " + inner, true},
+		{"direct", "SELECT p.id, p.name AS display_name FROM people p JOIN " + inner + " x ON x.id=p.id", true},
+		{"count", "SELECT COUNT(*) AS total FROM " + inner + " x", true},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			_, err := (model{}).analyzeFile("sqlite", schema, "directory.sql", []byte("-- name: Directory :many\n"+tc.query+";"), nil)
+			if tc.valid && err != nil || !tc.valid && (err == nil || !strings.Contains(err.Error(), "through a nested set operation")) {
+				t.Fatalf("valid=%v for %s, got %v", tc.valid, tc.query, err)
+			}
+		})
+	}
+}
+
+// TestSetExpressions separates a literal fallback from another calculation
+// containing a literal that can still evaluate to NULL.
+func TestSetExpressions(t *testing.T) {
+	for _, tc := range []struct {
+		expr              string
+		nullable, literal bool
+	}{
+		{"NULL missing", true, true},
+		{`(NULL) AS "Name"`, true, true},
+		{"NULL IS NOT NULL AS known", true, false},
+		{"CAST(NULL AS CHAR)", true, false},
+		{"id / 0", true, false},
+		{"COUNT(NULL) AS n", false, false},
+		{"COALESCE(a.name, '') label", false, false},
+		{"COALESCE(a.id, 0)", false, false},
+		{"COALESCE(a.enabled, false)", false, false},
+		{"COALESCE(a.id, 1 + NULL)", true, false},
+		{"COALESCE(a.id, NULL)", true, false},
+		{"p.id AS first", false, false},
+		{`"p"."id" "first"`, false, false},
+		{"?", true, false},
+	} {
+		item := setExpression(outerSQL("sqlite", tc.expr))
+		if item.nullable != tc.nullable || item.literalNull != tc.literal {
+			t.Errorf("%s: got %+v", tc.expr, item)
+		}
 	}
 }
 
@@ -113,7 +173,7 @@ func TestSetDestinations(t *testing.T) {
 	}
 	for _, op := range []string{" EXCEPT ", " INTERSECT DISTINCT "} {
 		s := sqlStatement{Columns: []sqlColumn{name}}
-		branches, err := setBranches("postgres", "SELECT name FROM people"+op+"SELECT NULL FROM people")
+		branches, err := (sqlStatement{Text: "SELECT name FROM people" + op + "SELECT NULL FROM people"}).setBranches("postgres")
 		if err != nil {
 			t.Fatal(err)
 		}

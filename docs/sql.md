@@ -143,7 +143,9 @@ ORDER BY id;
 
 `PersonDirectory.DisplayName` is a `*string`. Check it for `nil` before using the name. The [example application](../cmd/ormgen/testdata/namedsql/app_test.go) reads `"Ann"` for the first person and `nil` for the second. Replacing `t.title` with `NULL` also gives a pointer. Selecting a required name on both sides gives a `string`.
 
-Each branch must return compatible types in the same positions. If all branches return `NULL` for a column, cast one value to the intended type. For stored data, select the same model field in each branch so the generator can choose its decoder.
+Each branch must return compatible types in the same positions. A calculation can produce NULL even when the source columns are required. Expect a pointer for calculations such as division. `COUNT(*)` and `COALESCE(name, '')` keep their required types. If every branch returns `NULL` for a column, cast one value to the intended type. For stored data, select the same model field in each branch so the generator can choose its decoder.
+
+If `ormgen` cannot verify a field from a nested `UNION`, move the set operation to the outer query as in `Directory`. If you only need to test for a match, keep the set inside `WHERE EXISTS` and select the columns directly from the outer table.
 
 ## Filter by a Boolean
 

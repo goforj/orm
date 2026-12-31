@@ -145,8 +145,64 @@ func (m modelSelection) returningSource(tokens []string) (string, bool) {
 		return "", false
 	}
 	return source, slices.ContainsFunc(m.directSources(target[start:]), func(ref tableSource) bool {
-		return m.matches(ref, source)
+		return m.matches(ref, source) && !(m.required && ref.optional)
 	})
+}
+
+// optionalSources supplements sqlc when a whole join group is optional or
+// a PostgreSQL write returns columns from an outer join. The result can be
+// absent even when every underlying table column is declared NOT NULL.
+func (s *sqlStatement) optionalSources(dialect string) {
+	tokens := outerSQL(dialect, s.Text)
+	start := statementStart(tokens)
+	if start < 0 {
+		return
+	}
+	tokens = tokens[start:]
+	if i := clauseIndex(tokens, setOperator); i >= 0 {
+		tokens = tokens[:i]
+	}
+	read := strings.EqualFold(tokens[0], "select")
+	clause := "from"
+	switch {
+	case read:
+		if !slices.Contains(tokens, "(") {
+			return
+		}
+	case dialect != "postgres" || strings.EqualFold(tokens[0], "insert"):
+		return
+	case strings.EqualFold(tokens[0], "delete"):
+		clause = "using"
+	}
+	from := clauseIndex(tokens, func(t string) bool { return strings.EqualFold(t, clause) })
+	if from < 1 {
+		return
+	}
+	list, sources := selectList(dialect, tokens[1:from]), tokens[from:]
+	if !read {
+		i := clauseIndex(sources, func(t string) bool { return strings.EqualFold(t, "returning") })
+		if i < 0 {
+			return
+		}
+		list, sources = sources[i+1:], sources[:i]
+	}
+	for i, c := range s.Columns {
+		if !c.NotNull || c.Table.Name == "" {
+			continue
+		}
+		m := modelSelection{dialect: dialect, table: c.Table.Name, columns: s.Columns[i : i+1], offset: i}
+		refs := m.directSources(sources)
+		source, ok := m.columnSource(list, true)
+		if !ok {
+			continue
+		}
+		for _, ref := range refs {
+			if ref.optional && (m.matches(ref, source) || read && source == "" && len(refs) == 1) {
+				s.Columns[i].NotNull = false
+				s.adjustedResult = true
+			}
+		}
+	}
 }
 
 // qualifiedWord marks the next part of a name such as p.union. The lexer
@@ -377,7 +433,13 @@ func (m modelSelection) directSources(from []string) []tableSource {
 		switch strings.ToUpper(token) {
 		case "WHERE", "GROUP", "ORDER", "LIMIT", "HAVING", "WINDOW", "FOR":
 			return refs
-		case "FROM", ",":
+		case "FROM":
+		case ",":
+			// SQLite evaluates joins from left to right. PostgreSQL and
+			// MySQL join the tables after a comma before combining the lists.
+			if m.dialect != "sqlite" {
+				current.start = len(refs)
+			}
 		case "(":
 			parents = append(parents, current)
 			current = scope{len(refs), nextOptional}
@@ -422,7 +484,7 @@ func (m modelSelection) tableRef(ref []string, insert bool) (tableSource, bool) 
 		source.schema = ref[0]
 		ref = ref[2:]
 	}
-	if len(ref) == 0 || ref[0] == "(" || ref[0] == "()" || m.table != "" && !m.sqlName(ref[0], m.table) {
+	if len(ref) == 0 || !m.sqlName(ref[0], m.table) {
 		return tableSource{}, false
 	}
 	source.name = ref[0]

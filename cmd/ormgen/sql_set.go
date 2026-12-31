@@ -17,10 +17,14 @@ type setBranch struct {
 // setBranches extracts the result-producing clauses from sqlc's expanded SQL.
 // Dropping filters also avoids gaps in numbered parameters when a later
 // branch uses $2 and the first branch alone binds $1.
-func setBranches(dialect, text string) ([]setBranch, error) {
+func (s sqlStatement) setBranches(dialect string) ([]setBranch, error) {
+	text := s.Text
 	tokens, ends := outerSQLPositions(dialect, text)
 	if len(tokens) == 0 {
 		return nil, fmt.Errorf("cannot trace the SQL result. Use explicit SELECT statements outside executable comments")
+	}
+	if err := s.checkNestedSet(dialect, tokens); err != nil {
+		return nil, err
 	}
 	if clauseIndex(tokens, setOperator) < 0 {
 		return nil, nil
@@ -56,14 +60,13 @@ func setBranches(dialect, text string) ([]setBranch, error) {
 			part = part[:stop]
 		}
 		list := part[1:]
-		var sources []string
 		if from := clauseIndex(list, func(t string) bool { return strings.EqualFold(t, "from") }); from >= 0 {
-			list, sources = list[:from], list[from:]
+			list = list[:from]
 		}
 		list = selectList(dialect, list)
 		branches = append(branches, setBranch{
 			query: prefix + probeSelect(text, part, ends[start:start+len(part)]),
-			items: setItems(dialect, list, sources),
+			items: setItems(list),
 			union: union,
 		})
 		if next < 0 {
@@ -74,13 +77,45 @@ func setBranches(dialect, text string) ([]setBranch, error) {
 	}
 }
 
+// checkNestedSet keeps a nested set usable as a filter. When it supplies
+// the result, sqlc exposes only its first branch, including for a CTE.
+func (s sqlStatement) checkNestedSet(dialect string, tokens []string) error {
+	if !slices.Contains(tokens, nestedSetGroup) {
+		return nil
+	}
+	if end := clauseIndex(tokens, setOperator); end >= 0 {
+		tokens = tokens[:end]
+	}
+	if where := clauseIndex(tokens, func(t string) bool { return strings.EqualFold(t, "where") }); where >= 0 {
+		tokens = tokens[:where]
+	}
+	if !slices.Contains(tokens, nestedSetGroup) {
+		return nil
+	}
+	offset := 0
+	for i, c := range s.Columns {
+		if c.Embed.Name != "" {
+			offset += len(c.Expanded)
+			continue
+		}
+		if c.Table.Name != "" {
+			m := modelSelection{dialect: dialect, table: c.Table.Name, columns: s.Columns[i : i+1], offset: offset}
+			if _, ok := m.source(tokens); !ok {
+				return fmt.Errorf("cannot verify %s through a nested set operation. Move the UNION, INTERSECT or EXCEPT to the outer SELECT, or use WHERE EXISTS for filtering", c.Name)
+			}
+		}
+		offset++
+	}
+	return nil
+}
+
 // probeSelect removes redundant parentheses around a standalone NULL in a
 // probe. sqlc's SQLite analyzer treats (NULL) as a column named "(null)".
 func probeSelect(text string, tokens []string, ends []int) string {
 	start := ends[0] - len("select")
 	var query strings.Builder
 	for i, token := range tokens {
-		if token != "(NULL)" || i == 0 {
+		if token != nullGroup || i == 0 {
 			continue
 		}
 		switch strings.ToUpper(tokens[i-1]) {
@@ -100,45 +135,50 @@ type setItem struct {
 	literalNull, nullable bool
 }
 
-// setItems splits only outer commas. Computed expressions such as CAST(NULL
-// AS CHAR) can also be reported as required, even without a source column.
-func setItems(dialect string, list, sources []string) []setItem {
+// setItems splits only outer commas, preserving sqlc's physical column order.
+func setItems(list []string) []setItem {
 	var items []setItem
-	selection := modelSelection{dialect: dialect}
-	var grouped []tableSource
-	if slices.Contains(sources, "(") {
-		grouped = selection.directSources(sources)
-	}
 	for len(list) > 0 {
 		at := slices.Index(list, ",")
 		if at < 0 {
 			at = len(list)
 		}
-		expr := list[:at]
-		if len(expr) >= 3 && strings.EqualFold(expr[len(expr)-2], "as") {
-			expr = expr[:len(expr)-2]
-		}
-		item := setItem{}
-		if len(expr) > 0 {
-			null := strings.EqualFold(expr[0], "null") || expr[0] == "(NULL)"
-			item.literalNull = null && (len(expr) == 1 || len(expr) == 2 && sqlWord.MatchString(expr[1]))
-			item.nullable = null || slices.Contains(expr, "()") || strings.EqualFold(expr[0], "case")
-			for _, ref := range grouped {
-				if ref.optional && (len(expr) < 3 || expr[1] != "." || selection.matches(ref, expr[0])) {
-					item.nullable = true
-				}
-			}
-		}
-		items = append(items, item)
+		items = append(items, setExpression(list[:at]))
 		list = list[min(at+1, len(list)):]
 	}
 	return items
 }
 
+// setExpression limits required fields to direct references, literals and
+// known non-null expressions. sqlc can report 1 + NULL as a required integer.
+func setExpression(expr []string) setItem {
+	qualifier := ""
+	for len(expr) >= 3 && expr[1] == "." {
+		qualifier = expr[0]
+		expr = expr[2:]
+	}
+	n := len(expr)
+	if n >= 3 && strings.EqualFold(expr[n-2], "as") {
+		expr = expr[:n-2]
+	} else if n >= 2 && (sqlWord.MatchString(expr[n-1]) || strings.ContainsAny(expr[n-1][:1], "`\"[")) {
+		expr = expr[:n-1]
+	}
+	if qualifier == "" && len(expr) == 2 && (expr[1] == fallbackGroup || strings.EqualFold(expr[0], "count") && (expr[1] == "()" || expr[1] == nullGroup)) {
+		return setItem{}
+	}
+	if len(expr) != 1 || expr[0] == "()" || expr[0] == nestedSetGroup || expr[0] == "?" {
+		return setItem{nullable: true}
+	}
+	if qualifier == "" && (strings.EqualFold(expr[0], "null") || expr[0] == nullGroup) {
+		return setItem{literalNull: true, nullable: true}
+	}
+	return setItem{}
+}
+
 // resolveSet asks sqlc about the remaining branches in a single invocation.
 // The original statement and parameter metadata are the only ones used at runtime.
 func (s *sqlStatement) resolveSet(dialect, schema, name string, models []model) error {
-	branches, err := setBranches(dialect, s.Text)
+	branches, err := s.setBranches(dialect)
 	if err != nil || len(branches) == 0 {
 		return err
 	}
@@ -149,6 +189,12 @@ func (s *sqlStatement) resolveSet(dialect, schema, name string, models []model) 
 	later, err := compileSQL(dialect, schema, name, []byte(probes.String()))
 	if err != nil {
 		return fmt.Errorf("cannot verify set result columns. Select explicit columns with compatible casts: %w", err)
+	}
+	for i := range later {
+		if err := later[i].checkNestedSet(dialect, outerSQL(dialect, later[i].Text)); err != nil {
+			return fmt.Errorf("set branch %d: %w", i+2, err)
+		}
+		later[i].optionalSources(dialect)
 	}
 	return s.mergeSet(branches, later, models)
 }
@@ -193,7 +239,7 @@ func (s *sqlStatement) mergeSet(branches []setBranch, later []sqlStatement, mode
 				other.Name = c.Name
 				*c = other
 				unknown = false
-				s.setProjection = true
+				s.adjustedResult = true
 			}
 			if err := c.compatibleSetColumn(other, models); err != nil {
 				return fmt.Errorf("set branch %d, column %d (%s): %w", i+2, j+1, c.Name, err)
@@ -204,7 +250,7 @@ func (s *sqlStatement) mergeSet(branches []setBranch, later []sqlStatement, mode
 		}
 		if c.NotNull != required {
 			c.NotNull = required
-			s.setProjection = true
+			s.adjustedResult = true
 		}
 	}
 	return nil

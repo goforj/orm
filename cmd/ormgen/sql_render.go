@@ -89,7 +89,7 @@ func (s sqlStatement) render(out *sqlMethods, m model, file, dialect string, mod
 		sqlStatement: s, owner: m.Name, file: file, dialect: dialect,
 		group: m.SQL == "", write: verb != "SELECT", result: result, args: args,
 	}
-	if read || s.setProjection {
+	if read || s.adjustedResult {
 		out.requiresModelSQL = true
 	}
 	if read {

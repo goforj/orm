@@ -43,6 +43,11 @@ SELECT id, name AS display_name FROM fixture_people WHERE id=1
 UNION ALL SELECT id, name FROM fixture_people WHERE id=2
 ORDER BY id;
 
+-- name: OptionalCodes :many
+SELECT id, id AS code FROM fixture_people WHERE id=1
+UNION ALL SELECT id, 1 + NULL FROM fixture_people WHERE id=2
+ORDER BY id;
+
 -- name: WithUnassigned :many
 SELECT p.* FROM fixture_people p WHERE p.id=1
 UNION ALL

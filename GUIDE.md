@@ -51,11 +51,11 @@ Keep passing `ctx` first to writes, statements beginning with `WITH`, and standa
 
 On MySQL and MariaDB, a model SELECT parameter for a mapped Boolean `TINYINT(1)` column now takes `bool` or `*bool`. Replace numeric flags with `true` or `false` and check the generated parameter struct. [Numeric fields](docs/sql.md#filter-by-a-boolean) keep their integer argument types.
 
-Check [custom results that combine rows](docs/sql.md#combine-rows-with-union), including standalone reports. A field such as `DisplayName string` becomes `DisplayName *string` when another branch can return NULL. Handle `nil` before reading the value. If the generator reports incompatible types, cast the corresponding columns to a common type.
+Check [custom results that combine rows](docs/sql.md#combine-rows-with-union), including standalone reports. A field such as `DisplayName string` becomes `DisplayName *string` when another branch can return NULL. Computed values can also gain pointers when the generator cannot prove they are required. Handle `nil` before reading the value. If the generator reports incompatible types, cast the corresponding columns to a common type.
 
 When regenerating, check any query that returns a full model, including `WITH` statements. Use a single table alias for all its columns. For an optional record in a left join, use [`sqlc.embed`](docs/sql.md#return-both-sides-of-a-join) and check the resulting pointer for `nil`. To combine fields from different records, give one of the fields a distinct alias for a [custom result](docs/sql.md#return-a-custom-result).
 
-Review partial results that include stored fields on the optional side of a join. For example, a compressed `string` now generates a `*string` when the result can be NULL. Check for `nil` before dereferencing it. For embedded models with nullable scanner fields, use the runtime from this checkout to handle NULL on a present record.
+Review partial results on the optional side of a join, including PostgreSQL `RETURNING` columns selected from joined tables. For example, a compressed `string` now generates a `*string` when the result can be NULL. Check for `nil` before dereferencing it. For embedded models with nullable scanner fields, use the runtime from this checkout to handle NULL on a present record.
 
 Use the same generator in development and CI. Older generators report `schema sync does not own` for files marked `model SQL v2`. This protects the new methods from an accidental downgrade. Check the [GoForj CLI pin](docs/sql.md#generate-on-save-with-goforj) before adopting model SQL in a managed build.
 

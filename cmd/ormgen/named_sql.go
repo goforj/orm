@@ -49,7 +49,7 @@ func (p sqlParam) checkSlot(dialect string, slot int) error {
 // sqlStatement keeps sqlc responsible for parsing SQL and expanding stars.
 type sqlStatement struct {
 	variants        []sqlVariant
-	setProjection   bool
+	adjustedResult  bool
 	Name, Text, Cmd string
 	tables          map[string]int
 	Columns         []sqlColumn
@@ -338,18 +338,24 @@ func analyzeSQL(dialect, schema, name string, data []byte) ([]sqlStatement, erro
 	for i := range stmts {
 		s := &stmts[i]
 		if !slices.ContainsFunc(s.Columns, func(c sqlColumn) bool { return c.Embed.Name != "" }) {
+			s.optionalSources(dialect)
 			continue
 		}
 		flat, err := compileSQL(dialect, schema, name, []byte("-- name: Expanded "+s.Cmd+"\n"+s.Text+";"))
 		if err != nil {
 			return nil, fmt.Errorf("%s: expanded columns: %w", s.Name, err)
 		}
+		flat[0].optionalSources(dialect)
 		cols := flat[0].Columns
+		s.adjustedResult = flat[0].adjustedResult
 		tokens := outerSQL(dialect, s.Text)
 		offset := 0
 		for j := range s.Columns {
 			c := &s.Columns[j]
 			if c.Embed.Name == "" {
+				if s.adjustedResult && offset < len(cols) && !cols[offset].NotNull {
+					c.NotNull = false
+				}
 				offset++
 				continue
 			}

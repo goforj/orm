@@ -243,6 +243,10 @@ func checkSetResults(t *testing.T, q PersonQuery) {
 	if err != nil || len(required) != 2 || required[0].DisplayName != "Ann" || required[1].DisplayName != "Bob" {
 		t.Fatal("required names", required, err)
 	}
+	codes, err := q.OptionalCodes().All(t.Context())
+	if err != nil || len(codes) != 2 || codes[0].Code == nil || *codes[0].Code != 1 || codes[1].Code != nil {
+		t.Fatal("arithmetic with NULL", codes, err)
+	}
 	var people []Person
 	people, err = q.WithUnassigned().All(t.Context())
 	if err != nil || len(people) != 2 || people[1].ID != 2 || !stdslices.Equal(people[1].Payload, []string{"b"}) {
