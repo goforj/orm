@@ -5,6 +5,15 @@ import (
 	"strings"
 )
 
+// sqlIdentifier preserves reserved words and literal delimiters in schema and column suggestions.
+func sqlIdentifier(dialect, name string) string {
+	quote := `"`
+	if dialect == "mysql" {
+		quote = "`"
+	}
+	return quote + strings.ReplaceAll(name, quote, quote+quote) + quote
+}
+
 // sqlSchema gives sqlc the schema of the active connection without sending it a DSN.
 func (db *catalog) sqlSchema() (string, error) {
 	if db.dialect == "sqlite" {
@@ -25,9 +34,7 @@ func (db *catalog) sqlSchema() (string, error) {
 	}
 	// One catalog round trip preserves physical column order for SELECT * and embed.
 	query := "SELECT table_name, column_name, column_type, is_nullable = 'NO' FROM information_schema.columns WHERE table_schema=DATABASE() ORDER BY table_name,ordinal_position"
-	quote := "`"
 	if db.dialect == "postgres" {
-		quote = `"`
 		query = `SELECT c.relname,a.attname,format_type(a.atttypid,a.atttypmod),a.attnotnull
    FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid
    JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
@@ -39,7 +46,6 @@ func (db *catalog) sqlSchema() (string, error) {
 		return "", err
 	}
 	defer rows.Close()
-	ident := func(name string) string { return quote + strings.ReplaceAll(name, quote, quote+quote) + quote }
 	var schema strings.Builder
 	var last string
 	for rows.Next() {
@@ -52,12 +58,12 @@ func (db *catalog) sqlSchema() (string, error) {
 			if last != "" {
 				schema.WriteString(");\n")
 			}
-			fmt.Fprintf(&schema, "CREATE TABLE %s (", ident(table))
+			fmt.Fprintf(&schema, "CREATE TABLE %s (", sqlIdentifier(db.dialect, table))
 			last = table
 		} else {
 			schema.WriteString(", ")
 		}
-		fmt.Fprintf(&schema, "%s %s", ident(column), typ)
+		fmt.Fprintf(&schema, "%s %s", sqlIdentifier(db.dialect, column), typ)
 		if required {
 			schema.WriteString(" NOT NULL")
 		}

@@ -14,6 +14,7 @@ import (
 	"testing"
 	stdtime "time"
 
+	"example.com/app/payload"
 	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"goforj.dev/orm"
@@ -80,6 +81,7 @@ func TestStatements(t *testing.T) {
 		ID: 1, Title: "Sales", Labels: json.RawMessage(`["retail"]`),
 		Profile: TeamProfile{Region: "West"}, Badges: Badges{},
 		Address: net.IPv4(192, 0, 2, 1), Metadata: json.RawMessage("null"),
+		Office: &payload.Office{City: "Chicago"},
 	}
 	if err := db.Query[Team]().Insert(ctx, &sales); err != nil {
 		t.Fatal(err)
@@ -93,6 +95,8 @@ func TestStatements(t *testing.T) {
 	}
 	checkReadInputs(t, q)
 	checkReadHooks(t, q)
+	checkSetResults(t, q)
+	checkReviewPredicates(t, db.Query[Review]())
 	checkReviewDates(t, db.Query[Review]())
 	var person Person
 	person, err = q.Named("Ann").First(ctx)
@@ -135,6 +139,9 @@ func TestStatements(t *testing.T) {
 	}
 	if string(secrets[0].Metadata) != "null" || secrets[1].Metadata != nil {
 		t.Fatal("stored projection confused JSON null and SQL NULL", secrets)
+	}
+	if secrets[0].Office == nil || *secrets[0].Office != *sales.Office || secrets[1].Office != nil {
+		t.Fatal("stored projection lost the optional imported office", secrets)
 	}
 	assigned, err := q.Assigned().First(ctx)
 	if err != nil || assigned.Name != "Ann" || assigned.Team.ID != sales.ID || assigned.Team.Title != sales.Title || !stdslices.Equal(assigned.Team.Labels, sales.Labels) {
@@ -220,11 +227,60 @@ func TestStatements(t *testing.T) {
 	}
 }
 
+// checkSetResults compares an unmatched label, a literal NULL and a required
+// column with the complete records from both sides of the set operation.
+func checkSetResults(t *testing.T, q PersonQuery) {
+	t.Helper()
+	rows, err := q.Directory(PersonDirectoryParams{PersonID: 1, OtherID: 2}).All(t.Context())
+	if err != nil || len(rows) != 2 || rows[0].DisplayName == nil || *rows[0].DisplayName != "Ann" || rows[1].DisplayName != nil {
+		t.Fatal("optional joined column", rows, err)
+	}
+	missing, err := q.MissingName().All(t.Context())
+	if err != nil || len(missing) != 2 || missing[0].DisplayName == nil || *missing[0].DisplayName != "Ann" || missing[1].DisplayName != nil {
+		t.Fatal("literal NULL", missing, err)
+	}
+	required, err := q.RequiredNames().All(t.Context())
+	if err != nil || len(required) != 2 || required[0].DisplayName != "Ann" || required[1].DisplayName != "Bob" {
+		t.Fatal("required names", required, err)
+	}
+	var people []Person
+	people, err = q.WithUnassigned().All(t.Context())
+	if err != nil || len(people) != 2 || people[1].ID != 2 || !stdslices.Equal(people[1].Payload, []string{"b"}) {
+		t.Fatal("preserved model", people, err)
+	}
+}
+
+// checkReviewPredicates checks generated argument types and preserves SQL NULL for nullable booleans.
+func checkReviewPredicates(t *testing.T, q ReviewQuery) {
+	t.Helper()
+	for _, tc := range []struct {
+		flag bool
+		id   int64
+	}{{true, 1}, {false, 2}} {
+		rows, err := q.Visible(tc.flag).All(t.Context())
+		if err != nil || len(rows) != 1 || rows[0].ID != tc.id || rows[0].Published != tc.flag {
+			t.Fatal("visible", rows, err)
+		}
+	}
+	approval := false
+	read := q.ApprovedBy(&approval)
+	approval = true
+	if row, err := read.First(t.Context()); err != nil || row.ID != 1 {
+		t.Fatal("captured bool", row, err)
+	}
+	if rows, err := q.ApprovedBy(nil).All(t.Context()); err != nil || len(rows) != 0 {
+		t.Fatal("NULL comparison", rows, err)
+	}
+}
+
 // checkReviewDates crosses midnight in UTC so a driver-side time conversion would select the wrong row.
 func checkReviewDates(t *testing.T, q ReviewQuery) {
 	t.Helper()
 	ctx := t.Context()
 	day := stdtime.Date(2026, 1, 1, 0, 30, 0, 0, stdtime.FixedZone("east", 14*3600))
+	if label, err := q.DayLabel(1).First(ctx); err != nil || label.DayLabel != "2026-01-01" {
+		t.Fatal("date projection", label, err)
+	}
 	rows, err := q.OnDay(day).All(ctx)
 	if err != nil || len(rows) != 1 || rows[0].ID != 1 || rows[0].Alternate != nil {
 		t.Fatal("calendar date", rows, err)

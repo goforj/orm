@@ -10,6 +10,7 @@ export GOPROXY="file://$tmp/proxy,$(go env GOPROXY)"
 export GONOSUMDB="goforj.dev/orm"
 base=goforj.dev/orm
 GOBIN="$tmp/bin" go install "$base/cmd/ormgen@v0.0.0"
+test "$("$tmp/bin/ormgen" version)" = "ormgen v0.0.0"
 go version -m "$tmp/bin/ormgen" > "$tmp/binary"
 if grep "gorm.io/" "$tmp/binary"; then exit 1; fi
 awk '$1=="mod" && $2=="goforj.dev/orm/cmd/ormgen" && $3=="v0.0.0" {found=1} END {exit !found}' "$tmp/binary"

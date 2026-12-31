@@ -197,10 +197,14 @@ func (s sqlStatement) result(out *sqlMethods, m model, dialect string, models []
 	if !complete {
 		return s.projection(out, m, models)
 	}
-	selection := modelSelection{dialect: dialect, table: m.SQL, columns: s.Columns}
-	source, direct := selection.source(outerSQL(dialect, s.Text))
+	selection := modelSelection{dialect: dialect, table: m.SQL, columns: s.Columns, required: !layout.optional}
+	tokens := outerSQL(dialect, s.Text)
+	source, direct := selection.source(tokens)
 	if !direct {
-		return sqlResult{}, fmt.Errorf("cannot map %s to one source row. Select the original columns directly from one table alias, or rename a column with AS for a projection", m.Name)
+		if clauseIndex(tokens, setOperator) >= 0 {
+			return sqlResult{}, fmt.Errorf("cannot map %s to one source row in every set branch. Select the same columns from a preserved table in each branch, or filter with EXISTS or NOT EXISTS", m.Name)
+		}
+		return sqlResult{}, fmt.Errorf("cannot map %s to one source row. Select the original columns directly from one table alias, or rename a column with AS for a projection. Derived tables cannot prove row identity", m.Name)
 	}
 	if layout.optional {
 		return sqlResult{}, s.nullableModelError(m, source)
@@ -213,7 +217,7 @@ func (s sqlStatement) result(out *sqlMethods, m model, dialect string, models []
 		source += "."
 	}
 	for _, field := range m.scanFields() {
-		columns = append(columns, source+field.SQL)
+		columns = append(columns, source+sqlIdentifier(dialect, field.SQL))
 	}
 	order := strings.Join(columns, ", ")
 	if read {

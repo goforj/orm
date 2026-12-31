@@ -36,6 +36,8 @@ for _, account := range gold {
 
 **Put the filters in the SQL.** Start with a fresh model query. Include tenant and soft-delete conditions, sorting, and limits in the statement. A call such as `accounts.Limit(1).Tagged(7, "gold").All(ctx)` returns an error because it would discard the limit. Sessions with policies, table routing, resolvers, or shards return `orm.ErrScope`.
 
+To [log the statement](../SESSIONS.md#log-sql-statements), call `accounts.Debug().Tagged(7, "gold").All(ctx)`. Set `Debug` before `Tagged`. Once you supply the arguments, the only choices are `All(ctx)` and `First(ctx)`. For a preview, read [accounts.sql](../integration/examples/models/accounts.sql). The builder's `Inspect` method applies to queries assembled in Go.
+
 Reading a complete account runs its `AfterFind` hook. [Embedded records](#return-both-sides-of-a-join) skip that hook. [Named writes](#update-rows-with-named-parameters) skip record save hooks.
 
 ## When Does the Query Run?
@@ -49,6 +51,8 @@ Reading a complete account runs its `AfterFind` hook. [Embedded records](#return
 | Standalone report | `report.ByTag(ctx, 7)` | Immediately |
 
 A common table expression can change rows. If you move a model read into a `WITH` statement, regenerate the method and pass `ctx` first, even when that particular query only reads.
+
+On handwritten SQL, `First(ctx)` stops scanning after one row and leaves the statement unchanged. To limit the rows the database returns, write `ORDER BY` and `LIMIT 1` in the SQL. The `:one` annotation alone does not add a limit.
 
 ## Add a Join to a Model
 
@@ -69,19 +73,19 @@ ORDER BY a.id;
 
 [Generate the methods](#generate-the-sql-methods) and type `accounts.` in your editor. You'll find `Tagged` next to `Filter` and `ByID`. The join selects every mapped account column in binding order, so `All(ctx)` returns `[]models.Account`. An empty result gives you an empty slice from `All` or `sql.ErrNoRows` from `First`.
 
-The fluent builder limits the database query when you call `First(ctx)`. On handwritten SQL, `First(ctx)` stops scanning after one row and leaves the statement unchanged. If the database should return only one row, write a separate `:one` query with `ORDER BY` and `LIMIT 1`. The `:one` annotation alone does not add a limit.
-
-For a full model, select every mapped column from one table alias under its original name. If `a.*` puts the primary key in the wrong position, `ormgen sync` lists the columns in the order to select. This keeps the model's codecs and `AfterFind` hook active.
+For a full model, select every mapped column from one table alias under its original name. Use `FROM accounts a` directly. Even a simple derived table like `FROM (SELECT * FROM accounts) a` can hide which row supplied each column. If `a.*` puts the primary key in the wrong position, copy the ordered column list from `ormgen sync`. It quotes identifiers for your database.
 
 A `WITH` or `RETURNING` statement with the same columns in a different order keeps its existing projection type. Check the warning from `ormgen sync` for the column order that returns the model. Reordering those columns changes the Go result type when you regenerate.
 
 When you join `accounts a` to `accounts b`, select `a.*` to return the first account. Mixing `a.id` with `b.name` could give you an account that saves someone else's name. To combine rows, give the second name a distinct alias, such as `b.name AS peer_name`. The [self-join examples](../cmd/ormgen/testdata/namedsql/person.sql) show both forms.
 
-For `UNION`, `INTERSECT`, and `EXCEPT`, select the same model columns in the same order on both sides. Even a set operation that only filters rows can change a key’s type. Use `WHERE EXISTS` or `WHERE NOT EXISTS` to filter against another result while keeping the original columns.
+For `UNION`, `INTERSECT`, and `EXCEPT`, select the same model columns in the same order on both sides. In `accounts a LEFT JOIN memberships m`, every result has an account, so you can return `a.*`. A membership can be missing. Use `WHERE EXISTS` or `WHERE NOT EXISTS` to filter against another table while keeping the original columns.
 
 Use a [custom result](#return-a-custom-result) for subtotals from `ROLLUP`, `CUBE`, or `GROUPING SETS`. A subtotal can keep a real ID while replacing a stored value with `NULL`. Keep MySQL and MariaDB executable comments out of full-model and embedded reads because the server can change the result shape.
 
-Build `tagged := accounts.Tagged(7, "gold")` once and reuse it. Each call to `tagged.First(ctx)` or `tagged.All(ctx)` runs the SQL again. Generated reads copy nullable inputs and byte slices when you build the query, so you can reuse the original variable or buffer. Readers can share a query built on a connection pool. A query built inside a transaction stays on that transaction and returns `sql.ErrTxDone` after it ends.
+Build `tagged := accounts.Tagged(7, "gold")` once and reuse it. Each call to `tagged.First(ctx)` or `tagged.All(ctx)` runs the SQL again. Generated reads copy nullable inputs and byte slices when you build the query, so you can reuse the original variable or buffer.
+
+Readers can share a query built on a connection pool. Run a query bound inside `Prepared` or `Transaction` before its callback returns. It returns `sql.ErrTxDone` afterward. This also applies to a nested transaction. The parent query remains usable until its own callback returns.
 
 ## Return a Custom Result
 
@@ -125,6 +129,33 @@ fmt.Println(summary.Name, "has", summary.TagCount, "tags")
 // Acme has 2 tags
 ```
 
+### Combine Rows with UNION
+
+In [person.sql](../cmd/ormgen/testdata/namedsql/person.sql), the first row shows a person's name. The second shows another person's team name. What happens when that person has no team?
+
+```sql
+-- name: Directory :many
+SELECT p.id, p.name AS display_name FROM fixture_people p WHERE p.id=sqlc.arg(person_id)
+UNION ALL
+SELECT q.id, t.title FROM fixture_people q LEFT JOIN fixture_teams t ON t.id=q.team_id WHERE q.id=sqlc.arg(other_id)
+ORDER BY id;
+```
+
+`PersonDirectory.DisplayName` is a `*string`. Check it for `nil` before using the name. The [example application](../cmd/ormgen/testdata/namedsql/app_test.go) reads `"Ann"` for the first person and `nil` for the second. Replacing `t.title` with `NULL` also gives a pointer. Selecting a required name on both sides gives a `string`.
+
+Each branch must return compatible types in the same positions. If all branches return `NULL` for a column, cast one value to the intended type. For stored data, select the same model field in each branch so the generator can choose its decoder.
+
+## Filter by a Boolean
+
+Declare `Published bool` on `Review` and use the column in the predicate.
+
+```sql
+-- name: Visible :many
+SELECT * FROM fixture_reviews WHERE published=sqlc.arg(visible) ORDER BY id;
+```
+
+Call `reviews.Visible(true).All(ctx)` on all four databases. MySQL and MariaDB report a Boolean column as `TINYINT(1)`. For model SELECTs, the generator checks the original column against the Go field. An integer field stays numeric. Use `sqlc.narg` for a `*bool` argument, as in [ApprovedBy](../cmd/ormgen/testdata/namedsql/review.sql). To match a missing value, write `IS NULL`.
+
 ## Filter by Calendar Date
 
 For a `DATE` column, pass a `time.Time` to the generated method. In [review.sql](../cmd/ormgen/testdata/namedsql/review.sql), `OnDay` selects reviews for one day.
@@ -148,6 +179,15 @@ WHERE day >= sqlc.arg(start_day) AND day < sqlc.arg(end_day) ORDER BY id;
 
 Pass `ReviewDuringParams{StartDay: day, EndDay: day.AddDate(0, 0, 1)}` to `reviews.During` and call `All(ctx)`. This compares the date as stored, without converting it to another time zone.
 
+To return just the date as a string, cast the column. Use `TEXT` on SQLite and PostgreSQL, or `CHAR` on MySQL and MariaDB.
+
+```sql
+-- name: DayLabel :one
+SELECT CAST(day AS TEXT) AS day_label FROM fixture_reviews WHERE id=sqlc.arg(id);
+```
+
+`row, err := reviews.DayLabel(1).First(ctx)` gives you `row.DayLabel` as a `string`. The example stores `2026-01-01`. A partial `SELECT day` needs the cast even though the full model can scan a `DATE` into `time.Time`.
+
 ## Return Both Sides of a Join
 
 Use `sqlc.embed` when the caller needs complete records from two tables. The [generated consumer test](../cmd/ormgen/named_sql_app_test.go) creates a person with a team and one without a team. It uses this statement from [person.sql](../cmd/ormgen/testdata/namedsql/person.sql). The test replaces the `fixture_` table prefix to isolate each run.
@@ -168,7 +208,7 @@ If the team exists and its note is NULL, `item.Team.Note.Valid` is false. The OR
 
 For a smaller result, select individual columns and give duplicate names distinct aliases. The [TeamSecrets query](../cmd/ormgen/testdata/namedsql/person.sql) selects a compressed string through a left join. Its `Secret` field is a `*string`. A missing team gives you `nil`, while an empty secret gives you a pointer to `""`.
 
-Stored slices and maps keep their types. The generator also preserves application types imported from another package because it cannot infer their underlying type from the model file. If an imported value such as a struct cannot hold NULL, declare the field as a pointer or use `sqlc.embed` for the optional record.
+Stored slices and maps keep their types. For an imported Go type, the generator preserves the declared type because the model file does not describe its underlying representation. For example, [Team](../cmd/ormgen/testdata/namedsql/models.go) declares `Office *payload.Office`. `TeamSecrets` can return `nil` for a missing team and an office with `City: "Chicago"` for a match. Use `sqlc.embed(t)` if the caller needs to distinguish a missing team from a team with no office.
 
 ## Update Rows with Named Parameters
 
@@ -270,7 +310,7 @@ In a [GoForj v0.64.0](https://github.com/goforj/goforj/releases/tag/v0.64.0) Pro
 
 Save the report above as `internal/analytics/dashboard.sql`. Before compiling, GoForj writes `internal/analytics/queries_gen.go`. Import the analytics package to call `db.Query[analytics.Dashboard]().ByTag(ctx, tenantID)`.
 
-**Check the generator version before enabling model SQL.** GoForj v0.64.0 [pins ormgen v0.6.1](https://github.com/goforj/goforj/blob/v0.64.0/internal/ormtool/ormtool.go). That generator looks for `account.sql` and takes `ctx` first. Installing another version on your `PATH` does not change the CLI pin. Try [the model example](#generate-the-sql-methods) separately until the managed build uses the same generator.
+**Check the managed generator.** Run `forj --version` and look up `internal/ormtool.Version` at that CLI tag. GoForj v0.64.0 [pins ormgen v0.6.1](https://github.com/goforj/goforj/blob/v0.64.0/internal/ormtool/ormtool.go#L12). That generator looks for `account.sql` and takes `ctx` first. Installing another version on your `PATH` leaves the CLI pin unchanged. Try [the model example](#generate-the-sql-methods) separately until the managed build uses the same generator.
 
 If you see `schema sync does not own`, check the header of `queries_gen.go`. A `model SQL v2` marker means a newer generator wrote it. Keep the file intact and use the same generator in development and CI. When you [regenerate model SQL](../GUIDE.md#regenerate-model-sql), change `accounts.Tagged(ctx, 7, "gold")` to `accounts.Tagged(7, "gold").All(ctx)`. Leave `ctx` first for statements starting with `WITH`.
 

@@ -75,6 +75,20 @@ type sqlArguments struct {
 	capture, args  string
 }
 
+// modelBoolean distinguishes a Go bool from a numeric TINYINT(1) using the
+// original column, even when sqlc.arg gives the parameter a different name.
+func (c sqlColumn) modelBoolean(m model) bool {
+	if c.Table.Name != m.SQL || c.Original == "" || c.Length != 1 || c.scalarName() != "tinyint" || c.Array || c.Slice {
+		return false
+	}
+	for _, f := range m.Fields {
+		if f.Kind == "scalar" && f.SQL == c.Original {
+			return f.Type == "bool" || f.Type == "*bool"
+		}
+	}
+	return false
+}
+
 // arguments assigns stable names before deciding whether the query needs a parameter struct.
 func (s sqlStatement) arguments(out *sqlMethods, m model, dialect string, models []model, read, mutation bool) (sqlArguments, error) {
 	var params, inputs []string
@@ -103,6 +117,11 @@ func (s sqlStatement) arguments(out *sqlMethods, m model, dialect string, models
 				t = "*" + t
 			}
 		default:
+			// Only the new model SELECT signatures take the logical Go type.
+			// Existing writes, reports and WITH methods keep their parameter types.
+			if read && dialect == "mysql" && p.Column.modelBoolean(m) {
+				p.Column.Type.Name = "bool"
+			}
 			t, err = p.Column.scalar()
 		}
 		if err != nil {

@@ -21,7 +21,8 @@ import (
 type sqlColumn struct {
 	Name        string
 	Original    string `json:"original_name"`
-	NotNull     bool   `json:"not_null"`
+	Length      int
+	NotNull     bool `json:"not_null"`
 	Type, Table struct{ Name string }
 	Embed       struct{ Name string } `json:"embed_table"`
 	Unsigned    bool
@@ -48,6 +49,7 @@ func (p sqlParam) checkSlot(dialect string, slot int) error {
 // sqlStatement keeps sqlc responsible for parsing SQL and expanding stars.
 type sqlStatement struct {
 	variants        []sqlVariant
+	setProjection   bool
 	Name, Text, Cmd string
 	tables          map[string]int
 	Columns         []sqlColumn
@@ -168,7 +170,7 @@ func (%[1]s) Query(db orm.DB) %[1]sQuery {
 }
 `, owner, name)
 		}
-		stmts, err := analyzeSQL(db.dialect, schema, name, data)
+		stmts, err := m.analyzeFile(db.dialect, schema, name, data, models)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
@@ -179,7 +181,7 @@ func (%[1]s) Query(db orm.DB) %[1]sQuery {
 					return nil, err
 				}
 			}
-			variants, err := analyzeSQL(other.dialect, variantSchemas[other.dialect], name, data)
+			variants, err := m.analyzeFile(other.dialect, variantSchemas[other.dialect], name, data, models)
 			if err != nil {
 				return nil, fmt.Errorf("%s (%s): %w", name, other.dialect, err)
 			}
@@ -308,6 +310,25 @@ func checkSQLFields(typ *ast.TypeSpec, methods map[string]bool) error {
 	return nil
 }
 
+// analyzeFile resolves each dialect's projection before comparing driver signatures.
+func (m model) analyzeFile(dialect, schema, name string, data []byte, models []model) ([]sqlStatement, error) {
+	stmts, err := analyzeSQL(dialect, schema, name, data)
+	if err != nil {
+		return nil, err
+	}
+	for i := range stmts {
+		stmt := &stmts[i]
+		// Complete records go through the stricter single-source and key checks.
+		if _, complete := stmt.matchModel(m); complete || len(stmt.Columns) == 0 {
+			continue
+		}
+		if err := stmt.resolveSet(dialect, schema, name, models); err != nil {
+			return nil, fmt.Errorf("%s: %w", stmt.Name, err)
+		}
+	}
+	return stmts, nil
+}
+
 // analyzeSQL asks sqlc to resolve nullability and binding order after expanding embed macros.
 func analyzeSQL(dialect, schema, name string, data []byte) ([]sqlStatement, error) {
 	stmts, err := compileSQL(dialect, schema, name, data)
@@ -337,7 +358,10 @@ func analyzeSQL(dialect, schema, name string, data []byte) ([]sqlStatement, erro
 				return nil, fmt.Errorf("%s: missing embed metadata for %s", s.Name, c.Embed.Name)
 			}
 			c.Expanded = cols[offset : offset+count]
-			selection := modelSelection{dialect: dialect, table: c.Embed.Name, columns: c.Expanded, offset: offset}
+			selection := modelSelection{
+				dialect: dialect, table: c.Embed.Name, columns: c.Expanded, offset: offset,
+				required: slices.ContainsFunc(c.Expanded, func(c sqlColumn) bool { return c.NotNull }),
+			}
 			if _, ok := selection.source(tokens); !ok {
 				return nil, fmt.Errorf("%s: cannot trace sqlc.embed to one row of %s. Select individual columns with distinct aliases for a projection", s.Name, c.Embed.Name)
 			}

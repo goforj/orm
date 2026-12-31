@@ -49,22 +49,29 @@ func (m modelSelection) columnName(token, name string) bool {
 // modelSelection identifies the columns of one full model or sqlc.embed
 // within the expanded result list.
 type modelSelection struct {
-	dialect string
-	table   string
-	columns []sqlColumn
-	offset  int
+	dialect  string
+	table    string
+	columns  []sqlColumn
+	offset   int
+	required bool
 }
 
-// source checks the alias missing from sqlc's column metadata. A self-join
-// gives both records the same table and original column names.
-func (m modelSelection) source(tokens []string) (string, bool) {
-	start := clauseIndex(tokens, func(t string) bool {
+// statementStart skips CTE definitions and keeps INSERT ... SELECT distinct
+// from a SELECT that supplies the result columns.
+func statementStart(tokens []string) int {
+	return clauseIndex(tokens, func(t string) bool {
 		switch strings.ToUpper(t) {
 		case "SELECT", "UPDATE", "INSERT", "DELETE":
 			return true
 		}
 		return false
 	})
+}
+
+// source checks the alias missing from sqlc's column metadata. A self-join
+// gives both records the same table and original column names.
+func (m modelSelection) source(tokens []string) (string, bool) {
+	start := statementStart(tokens)
 	if start < 0 || slices.ContainsFunc(tokens[:start], func(t string) bool { return m.sqlName(t, m.table) }) {
 		return "", false
 	}
@@ -81,11 +88,7 @@ func (m modelSelection) source(tokens []string) (string, bool) {
 			end = len(tokens)
 		}
 		part := tokens[:end]
-		if i > 0 && clauseIndex(part, outerJoin) >= 0 {
-			// The other branches' key nullability is absent from sqlc's metadata.
-			return "", false
-		}
-		source, ok := m.selectSource(part)
+		source, ok := m.selectSource(part, m.required || i > 0)
 		if !ok {
 			return "", false
 		}
@@ -95,10 +98,7 @@ func (m modelSelection) source(tokens []string) (string, bool) {
 		if end == len(tokens) {
 			return first, true
 		}
-		tokens = tokens[end+1:]
-		if len(tokens) > 0 && (strings.EqualFold(tokens[0], "all") || strings.EqualFold(tokens[0], "distinct")) {
-			tokens = tokens[1:]
-		}
+		tokens = tokens[nextBranch(tokens, end):]
 	}
 }
 
@@ -165,15 +165,6 @@ func clauseIndex(tokens []string, match func(string) bool) int {
 	return -1
 }
 
-// outerJoin flags a possible missing row in a secondary result list.
-func outerJoin(token string) bool {
-	switch strings.ToUpper(token) {
-	case "LEFT", "RIGHT", "FULL":
-		return true
-	}
-	return false
-}
-
 // setOperator separates outer SELECT lists whose aliases have independent scopes.
 func setOperator(token string) bool {
 	switch strings.ToUpper(token) {
@@ -181,6 +172,15 @@ func setOperator(token string) bool {
 		return true
 	}
 	return false
+}
+
+// nextBranch skips the set operator and its optional duplicate policy.
+func nextBranch(tokens []string, operator int) int {
+	i := operator + 1
+	if i < len(tokens) && (strings.EqualFold(tokens[i], "all") || strings.EqualFold(tokens[i], "distinct")) {
+		i++
+	}
+	return i
 }
 
 // mysqlSelectOption recognizes modifiers before the first result column.
@@ -195,30 +195,21 @@ func mysqlSelectOption(token string) bool {
 	return false
 }
 
-// selectSource matches an expanded result list to a direct reference to the model table.
-func (m modelSelection) selectSource(tokens []string) (string, bool) {
+// selectSource checks that a required key comes from a preserved table.
+// sqlc reports only the first SELECT and can miss an optional join group.
+func (m modelSelection) selectSource(tokens []string, requirePresent bool) (string, bool) {
 	from := clauseIndex(tokens, func(t string) bool { return strings.EqualFold(t, "from") })
 	if from < 2 || !strings.EqualFold(tokens[0], "select") || syntheticGroups(tokens[from:]) {
 		return "", false
 	}
-	list := tokens[1:from]
-	if m.dialect == "mysql" {
-		for len(list) > 1 && list[1] != "." && mysqlSelectOption(list[0]) {
-			list = list[1:]
-		}
-	} else if strings.EqualFold(list[0], "all") || strings.EqualFold(list[0], "distinct") {
-		list = list[1:]
-		if len(list) >= 2 && strings.EqualFold(list[0], "on") && list[1] == "()" {
-			list = list[2:]
-		}
-	}
+	list := selectList(m.dialect, tokens[1:from])
 	refs := m.directSources(tokens[from:])
 	source, ok := m.columnSource(list, len(refs) == 1)
 	if !ok || len(refs) == 0 {
 		return "", false
 	}
 	if source == "" {
-		if len(refs) != 1 {
+		if len(refs) != 1 || requirePresent && refs[0].optional {
 			return "", false
 		}
 		if !m.sqlName(refs[0].name, m.table) {
@@ -227,8 +218,23 @@ func (m modelSelection) selectSource(tokens []string) (string, bool) {
 		return source, true
 	}
 	return source, slices.ContainsFunc(refs, func(ref tableSource) bool {
-		return m.matches(ref, source)
+		return m.matches(ref, source) && !(requirePresent && ref.optional)
 	})
+}
+
+// selectList skips modifiers that occupy no result column.
+func selectList(dialect string, list []string) []string {
+	if dialect == "mysql" {
+		for len(list) > 1 && list[1] != "." && mysqlSelectOption(list[0]) {
+			list = list[1:]
+		}
+	} else if len(list) > 0 && (strings.EqualFold(list[0], "all") || strings.EqualFold(list[0], "distinct")) {
+		list = list[1:]
+		if len(list) >= 2 && strings.EqualFold(list[0], "on") && list[1] == "()" {
+			list = list[2:]
+		}
+	}
+	return list
 }
 
 // syntheticGroups detects subtotals that can replace a stored value with
@@ -308,6 +314,7 @@ func (m modelSelection) columnSource(list []string, single bool) (string, bool) 
 // tableSource keeps a table's optional schema separate from its local name.
 type tableSource struct {
 	schema, name string
+	optional     bool
 }
 
 // sameAlias compares simple aliases in either spelling emitted by sqlc.
@@ -332,17 +339,53 @@ func joinKeyword(dialect, token string) bool {
 	return strings.EqualFold(token, "join") || dialect == "mysql" && strings.EqualFold(token, "straight_join")
 }
 
+// joinSides identifies the sides that can be absent in a real JOIN clause.
+// LEFT(name, 1) and RIGHT(name, 1) in a filter never introduce tables.
+func joinSides(tokens []string) (leftOptional, rightOptional bool) {
+	if len(tokens) > 0 && strings.EqualFold(tokens[len(tokens)-1], "outer") {
+		tokens = tokens[:len(tokens)-1]
+	}
+	if len(tokens) == 0 || qualifiedWord(tokens, len(tokens)-1) {
+		return false, false
+	}
+	switch strings.ToUpper(tokens[len(tokens)-1]) {
+	case "LEFT":
+		return false, true
+	case "RIGHT":
+		return true, false
+	case "FULL":
+		return true, true
+	}
+	return false, false
+}
+
 // directSources rules out a derived table that has already mixed two records.
 func (m modelSelection) directSources(from []string) []tableSource {
 	var refs []tableSource
+	type scope struct {
+		start    int
+		optional bool
+	}
+	var current scope
+	var parents []scope
+	nextOptional := false
 	for i, token := range from {
 		if qualifiedWord(from, i) {
 			continue
 		}
+		optional := current.optional
 		switch strings.ToUpper(token) {
 		case "WHERE", "GROUP", "ORDER", "LIMIT", "HAVING", "WINDOW", "FOR":
 			return refs
 		case "FROM", ",":
+		case "(":
+			parents = append(parents, current)
+			current = scope{len(refs), nextOptional}
+			optional = current.optional
+		case ")":
+			current = parents[len(parents)-1]
+			parents = parents[:len(parents)-1]
+			continue
 		case "USING":
 			if i != 0 {
 				continue
@@ -351,8 +394,17 @@ func (m modelSelection) directSources(from []string) []tableSource {
 			if !joinKeyword(m.dialect, token) {
 				continue
 			}
+			left, right := joinSides(from[:i])
+			if left {
+				for j := current.start; j < len(refs); j++ {
+					refs[j].optional = true
+				}
+			}
+			optional = current.optional || right
 		}
+		nextOptional = optional
 		if ref, ok := m.tableRef(from[i+1:], false); ok {
+			ref.optional = optional
 			refs = append(refs, ref)
 		}
 	}
@@ -370,7 +422,7 @@ func (m modelSelection) tableRef(ref []string, insert bool) (tableSource, bool) 
 		source.schema = ref[0]
 		ref = ref[2:]
 	}
-	if len(ref) == 0 || !m.sqlName(ref[0], m.table) {
+	if len(ref) == 0 || ref[0] == "(" || ref[0] == "()" || m.table != "" && !m.sqlName(ref[0], m.table) {
 		return tableSource{}, false
 	}
 	source.name = ref[0]
@@ -400,7 +452,7 @@ func endsTableRef(dialect, token string) bool {
 	case "SET", "VALUES", "DEFAULT", "OVERRIDING", "SELECT",
 		"TABLESAMPLE", "*", "USE", "IGNORE", "FORCE", "INDEXED", "NOT",
 		"LEFT", "RIGHT", "FULL", "CROSS", "INNER", "NATURAL", "ON", "USING",
-		"WHERE", "GROUP", "ORDER", "LIMIT", "HAVING", "WINDOW", "FOR", ",", "()":
+		"WHERE", "GROUP", "ORDER", "LIMIT", "HAVING", "WINDOW", "FOR", ",", "()", ")":
 		return true
 	}
 	return joinKeyword(dialect, token)

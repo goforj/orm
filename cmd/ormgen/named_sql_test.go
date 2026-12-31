@@ -133,9 +133,9 @@ func (*AccountQuery) Custom() {}`)
 		"-- name: DerivedEmbed :many\nSELECT sqlc.embed(accounts) FROM (SELECT a.id,a.tenant_id,b.name,a.version,a.deleted_at FROM accounts a JOIN accounts b ON b.id=2) accounts;":      "cannot trace sqlc.embed to one row of accounts",
 		"-- name: Mixed :many\nSELECT a.id, a.tenant_id, b.name, a.version, a.deleted_at FROM accounts a JOIN accounts b ON b.id=2;":                                                     "Mixed: cannot map Account",
 		"-- name: Mixed :one\nSELECT a.id, a.tenant_id, b.name, a.version, a.deleted_at FROM accounts a LEFT JOIN accounts b ON b.id=2;":                                                 "Mixed: cannot map Account",
-		"-- name: Joined :many\nSELECT a.name, a.id, a.tenant_id, a.version, a.deleted_at FROM accounts a JOIN profiles p ON p.account_id=a.id;":                                         "a.id, a.tenant_id, a.name, a.version, a.deleted_at",
+		"-- name: Joined :many\nSELECT a.name, a.id, a.tenant_id, a.version, a.deleted_at FROM accounts a JOIN profiles p ON p.account_id=a.id;":                                         `a."id", a."tenant_id", a."name", a."version", a."deleted_at"`,
 		"-- name: OptionalAccount :many\nSELECT a.* FROM profiles p LEFT JOIN accounts a ON a.id = p.account_id;":                                                                        "accounts.sql: OptionalAccount: Account has a nullable key in this result. Use sqlc.embed",
-		"-- name: Swapped :many\nSELECT name, id, tenant_id, version, deleted_at FROM accounts;":                                                                                         "to return Account, select the mapped columns in this order: id, tenant_id, name, version, deleted_at",
+		"-- name: Swapped :many\nSELECT name, id, tenant_id, version, deleted_at FROM accounts;":                                                                                         `to return Account, select the mapped columns in this order: "id", "tenant_id", "name", "version", "deleted_at"`,
 		"-- name: Summary :one\nSELECT missing FROM accounts;":                                                                                                                           "accounts.sql:2",
 		"-- name: Custom :many\nSELECT * FROM accounts;":                                                                                                                                 "AccountQuery.Custom",
 		"-- name: ByID :one\nSELECT * FROM accounts;":                                                                                                                                    "method already exists",
@@ -238,6 +238,8 @@ func TestNamedSQLOwners(t *testing.T) {
 		{"no guessed plural", "persons.sql", selectAll, "", "", []model{person}, false},
 		{"ordinary script", "people.sql", "SELECT 1;", "", "", []model{person}, false},
 		{"standalone marker", "people.sql", "-- orm:queries\n" + selectAll, "func (q PeopleQuery) Everyone(ctx context.Context)", "", []model{person}, true},
+		{"nullable report", "report.sql", "-- orm:queries\n-- name: Members :many\nSELECT id AS member FROM people UNION ALL SELECT NULL FROM people;", "Member *int64", "", nil, false},
+		{"required report", "report.sql", "-- orm:queries\n-- name: Members :many\nSELECT id AS member FROM people UNION ALL SELECT id FROM people;", "Member int64", "", nil, true},
 		{"model precedence", "people.sql", selectAll, "func (q PeopleQuery) Everyone() PeopleEveryoneQuery", "", []model{person, {Name: "People", SQL: "other"}}, false},
 		{"keyless table", "people.sql", selectAll, "", "requires a keyed model", []model{{Name: "Person", SQL: "people", Keyless: true}}, false},
 		{"reserved query type", "people.sql", selectAll + "\n-- name: EveryoneQuery :one\nSELECT COUNT(*) AS total FROM people;", "", "check SQL file and statement names", []model{person}, false},
@@ -615,6 +617,52 @@ func TestSQLStoredImports(t *testing.T) {
 	}
 }
 
+// TestSQLColumnOrderHint checks the suggested SQL itself, including a reserved column name.
+func TestSQLColumnOrderHint(t *testing.T) {
+	if _, err := exec.LookPath("sqlc"); err != nil {
+		t.Skip("requires sqlc v1.31.1")
+	}
+	pool, err := sql.Open(sqlite.DriverName, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	const schema = `CREATE TABLE people ("from" TEXT NOT NULL, id INTEGER PRIMARY KEY);`
+	if _, err := pool.Exec(schema + `INSERT INTO people VALUES ('Rome', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	m := model{Name: "Person", SQL: "people", Fields: []field{
+		{Name: "ID", SQL: "id", Kind: "scalar", Type: "int64"},
+		{Name: "From", SQL: "from", Kind: "scalar", Type: "string"},
+	}}
+	for _, query := range []string{
+		`SELECT * FROM people`,
+		`WITH ids AS (SELECT id FROM people) SELECT p.* FROM people p JOIN ids ON p.id=ids.id`,
+		`UPDATE people SET "from"='Rome' RETURNING *`,
+	} {
+		stmts, err := analyzeSQL("sqlite", schema, "people.sql", []byte("-- name: Browse :many\n"+query+";"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var warnings strings.Builder
+		err = stmts[0].render(&sqlMethods{warnings: &warnings}, m, "people.sql", "sqlite", []model{m})
+		hint := warnings.String()
+		if err != nil {
+			hint = err.Error()
+		}
+		_, columns, ok := strings.Cut(strings.TrimSpace(hint), "order: ")
+		if !ok {
+			t.Fatalf("no column order for %s: %s", query, hint)
+		}
+		fixed := strings.Replace(strings.Replace(query, "p.*", "*", 1), "*", columns, 1)
+		var id int64
+		var from string
+		if err := pool.QueryRow(fixed).Scan(&id, &from); err != nil || id != 1 || from != "Rome" {
+			t.Fatalf("suggested %s returned %d, %s, %v", fixed, id, from, err)
+		}
+	}
+}
+
 // TestSQLEagerColumnOrder preserves established projection types while giving
 // WITH and RETURNING callers the same column guidance as deferred reads.
 func TestSQLEagerColumnOrder(t *testing.T) {
@@ -635,8 +683,8 @@ func TestSQLEagerColumnOrder(t *testing.T) {
 		{Name: "ID", SQL: "id", Kind: "scalar", Type: "int64"},
 	}}
 	for _, tc := range []struct{ sql, result, suggestion string }{
-		{"WITH ids AS (SELECT id FROM people) SELECT p.* FROM people p JOIN ids ON ids.id=p.id", "PersonBrowse", "p.id, p.name"},
-		{"UPDATE people SET name='Ann' WHERE id=1 RETURNING *", "PersonBrowse", "id, name"},
+		{"WITH ids AS (SELECT id FROM people) SELECT p.* FROM people p JOIN ids ON ids.id=p.id", "PersonBrowse", `p."id", p."name"`},
+		{"UPDATE people SET name='Ann' WHERE id=1 RETURNING *", "PersonBrowse", `"id", "name"`},
 		{"UPDATE people SET name='Ann' WHERE id=1 RETURNING id,name", "Person", ""},
 		{"WITH ids AS (SELECT id FROM people) SELECT p.id,p.name FROM people p JOIN ids ON ids.id=p.id", "Person", ""},
 		{"UPDATE people SET name='Ann' WHERE id=1 RETURNING name", "PersonBrowse", ""},

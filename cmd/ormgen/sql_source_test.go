@@ -6,6 +6,39 @@ import (
 	"testing"
 )
 
+// FuzzModelSetSource keeps row identity independent of alias spelling and
+// branch order. Only the selected side of the join changes between cases.
+func FuzzModelSetSource(f *testing.F) {
+	f.Add("left", false)
+	f.Add("a.b", true)
+	f.Add(`" UNION SELECT /*`, true)
+	f.Fuzz(func(t *testing.T, name string, reverse bool) {
+		if len(name) > 80 || strings.ContainsRune(name, 0) {
+			t.Skip()
+		}
+		selection := modelSelection{
+			dialect: "postgres", table: "people", required: true,
+			columns: []sqlColumn{{Name: "id", Original: "id"}, {Name: "name", Original: "name"}},
+		}
+		a := sqlIdentifier("postgres", "a"+name)
+		const plain = "SELECT id,name FROM people"
+		join := " FROM people " + a + " LEFT JOIN people b ON b.id=" + a + ".id WHERE RIGHT(" + a + ".name, 1)='e'"
+		for _, tc := range []struct {
+			key, name string
+			ok        bool
+		}{{a, a, true}, {a, "b", false}, {"b", "b", false}} {
+			arm := "SELECT " + tc.key + ".id, " + tc.name + ".name" + join
+			query := plain + " UNION ALL (/* UNION */ " + arm + ")"
+			if reverse {
+				query = arm + " UNION ALL " + plain
+			}
+			if _, ok := selection.source(outerSQL("postgres", query)); ok != tc.ok {
+				t.Fatalf("accepted = %v for %s", ok, query)
+			}
+		}
+	})
+}
+
 // TestModelSource holds sqlc's metadata constant while changing the expressions
 // that produced it. The JSON request omits the source alias on each column.
 func TestModelSource(t *testing.T) {
@@ -40,6 +73,17 @@ func TestModelSource(t *testing.T) {
 		{"valid union", "SELECT a.id,a.name FROM people a UNION ALL SELECT b.id,b.name FROM people b", "a", true},
 		{"valid intersection", "SELECT id,name FROM people INTERSECT SELECT id,name FROM people", "", true},
 		{"unverified nullability", "SELECT id,name FROM people UNION SELECT b.id,b.name FROM jobs j LEFT JOIN people b ON b.id=j.id", "", false},
+		{"preserved left", "SELECT id,name FROM people UNION ALL SELECT b.id,b.name FROM people b LEFT OUTER JOIN jobs j ON j.id=b.id WHERE j.id IS NULL", "", true},
+		{"preserved right", "SELECT id,name FROM people UNION ALL SELECT b.id,b.name FROM jobs j RIGHT JOIN people b ON j.id=b.id", "", true},
+		{"nullable left", "SELECT id,name FROM people UNION SELECT id,name FROM people RIGHT OUTER JOIN jobs j ON people.id=j.pid", "", false},
+		{"full join", "SELECT id,name FROM people UNION SELECT p.id,p.name FROM people p FULL OUTER JOIN jobs j ON p.id=j.id", "", false},
+		{"optional join group", "SELECT id,name FROM people UNION SELECT b.id,b.name FROM jobs j LEFT JOIN (jobs k JOIN people b ON k.id=b.id) ON j.id=k.id", "", false},
+		{"preserved after group", "SELECT id,name FROM people UNION SELECT p.id,p.name FROM jobs j LEFT JOIN (jobs k JOIN people b ON k.id=b.id) ON j.id=k.id JOIN people p ON p.id=j.id", "", true},
+		{"preserved after outer join", "SELECT id,name FROM people UNION SELECT p.id,p.name FROM jobs j LEFT JOIN people b ON j.id=b.id RIGHT JOIN people p ON p.id=j.id", "", true},
+		{"right join in group", "SELECT id,name FROM people UNION SELECT p.id,p.name FROM people p JOIN (jobs j RIGHT JOIN jobs k ON j.id=k.id) ON k.id=p.id", "", true},
+		{"function and join", "SELECT id,name FROM people UNION SELECT p.id,p.name FROM people p LEFT JOIN jobs j ON LEFT(p.name,1)='A' WHERE RIGHT(p.name,1)='e'", "", true},
+		{"wrong self join side", "SELECT id,name FROM people UNION SELECT other.id,other.name FROM people p LEFT JOIN people other ON other.id<>p.id", "", false},
+		{"preserved self join side", "SELECT id,name FROM people UNION SELECT p.id,p.name FROM people p LEFT JOIN people other ON other.id<>p.id", "", true},
 		{"different table", "SELECT id,name FROM people EXCEPT SELECT id,name FROM projects", "", false},
 		{"returning", "UPDATE people SET name = 'a' RETURNING id, name", "", true},
 		{"cte delete", "WITH ids AS (SELECT id FROM people) DELETE FROM people WHERE id IN (SELECT id FROM ids) RETURNING id, name", "", true},
@@ -249,6 +293,11 @@ func TestSQLModelOrigins(t *testing.T) {
 		{"only parenthesized", "postgres", "SELECT a.id, a.name FROM ONLY (people) a", true},
 		{"join group", "postgres", "SELECT a.id, a.name FROM (people a JOIN jobs j ON j.id=a.id)", true},
 		{"set operand", "postgres", "SELECT a.id, a.name FROM people a UNION ALL (SELECT id, name FROM people)", true},
+		{"left function", "postgres", "SELECT a.id,a.name FROM people a UNION ALL SELECT b.id,b.name FROM people b WHERE LEFT(b.name,1)='B'", true},
+		{"right function", "mysql", "SELECT a.id,a.name FROM people a UNION ALL SELECT b.id,b.name FROM people b WHERE RIGHT(b.name,1)='b'", true},
+		{"preserved right", "postgres", "SELECT a.id,a.name FROM people a UNION ALL SELECT b.id,b.name FROM jobs j RIGHT JOIN people b ON j.id=b.id", true},
+		{"grouped optional", "postgres", "SELECT a.id,a.name FROM jobs j LEFT JOIN (people a JOIN people b ON a.id=b.id) ON j.id=a.id", false},
+		{"later grouped optional", "postgres", "SELECT a.id,a.name FROM people a UNION ALL SELECT b.id,b.name FROM jobs j LEFT JOIN (people b JOIN people p ON p.id=b.id) ON j.id=b.id", false},
 		{"dollar quote", "postgres", "SELECT a.id, a.name FROM people a WHERE a.name=$q$($q$", true},
 		{"escape literal", "postgres", `SELECT a.id, a.name FROM people a WHERE a.name=E'a\'('`, true},
 		{"nested comment", "postgres", "SELECT a.id, a.name FROM people a WHERE a.name='normal' /* outer /*inner*/ ( */", true},

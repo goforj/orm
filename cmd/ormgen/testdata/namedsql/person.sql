@@ -5,7 +5,7 @@ LEFT JOIN fixture_teams t ON t.id=p.team_id
 ORDER BY p.id;
 
 -- name: TeamSecrets :many
-SELECT p.id, t.secret, t.labels, t.profile, t.badges, t.address, t.metadata
+SELECT p.id, t.secret, t.labels, t.profile, t.badges, t.address, t.metadata, t.office
 FROM fixture_people p
 LEFT JOIN fixture_teams t ON t.id=p.team_id
 ORDER BY p.id;
@@ -26,6 +26,28 @@ WHERE p.id=1;
 
 -- name: Everyone :many
 SELECT * FROM fixture_people ORDER BY id;
+
+-- name: Directory :many
+SELECT p.id, p.name AS display_name FROM fixture_people p WHERE p.id=sqlc.arg(person_id)
+UNION ALL
+SELECT q.id, t.title FROM fixture_people q LEFT JOIN fixture_teams t ON t.id=q.team_id WHERE q.id=sqlc.arg(other_id)
+ORDER BY id;
+
+-- name: MissingName :many
+SELECT id, name AS display_name FROM fixture_people WHERE id=1
+UNION ALL SELECT id, NULL FROM fixture_people WHERE id=2
+ORDER BY id;
+
+-- name: RequiredNames :many
+SELECT id, name AS display_name FROM fixture_people WHERE id=1
+UNION ALL SELECT id, name FROM fixture_people WHERE id=2
+ORDER BY id;
+
+-- name: WithUnassigned :many
+SELECT p.* FROM fixture_people p WHERE p.id=1
+UNION ALL
+SELECT q.* FROM fixture_people q LEFT JOIN fixture_teams t ON t.id=q.team_id WHERE t.id IS NULL
+ORDER BY id;
 
 -- name: Named :one
 SELECT * FROM fixture_people WHERE name=sqlc.arg(name);

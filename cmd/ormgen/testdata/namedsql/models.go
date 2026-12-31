@@ -54,6 +54,7 @@ type Team struct {
 	Badges   Badges
 	Address  net.IP
 	Metadata payload.Data
+	Office   *payload.Office
 }
 
 // Fields exercises logical JSON and compressed strings in the same join.
@@ -64,6 +65,7 @@ func (t Team) Fields(f orm.Fields) {
 	f.Field(t.Badges).Codec(payloadCodec)
 	f.Field(t.Address).JSON()
 	f.Field(t.Metadata).JSON()
+	f.Field(t.Office).JSON()
 }
 
 // TableName isolates joined records.
@@ -77,6 +79,8 @@ type Review struct {
 	CreatedAt clock.Time
 	Day       clock.Time
 	Alternate *clock.Time
+	Published bool
+	Approved  *bool
 }
 
 // TableName isolates typed timestamp bindings for each test run.

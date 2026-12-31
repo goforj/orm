@@ -36,6 +36,8 @@ For GORM, import `goforj.dev/sqlite/gorm` and keep calling `gorm.Open(sqlite.Ope
 
 #### Regenerate Model SQL
 
+Check the standalone generator with `ormgen version`. For older binaries, run `go version -m "$(command -v ormgen)"` and read the `mod` line for `goforj.dev/orm/cmd/ormgen`. For generation on save, [check the version pinned by your GoForj CLI](docs/sql.md#generate-on-save-with-goforj).
+
 The generator in this checkout recognizes both `account.sql` for a model named `Account` and `accounts.sql` for its declared table. Keep named statements in one of those files. Move unrelated SQL files with matching names and `-- name:` annotations outside the model package.
 
 If you generated methods with ormgen v0.6.1, your checked-in Go files still work. Preview the changes with `ormgen sync -native -diff -dir internal/models` before [regenerating](docs/sql.md#generate-the-sql-methods). Go cannot expose two signatures for the same method. After regeneration, move the context to the end of each model SELECT.
@@ -46,6 +48,10 @@ If you generated methods with ormgen v0.6.1, your checked-in Go files still work
 | `:one` | `accounts.Summary(ctx, params)` | `accounts.Summary(params).First(ctx)` |
 
 Keep passing `ctx` first to writes, statements beginning with `WITH`, and standalone reports. Check the column order on full model reads. If the database lists the primary key second, replace `SELECT *` with the column list that `sync` suggests.
+
+On MySQL and MariaDB, a model SELECT parameter for a mapped Boolean `TINYINT(1)` column now takes `bool` or `*bool`. Replace numeric flags with `true` or `false` and check the generated parameter struct. [Numeric fields](docs/sql.md#filter-by-a-boolean) keep their integer argument types.
+
+Check [custom results that combine rows](docs/sql.md#combine-rows-with-union), including standalone reports. A field such as `DisplayName string` becomes `DisplayName *string` when another branch can return NULL. Handle `nil` before reading the value. If the generator reports incompatible types, cast the corresponding columns to a common type.
 
 When regenerating, check any query that returns a full model, including `WITH` statements. Use a single table alias for all its columns. For an optional record in a left join, use [`sqlc.embed`](docs/sql.md#return-both-sides-of-a-join) and check the resulting pointer for `nil`. To combine fields from different records, give one of the fields a distinct alias for a [custom result](docs/sql.md#return-a-custom-result).
 

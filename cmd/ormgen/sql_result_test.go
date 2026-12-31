@@ -6,6 +6,19 @@ import (
 	"testing"
 )
 
+// TestSQLIdentifier covers both quoting rules shared by schema discovery and diagnostics.
+func TestSQLIdentifier(t *testing.T) {
+	for _, tc := range []struct{ dialect, name, want string }{
+		{"sqlite", "from", `"from"`},
+		{"postgres", `Mixed."Case`, `"Mixed.""Case"`},
+		{"mysql", "A`B", "`A``B`"},
+	} {
+		if got := sqlIdentifier(tc.dialect, tc.name); got != tc.want {
+			t.Errorf("%s: got %s, want %s", tc.dialect, got, tc.want)
+		}
+	}
+}
+
 // TestStoredProjectionNullability covers named, imported and composite codec destinations.
 func TestStoredProjectionNullability(t *testing.T) {
 	const src = `package models

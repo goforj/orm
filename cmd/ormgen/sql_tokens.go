@@ -2,6 +2,7 @@ package main
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -137,35 +138,62 @@ func sqlCommentEnd(s string, nested bool) int {
 // outerSQL keeps every result branch visible, including a parenthesized
 // UNION operand. Subqueries, expressions and CTE bodies each occupy one token.
 func outerSQL(dialect, text string) []string {
+	tokens, _ := outerSQLPositions(dialect, text)
+	return tokens
+}
+
+// outerSQLPositions retains byte boundaries so sqlc can analyze a branch
+// verbatim, including its quoted names, expressions and nested subqueries.
+func outerSQLPositions(dialect, text string) ([]string, []int) {
 	lexer := sqlLexer{dialect, text}
 	var tokens []string
-	var groups []int
+	type group struct{ start, open int }
+	var groups []group
+	var ends []int
 	for {
 		token, ok := lexer.next()
 		if !ok {
-			return nil
+			return nil, nil
 		}
+		end := len(text) - len(lexer.text)
 		switch token {
 		case "":
 			if len(groups) != 0 {
-				return nil
+				return nil, nil
 			}
-			return tokens
+			return tokens, ends
 		case "(":
-			groups = append(groups, len(tokens))
+			groups = append(groups, group{len(tokens), end})
+			continue
 		case ")":
 			if len(groups) == 0 {
-				return nil
+				return nil, nil
 			}
-			start := groups[len(groups)-1]
+			start, open := groups[len(groups)-1].start, groups[len(groups)-1].open
 			groups = groups[:len(groups)-1]
 			prefix := tokens[:start]
-			if !startsSetBranch(prefix) && !lexer.visibleRelation(prefix, tokens[start:]) {
-				tokens = append(prefix, "()")
+			if startsSetBranch(prefix) {
+				continue
 			}
-		default:
-			tokens = append(tokens, token)
+			if lexer.visibleRelation(prefix, tokens[start:]) {
+				if strings.EqualFold(prefix[start-1], "only") {
+					ends[len(ends)-1] = end
+					continue
+				}
+				// A JOIN can make a whole group optional. Keep the boundary
+				// so an unrelated table after it keeps its own nullability.
+				tokens = slices.Insert(tokens, start, "(")
+				ends = slices.Insert(ends, start, open)
+				break
+			}
+			token = "()"
+			if len(tokens) == start+1 && (strings.EqualFold(tokens[start], "null") || tokens[start] == "(NULL)") {
+				token = "(NULL)"
+			}
+			tokens, ends = prefix, ends[:start]
 		}
+		tokens = append(tokens, token)
+		ends = append(ends, end)
 	}
 }
 
