@@ -25,10 +25,11 @@ def client_benchmarks():
             raise ValueError(f"Expected {count} distinct samples for {workload}")
         return median(float(row[metric]) for row in rows)
 
-    lines = [
-        "| Client work | database/sql | GORM | GoForj ORM | Allocations per op, GORM / GoForj |",
-        "|---|---:|---:|---:|---:|",
-    ]
+    clients = ("sql", "gorm", "native")
+    columns = " | SQL | GORM | GoForj |"
+    alignment = "|---|---:|---:|---:|"
+    times_table = ["| Time per op" + columns, alignment]
+    allocs_table = ["| Allocations per op" + columns, alignment]
     timings = {}
     for case, title in [
         ("Dispatch/lookup", "Look up one record"),
@@ -37,15 +38,17 @@ def client_benchmarks():
         ("Read/graph-2x4", "Load 8 parents with 4 children each"),
         ("Dispatch/update", "Dispatch an update"),
     ]:
-        times = [measure(f"{case}/{api}", "ns/op") for api in ("sql", "gorm", "native")]
+        times = [measure(f"{case}/{api}", "ns/op") for api in clients]
         cells = [f"{ns / 1000:,.2f} µs" if ns >= 1000 else f"{ns:.0f} ns" for ns in times]
-        allocs = [measure(f"{case}/{api}", "allocs/op") for api in ("gorm", "native")]
-        lines.append(f"| {title} | {' | '.join(cells)} | {allocs[0]:,g} / {allocs[1]:,g} |")
+        allocs = [measure(f"{case}/{api}", "allocs/op") for api in clients]
+        times_table.append(f"| {title} | {' | '.join(cells)} |")
+        alloc_cells = [f"{n:,g}" for n in allocs]
+        allocs_table.append(f"| {title} | {' | '.join(alloc_cells)} |")
         timings[case] = cells
     sql, gorm, native = timings["Read/rows-100"]
-    preview = (f"With a fixed in-memory driver, reading 100 rows took {native} with GoForj ORM, "
-               f"{sql} with handwritten SQL and {gorm} with GORM.")
-    return preview, "\n".join(lines), str(count)
+    preview = (f"With a fixed in-memory driver, reading 100 rows took {sql} with `database/sql`, "
+               f"{gorm} with GORM, and {native} with GoForj ORM.")
+    return preview, "\n".join(times_table + [""] + allocs_table), str(count)
 
 
 def snippet(source, name):
@@ -70,17 +73,14 @@ def declaration(path, signature):
     return text[start:text.index("\n}", start) + 2]
 
 
-def guide_index(guides):
+def guide_topics(path, template):
     """Keep old README fragments as links to the corresponding guide sections."""
-    groups = []
-    for path, template in guides.items():
-        title, body = template.split("\n", 1)
-        links = []
-        for heading in re.findall(r"^#{2,3} (.+)$", body, re.MULTILINE):
-            slug = re.sub(r"[^\w -]", "", heading.lower()).replace(" ", "-")
-            links.append(f'<a name="{slug}" href="{path}#{slug}">{escape(heading)}</a>')
-        groups.append(f'**[{title[2:]}]({path})**\n\n' + " · ".join(links))
-    return "\n\n".join(groups)
+    links = []
+    for heading in re.findall(r"^#{2,3} (.+)$", template, re.MULTILINE):
+        slug = re.sub(r"[^\w -]", "", heading.lower()).replace(" ", "-")
+        label = escape(heading).replace("|", "&#124;")
+        links.append(f'<a name="{slug}" href="{path}#{slug}">{label}</a>')
+    return " · ".join(links)
 
 
 def render(pages, **blocks):
@@ -128,7 +128,7 @@ guides = {
 }
 render(
     {"README.md": (root / "docs/orm.md.tmpl").read_text(), **guides},
-    guide_index=guide_index(guides),
+    **{f"{Path(path).stem}_topics": guide_topics(path, template) for path, template in guides.items()},
     read_preview=preview,
     client_benchmarks=comparison,
     benchmark_samples=sample_count,
