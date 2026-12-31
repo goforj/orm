@@ -3,6 +3,7 @@ package native
 
 import (
 	"encoding/json"
+	clock "time"
 
 	"goforj.dev/orm"
 )
@@ -45,6 +46,17 @@ func (t Team) Fields(f orm.Fields) { f.Field(t.Labels).JSON() }
 
 // TableName isolates joined records.
 func (Team) TableName() string { return "fixture_teams" }
+
+// Review shares its timestamp import with a named SQL parameter.
+//
+//orm:columns
+type Review struct {
+	ID        int64
+	CreatedAt clock.Time
+}
+
+// TableName isolates typed timestamp bindings for each test run.
+func (Review) TableName() string { return "fixture_reviews" }
 
 // These application names force the generator to choose distinct import names.
 var context, time, slices = "application", "application", "application"

@@ -30,7 +30,7 @@ func TestNamedSQLApp(t *testing.T) {
 		}
 		for table, ddl := range map[string]string{
 			"tokens":  fmt.Sprintf("person_id BIGINT NOT NULL, token %s NOT NULL, extra %s", binary, binary),
-			"reviews": "created_at TIMESTAMP NOT NULL",
+			"reviews": "id BIGINT NOT NULL PRIMARY KEY, created_at TIMESTAMP NOT NULL",
 			"people":  "id BIGINT NOT NULL PRIMARY KEY, name TEXT NOT NULL, team_id BIGINT, payload TEXT NOT NULL",
 			// Physical order differs from Team's binding, including the stored field and primary key.
 			"teams": "labels TEXT NOT NULL, id BIGINT NOT NULL PRIMARY KEY, title TEXT NOT NULL",
@@ -44,7 +44,7 @@ func TestNamedSQLApp(t *testing.T) {
 				}
 			})
 		}
-		if err := db.Exec("INSERT INTO " + prefix + "reviews (created_at) VALUES ('2026-01-01 12:00:00'), ('2026-01-03 12:00:00')").Error; err != nil {
+		if err := db.Exec("INSERT INTO " + prefix + "reviews (id, created_at) VALUES (1,'2026-01-01 12:00:00'), (2,'2026-01-03 12:00:00')").Error; err != nil {
 			t.Fatal(err)
 		}
 		if err := db.Exec("INSERT INTO "+prefix+"tokens (person_id,token,extra) VALUES (1,?,?)", []byte("a"), []byte("b")).Error; err != nil {

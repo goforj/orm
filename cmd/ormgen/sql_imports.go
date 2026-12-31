@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"go/ast"
 	"go/format"
@@ -10,6 +11,41 @@ import (
 	"strconv"
 	"strings"
 )
+
+// nativeTimeImport keeps typed columns and SQL methods on the same import.
+// The native renderer normalizes even an application alias like clock.Time
+// to time.Time. Rename that qualifier before the SQL methods reuse it.
+func nativeTimeImport(app *ast.File, source []byte) ([]byte, error) {
+	if !bytes.Contains(source, []byte(`"time"`)) || !packageNameUsed(app, "time") {
+		return source, nil
+	}
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "queries_gen.go", source, parser.ParseComments)
+	if err != nil {
+		return nil, err
+	}
+	for _, spec := range file.Imports {
+		if spec.Name != nil || spec.Path.Value != `"time"` {
+			continue
+		}
+		name := sqlPrivateName(app, "time", "")
+		spec.Name = ast.NewIdent(name)
+		ast.Inspect(file, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "Time" {
+				if id, ok := sel.X.(*ast.Ident); ok && id.Name == "time" {
+					id.Name = name
+				}
+			}
+			return true
+		})
+		var buf bytes.Buffer
+		if err := format.Node(&buf, fset, file); err != nil {
+			return nil, err
+		}
+		return buf.Bytes(), nil
+	}
+	return source, nil
+}
 
 // sqlPrivateName keeps generated helpers out of the application's namespace.
 func sqlPrivateName(app *ast.File, name, ownPath string) string {

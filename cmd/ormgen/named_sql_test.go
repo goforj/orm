@@ -530,6 +530,39 @@ func TestSQLExistingImports(t *testing.T) {
 	}
 }
 
+// TestNativeTimeImport keeps schema ownership and model names intact while
+// giving timestamp selectors a qualifier the application has not taken.
+func TestNativeTimeImport(t *testing.T) {
+	app, err := parser.ParseFile(token.NewFileSet(), "model.go", `package models
+import _time "time"
+var time = _time.Now()`, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := []byte(syncHeader + `package models
+import "time"
+// Review keeps time.Time in this comment.
+type Review struct { Time time.Time }
+const column = "time.Time"
+`)
+	got, err := nativeTimeImport(app, src)
+	if err != nil || !bytes.HasPrefix(got, []byte(syncHeader)) {
+		t.Fatalf("lost schema sync header: %s, %v", got, err)
+	}
+	for _, want := range []string{`__time "time"`, "Time __time.Time", "// Review keeps time.Time in this comment.", `"time.Time"`} {
+		if !bytes.Contains(got, []byte(want)) {
+			t.Fatalf("missing %q in %s", want, got)
+		}
+	}
+	again, err := nativeTimeImport(app, got)
+	if err != nil || !bytes.Equal(again, got) {
+		t.Fatal("renamed an existing import", err)
+	}
+	if _, err := nativeTimeImport(app, []byte(`import "time"`)); err == nil {
+		t.Fatal("accepted malformed bindings")
+	}
+}
+
 // TestSQLStoredImports covers two model files sharing a type under different
 // aliases and a generated method that already uses a package's preferred name.
 func TestSQLStoredImports(t *testing.T) {
