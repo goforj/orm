@@ -10,9 +10,9 @@ import (
 func TestByCheckStatus(t *testing.T) {
 	ctx := t.Context()
 	db := openDashboard(t)
-	monitors := db.Query[dashboard.Monitor]()
 	// readme:begin by_status
-	rows, err := monitors.
+	q := db.Query[dashboard.Monitor]()
+	rows, err := q.
 		ByCheckStatus("down").
 		All(ctx)
 	// readme:end by_status
@@ -27,7 +27,7 @@ func TestByCheckStatus(t *testing.T) {
 		t.Fatalf("unexpected monitor %+v", checkout)
 	}
 
-	rows, err = monitors.ByCheckStatus("up").All(ctx)
+	rows, err = q.ByCheckStatus("up").All(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

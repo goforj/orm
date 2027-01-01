@@ -12,8 +12,8 @@
 </p>
 
 <p align="center">
-  <a href="#installation">Start here</a> ·
-  <a href="#use-your-own-database">Your database</a> ·
+  <a href="#installation">First app</a> ·
+  <a href="#use-your-own-database">Existing database</a> ·
   <a href="#write-queries-in-sql">SQL</a> ·
   <a href="#examples">Examples</a> ·
   <a href="#testing">Testing</a> ·
@@ -25,53 +25,55 @@
 
 ## Quick Start
 
-Load up to 50 enabled monitors and their checks, starting with the highest monitor ID.
+Which enabled monitors have failed at least one check? In Go, `WhereHas` finds them without loading their check history.
 
 ```go
-{{read}}
+{{failed_monitors}}
 ```
 
-`WithChecks()` fetches the check history in a second query. Even a monitor with 100 checks takes one slot on the page. Go catches a filter like `m.Enabled.Eq("yes")` at compile time because `Enabled` is a `bool`.
-
-To find monitors that have failed a check, [write the join in `monitors.sql`](#write-queries-in-sql). The generated method returns `[]dashboard.Monitor` too.
+Prefer SQL? [Write the join in `monitors.sql`](#write-queries-in-sql). The generator adds `ByCheckStatus` to the same query type.
 
 ```go
-down, err := db.Query[dashboard.Monitor]().
-	ByCheckStatus("down").
-	All(ctx)
+{{by_status}}
 ```
 
-[Build the app below](#installation) or [run the example in this repository](#run-the-example).
+Both queries return `[]dashboard.Monitor`. In the sample data, Checkout appears once even though two of its checks failed.
+
+[Build the app from scratch](#installation) · [Use your existing tables](#use-your-own-database) · [Run the repository demo](#run-the-example)
 
 <a name="generate-a-model-package"></a>
 
 ## Installation
 
-Start in an empty directory with Go 1.27 or newer, the `sqlite3` command, and a POSIX shell. Keep the same terminal open so the generator and your program use the same database.
+Start in an empty directory with Go 1.27 or newer, the `sqlite3` command, and a POSIX shell. Install the ORM, a SQLite driver, and the `ormgen` code generator.
 
 ```bash
 go mod init example.com/app
 go get goforj.dev/orm@v0.14.1
 go get goforj.dev/sqlite@v1.0.1
 go install goforj.dev/orm/cmd/ormgen@v0.7.0
-export ORM_DATABASE="$PWD/uptime.db"
 ```
 
-If your shell cannot find `ormgen`, add your Go binary directory to `PATH`. The default is `$(go env GOPATH)/bin`. You only need sqlc for [handwritten SQL](#write-queries-in-sql).
+Make sure your Go binary directory is on `PATH`. It defaults to `$(go env GOPATH)/bin`. You only need sqlc for [handwritten SQL](#write-queries-in-sql).
 
 ### Create the Tables
 
-Checkout has failed twice. Search has passed once. Worker is disabled and has no checks.
+Save this as `schema.sql` next to `go.mod`. Checkout has two failed checks, Search has one successful check, and Worker is disabled.
+
+```sql
+{{uptime_schema}}
+```
+
+Create the database once. Keep this shell open so the generator and your program read the same file.
 
 ```bash
-sqlite3 "$ORM_DATABASE" <<'SQL'
-{{uptime_schema}}
-SQL
+export ORM_DATABASE="$PWD/uptime.db"
+sqlite3 "$ORM_DATABASE" < schema.sql
 ```
 
 ### Generate the Models
 
-Create a Go struct for each table. Then generate the methods that query them.
+`make:model` creates a Go struct for each table. `sync` generates the query methods.
 
 ```bash
 ormgen make:model -dir dashboard -table monitors
@@ -83,85 +85,90 @@ Open `dashboard/monitor.go`. The foreign key on `checks.monitor_id` gives `Monit
 
 ### Run Your First Query
 
-Save this program as `main.go` beside `go.mod`. It lists enabled monitors by name.
+Save this as `main.go` alongside `schema.sql`. The program opens the same database that `ormgen` inspected.
 
 ```go
 {{uptime_main}}
 ```
 
-Run it in the same directory. The filter leaves out Worker.
+Run the program in the same directory.
 
 ```bash
 go mod tidy
 go run .
 # Checkout
-# Search
 ```
 
-Change `Eq(true)` to `Eq(false)` and run it again. This time you get `Worker`. Changing a filter in Go takes no generation step.
+Try `c.Status.Eq("up")` instead. Both Checkout and Search have passed a check, so the program prints both names. Go catches mistakes like `m.Enabled.Eq("yes")` at compile time because `Enabled` is a `bool`.
 
 <a name="add-the-join-in-accountssql"></a>
 
 ## Write Queries in SQL
 
-Find enabled monitors that have ever failed a check. Keep the same database, Go model, and loop that prints the names.
+Use the same `Monitor` model and the same loop that prints the names. Only the query changes.
 
-Put [sqlc v1.31.1](https://github.com/sqlc-dev/sqlc/releases/tag/v1.31.1) on your `PATH`. Save this query as `dashboard/monitors.sql` beside `monitor.go`. The filename matches the table.
+Install [sqlc](https://github.com/sqlc-dev/sqlc/releases/tag/v1.31.1) and check that your shell can find it. `ormgen sync` runs it by name.
+
+```bash
+go install github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1
+sqlc version
+# v1.31.1
+```
+
+Save this join as `dashboard/monitors.sql` beside `monitor.go`. The filename matches the table.
 
 ```sql
 {{uptime_sql}}
 ```
 
-`ByCheckStatus` names the Go method. The sqlc annotation `:many` allows multiple rows. `DISTINCT` returns Checkout once even though two checks match. Selecting `m.*` returns every mapped column from one monitor.
+`ByCheckStatus` names the method. `:many` allows multiple rows. `m.*` selects the mapped monitor columns, and `DISTINCT` keeps Checkout from appearing twice.
 
-Regenerate the methods. The second command checks for stale files in CI.
+Regenerate the methods. In CI, use `-check` to detect stale files without changing them.
 
 ```bash
 ormgen sync -native -dir dashboard
 ormgen sync -native -dir dashboard -check
 ```
 
-In `main.go`, keep `monitors := db.Query[dashboard.Monitor]()`. Replace the lines from `m := dashboard.Monitors()` through `All(ctx)` with this call.
+In `main.go`, replace the lines from `q := db.Query[dashboard.Monitor]()` through `All(ctx)`. Keep the error check and print loop.
 
 ```go
-{{by_status}}
+{{uptime_named}}
 ```
 
-Run the same program.
+Run the program again. Only Checkout matches.
 
 ```bash
 go run .
 # Checkout
 ```
 
-Try `"up"`. Both Checkout and Search have passed at least once. The join searches the entire history, even though Checkout is currently down.
+Start from a fresh query. Include tenant checks, soft-delete conditions, sorting, and limits in the SQL. Calling `Filter` before `ByCheckStatus` returns an error when you run it. Sessions with policies, table routing, resolvers, or shards return `orm.ErrScope`.
 
-**Put every filter in the SQL.** Start with a fresh model query. Include any tenant conditions, soft-delete checks, sort order, and limits in the statement. Calling `Filter` before `ByCheckStatus` returns an error when you run it. Sessions with policies, table routing, resolvers, or shards return `orm.ErrScope`.
-
-| Statement | How to run it with ormgen v0.7.0 |
+| SQL with ormgen v0.7.0 | How to run it |
 | :--- | :--- |
-| Model `SELECT :many` | Finish with `All(ctx)` or `First(ctx)`. |
-| Model `SELECT :one` | Finish with `First(ctx)`. Write `LIMIT 1` in SQL if the database should return at most one row. |
+| Model `SELECT :many` | Call `All(ctx)` for a list or `First(ctx)` for one match. |
+| Model `SELECT :one` | Call `First(ctx)`. |
 | Write, statement starting with `WITH`, or standalone report | Pass `ctx` first. The method runs immediately. |
 
-GoForj v0.64.0 [manages an older generator](docs/sql.md#generate-on-save-with-goforj). It reads `monitor.sql` and uses `monitors.ByCheckStatus(ctx, "down")`. If you already use named SQL, [check how SELECT calls change](GUIDE.md#regenerate-model-sql) before regenerating.
+`First(ctx)` stops scanning after one row. To limit what the database returns, include `LIMIT 1` in your SQL.
 
 ## Use Your Own Database
 
-The ORM core uses only the Go standard library. Keep your database driver and install the runtime and generator from your module root.
+Keep your current driver. The ORM core uses only the Go standard library. With Go 1.27 or newer, install the runtime and generator from your module root.
 
 ```bash
 go get goforj.dev/orm@v0.14.1
 go install goforj.dev/orm/cmd/ormgen@v0.7.0
 ```
 
-Pass your existing `*sql.DB` to `orm.Open`. Your application owns the pool and closes it at shutdown.
+Pass your existing `*sql.DB` to `orm.Open`. Your application closes the pool at shutdown.
 
 ```go
 {{session}}
 ```
 
-Set `ORM_DATABASE` to your migrated development database. Match the dialect in `orm.Open` to the driver you pass to both `make:model` and `sync`.
+Point `ORM_DATABASE` at your migrated development database. Use a file path for SQLite or a connection string for a server. Match the dialect in `orm.Open` to the driver you pass to `make:model` and `sync`.
 
 | Database | Generator flag | Runtime dialect |
 | :--- | :--- | :--- |
@@ -171,15 +178,20 @@ Set `ORM_DATABASE` to your migrated development database. Match the dialect in `
 
 Already have a struct? Skip `make:model`. Add `//orm:columns` above the struct and return a string literal from `TableName()`. The [monitor model](#define-the-monitor-model) shows both.
 
-For a PostgreSQL `accounts` table, generate the model and preview the query methods before writing them.
+For a PostgreSQL `accounts` table, generate the model and preview the query methods with `-diff` before writing them.
 
 ```bash
+export ORM_DATABASE="postgres://localhost/app_dev"
 ormgen make:model -driver postgres -dir models -table accounts
 ormgen sync -native -driver postgres -dir models -diff
 ormgen sync -native -driver postgres -dir models
 ```
 
+For SQLite, set `ORM_DATABASE` to a path such as `"$PWD/dev.db"` and omit `-driver postgres` from each command.
+
 After a migration, update the Go fields you want to map and run `sync` again. Keep your methods outside the generated relationship markers. Commit the models, any SQL files, and `queries_gen.go` together so builds can run without a database.
+
+GoForj v0.64.0 [manages an older generator](docs/sql.md#generate-on-save-with-goforj). It reads `monitor.sql` and uses `q.ByCheckStatus(ctx, "down")`. If you already use named SQL, [check how SELECT calls change](GUIDE.md#regenerate-model-sql) before regenerating.
 
 ## Examples
 
@@ -188,9 +200,9 @@ After a migration, update the Go fields you want to map and run `sync` again. Ke
 | Read | [Find by ID](#find-and-filter) · [Combine filters](#combine-filters) · [Select values and count rows](#select-values-and-count-rows) · [Inspect SQL](#inspect-the-sql) |
 | Page | [Offset and total](#page-through-results) · [Cursor](#continue-from-a-cursor) · [Batches](#process-rows-in-batches) |
 | Relationships | [Load checks](#load-related-checks) · [Count checks](#count-checks-instead) · [Find missing checks](#find-monitors-without-checks) · [Define relationships](#define-the-monitor-model) · [Load nested notes](#load-nested-notes) · [Join and rank](#join-checks-and-rank-monitors) |
-| Write | [Insert](#create-a-monitor) · [Update](#update-one-field) · [Transaction](#record-a-check-in-a-transaction) · [Upsert](#upsert-by-name) · [Delete](#delete-by-id) |
+| Write | [Insert](#create-a-monitor) · [Update](#update-one-field) · [Batch insert](#insert-several-monitors) · [Transaction](#record-a-check-in-a-transaction) · [Upsert](#upsert-by-name) · [Delete](#delete-by-id) |
 
-The read examples use the [SQLite data you created above](#create-the-tables). This table lists checks oldest first.
+The read examples use the [sample data](#create-the-tables). Checks appear oldest first.
 
 | ID | Name | Enabled | Checks |
 | --- | --- | --- | --- |
@@ -200,21 +212,28 @@ The read examples use the [SQLite data you created above](#create-the-tables). T
 
 ### Find and Filter
 
-The examples below start with `db` and `ctx` from [your first query](#run-your-first-query). Use these bindings for each example. Check `err` before using a result.
+The read examples share `db` and `ctx` from [your first query](#run-your-first-query). In a new function, keep the bindings your example uses and check `err` before using each result.
 
 ```go
 {{models}}
 ```
 
-`dashboard.Monitors()` copies the column bindings without allocating or opening a connection. Building `active` leaves `monitors` unchanged, so you can still query disabled rows.
+Use `m` and `c` for typed column names. Calling `dashboard.Monitors()` copies the bindings without allocating or opening a connection. Filtering `monitors` leaves it unchanged, so you can still query disabled rows.
 
-Look up Checkout by ID. The same lookup with ID 3 returns `sql.ErrNoRows` because Worker is disabled.
+Look up Checkout by ID. Change `1` to `3` to try the missing-row case. Worker exists, but the `active` filter hides it. Use the standard `errors` package to check for `sql.ErrNoRows`.
 
 ```go
 {{key}}
+if errors.Is(err, sql.ErrNoRows) {
+	fmt.Println("Monitor unavailable")
+	return nil
+}
+if err != nil {
+	return err
+}
 ```
 
-After checking `err`, use the monitor ID to see whether Checkout has ever failed.
+Use Checkout's ID to see whether it has ever failed.
 
 ```go
 {{exists}}
@@ -228,7 +247,7 @@ For the latest failed check, sort by descending ID before calling `First`.
 {{first}}
 ```
 
-To load several monitors, pass their IDs together. An empty slice matches no rows.
+To load several monitors, pass their IDs together. If no rows match, `All` returns an empty result without an error.
 
 ```go
 {{ids}}
@@ -274,10 +293,10 @@ Use `Inspect` to see the statement and argument count without running the query.
 
 `statement` contains placeholders. `arguments` counts the three bound values, one for `Enabled` and two for the excluded IDs.
 
-To see which statements actually run, add `Debug()` to one query. With the default logger, the monitor lookup and the check lookup appear on standard error.
+To see which statements actually run, add `Debug()` to one query. With the default logger, both lookups appear on standard error.
 
 ```go
-rows, err := active.Debug().WithChecks().All(ctx)
+{{debug_query}}
 ```
 
 The original `active` query stays quiet. The default logger hides bound values. SQL literals remain visible.
@@ -302,7 +321,7 @@ Keep the filters and sort order. When `more` is true, pass the last row back to 
 
 ### Process Rows in Batches
 
-To process all three monitors, read two rows at a time. `Batches` closes each page before calling your function, so the callback can use the same pool.
+Read the three monitors two rows at a time. `Batches` closes each page before calling your function, so the callback can use the same pool.
 
 ```go
 {{batches}}
@@ -312,7 +331,15 @@ To process all three monitors, read two rows at a time. `Batches` closes each pa
 
 ### Load Related Checks
 
-Load the latest failure **per monitor**. Apply `Limit(1)` to the checks so you still get every enabled monitor.
+Load up to 50 enabled monitors and their checks, starting with the highest monitor ID.
+
+```go
+{{read}}
+```
+
+`WithChecks()` fetches the checks in a second query for this page. A monitor with 100 checks takes one slot on the page.
+
+To load only the latest failure **per monitor**, apply `Limit(1)` to the checks.
 
 ```go
 {{preload}}
@@ -332,13 +359,13 @@ Only Checkout matches. Its `Checks` slice contains both failures.
 
 ### Count Checks Instead
 
-For totals, reuse the `active` query from the [quick start](#quick-start) with a plain Go struct. `Summary` needs no tags or generated code.
+For totals, reuse the [enabled monitors query](#find-and-filter) and return a plain Go struct. `Summary` needs no tags or generated code.
 
 ```go
 {{overview_counts}}
 ```
 
-One query returns a `[]Summary` with a row for each matching monitor. With the [example data](#create-the-tables), Checkout has three checks and Search has one.
+One query returns a `[]Summary` with two rows. Checkout has three checks and Search has one.
 
 ### Find Monitors without Checks
 
@@ -404,7 +431,7 @@ For one row per monitor ID, group the failures. Checkout is the only monitor wit
 
 ### Create a Monitor
 
-In a new function with `ctx` and `db`, use `monitors` from [Find and Filter](#find-and-filter) to add Billing. Pass a pointer so `Insert` can set `monitor.ID`.
+The write examples change the sample data. Start with `ctx` and `db` in a new function. Pass a pointer so `Insert` can set `monitor.ID`.
 
 ```go
 {{billing}}
@@ -412,13 +439,21 @@ In a new function with `ctx` and `db`, use `monitors` from [Find and Filter](#fi
 
 ### Update One Field
 
-After checking the insert error, disable Billing by ID. Select the field with `m` from [Find and Filter](#find-and-filter).
+After checking the insert error, disable Billing by ID.
 
 ```go
 {{disable}}
 ```
 
 `Set(false)` leaves the name and last status intact. If no visible row matches, `UpdateOne` returns `sql.ErrNoRows`. Use `Save` with a complete record when you need model callbacks.
+
+### Insert Several Monitors
+
+Reuse `monitors` and `err` from [the single insert](#create-a-monitor). After `InsertMany` succeeds, each element has its generated ID.
+
+```go
+{{uptime_batch}}
+```
 
 ### Record a Check in a Transaction
 
@@ -433,7 +468,7 @@ Call `dashboard.RecordCheck(ctx, db, 1, "up")` to record a successful check for 
 
 ### Upsert by Name
 
-The [unique constraint on `name`](#create-the-tables) makes it a conflict target. Use `monitors` and `m` from [Find and Filter](#find-and-filter) to insert Worker. If Worker already exists, update only `Enabled`.
+Use the [unique constraint on `name`](#create-the-tables) to insert Worker if it is missing. If Worker exists, update only `Enabled`.
 
 ```go
 {{readback}}
@@ -451,22 +486,24 @@ After checking `err` from the [upsert](#upsert-by-name), delete the saved row by
 
 ## Testing
 
-Import `goforj.dev/orm/ormtest` in a Go test. With an empty test database and the [monitors table](#create-the-tables) in place, insert a row and look it up by its generated ID.
+Save this as `monitor_test.go` next to `main.go` and [`schema.sql`](#create-the-tables). The test starts with a fresh in-memory database, so your `uptime.db` file stays untouched.
 
 ```go
-{{fixtures}}
+{{uptime_test}}
 ```
 
-`ormtest.First` fails the test if no row matches. Use `RequireMissing` to check a delete or `RequireCount` to check the number of matches.
+```bash
+go test -run '^TestEnabled$' -count=1 .
+```
+
+The same `active` query runs before and after the update. Checkout disappears from the enabled list, but you can still find it by ID.
 
 ### Troubleshoot a Query
 
-| Symptom | What to check |
-| :--- | :--- |
-| A model has no `Query` method | Check `//orm:columns` and `TableName()`. Run `ormgen sync -native -dir dashboard -diff` against the migrated database. |
-| SQLite reports a missing table | Check `ORM_DATABASE`. With `:memory:`, each connection has its own database. Use `pool.SetMaxOpenConns(1)` for a single in-memory test database. |
-| `errors.Is(err, sql.ErrNoRows)` | `First` and `ByID` found no visible match. Check filters and soft deletes. Use `All` when zero rows are a normal result. |
-| A named query rejects a filter | Start from `db.Query[dashboard.Monitor]()`. Move the filter into the SQL file and regenerate. |
+- **A model has no `Query` method.** Check `//orm:columns` and `TableName()`. Preview the changes with `ormgen sync -native -dir dashboard -diff`.
+- **SQLite reports a missing table.** Check `ORM_DATABASE`. Each `:memory:` connection has its own database, so limit the [test pool](#testing) to one connection.
+- **`First` or `ByID` returns `sql.ErrNoRows`.** Check filters and soft deletes. Use `All` when you expect a list that could be empty.
+- **A named query rejects a filter.** Start from `db.Query[dashboard.Monitor]()`. Move the filter into the SQL file and regenerate.
 
 ## Performance
 

@@ -6,7 +6,7 @@ The [SQLite example](../integration/examples/quickstart/main.go) records a check
 
 ## Write in a Transaction
 
-The [quick start](../README.md#quick-start) creates Checkout before it reads the page. Pass a pointer to `Insert` so it can set `monitor.ID`.
+The [repository example](../README.md#run-the-example) creates Checkout before it reads the page. Pass a pointer to `Insert` so it can set `monitor.ID`.
 
 ```go
 monitor := dashboard.Monitor{

@@ -1,4 +1,4 @@
-// Command uptime lists enabled monitors in a local SQLite database.
+// Command uptime lists enabled monitors that have failed a check.
 package main
 
 import (
@@ -20,21 +20,32 @@ func main() {
 	}
 }
 
-// run opens the same database that ormgen read.
+// run enables foreign keys on every SQLite connection.
 func run(ctx context.Context) error {
-	pool, err := sql.Open(sqlite.DriverName, os.Getenv("ORM_DATABASE"))
+	dsn := os.Getenv("ORM_DATABASE") + "?_pragma=foreign_keys(1)"
+	pool, err := sql.Open(sqlite.DriverName, dsn)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
 
 	db := orm.Open(pool, orm.Config{Dialect: orm.SQLite})
-	monitors := db.Query[dashboard.Monitor]()
+
+	// readme:begin failed_monitors
+	q := db.Query[dashboard.Monitor]()
 	m := dashboard.Monitors()
-	rows, err := monitors.
+	c := dashboard.Checks()
+
+	down := dashboard.Monitor{}.
+		WithChecks().
+		Filter(c.Status.Eq("down"))
+
+	rows, err := q.
 		Filter(m.Enabled.Eq(true)).
+		WhereHas(down).
 		Sort(m.Name.Asc()).
 		All(ctx)
+	// readme:end failed_monitors
 	if err != nil {
 		return err
 	}

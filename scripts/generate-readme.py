@@ -99,6 +99,9 @@ cookbook = (root / "integration/cookbook_test.go").read_text()
 cookbook += "\n" + (root / "benchmarks/models/examples_test.go").read_text()
 recipes = {name: snippet(cookbook, name) for name in re.findall(r"// readme:begin (\w+)", cookbook)}
 uptime = root / "testdata/nativeapp/uptime"
+uptime_program = (uptime / "main.go").read_text().rstrip()
+uptime_tests = (uptime / "main_test.go").read_text()
+by_status = snippet((uptime / "named_test.go").read_text(), "by_status")
 quickstart = root / "integration/examples/quickstart"
 example = (quickstart / "main.go").read_text()
 output = (quickstart / "main_test.go").read_text().split("// Output:\n", 1)[1].split("\n}", 1)[0]
@@ -146,17 +149,19 @@ render(
     firstquery=(root / "testdata/nativeapp/firstquery/main.go").read_text().rstrip(),
     fixtures=snippet((root / "integration/ormtest_test.go").read_text(), "fixtures"),
     uptime_schema=(uptime / "schema.sql").read_text().rstrip(),
-    uptime_main=(uptime / "main.go").read_text().rstrip(),
+    failed_monitors=snippet(uptime_program, "failed_monitors"),
+    uptime_main=re.sub(r"(?m)^[ \t]*// readme:(?:begin|end) \w+\n", "", uptime_program),
+    # Keep the preview and the replacement in main.go identical.
+    by_status=by_status,
+    uptime_named=by_status,
+    uptime_test=(uptime / "monitor_test.go").read_text().rstrip(),
     uptime_sql=(uptime / "monitors.sql").read_text().rstrip(),
     uptime_notes=(uptime / "notes.sql").read_text().rstrip(),
     uptime_relationships=(uptime / "dashboard/relationships.go").read_text().rstrip(),
-    billing=snippet((uptime / "main_test.go").read_text(), "billing"),
-    by_status=snippet((uptime / "named_test.go").read_text(), "by_status"),
+    **{name: snippet(uptime_tests, name) for name in re.findall(r"// readme:begin (\w+)", uptime_tests)},
     quickstart_output=dedent(output).replace("// ", "# "),
     session=snippet(example, "open"),
     read=snippet(example, "read"),
-    disable=snippet(example, "disable"),
-    overview_counts=snippet(example, "overview_counts"),
     nested=snippet(example, "nested"),
     insert=snippet(example, "insert"),
     document_fields=declaration("integration/catalog/document.go", "func (m Document) Fields("),
