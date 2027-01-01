@@ -1,7 +1,6 @@
 """Generate the READMEs and guides from tested programs and models."""
 import csv
 import re
-from html import escape
 from pathlib import Path
 from statistics import median
 from textwrap import dedent
@@ -73,14 +72,11 @@ def declaration(path, signature):
     return text[start:text.index("\n}", start) + 2]
 
 
-def guide_topics(path, template):
-    """Keep old README fragments as links to the corresponding guide sections."""
-    links = []
-    for heading in re.findall(r"^#{2,3} (.+)$", template, re.MULTILINE):
-        slug = re.sub(r"[^\w -]", "", heading.lower()).replace(" ", "-")
-        label = escape(heading).replace("|", "&#124;")
-        links.append(f'<a name="{slug}" href="{path}#{slug}">{label}</a>')
-    return " · ".join(links)
+def guide_anchors(template):
+    """Keep old README links landing on the relevant guide without listing every heading."""
+    headings = re.findall(r"^#{2,3} (.+)$", template, re.MULTILINE)
+    slugs = [re.sub(r"[^\w -]", "", heading.lower()).replace(" ", "-") for heading in headings]
+    return "".join(f'<a name="{slug}"></a>' for slug in slugs)
 
 
 def render(pages, **blocks):
@@ -102,6 +98,10 @@ def render(pages, **blocks):
 cookbook = (root / "integration/cookbook_test.go").read_text()
 cookbook += "\n" + (root / "benchmarks/models/examples_test.go").read_text()
 recipes = {name: snippet(cookbook, name) for name in re.findall(r"// readme:begin (\w+)", cookbook)}
+uptime = root / "testdata/nativeapp/uptime"
+uptime_program = (uptime / "main.go").read_text().rstrip()
+uptime_tests = (uptime / "main_test.go").read_text()
+by_status = snippet((uptime / "named_test.go").read_text(), "by_status")
 quickstart = root / "integration/examples/quickstart"
 example = (quickstart / "main.go").read_text()
 output = (quickstart / "main_test.go").read_text().split("// Output:\n", 1)[1].split("\n}", 1)[0]
@@ -128,7 +128,7 @@ guides = {
 }
 render(
     {"README.md": (root / "docs/orm.md.tmpl").read_text(), **guides},
-    **{f"{Path(path).stem}_topics": guide_topics(path, template) for path, template in guides.items()},
+    **{f"{Path(path).stem}_anchors": guide_anchors(template) for path, template in guides.items()},
     read_preview=preview,
     client_benchmarks=comparison,
     benchmark_samples=sample_count,
@@ -148,11 +148,20 @@ render(
     summary_type=declaration("integration/examples/models/queries_gen.go", "type AccountSummary struct"),
     firstquery=(root / "testdata/nativeapp/firstquery/main.go").read_text().rstrip(),
     fixtures=snippet((root / "integration/ormtest_test.go").read_text(), "fixtures"),
+    uptime_schema=(uptime / "schema.sql").read_text().rstrip(),
+    failed_monitors=snippet(uptime_program, "failed_monitors"),
+    uptime_main=re.sub(r"(?m)^[ \t]*// readme:(?:begin|end) \w+\n", "", uptime_program),
+    # Keep the preview and the replacement in main.go identical.
+    by_status=by_status,
+    uptime_named=by_status,
+    uptime_test=(uptime / "monitor_test.go").read_text().rstrip(),
+    uptime_sql=(uptime / "monitors.sql").read_text().rstrip(),
+    uptime_notes=(uptime / "notes.sql").read_text().rstrip(),
+    uptime_relationships=(uptime / "dashboard/relationships.go").read_text().rstrip(),
+    **{name: snippet(uptime_tests, name) for name in re.findall(r"// readme:begin (\w+)", uptime_tests)},
     quickstart_output=dedent(output).replace("// ", "# "),
     session=snippet(example, "open"),
     read=snippet(example, "read"),
-    disable=snippet(example, "disable"),
-    overview_counts=snippet(example, "overview_counts"),
     nested=snippet(example, "nested"),
     insert=snippet(example, "insert"),
     document_fields=declaration("integration/catalog/document.go", "func (m Document) Fields("),

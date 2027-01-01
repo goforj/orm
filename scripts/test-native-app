@@ -48,7 +48,7 @@ cp -R internal "$tmp/snapshot"
 "$tmp/ormgen" sync
 "$tmp/ormgen" sync -check
 diff -ru "$tmp/snapshot" internal
-# Generate the README example independently so its accounts table has one owner.
+# Generate the SQL guide example independently so its accounts table has one owner.
 if command -v sqlc >/dev/null 2>&1; then
     for owner in accounts account; do
         example=examples/$owner
@@ -85,6 +85,36 @@ go list -deps -test ./... >"$tmp/deps"
 if grep -E '^(gorm\.io/|github.com/(goforj/null|jackc/pgx|go-sql-driver/mysql))' "$tmp/deps"; then exit 1; fi
 go vet ./...
 go test -race ./...
+
+# Build the README as a separate application with the same runtime pin.
+(
+    source_dir="$root/testdata/nativeapp/uptime"
+    mkdir "$tmp/uptime"
+    cp go.mod go.sum "$source_dir/main.go" "$source_dir/monitor_test.go" "$source_dir/schema.sql" "$tmp/uptime/"
+    cd "$tmp/uptime"
+    export ORM_DATABASE="$PWD/uptime.db"
+    sqlite3 "$ORM_DATABASE" < schema.sql
+    "$tmp/ormgen" make:model -dir dashboard -table monitors
+    "$tmp/ormgen" make:model -dir dashboard -table checks
+    "$tmp/ormgen" sync -native -dir dashboard
+    result=$(go run .)
+    test "$result" = "Checkout" || { echo "$result" >&2; exit 1; }
+    go test -count=1 -run '^TestEnabled$' .
+
+    if command -v sqlc >/dev/null 2>&1; then
+        cp "$source_dir/monitors.sql" dashboard/
+        cp "$source_dir/named_test.go" .
+        "$tmp/ormgen" sync -native -dir dashboard
+    fi
+
+    sqlite3 "$ORM_DATABASE" < "$source_dir/notes.sql"
+    "$tmp/ormgen" make:model -dir dashboard -table notes
+    cp "$source_dir/dashboard/relationships.go" dashboard/
+    cp "$source_dir/main_test.go" .
+    "$tmp/ormgen" sync -native -dir dashboard
+    "$tmp/ormgen" sync -native -dir dashboard -check
+    go test -count=1 ./...
+)
 
 # The model guide starts with empty tables and must also work on a second run.
 sqlite3 "$tmp/first.sqlite" < "$root/dashboard/schema.sql"

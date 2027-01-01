@@ -32,10 +32,10 @@ For duplicate keys, foreign keys, and lock failures, the optional [dberrors modu
 
 ### See Which SQL Ran
 
-Use `Inspect(ctx)` to [preview the root statement](queries.md#combine-predicates) and count its arguments. To see the queries that actually run, add `Debug()` to the [quick start](../README.md#quick-start) query.
+Use `Inspect(ctx)` to [preview the root statement](queries.md#combine-predicates) and count its arguments. To see the queries that actually run, add `Debug()` to the [enabled monitors query](../README.md#find-and-filter).
 
 ```go
-monitors, err := active.Debug().WithChecks().All(ctx)
+{{debug_query}}
 ```
 
 With no logger configured, this call logs to standard error. The original `active` query stays quiet. Look for a monitor query followed by a batched check query when monitors match.

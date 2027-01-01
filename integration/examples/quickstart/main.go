@@ -65,38 +65,36 @@ func run(ctx context.Context, pool *sql.DB) error {
 		return err
 	}
 
-	// readme:begin read
 	m := dashboard.Monitors()
+	active := db.Query[dashboard.Monitor]().Filter(m.Enabled.Eq(true))
 
-	active := db.Query[dashboard.Monitor]().
-		Filter(m.Enabled.Eq(true)).
+	// readme:begin read
+	recent, err := active.
 		Sort(m.ID.Desc()).
-		Limit(50)
-
-	monitors, err := active.WithChecks().All(ctx)
+		Limit(50).
+		WithChecks().
+		All(ctx)
 	// readme:end read
 	if err != nil {
 		return err
 	}
 
-	for _, monitor := range monitors {
+	for _, monitor := range recent {
 		for _, check := range monitor.Checks {
 			fmt.Println(monitor.Name, "is", check.Status)
 			// Checkout is up
 		}
 	}
 
-	// readme:begin overview_counts
 	type Summary struct {
 		Name   string
 		Checks int64
 	}
 
-	checks := dashboard.Monitor{}.WithChecks()
+	checkHistory := dashboard.Monitor{}.WithChecks()
 	summaries, err := active.Report[Summary]().
-		WithCount(checks).
+		WithCount(checkHistory).
 		All(ctx)
-	// readme:end overview_counts
 	if err != nil {
 		return err
 	}
@@ -105,10 +103,10 @@ func run(ctx context.Context, pool *sql.DB) error {
 	}
 
 	// Give both owners the same numeric ID so the example exercises the discriminator.
-	if len(monitors) != 1 || len(monitors[0].Checks) != 1 {
+	if len(recent) != 1 || len(recent[0].Checks) != 1 {
 		return fmt.Errorf("expected one monitor with one check")
 	}
-	checkID := monitors[0].Checks[0].ID
+	checkID := recent[0].Checks[0].ID
 	for _, note := range []dashboard.Note{
 		{OwnerID: monitor.ID, OwnerKind: "monitor", Body: "Production"},
 		{OwnerID: checkID, OwnerKind: "check", Body: "HTTP 200"},
@@ -141,11 +139,9 @@ func run(ctx context.Context, pool *sql.DB) error {
 	}
 	// readme:end nested
 
-	// readme:begin disable
 	id := monitor.ID
 	err = db.Query[dashboard.Monitor]().
 		UpdateOne(ctx, id, m.Enabled.Set(false))
-	// readme:end disable
 	if err != nil {
 		return err
 	}
